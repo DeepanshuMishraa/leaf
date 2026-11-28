@@ -17,17 +17,17 @@
 //! The models, and what the pane relies on in each (see `Phone.models` in
 //! src/simulator.swift):
 //!
-//! - iphone.usdz: made for leaf by its author. Screen material
-//!   COLOUR_Cherry_Screen.
 //! - iphone-duo-open.usdz: the iPhone Duo, open, baked for leaf from "Apple
 //!   iPhone Duo Fold Night Sky 2026" by extraakash
 //!   (https://sketchfab.com/AakashMansukhani), Sketchfab Standard. Screen
 //!   COLOUR_Cherry_Screen, cover display C_NS_Screen_Outer; the pane folds
 //!   it by turning the left half half a turn about x = 0, z = 0.002584.
-//! - iphone-air.usdz (sky blue), iphone-17-pro.usdz (deep blue),
-//!   iphone-16.usdz (teal): supplied by leaf's author. Screens _7Air_Screen
-//!   (facing -Z), Screen and HdvBvHLgXAUNOwl; the 17 Pro file shows the phone
-//!   twice, front and back, and the pane keeps the one with the screen.
+//! - iphone.usdz: the iPhone 18 Pro Max (burgundy), made for leaf by its
+//!   author. The file kept the name it shipped under. Screen material
+//!   COLOUR_Cherry_Screen.
+//! - iphone-17-pro-max.usdz: the iPhone 17 Pro Max in silver, supplied by
+//!   leaf's author. Screen _7ProMax_Screen, facing -Z, under cover glass
+//!   _7ProMax_glass.
 
 use std::fmt;
 use std::fs;
@@ -42,8 +42,6 @@ use crate::spinner;
 /// version, so a file's URL always names the same bytes.
 const STORE: &str = "https://leaf-models.dipxsy.app/v1";
 const USER_AGENT: &str = concat!("leaf/", env!("CARGO_PKG_VERSION"));
-/// The Duo's model, which can't be swapped for another.
-const DUO: &str = "iphone-duo-open.usdz";
 
 /// One phone model in the store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,14 +55,8 @@ pub struct Model {
 }
 
 /// Every model `leaf sim install` downloads. `Body::model` in simulator.rs
-/// names one of these files.
-pub const MODELS: [Model; 5] = [
-    Model {
-        file: "iphone.usdz",
-        phones: "Every other iPhone",
-        bytes: 2_018_308,
-        sha256: "6d25abe9fa1e05e0fac98e18055071cf638212700a5e186b19aea54d464cc04d",
-    },
+/// names one of these files. Leaf offers these three phones and no others.
+pub const MODELS: [Model; 3] = [
     Model {
         file: "iphone-duo-open.usdz",
         phones: "iPhone Duo (folds and opens)",
@@ -72,22 +64,16 @@ pub const MODELS: [Model; 5] = [
         sha256: "35a0d21666ba69c778678c85625eb1e630302c078808fe0c2b47b49f5a04daab",
     },
     Model {
-        file: "iphone-air.usdz",
-        phones: "iPhone Air",
-        bytes: 845_282,
-        sha256: "72368185f3336edc87f91176b5039dbbd035db5bfc809b476df5beab139a35eb",
+        file: "iphone.usdz",
+        phones: "iPhone 18 Pro Max",
+        bytes: 2_018_308,
+        sha256: "6d25abe9fa1e05e0fac98e18055071cf638212700a5e186b19aea54d464cc04d",
     },
     Model {
-        file: "iphone-17-pro.usdz",
-        phones: "iPhone 17 Pro, 17 Pro Max",
-        bytes: 620_541,
-        sha256: "b0779541ac312843bb0cce4e1ef503483a858a60fab1dff029e3f166c5a0d8e6",
-    },
-    Model {
-        file: "iphone-16.usdz",
-        phones: "iPhone 16, 16 Plus",
-        bytes: 2_241_500,
-        sha256: "70065a1d63ed1929d71cf682b3c58c551f7f0a45f3300bc4eba576ef086823f0",
+        file: "iphone-17-pro-max.usdz",
+        phones: "iPhone 17 Pro Max",
+        bytes: 5_347_715,
+        sha256: "47f01e5ec7d22832d392389606617d6c5fe4a184f04212fbc7acfb9ae82f7a2c",
     },
 ];
 
@@ -210,22 +196,17 @@ pub fn missing() -> Result<Vec<Model>, ModelsFailed> {
     Ok(missing)
 }
 
-/// The installed model `file`, falling back to the one every other iPhone
-/// uses (but not for the Duo, which only its own model can fold); None when
-/// neither is installed.
+/// The installed model `file`, or None when that file isn't one leaf ships
+/// or it isn't on disk whole. A phone never borrows another phone's model.
 pub fn path(file: &str) -> Result<Option<PathBuf>, ModelsFailed> {
-    let fallback = MODELS[0].file;
-    let candidates = MODELS.iter().filter(|model| model.file == file).chain(
-        MODELS
-            .iter()
-            .filter(|model| model.file == fallback && file != DUO),
-    );
-    for model in candidates {
-        if model.installed()? {
-            return Ok(Some(dir()?.join(model.file)));
-        }
+    let Some(model) = MODELS.iter().find(|model| model.file == file) else {
+        return Ok(None);
+    };
+    if model.installed()? {
+        Ok(Some(dir()?.join(model.file)))
+    } else {
+        Ok(None)
     }
-    Ok(None)
 }
 
 /// `leaf sim install`: lists the models, asks (unless `yes`), downloads the
@@ -433,6 +414,9 @@ mod tests {
 
     #[test]
     fn urls_are_versioned() {
-        assert!(MODELS[0].url().ends_with("/v1/iphone.usdz"));
+        assert!(MODELS[0].url().ends_with("/v1/iphone-duo-open.usdz"));
+        assert!(MODELS
+            .iter()
+            .any(|model| model.url().ends_with("/v1/iphone-17-pro-max.usdz")));
     }
 }

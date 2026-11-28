@@ -516,9 +516,7 @@ struct Phone {
     static let models: [String: Model] = [
         "iphone.usdz": Model(screenMaterial: "COLOUR_Cherry_Screen", onScreen: ["Front_Cam", "Front_Sensor"]),
         "iphone-duo-open.usdz": Model(screenMaterial: "COLOUR_Cherry_Screen", onScreen: ["Front_Cam", "Front_Sensor"]),
-        "iphone-air.usdz": Model(screenMaterial: "_7Air_Screen", facing: .minusZ, coverGlass: ["_7Air_Glass"]),
-        "iphone-17-pro.usdz": Model(screenMaterial: "Screen", showcase: true, coverGlass: ["Screen_glass"]),
-        "iphone-16.usdz": Model(screenMaterial: "HdvBvHLgXAUNOwl"),
+        "iphone-17-pro-max.usdz": Model(screenMaterial: "_7ProMax_Screen", facing: .minusZ, coverGlass: ["_7ProMax_glass"]),
     ]
     /// The Duo's cover display, on the back of its left half.
     static let coverMaterial = "C_NS_Screen_Outer"

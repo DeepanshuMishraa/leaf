@@ -364,8 +364,9 @@ function M.setup(opts)
           local items, err = leaf_json("sim", "--list")
           if items == nil then error("leaf: couldn't list simulators: " .. tostring(err), 0) end
           if #items == 0 then
-            error("leaf: no iPhone simulators are installed. Add an iOS runtime in Xcode → Settings"
-              .. " → Components (or run `xcodebuild -downloadPlatform iOS`), then try again.", 0)
+            error("leaf: the picker offers the iPhone Duo, iPhone 18 Pro Max and iPhone 17 Pro Max,"
+              .. " and none of those are installed. Add an iOS runtime in Xcode → Settings"
+              .. " → Components (or run `xcodebuild -downloadPlatform iOS`), then create one of them.", 0)
           end
           local picked, reason = ask{
             title = "Open simulator",

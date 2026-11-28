@@ -68,28 +68,38 @@ pub struct Device {
     version: Vec<u32>,
 }
 
-/// Which 3D phone the pane draws a simulator on.
+/// Which 3D phone the pane draws a simulator on. Leaf offers these three.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Body {
     /// The foldable iPhone Duo, which opens and shuts.
     Duo,
-    Air,
-    Pro17,
-    Iphone16,
-    /// Every other iPhone.
-    Generic,
+    /// The iPhone 18 Pro Max.
+    ProMax18,
+    /// The iPhone 17 Pro Max.
+    ProMax17,
 }
 
 impl Body {
     /// The body for a simctl device type identifier, such as
-    /// `com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro`.
-    fn for_device_type(identifier: &str) -> Body {
+    /// `com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max`.
+    /// None for every phone leaf doesn't offer.
+    fn for_device_type(identifier: &str) -> Option<Body> {
         match identifier.rsplit('.').next().unwrap_or_default() {
-            "iPhone-Duo" => Body::Duo,
-            "iPhone-Air" => Body::Air,
-            "iPhone-17-Pro" | "iPhone-17-Pro-Max" => Body::Pro17,
-            "iPhone-16" | "iPhone-16-Plus" => Body::Iphone16,
-            _ => Body::Generic,
+            "iPhone-Duo" => Some(Body::Duo),
+            "iPhone-18-Pro-Max" => Some(Body::ProMax18),
+            "iPhone-17-Pro-Max" => Some(Body::ProMax17),
+            _ => None,
+        }
+    }
+
+    /// The body when simctl left the device type off and only the name is
+    /// known. A shorter name, such as iPhone 18 Pro, is not the Pro Max.
+    fn for_name(name: &str) -> Option<Body> {
+        match name {
+            "iPhone Duo" => Some(Body::Duo),
+            "iPhone 18 Pro Max" => Some(Body::ProMax18),
+            "iPhone 17 Pro Max" => Some(Body::ProMax17),
+            _ => None,
         }
     }
 
@@ -97,10 +107,8 @@ impl Body {
     fn model(self) -> &'static str {
         match self {
             Body::Duo => "iphone-duo-open.usdz",
-            Body::Air => "iphone-air.usdz",
-            Body::Pro17 => "iphone-17-pro.usdz",
-            Body::Iphone16 => "iphone-16.usdz",
-            Body::Generic => "iphone.usdz",
+            Body::ProMax18 => "iphone.usdz",
+            Body::ProMax17 => "iphone-17-pro-max.usdz",
         }
     }
 }
@@ -114,7 +122,7 @@ impl Device {
             name: name.into(),
             runtime: runtime.into(),
             state: state.into(),
-            body: Body::for_device_type(""),
+            body: Body::ProMax17,
             version: Vec::new(),
         }
     }
@@ -172,25 +180,27 @@ fn parse_devices(json: &str) -> Result<Vec<Device>, String> {
             listed
                 .iter()
                 .filter(|device| device.is_available)
-                .filter(|device| {
-                    device.device_type_identifier.contains("iPhone")
-                        || (device.device_type_identifier.is_empty()
-                            && device.name.starts_with("iPhone"))
-                })
-                .map(move |device| Device {
-                    udid: device.udid.clone(),
-                    name: device.name.clone(),
-                    runtime: format!(
-                        "iOS {}",
-                        version
-                            .iter()
-                            .map(u32::to_string)
-                            .collect::<Vec<_>>()
-                            .join(".")
-                    ),
-                    state: device.state.clone(),
-                    body: Body::for_device_type(&device.device_type_identifier),
-                    version: version.clone(),
+                .filter_map(move |device| {
+                    let body = if device.device_type_identifier.is_empty() {
+                        Body::for_name(&device.name)
+                    } else {
+                        Body::for_device_type(&device.device_type_identifier)
+                    }?;
+                    Some(Device {
+                        udid: device.udid.clone(),
+                        name: device.name.clone(),
+                        runtime: format!(
+                            "iOS {}",
+                            version
+                                .iter()
+                                .map(u32::to_string)
+                                .collect::<Vec<_>>()
+                                .join(".")
+                        ),
+                        state: device.state.clone(),
+                        body,
+                        version: version.clone(),
+                    })
                 })
         })
         .collect();
@@ -270,7 +280,7 @@ pub fn devices() -> Result<Vec<Device>, String> {
     parse_devices(&simctl(&["list", "devices", "available", "-j"])?)
 }
 
-const NONE_INSTALLED: &str = "No iPhone simulators are installed. Add an iOS runtime in Xcode → Settings → Components (or run `xcodebuild -downloadPlatform iOS`), then try again.";
+const NONE_INSTALLED: &str = "leaf opens the iPhone Duo, iPhone 18 Pro Max and iPhone 17 Pro Max. None of those are installed. Add an iOS runtime in Xcode → Settings → Components (or run `xcodebuild -downloadPlatform iOS`), then create one of them.";
 
 /// Where a device's pane listens for `leaf sim` commands.
 fn socket_dir() -> Result<PathBuf, String> {
@@ -1362,17 +1372,27 @@ mod tests {
     const LISTING: &str = r#"{"devices": {
         "com.apple.CoreSimulator.SimRuntime.iOS-18-6": [
             {"udid": "A1", "name": "iPhone 16", "state": "Shutdown", "isAvailable": true,
-             "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16"}
+             "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16"},
+            {"udid": "P1", "name": "iPhone 17 Pro Max", "state": "Shutdown", "isAvailable": true,
+             "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max"}
         ],
         "com.apple.CoreSimulator.SimRuntime.iOS-26-1": [
             {"udid": "B2", "name": "iPhone 17 Pro", "state": "Shutdown", "isAvailable": true,
              "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"},
             {"udid": "C3", "name": "iPad Air 11-inch (M3)", "state": "Shutdown", "isAvailable": true,
              "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air-11-inch-M3"},
+            {"udid": "M1", "name": "iPhone 18 Pro Max", "state": "Booted", "isAvailable": true,
+             "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max"},
             {"udid": "D4", "name": "iPhone Air", "state": "Booted", "isAvailable": true,
              "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-Air"},
             {"udid": "E5", "name": "iPhone 17", "state": "Shutdown", "isAvailable": false,
-             "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17"}
+             "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17"},
+            {"udid": "N1", "name": "iPhone 18 Pro", "state": "Shutdown", "isAvailable": true,
+             "deviceTypeIdentifier": ""}
+        ],
+        "com.apple.CoreSimulator.SimRuntime.iOS-27-2": [
+            {"udid": "U1", "name": "iPhone Duo", "state": "Shutdown", "isAvailable": true,
+             "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"}
         ],
         "com.apple.CoreSimulator.SimRuntime.watchOS-26-0": [
             {"udid": "F6", "name": "Apple Watch Ultra 3", "state": "Shutdown", "isAvailable": true,
@@ -1390,9 +1410,9 @@ mod tests {
         assert_eq!(
             names,
             vec![
-                ("iPhone Air", "iOS 26.1"),
-                ("iPhone 17 Pro", "iOS 26.1"),
-                ("iPhone 16", "iOS 18.6"),
+                ("iPhone 18 Pro Max", "iOS 26.1"),
+                ("iPhone Duo", "iOS 27.2"),
+                ("iPhone 17 Pro Max", "iOS 18.6"),
             ]
         );
         assert!(devices[0].booted());
@@ -1421,8 +1441,8 @@ mod tests {
     fn the_iphone_duo_on_its_own_runtime_is_listed_once() {
         let listing = r#"{"devices": {
             "com.apple.CoreSimulator.SimRuntime.iOS-27-2": [
-                {"udid": "A1", "name": "iPhone 18 Pro", "state": "Shutdown", "isAvailable": true,
-                 "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro"}
+                {"udid": "A1", "name": "iPhone 18 Pro Max", "state": "Shutdown", "isAvailable": true,
+                 "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max"}
             ],
             "com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4": [
                 {"udid": "B2", "name": "iPhone Duo", "state": "Shutdown", "isAvailable": true,
@@ -1437,7 +1457,7 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                ("iPhone 18 Pro", "iOS 27.2", false),
+                ("iPhone 18 Pro Max", "iOS 27.2", false),
                 ("iPhone Duo", "iOS 27.2", true),
             ]
         );
@@ -1453,23 +1473,20 @@ mod tests {
         let body = |name: &str| {
             Body::for_device_type(&format!("com.apple.CoreSimulator.SimDeviceType.{name}"))
         };
-        assert_eq!(body("iPhone-Duo"), Body::Duo);
-        assert_eq!(body("iPhone-Air"), Body::Air);
-        assert_eq!(body("iPhone-17-Pro"), Body::Pro17);
-        assert_eq!(body("iPhone-17-Pro-Max"), Body::Pro17);
-        assert_eq!(body("iPhone-16"), Body::Iphone16);
-        assert_eq!(body("iPhone-16-Plus"), Body::Iphone16);
-        assert_eq!(body("iPhone-16-Pro"), Body::Generic);
-        assert_eq!(body("iPhone-17"), Body::Generic);
-        assert_eq!(Body::for_device_type(""), Body::Generic);
+        assert_eq!(body("iPhone-Duo"), Some(Body::Duo));
+        assert_eq!(body("iPhone-18-Pro-Max"), Some(Body::ProMax18));
+        assert_eq!(body("iPhone-17-Pro-Max"), Some(Body::ProMax17));
+        assert_eq!(body("iPhone-18-Pro"), None);
+        assert_eq!(body("iPhone-17-Pro"), None);
+        assert_eq!(body("iPhone-Air"), None);
+        assert_eq!(body("iPhone-16"), None);
+        assert_eq!(body("iPhone-16-Plus"), None);
+        assert_eq!(Body::for_device_type(""), None);
+        assert_eq!(Body::for_name("iPhone Duo"), Some(Body::Duo));
+        assert_eq!(Body::for_name("iPhone 18 Pro"), None);
+        assert_eq!(Body::for_name("iPhone 17 Pro Max"), Some(Body::ProMax17));
         // Each body's model is one `leaf sim install` downloads.
-        for body in [
-            Body::Duo,
-            Body::Air,
-            Body::Pro17,
-            Body::Iphone16,
-            Body::Generic,
-        ] {
+        for body in [Body::Duo, Body::ProMax18, Body::ProMax17] {
             assert!(
                 crate::simmodels::MODELS
                     .iter()
@@ -1522,7 +1539,7 @@ mod tests {
             name: "iPhone 17 Pro".into(),
             runtime: "iOS 26.1".into(),
             state: "Booted".into(),
-            body: Body::Pro17,
+            body: Body::ProMax17,
             version: vec![26, 1],
         }
     }

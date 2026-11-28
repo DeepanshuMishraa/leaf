@@ -7,7 +7,7 @@ description: Drive a booted iOS Simulator from the command line with leaf. Read 
 
 `leaf sim` reads the simulator's screen through iOS accessibility, the same tree VoiceOver uses. It prints one line per element, and each line has a ref you act on. A snapshot is a few hundred tokens and takes about a second. A screenshot costs thousands of tokens and you'd still have to guess coordinates, so take screenshots only when you need to see pixels.
 
-It drives any booted iPhone simulator: one open in a Leaf pane (the person sees a ring where you touch), Simulator.app's, or one booted with `xcrun simctl boot`. With more than one booted, add `--device <udid>` to every command (`leaf sim list` shows the ids).
+It drives a booted iPhone Duo, iPhone 18 Pro Max or iPhone 17 Pro Max: one open in a Leaf pane (the person sees a ring where you touch), Simulator.app's, or one booted with `xcrun simctl boot`. Other iPhones are left out. With more than one booted, add `--device <udid>` to every command (`leaf sim list` shows the ids).
 
 ## The loop
 

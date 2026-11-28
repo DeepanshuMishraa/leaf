@@ -75,7 +75,7 @@ Keys to tell the person: `cmd+l` address bar (takes a URL, `localhost:3000`, or 
 
 **Install it first.** The 3D iPhones the pane draws on (about 11 MB) aren't part of leaf, and the `sim` command exists only on macOS. `leaf sim install` lists the models, asks, downloads them, checks each one's checksum, sets `[simulator] enabled = true` in leaf's config (`$XDG_CONFIG_HOME/leaf/config.toml`, else `~/.config/leaf/config.toml`) and has Rex reload, so **Leaf: Open Simulator…** appears in the palette (before that the palette offers **Leaf: Install Simulator…**). It asks on a terminal; from a tool with no terminal it refuses unless given `--yes`, so ask the person before you run `leaf sim install --yes`. Running it again only fetches what's missing. If `leaf sim open` says the 3D iPhones aren't installed, that's the fix.
 
-`leaf sim open <udid>` boots an installed iPhone simulator and shows its live screen on a 3D iPhone in the current Rex pane until it closes. The iPhone Air, 17 Pro and Pro Max, 16 and 16 Plus get their own models; other iPhones share one. `leaf sim list` prints the installed iPhones (`--json` for tools). Open one beside you:
+`leaf sim open <udid>` boots an installed iPhone Duo, iPhone 18 Pro Max or iPhone 17 Pro Max and shows its live screen on that phone's 3D model in the current Rex pane until it closes. `leaf sim list` prints those three (`--json` for tools) and leaves every other iPhone out. Open one beside you:
 
 ```bash
 rex split -s "$REX_SESSION" -b "$REX_BLOCK" --split=right --focus=false -- leaf sim open <udid>
@@ -95,7 +95,7 @@ leaf sim snapshot -i --diff      # only what changed
 leaf sim launch Settings         # by name or bundle id
 ```
 
-These work on any booted iPhone simulator, in a Leaf pane or not, except anything that touches the iPhone Duo's screen (`tap`, `swipe`, `scroll`, `fill`, and `type` with a ref, which taps first): open it with `leaf sim open` first, since only its pane knows which screen faces front. With more than one booted, add `--device <udid>`. In a pane, the person sees a ring wherever you touch. Build and install apps with `xcodebuild` and `xcrun simctl install <udid> <app>` as usual.
+These work on a booted iPhone Duo, 18 Pro Max or 17 Pro Max, in a Leaf pane or not, except anything that touches the iPhone Duo's screen (`tap`, `swipe`, `scroll`, `fill`, and `type` with a ref, which taps first): open it with `leaf sim open` first, since only its pane knows which screen faces front. With more than one booted, add `--device <udid>`. In a pane, the person sees a ring wherever you touch. Build and install apps with `xcodebuild` and `xcrun simctl install <udid> <app>` as usual.
 
 **Questions about the screen.** The person presses the speech bubble (or `shift+cmd+a`), optionally drags over part of the screen, types a question and presses `enter`. It arrives as a message starting `From the iOS Simulator open in leaf:` with the device, a screenshot path and the marked region in pixels. Read the screenshot, then answer.
 
