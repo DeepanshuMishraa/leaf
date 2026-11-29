@@ -3,6 +3,7 @@ complete -c leaf -f
 complete -c leaf -n __fish_use_subcommand -a open -d 'Read a PDF, office file, markdown file, HTML page, text file or web page'
 # Any text file opens too, so every file is offered.
 complete -c leaf -n '__fish_seen_subcommand_from open' -F
+complete -c leaf -n '__fish_seen_subcommand_from open' -l type -x -a 'md rst html txt' -d 'Read the file in this format, whatever its name'
 complete -c leaf -n __fish_use_subcommand -a diff -d 'Review a diff'
 complete -c leaf -n '__fish_seen_subcommand_from diff' -s s -l staged -d 'Staged changes'
 complete -c leaf -n '__fish_seen_subcommand_from diff' -s b -l branch -d 'This branch against its base branch'

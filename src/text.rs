@@ -121,6 +121,12 @@ fn pages(text: &str, lang: Option<&str>) -> Vec<Rc<str>> {
 }
 
 pub fn open(path: &Path) -> Result<Doc, TextFailed> {
+    open_as(path, language(path).as_deref())
+}
+
+/// `open`, coloring the code as `language` rather than the language the
+/// file's name points to.
+pub fn open_as(path: &Path, language: Option<&str>) -> Result<Doc, TextFailed> {
     let shown = || path.display().to_string();
     let bytes = std::fs::File::open(path)
         .and_then(read_text)
@@ -141,7 +147,7 @@ pub fn open(path: &Path) -> Result<Doc, TextFailed> {
         return Err(TextFailed::Binary { path: shown() });
     };
     let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
-    let pages = pages(&text, language(path).as_deref());
+    let pages = pages(&text, language);
     let title = path
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())

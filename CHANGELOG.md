@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `--type` reads a file in a format its name doesn't show, such as a markdown file called `NOTES` or `README` (#97). `leaf --type md NOTES` and `leaf open --type html page` both work, and `--type` can go before or after the file. It takes `md`, `rst`, `html`, `txt` or a language name such as `py`. The file keeps the format when it reloads. PDF, EPUB, office files and pictures can't be forced, so naming one says to rename the file instead.
+
 ## 0.19.3
 
 - The simulator pane offers three phones: the iPhone Duo, the iPhone 18 Pro Max and the iPhone 17 Pro Max. `leaf sim list` and **Leaf: Open Simulator…** leave every other iPhone out. The 17 Pro Max is drawn on its silver model.
