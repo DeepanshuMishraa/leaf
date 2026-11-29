@@ -728,11 +728,7 @@ impl App {
         if self.selection.is_some() || self.overlaying() || !matches!(self.drag, Drag::Idle) {
             return false;
         }
-        let Some(doc) = self
-            .watch
-            .as_mut()
-            .and_then(|watch| watch.document(crate::load_file))
-        else {
+        let Some(doc) = self.watch.as_mut().and_then(|watch| watch.document()) else {
             return false;
         };
         if self.narrator.active() {

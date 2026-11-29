@@ -22,6 +22,7 @@ mod edge;
 mod find;
 mod follow;
 mod font;
+mod format;
 mod gec;
 mod github;
 mod grid;
@@ -111,6 +112,7 @@ use viewer::ViewerOptions;
 macro_rules! usage {
     ($sim:expr) => {
         concat!("Usage: leaf [open] [file.pdf | file.epub | file.md | file.html | office file | picture | url]   (nothing named: pick one)
+       leaf [open] --type <md | rst | html | txt | language> <file>   read a file in a format its name doesn't show
        leaf diff [options] [path | revision | pull request or merge request url]
        leaf pr [number | owner/repo#number | url]   pull requests and issues that concern you, or the pull request named
        leaf browser [URL]   open a WebKit browser pane in Rex on macOS
@@ -539,7 +541,8 @@ fn main() -> ExitCode {
             [flag, path, recent] if flag == "--list" && recent == "--recent" => {
                 list_documents(path, true)
             }
-            [target] => open(target),
+            _ if rest.iter().any(|arg| is_type_flag(arg)) => typed_open_command(rest),
+            [target] => open(target, None),
             _ => {
                 eprintln!("{USAGE}");
                 ExitCode::from(2)
@@ -659,9 +662,10 @@ fn main() -> ExitCode {
             println!("{USAGE}");
             ExitCode::SUCCESS
         }
+        _ if args.iter().any(|arg| is_type_flag(arg)) => typed_open_command(&args),
         target if rest.is_empty() && is_board(target) => board_command(Path::new(target)),
         // Anything else names a document: `leaf README.md` is `leaf open README.md`.
-        target if rest.is_empty() && !target.starts_with('-') => open(target),
+        target if rest.is_empty() && !target.starts_with('-') => open(target, None),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)
@@ -700,14 +704,14 @@ fn pick_and_open(beside: Option<&str>) -> ExitCode {
         }
     };
     let Some(block) = beside else {
-        return open(&target);
+        return open(&target, None);
     };
     let label = target.rsplit('/').next().unwrap_or(&target).to_owned();
     match place::run_in(block, &["open".into(), target.clone()], &label) {
         Ok(_) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("leaf: couldn't open {target} in that pane ({e}). Opening it here instead.");
-            open(&target)
+            open(&target, None)
         }
     }
 }
@@ -921,7 +925,70 @@ fn agents_command() -> ExitCode {
     }
 }
 
-fn open(first: &str) -> ExitCode {
+fn is_type_flag(arg: &str) -> bool {
+    arg == "--type" || arg.starts_with("--type=")
+}
+
+/// Parses `[--type FORMAT | --type=FORMAT] FILE`, in either order, into the
+/// file and the format to read it in.
+fn typed_open_args(args: &[String]) -> Result<(String, format::Format), String> {
+    let mut format = None;
+    let mut target = None;
+    let mut at = 0;
+    while at < args.len() {
+        let arg = &args[at];
+        at += 1;
+        let name = if arg == "--type" {
+            let name = args.get(at).filter(|name| !name.starts_with('-'));
+            at += 1;
+            name.cloned().ok_or(
+                "--type needs a format, as in `leaf --type md NOTES`. Name md, rst, html, txt or a language such as py.",
+            )?
+        } else if let Some(name) = arg.strip_prefix("--type=") {
+            name.to_owned()
+        } else if arg.starts_with('-') {
+            return Err(format!(
+                "{arg} can't be used with --type. Open a file as in `leaf --type md NOTES`."
+            ));
+        } else if target.is_some() {
+            return Err(format!(
+                "leaf opens one file at a time, and {arg} is a second one. Open them one by one."
+            ));
+        } else {
+            target = Some(arg.clone());
+            continue;
+        };
+        if format.is_some() {
+            return Err("--type is given twice. Name one format.".to_owned());
+        }
+        format = Some(format::Format::parse(&name).map_err(|e| e.to_string())?);
+    }
+    let target = target.ok_or("--type needs a file to open, as in `leaf --type md NOTES`.")?;
+    if is_url(&target) {
+        return Err(format!(
+            "--type reads a file, and {target} is a web page. Drop --type to read it: `leaf open {target}`."
+        ));
+    }
+    let format = format.ok_or("--type needs a format.")?;
+    Ok((target, format))
+}
+
+/// `leaf [open] --type FORMAT FILE`: reads a file in a format its name
+/// doesn't show, such as a markdown file called NOTES.
+fn typed_open_command(args: &[String]) -> ExitCode {
+    match typed_open_args(args) {
+        Ok((target, format)) => open(&target, Some(format)),
+        Err(message) => {
+            eprintln!("leaf: {message}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// Reads `first`, in `format` when `--type` named one. Documents reached
+/// from it (links, neighbouring pictures) go by their own extensions.
+fn open(first: &str, format: Option<format::Format>) -> ExitCode {
+    let mut format = format;
     let config = match config::load() {
         Ok(config) => config,
         Err(error) => {
@@ -945,6 +1012,7 @@ fn open(first: &str) -> ExitCode {
             .unwrap_or_else(|| PathBuf::from(&target));
         // Spreadsheets open in their own grid, where cells can be picked.
         if pending.is_none()
+            && format.is_none()
             && !is_url(&target)
             && office::Kind::of(&source_path) == Some(office::Kind::Sheets)
         {
@@ -956,13 +1024,20 @@ fn open(first: &str) -> ExitCode {
                 }
             };
         }
-        let watch = (!is_url(&target)).then(|| doc::Watch::new(source_path.clone()));
+        let watch = (!is_url(&target)).then(|| {
+            let watch = doc::Watch::new(source_path.clone());
+            match &format {
+                Some(format) => watch.read_as(format.clone()),
+                None => watch,
+            }
+        });
         let (doc, viewport, notice) = match pending.take().map(Ok).unwrap_or_else(|| {
-            path_override
-                .as_deref()
-                .map(load_file)
-                .unwrap_or_else(|| load(&target))
-                .map(|doc| (doc, None, None))
+            match (&format, path_override.as_deref()) {
+                (Some(format), _) => format.open(&source_path),
+                (None, Some(path)) => load_file(path),
+                (None, None) => load(&target),
+            }
+            .map(|doc| (doc, None, None))
         }) {
             Ok(loaded) => loaded,
             Err(message) => {
@@ -1003,6 +1078,7 @@ fn open(first: &str) -> ExitCode {
             Ok(Some(viewer::Go::Neighbour { path, step })) => {
                 match picture::neighbour(&path, step) {
                     Some(next) => {
+                        format = None;
                         moving = Some((step, picture::in_folder(&path).len()));
                         target = next.to_string_lossy().into_owned();
                         path_override = Some(next);
@@ -1016,6 +1092,7 @@ fn open(first: &str) -> ExitCode {
                 viewport,
                 notice,
             })) => {
+                format = None;
                 moving = None;
                 target = path.to_string_lossy().into_owned();
                 path_override = Some(path);
@@ -1658,5 +1735,32 @@ mod tests {
     #[test]
     fn no_comments_is_an_empty_json_list() {
         assert_eq!(comments_json(&[]), "[]\n");
+    }
+
+    fn words(args: &str) -> Vec<String> {
+        args.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn type_goes_before_or_after_the_file_with_or_without_an_equals_sign() {
+        let expected = Ok(("NOTES".to_owned(), format::Format::Markdown));
+        assert_eq!(typed_open_args(&words("--type md NOTES")), expected);
+        assert_eq!(typed_open_args(&words("NOTES --type md")), expected);
+        assert_eq!(typed_open_args(&words("--type=md NOTES")), expected);
+    }
+
+    #[test]
+    fn type_without_a_format_a_file_or_with_a_web_page_is_refused() {
+        for args in [
+            "--type",
+            "NOTES --type",
+            "--type md",
+            "--type md a b",
+            "--type nope NOTES",
+        ] {
+            assert!(typed_open_args(&words(args)).is_err(), "{args}");
+        }
+        let refused = typed_open_args(&words("--type html https://example.com")).unwrap_err();
+        assert!(refused.contains("Drop --type"), "{refused}");
     }
 }

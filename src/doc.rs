@@ -28,6 +28,9 @@ pub struct Watch {
     /// it's read. A live file is read at once and a half-written one is
     /// refused by its loader instead.
     settle: bool,
+    /// The format `--type` named, kept so the file reloads in it. `None`
+    /// reads it by its extension.
+    format: Option<crate::format::Format>,
 }
 
 fn stamp(path: &Path) -> Option<Stamp> {
@@ -47,6 +50,7 @@ impl Watch {
             pending: None,
             tick: WATCH_TICK,
             settle: true,
+            format: None,
         }
     }
 
@@ -105,7 +109,21 @@ impl Watch {
         Some(value)
     }
 
-    pub fn document(&mut self, load: fn(&Path) -> Result<Doc, String>) -> Option<Doc> {
+    /// Reads the file in the format `--type` named, from now on.
+    pub fn read_as(self, format: crate::format::Format) -> Self {
+        Self {
+            format: Some(format),
+            ..self
+        }
+    }
+
+    /// The document again, once the file has changed: in the format
+    /// `--type` named, or else as its extension says.
+    pub fn document(&mut self) -> Option<Doc> {
+        if let Some(format) = self.format.clone() {
+            return self.read(|path| format.open(path));
+        }
+        let load = crate::load_file;
         // Big office files take a moment to lay out, so they load in the
         // background like PDFs and EPUBs.
         let paged = self
@@ -304,6 +322,21 @@ mod tests {
     }
 
     #[test]
+    fn a_file_opened_with_a_type_reloads_in_that_type() {
+        let path = std::env::temp_dir().join(format!("leaf-watch-typed-{}", std::process::id()));
+        std::fs::write(&path, "# Old\n").unwrap();
+        let mut watch = Watch::new(path.clone()).read_as(crate::format::Format::Markdown);
+        std::fs::write(&path, "# New title\n").unwrap();
+        watch.checked -= WATCH_TICK;
+        assert!(watch.document().is_none(), "waits for the write to settle");
+        watch.checked -= WATCH_TICK;
+        let page = watch.document().expect("reloads").source.page(0);
+        assert!(page.contains("New title"), "{page}");
+        assert!(!page.starts_with("```"), "still markdown, not code: {page}");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn failed_reloads_do_not_parse_every_tick() {
         let path = std::env::temp_dir().join(format!("leaf-watch-failure-{}", std::process::id()));
         std::fs::write(&path, "old").unwrap();
@@ -325,7 +358,7 @@ mod tests {
         let until = Instant::now() + Duration::from_secs(5);
         let mut result = None;
         while watch.pending.is_some() && Instant::now() < until {
-            result = watch.document(crate::load_file).or(result);
+            result = watch.document().or(result);
             std::thread::sleep(Duration::from_millis(1));
         }
         assert!(
@@ -346,7 +379,7 @@ mod tests {
         std::fs::write(&path, "broken epub").unwrap();
         for _ in 0..2 {
             watch.checked -= WATCH_TICK;
-            assert!(watch.document(crate::load_file).is_none());
+            assert!(watch.document().is_none());
         }
         assert!(watch.pending.is_some());
         assert_eq!(watch.loaded, original);
@@ -354,7 +387,7 @@ mod tests {
         assert_eq!(watch.loaded, original);
         assert!(watch.failed.is_some());
         watch.checked -= WATCH_TICK;
-        assert!(watch.document(crate::load_file).is_none());
+        assert!(watch.document().is_none());
         assert!(
             watch.pending.is_none(),
             "failed versions wait before retrying"
@@ -366,7 +399,7 @@ mod tests {
             .unwrap();
         for _ in 0..2 {
             watch.checked -= WATCH_TICK;
-            assert!(watch.document(crate::load_file).is_none());
+            assert!(watch.document().is_none());
         }
         let doc = finish_document(&mut watch).expect("the replacement opens");
         assert_eq!(doc.title, "Test Book");
@@ -380,7 +413,7 @@ mod tests {
             .unwrap();
         for _ in 0..2 {
             watch.checked -= WATCH_TICK;
-            assert!(watch.document(crate::load_file).is_none());
+            assert!(watch.document().is_none());
         }
         assert!(watch.pending.is_some());
         let newer = path.with_extension("new.epub");
