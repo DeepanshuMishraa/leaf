@@ -251,7 +251,7 @@ fn fingerprint(bytes: &[u8]) -> u64 {
 }
 
 /// The helper on disk, unpacking it the first time this build runs it.
-fn helper() -> Result<PathBuf, String> {
+pub(crate) fn helper() -> Result<PathBuf, String> {
     if WEBKIT_HOST.is_empty() {
         return Err("this leaf was built without the WebKit browser (Apple's Swift toolchain wasn't available). Install the Xcode Command Line Tools with `xcode-select --install`, then reinstall leaf.".into());
     }
@@ -421,6 +421,36 @@ fn bar_command(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Runs the browser drawn by this terminal (`browserview`). `None` when the
+/// terminal can't show it, so the overlay can stand in.
+fn in_terminal(url: Option<&str>) -> Option<ExitCode> {
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return None;
+    }
+    let keys = match crate::config::load() {
+        Ok(config) => config.keys.browser,
+        Err(error) => {
+            eprintln!("leaf: {error}");
+            return Some(ExitCode::FAILURE);
+        }
+    };
+    let executable = match helper() {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("leaf: {error}");
+            return Some(ExitCode::FAILURE);
+        }
+    };
+    match crate::browserview::run(&executable, url, keys) {
+        Ok(()) => Some(ExitCode::SUCCESS),
+        Err(crate::browserview::ViewFailed::NoGraphics) => None,
+        Err(error) => {
+            eprintln!("leaf: {error}.");
+            Some(ExitCode::FAILURE)
+        }
+    }
+}
+
 pub fn run(args: &[String]) -> ExitCode {
     if args.first().is_some_and(|arg| arg == "bar") {
         return bar_command(&args[1..]);
@@ -452,12 +482,35 @@ pub fn run(args: &[String]) -> ExitCode {
             }
         };
     }
-    // The helper calls Rex's API, which needs the session's own ID, not the
-    // block ID the rex CLI also takes.
+    let (overlay, args) = match args.split_first() {
+        Some((flag, rest)) if flag == "--overlay" => (true, rest),
+        _ => (false, args),
+    };
+    if args.len() > 1 || args.first().is_some_and(|arg| arg.starts_with("--")) {
+        eprintln!("Usage: leaf browser [--overlay] [URL]");
+        return ExitCode::from(2);
+    }
+    let drawn = if overlay {
+        None
+    } else {
+        in_terminal(args.first().map(String::as_str))
+    };
+    if let Some(code) = drawn {
+        return code;
+    }
+    // The overlay: a window kept over the Rex pane. The helper calls Rex's
+    // API, which needs the session's own ID, not the block ID the rex CLI
+    // also takes.
     let Some(block) = crate::agent::rex_block() else {
-        eprintln!(
-            "leaf: open the browser from a Rex pane, or with Leaf: Open Browser in Rex's command palette."
-        );
+        if overlay {
+            eprintln!(
+                "leaf: the overlay browser floats over a Rex pane. Run `leaf browser --overlay` in Rex, or `leaf browser` to draw it in this terminal."
+            );
+        } else {
+            eprintln!(
+                "leaf: this terminal can't show the browser. It needs Kitty graphics, as Rex, Ghostty, kitty and WezTerm have, outside tmux. Nothing was opened."
+            );
+        }
         return ExitCode::FAILURE;
     };
     let session = match crate::agent::rex_session_api_id() {
@@ -467,10 +520,6 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if args.len() > 1 {
-        eprintln!("Usage: leaf browser [URL]");
-        return ExitCode::from(2);
-    }
     let executable = match helper() {
         Ok(path) => path,
         Err(error) => {

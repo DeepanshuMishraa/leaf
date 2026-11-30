@@ -83,7 +83,7 @@ next_file = ["]", "n", "tab"]
 tool_box = "R"
 ```
 
-Every view has its own key table: `reader`, `ink`, `bookmarks`, `outline`, `diff`, `diff_comments`, `diff_overview`, `confirm_post`, `verdict`, `plan`, `plan_notes`, `plan_quit`, `board`, `pr_list`, `pr` and `sheet`. `leaf config keys` prints them all with every action, its default keys and what it does, ready to copy. Text you type, such as comments, find and filters, keeps its own keys.
+Every view has its own key table: `reader`, `ink`, `bookmarks`, `outline`, `diff`, `diff_comments`, `diff_overview`, `confirm_post`, `verdict`, `plan`, `plan_notes`, `plan_quit`, `board`, `browser`, `pr_list`, `pr` and `sheet`. `leaf config keys` prints them all with every action, its default keys and what it does, ready to copy. Text you type, such as comments, find and filters, keeps its own keys.
 
 Keys are written as `q`, `G`, `ctrl+d`, `alt+enter`, `shift+tab`, `space`, `enter`, `esc`, `tab`, `up`, `pagedown`, `home`, `f1` and so on. A key an action didn't have before is taken from any other action that had it, so each key does one thing; restating an action's defaults changes nothing. A reader color can't share a key with a `[keys.ink]` action, since ink keys come first while a stroke is picked. `?` lists the keys as you set them.
 
@@ -140,9 +140,23 @@ leaf rex install
 
 Adds Leaf to Rex's command palette (`cmd+shift+p`): open documents, review diffs, browse PRs, pick an agent and control reading aloud. Remote sessions work too.
 
-**Open Browser** (or `leaf browser [url]`) opens a WebKit browser in a pane, macOS 13+. Its start page lists local dev servers. Press the pointer button (`shift+cmd+c`) to pick an element with [React Grab](https://github.com/aidenybai/react-grab) and ask your agent about it.
+**Open Browser** (or `leaf browser [url]`) opens a WebKit browser in a pane, macOS 13+. Its start page lists local dev servers. The terminal draws the page with Kitty graphics, so the pane is the browser: it shows on iPhone and iPad in Rex too, and stays put through Mission Control and session switches. Click, scroll and type in the page as usual. The top row holds back, forward, reload, the pointer and the address. It also works in Ghostty, kitty and WezTerm, outside tmux.
 
-On iPhone or iPad, the same Rex pane shows the page address. Open it in your browser. For a local dev server, choose **Forward Port…** in Rex using the port shown and open the forwarded address with the same path. Leaf leaves credentials, query strings and fragments out of the shared pane.
+| Key | Does |
+| --- | --- |
+| `ctrl+l` | type an address, `localhost:3000` or search words |
+| `alt+left`, `alt+right` | back, forward |
+| `ctrl+r` | reload, or stop loading |
+| `alt+p` | point at part of the page to ask your agent about it |
+| `alt+c` | copy the text selected on the page |
+| `alt+=`, `alt+-`, `alt+0` | zoom |
+| `ctrl+q`, `ctrl+c` | close |
+
+Every other key goes to the page. Change these under `[keys.browser]`. `<select>` menus open as a list in the pane. Pages can't ask for files to upload, and their alerts and confirmations show in the top row.
+
+To point at UI, press `alt+p` (or click ◎), click elements with [React Grab](https://github.com/aidenybai/react-grab), type a question in the top row and press `enter`.
+
+`leaf browser --overlay [url]` opens the earlier browser instead: a native window floating over the Rex pane, on the Mac only. Pointing there is `shift+cmd+c`, and **Minimal Address Bar** in the palette hides its address strip.
 
 **Open Simulator…** (or `leaf sim open <udid>`) opens an iPhone Duo, iPhone 18 Pro Max or iPhone 17 Pro Max simulator on a 3D iPhone in a pane, macOS 13+ with Xcode. Other iPhones stay out of the list. The 3D phones (about 13 MB) aren't part of leaf: run `leaf sim install` (or **Install Simulator…** in the palette) once, which lists them, asks, downloads them and turns the simulator on. The iPhone Duo runs its own iOS and folds and opens with `cmd+f`. Your agent drives it, or any booted iPhone simulator, without screenshots: `leaf sim snapshot` lists the screen's elements from iOS accessibility, each with a ref, and `leaf sim tap @e3`, `fill`, `scroll`, `wait` and `launch` act on them (see `leaf sim help` and the `leaf-sim` skill).
 

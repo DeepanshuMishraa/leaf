@@ -42,6 +42,54 @@ pub struct Kitty {
 /// the old one away at once shows a blink on every frame of a drag.
 const LINGER: Duration = Duration::from_millis(250);
 
+/// Pixels compressed and encoded for upload, made apart from `Kitty` so the
+/// work can happen on another thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Encoded {
+    width: u32,
+    height: u32,
+    /// 32 for RGBA, 24 for RGB.
+    format: u8,
+    base64: String,
+}
+
+impl Encoded {
+    // Raw pixels, zlib-compressed, rather than PNG: about as small for a
+    // board, cheaper to make, and several times quicker for the terminal
+    // to take in (Rex: under 1ms against 3-4ms a frame), which matters
+    // as the board is redrawn on every step of a drag or zoom.
+    fn new(width: u32, height: u32, format: u8, raw: &[u8]) -> Option<Encoded> {
+        let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        zlib.write_all(raw).ok()?;
+        let compressed = zlib.finish().ok()?;
+        Some(Encoded {
+            width,
+            height,
+            format,
+            base64: base64::engine::general_purpose::STANDARD.encode(compressed),
+        })
+    }
+
+    pub fn rgba(pixels: &RgbaImage) -> Option<Encoded> {
+        let (width, height) = pixels.dimensions();
+        Encoded::new(width, height, 32, pixels.as_raw())
+    }
+
+    /// Opaque RGBA pixels sent as RGB, a quarter fewer bytes to compress.
+    pub fn opaque(width: u32, height: u32, rgba: &[u8]) -> Option<Encoded> {
+        if rgba.len() != width as usize * height as usize * 4 {
+            return None;
+        }
+        let rgb: Vec<u8> = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|&[r, g, b, _]| [r, g, b])
+            .collect();
+        Encoded::new(width, height, 24, &rgb)
+    }
+}
+
 impl Kitty {
     /// Queues `pixels` for upload, to be drawn over `cols` × `rows` cells in `layer`.
     pub fn upload(
@@ -51,24 +99,26 @@ impl Kitty {
         rows: u16,
         layer: i32,
     ) -> Option<Image> {
-        // Raw pixels, zlib-compressed, rather than PNG: about as small for a
-        // board, cheaper to make, and several times quicker for the terminal
-        // to take in (Rex: under 1ms against 3-4ms a frame), which matters
-        // as the board is redrawn on every step of a drag or zoom.
-        let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
-        zlib.write_all(pixels.as_raw()).ok()?;
-        let compressed = zlib.finish().ok()?;
-        let (width, height) = pixels.dimensions();
+        Some(self.upload_encoded(&Encoded::rgba(pixels)?, cols, rows, layer))
+    }
+
+    /// Queues pixels already encoded, to be drawn over `cols` × `rows` cells in `layer`.
+    pub fn upload_encoded(&mut self, encoded: &Encoded, cols: u16, rows: u16, layer: i32) -> Image {
+        let Encoded {
+            width,
+            height,
+            format,
+            ..
+        } = *encoded;
         self.next_id += 1;
         let id = self.next_id;
-        let encoded = base64::engine::general_purpose::STANDARD.encode(compressed);
-        let chunks: Vec<&[u8]> = encoded.as_bytes().chunks(CHUNK).collect();
+        let chunks: Vec<&[u8]> = encoded.base64.as_bytes().chunks(CHUNK).collect();
         for (i, chunk) in chunks.iter().enumerate() {
             let more = u8::from(i + 1 < chunks.len());
             let _ = if i == 0 {
                 write!(
                     self.pending,
-                    "\x1b_Ga=t,f=32,o=z,s={width},v={height},i={id},q=2,m={more};"
+                    "\x1b_Ga=t,f={format},o=z,s={width},v={height},i={id},q=2,m={more};"
                 )
             } else {
                 write!(self.pending, "\x1b_Gm={more};")
@@ -76,12 +126,12 @@ impl Kitty {
             self.pending.extend_from_slice(chunk);
             self.pending.extend_from_slice(b"\x1b\\");
         }
-        Some(Image {
+        Image {
             id,
             cols,
             rows,
             layer,
-        })
+        }
     }
 
     /// Frees an uploaded image and its placements at the next flush, after

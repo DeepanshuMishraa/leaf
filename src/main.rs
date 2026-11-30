@@ -8,6 +8,8 @@ mod boardkeys;
 mod boardsvg;
 mod boardview;
 mod browser;
+mod browserkeys;
+mod browserview;
 mod chart;
 mod comment;
 mod config;
@@ -115,8 +117,8 @@ macro_rules! usage {
        leaf [open] --type <md | rst | html | txt | language> <file>   read a file in a format its name doesn't show
        leaf diff [options] [path | revision | pull request or merge request url]
        leaf pr [number | owner/repo#number | url]   pull requests and issues that concern you, or the pull request named
-       leaf browser [URL]   open a WebKit browser pane in Rex on macOS
-       leaf browser bar [minimal | full | toggle]   hide the address bar until the pointer is at the top
+       leaf browser [--overlay] [URL]   open a WebKit browser drawn in this terminal, on macOS (--overlay: a window over the Rex pane)
+       leaf browser bar [minimal | full | toggle]   hide the overlay's address bar until the pointer is at the top
 ", $sim, "       leaf plan [--wait | --print] <plan.md>   review a plan block by block and send the verdict
        leaf review [--wait | --print] [diff options] [source]   review changes file by file and send the verdict
        leaf agent setup [--yes] [--dry-run]   set up agents, skills and plan review hooks

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `leaf browser` draws the page in the terminal pane with Kitty graphics, instead of floating a window over it. The browser shows on iPhone and iPad in Rex, and no longer disappears during Mission Control or when switching sessions. Mouse, scrolling, typing and pasting go to the page. The top row holds back, forward, reload, the pointer and the address (`ctrl+l`). `<select>` menus open as a list in the pane. Keys are in `[keys.browser]`. It also runs in Ghostty, kitty and WezTerm. `leaf browser --overlay` opens the floating window as before.
 - `leaf browser` restores its window if macOS hides it while its Rex pane is still visible. The page stays loaded (#99).
 - On iPhone and iPad, the browser pane shows the page address and gives port-forwarding instructions for local dev servers.
 

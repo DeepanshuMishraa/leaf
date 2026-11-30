@@ -28,6 +28,7 @@ _leaf() {
     'plan:Review a plan block by block and send a verdict'
     'review:Review changes file by file and send a verdict'
     'agent:Set up agents, skills and plan review hooks'
+    'browser:Open a WebKit browser drawn in this terminal'
     'board:Draw on a whiteboard with the agent'
     'whiteboard:Draw on a whiteboard with the agent'
     'comments:List saved diff comments'
@@ -97,6 +98,11 @@ _leaf() {
       ;;
     comments)
       _arguments '--json[machine-readable JSON]'
+      ;;
+    browser)
+      _arguments \
+        '--overlay[float a WebKit window over the Rex pane instead]' \
+        '1:address or command:(bar)'
       ;;
     board|whiteboard)
       _arguments \
