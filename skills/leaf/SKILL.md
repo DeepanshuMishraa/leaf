@@ -65,6 +65,8 @@ rex split -s "${REX_SESSION:-$REX_BLOCK}" -b "$REX_BLOCK" --split=right --focus=
 
 The person can also use **Leaf: Open Browser** in Rex's command palette (`cmd+shift+p`). With no URL it opens a start page listing web servers running on this Mac. It fails outside Rex, on Linux and on remote hosts; there, use `leaf open <url>` for reading or tell the person to open a normal browser.
 
+On iPhone or iPad, the pane shows the page address to open in the device's browser. For a local dev server, use **Forward Port…** in Rex with the port shown and open the forwarded address with the same path. The pane omits credentials, query strings and fragments.
+
 Keys to tell the person: `cmd+l` address bar (takes a URL, `localhost:3000`, or search words), `cmd+r` reload, `cmd+[`/`cmd+]` back and forward, `cmd+f` find, `cmd+=`/`cmd+-`/`cmd+0` zoom, `cmd+w` close.
 
 **Minimal Address Bar**, in the command palette, hides the address strip until the pointer is at the top of the page. `cmd+l` brings it back. The choice is remembered.

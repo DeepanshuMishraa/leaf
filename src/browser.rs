@@ -8,14 +8,16 @@
 //! Pointing at a page: React Grab (vendor/react-grab) picks elements in the
 //! page, the helper's own composer takes the question, and the helper writes
 //! one JSON line per question to its stdout. This process sends each to the
-//! person's agent and answers on the helper's stdin.
+//! person's agent and answers on the helper's stdin. The helper also sends
+//! the current page address for clients that only see the terminal.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 
 use serde::{Deserialize, Serialize};
+use url::{Host, Url};
 
 const WEBKIT_HOST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/leaf-webkit-host"));
 const REACT_GRAB: &[u8] = include_bytes!("../vendor/react-grab/react-grab.js");
@@ -48,6 +50,9 @@ enum Request {
     Ask(Ask),
     /// Which agent a question would go to now, to name it in the composer.
     Agent {},
+    PaneAddress {
+        url: String,
+    },
 }
 
 /// A line written back to the helper.
@@ -158,26 +163,60 @@ fn one_line(text: &str, limit: usize) -> String {
     quoted(&cut(&flat, limit))
 }
 
-/// Answers one line from the helper.
-fn answer(line: &str) -> Reply {
+/// Shows a page address in the shared pane. Drop credentials, queries and
+/// fragments, which can contain login secrets or text entered into forms.
+fn pane_address(address: &str) -> String {
+    let Ok(mut url) = Url::parse(address) else {
+        return "Open a page on the Mac to see its address here.".to_owned();
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return "This page is only available in Leaf on the Mac.".to_owned();
+    }
+    let local = match url.host() {
+        Some(Host::Domain(name)) => name.trim_end_matches('.') == "localhost",
+        Some(Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        Some(Host::Ipv6(ip)) => {
+            let ip = ip.to_canonical();
+            ip.is_loopback() || ip.is_unspecified()
+        }
+        None => false,
+    };
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.set_query(None);
+    url.set_fragment(None);
+    if local && let Some(port) = url.port_or_known_default() {
+        return format!(
+            "{url}\nOn iPhone or iPad, use Forward Port… in Rex for port {port}.\nOpen the forwarded address in your browser with the same path."
+        );
+    }
+    url.to_string()
+}
+
+/// Handles a line from the helper. Address updates need no reply.
+fn answer(line: &str, mut show_address: impl FnMut(String)) -> Option<Reply> {
     let ask = match serde_json::from_str::<Request>(line) {
         Ok(Request::Ask(ask)) => ask,
         Ok(Request::Agent {}) => {
-            return Reply::Agent {
+            return Some(Reply::Agent {
                 name: crate::agent::current(),
-            };
+            });
+        }
+        Ok(Request::PaneAddress { url }) => {
+            show_address(pane_address(&url));
+            return None;
         }
         Err(error) => {
-            return Reply::Failed {
+            return Some(Reply::Failed {
                 message: format!(
                     "leaf couldn't read the browser's request ({error}). Nothing was sent."
                 ),
                 prompt: String::new(),
-            };
+            });
         }
     };
     let prompt = ask.prompt();
-    match crate::agent::deliver(&prompt) {
+    Some(match crate::agent::deliver(&prompt) {
         Ok(agent) => Reply::Sent {
             agent: agent.command,
         },
@@ -185,7 +224,7 @@ fn answer(line: &str) -> Reply {
             message: error.to_string(),
             prompt,
         },
-    }
+    })
 }
 
 /// This Mac's macOS version as (major, minor), when it can be read.
@@ -472,12 +511,24 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     };
     if let (Some(mut to_helper), Some(from_helper)) = (child.stdin.take(), child.stdout.take()) {
+        let terminal = std::io::stdout().is_terminal();
+        let mut last_address = pane_address("");
+        if terminal {
+            println!("Leaf Browser\n{last_address}");
+        }
         for line in BufReader::new(from_helper).lines() {
             let Ok(line) = line else { break };
             if line.trim().is_empty() {
                 continue;
             }
-            let reply = answer(&line);
+            let Some(reply) = answer(&line, |address| {
+                if terminal && address != last_address {
+                    println!("\n{address}");
+                    last_address = address;
+                }
+            }) else {
+                continue;
+            };
             let written = serde_json::to_string(&reply)
                 .map_err(std::io::Error::other)
                 .and_then(|text| writeln!(to_helper, "{text}"))
@@ -505,8 +556,35 @@ pub fn run(args: &[String]) -> ExitCode {
 mod tests {
     use super::{
         Ask, BarMode, DATA_END, DATA_START, ELEMENT_LIMIT, ELEMENTS_LIMIT, Reply, Request, answer,
-        fingerprint, load_bar_mode, save_bar_mode,
+        fingerprint, load_bar_mode, pane_address, save_bar_mode,
     };
+
+    #[test]
+    fn pane_address_updates_the_terminal_without_an_agent_reply() {
+        let mut shown = String::new();
+        let reply = answer(
+            r#"{"pane_address":{"url":"https://user:password@example.com/docs?q=secret#token"}}"#,
+            |address| shown = address,
+        );
+        assert_eq!(reply, None);
+        assert_eq!(shown, "https://example.com/docs");
+        assert!(!pane_address("file:///private/document.html").contains("/private"));
+    }
+
+    #[test]
+    fn loopback_addresses_give_the_phone_the_host_port_and_path() {
+        for address in [
+            "http://localhost:3000/app",
+            "http://127.0.0.2:3000/app",
+            "http://[::1]:3000/app",
+            "http://[::ffff:127.0.0.1]:3000/app",
+        ] {
+            let shown = pane_address(address);
+            assert!(shown.lines().next().unwrap().ends_with(":3000/app"));
+            assert!(shown.contains("Forward Port… in Rex for port 3000"));
+        }
+        assert!(pane_address("https://localhost/").contains("port 443"));
+    }
 
     fn ask(question: &str, elements: &[&str]) -> Ask {
         Ask {
@@ -653,7 +731,7 @@ mod tests {
 
     #[test]
     fn a_malformed_request_fails_without_sending() {
-        let Reply::Failed { message, prompt } = answer("not json") else {
+        let Some(Reply::Failed { message, prompt }) = answer("not json", |_| unreachable!()) else {
             panic!("a malformed line must not be sent");
         };
         assert!(message.contains("Nothing was sent"));

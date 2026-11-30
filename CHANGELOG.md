@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `leaf browser` restores its window if macOS hides it while its Rex pane is still visible. The page stays loaded (#99).
+- On iPhone and iPad, the browser pane shows the page address and gives port-forwarding instructions for local dev servers.
+
 ## 0.19.4
 
 - `leaf sponsors` puts Lauren Wong in the newest sponsor spotlight.

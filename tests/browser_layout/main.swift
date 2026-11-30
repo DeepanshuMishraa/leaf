@@ -294,6 +294,23 @@ precondition(dragged.window.frame == NSRect(x: 400, y: 170, width: 800, height: 
 dragged.followFloatDrag(to: NSPoint(x: 900, y: 900), released: false)
 precondition(dragged.lastFrame.origin == NSPoint(x: 400, y: 170)) // ignores events after the release
 dragged.window.orderOut(nil)
+
+// Mission Control can hide the window while Leaf still expects it to be shown.
+// Re-present the existing view, even when the browser block isn't focused.
+let recovered = Browser(session: "fixture", block: "web")
+let existingWebView = recovered.web
+let hostWindow = RexWindow(number: CGWindowID(rexStandIn.windowNumber), pid: getpid(), bounds: dragBody)
+recovered.rex = hostWindow
+recovered.window.setFrame(dragBody, display: false)
+recovered.window.level = .floating
+recovered.window.orderFrontRegardless()
+recovered.shown = true
+recovered.window.orderOut(nil)
+recovered.syncPresentation(above: hostWindow, body: dragBody)
+precondition(recovered.window.isVisible && recovered.web === existingWebView,
+             "Leaf must restore the transient window without recreating the browser")
+precondition(!recovered.window.isKeyWindow, "recovering a window must not move focus")
+recovered.window.orderOut(nil)
 rexStandIn.orderOut(nil)
 
 if !failures.isEmpty {

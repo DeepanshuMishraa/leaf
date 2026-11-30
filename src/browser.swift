@@ -693,6 +693,7 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     /// Local web servers found for the start page, as JSON for its script.
     var homeServers: String?
     var titleSent = ""
+    var lastPaneAddress = ""
     var observers: [NSKeyValueObservation] = []
     var downloads: [WKDownload: URL] = [:]
 
@@ -1089,6 +1090,12 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
 
     func showURL() {
         let url = onHome ? nil : (failedURL ?? web.url)
+        // The terminal block is also what clients without the Mac window see.
+        let paneAddress = url?.absoluteString ?? ""
+        if paneAddress != lastPaneAddress {
+            lastPaneAddress = paneAddress
+            _ = tellLeaf(["pane_address": ["url": paneAddress]])
+        }
         let secure = url?.scheme == "https"
         let symbol = url == nil ? "magnifyingglass" : (secure ? "lock.fill" : "globe")
         badge.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
@@ -2104,14 +2111,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
 
     func follow() {
         guard sessionIsShown else { focusWhenShown = false; hide(); return }
-        if let drag = floatDrag {
-            // Hold the dragged frame until Rex reports where the float landed,
-            // or briefly after a click that didn't move it.
-            let landed = placement?.rect != drag.rect
-            let settled = drag.released.map { Date().timeIntervalSince($0) > 0.5 } ?? false
-            if !landed && !settled { return }
-            floatDrag = nil
-        }
         ticks &+= 1
         if ticks % 8 == 0 { pollBarMode(animated: true) }
         // Rex's window only moves while Rex (or this pane) is in front;
@@ -2140,30 +2139,27 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
             coveredByRex = covered
         }
         if coveredByRex { hide(); return }
+        if let drag = floatDrag {
+            // Hold the dragged frame until Rex reports where the float landed,
+            // or briefly after a click that didn't move it.
+            let landed = placement.rect != drag.rect
+            let settled = drag.released.map { Date().timeIntervalSince($0) > 0.5 } ?? false
+            if !landed && !settled {
+                if ticks % 10 == 0 { syncPresentation(above: target, body: body) }
+                return
+            }
+            floatDrag = nil
+        }
         let frame = NSRect(x: body.minX.rounded(), y: (primary - body.maxY).rounded(),
                            width: body.width.rounded(), height: body.height.rounded())
-        if frame != lastFrame {
+        if frame != window.frame {
             if shown { updateSiblingLevel(covering: body) }
             window.setFrame(frame, display: true)
-            lastFrame = frame
         }
+        lastFrame = frame
         let radius = placement.floating ? Chrome.cardRadius : chrome.radius
         if root.layer?.cornerRadius != radius { root.layer?.cornerRadius = radius }
-        if !shown {
-            window.alphaValue = 0
-            if let app = NSWorkspace.shared.frontmostApplication {
-                updateLevel(for: app.processIdentifier, executable: app.executableURL, body: body)
-            }
-            if window.level == .floating { window.orderFront(nil) }
-            else { window.order(.above, relativeTo: Int(target.number)) }
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.12
-                window.animator().alphaValue = 1
-            }
-        } else if window.level == .normal && ticks % 10 == 0 && !directlyAbove(target.number) {
-            window.order(.above, relativeTo: Int(target.number))
-        }
-        shown = true
+        if !shown || ticks % 10 == 0 { syncPresentation(above: target, body: body) }
         if focusWhenShown {
             focusWhenShown = false
             focusRequestedByActivation = nil
@@ -2172,6 +2168,26 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
             reclaimFocusAfterActivation(at: requestedAt)
         }
         if shown { updateAddressBarHover() }
+    }
+
+    func syncPresentation(above target: RexWindow, body: CGRect) {
+        // Mission Control and app deactivation can remove a transient window
+        // from the screen independently of Leaf's last order request.
+        let onScreen = shown && CGWindowID(exactly: window.windowNumber)
+            .flatMap { WindowServer.bounds(of: $0) } != nil
+        if !onScreen {
+            if let app = NSWorkspace.shared.frontmostApplication {
+                updateLevel(for: app.processIdentifier, executable: app.executableURL, body: body)
+            }
+            if window.level == .floating { window.orderFrontRegardless() }
+            else { window.order(.above, relativeTo: Int(target.number)) }
+            root.needsDisplay = true
+            web.needsDisplay = true
+            window.displayIfNeeded()
+        } else if window.level == .normal && !directlyAbove(target.number) {
+            window.order(.above, relativeTo: Int(target.number))
+        }
+        shown = true
     }
 
     /// Whether another window of Rex's, in front of its main window, overlaps
