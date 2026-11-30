@@ -41,6 +41,7 @@ actions! {
         CopyAll = "copy_all" ["Y"] "copy every comment",
         OtherSide = "other_side" ["o"] "other side of the diff",
         Layout = "layout" ["i"] "split or inline layout",
+        Wrap = "wrap" ["W"] "wrap long code lines",
         Reload = "reload" ["r"] "reload the diff",
         Fold = "fold" ["h"] "fold the file to its heading",
         Unfold = "unfold" ["l"] "open the folded file",

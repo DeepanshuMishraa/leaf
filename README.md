@@ -60,6 +60,7 @@ hide_link_urls = true   # hide URLs printed after clickable link labels, default
 
 [diff]
 layout = "inline"   # "split" or "inline"; left out, a diff opens in the layout last used
+wrap = false        # wrap long code lines when a diff opens, default false
 
 [outline]
 width = 40   # the outline sidebar's width when it opens, 20 through 80, default 32
@@ -100,6 +101,8 @@ leaf diff https://github.com/owner/repo/pull/12
 ```
 
 Side-by-side by default; `i` switches to one column. `c` comments on a line or range, `ctrl+enter` sends it to your agent, `ctrl+g` posts it to GitHub. GitLab merge requests work too (via `glab` or `GITLAB_TOKEN`). `leaf comments --json` exports saved comments.
+
+`W` toggles code line wrapping in both layouts, including in a pull request's Code tab. With wrapping off, `H` and `L` scroll sideways.
 
 ## Pull requests and issues
 

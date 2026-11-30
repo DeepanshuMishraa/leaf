@@ -144,7 +144,7 @@ Diff options:
   --inline           one column, removed lines above added ones (i switches)
 
 Diff keys: j/k move, V visual, c comment, m comments, f files, t/T outline, y copy, o other
-side, i split/inline, r reload, ? keys, q quit
+side, i split/inline, W wrap, r reload, ? keys, q quit
 
 Pull request keys: tab summary/timeline, 3 code, m merge, x close/reopen, r ready/draft,
 a approve, c comment, ] [ pick a comment, enter reply, o browser, y copy, R reload,
@@ -1468,6 +1468,7 @@ fn diff_options(
         failure: failure.clone(),
         tabs: false,
         layout: diffview::Layout::Split,
+        wrap: config.diff.wrap,
         keys: config.keys,
         outline_width: config.outline.width,
         margin: margin::diff_margin(key, failure.clone()),

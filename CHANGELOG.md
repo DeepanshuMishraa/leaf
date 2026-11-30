@@ -4,6 +4,7 @@
 
 - `leaf sponsors` puts Lauren Wong in the newest sponsor spotlight.
 - `--type` reads a file in a format its name doesn't show, such as a markdown file called `NOTES` or `README` (#97). `leaf --type md NOTES` and `leaf open --type html page` both work, and `--type` can go before or after the file. It takes `md`, `rst`, `html`, `txt` or a language name such as `py`. The file keeps the format when it reloads. PDF, EPUB, office files and pictures can't be forced, so naming one says to rename the file instead.
+- `W` wraps long code lines in split and inline diffs, including the pull request Code tab (#98). Press it again to return to horizontal scrolling. Set `[diff] wrap = true` to open diffs with wrapping on.
 
 ## 0.19.3
 
