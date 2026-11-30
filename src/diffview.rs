@@ -156,9 +156,10 @@ pub struct Options {
     /// Store failures are reported after the terminal is restored.
     pub failure: Rc<RefCell<Option<String>>>,
     /// Opened as a pull request's Code tab: `1`, `2`, `3` and `5` go to its
-    /// other tabs, and `h`/`l` scroll sideways.
+    /// other tabs, and the arrow keys switch tabs instead of scrolling sideways.
     pub tabs: bool,
     pub layout: Layout,
+    pub wrap: bool,
     /// The keys the diff answers to, as `[keys.diff]` sets them.
     pub keys: KeysConfig,
     /// The outline sidebar's width when it first opens, as `[outline] width` sets it.
@@ -227,6 +228,7 @@ impl Default for Options {
             failure: Rc::new(RefCell::new(None)),
             tabs: false,
             layout: Layout::Split,
+            wrap: false,
             keys: KeysConfig::default(),
             outline_width: outline::SIDEBAR_COLUMNS,
             margin: Margin::default(),
@@ -728,6 +730,121 @@ impl Split {
     }
 }
 
+/// A continuation starts at a grapheme boundary, or inside the expansion
+/// of a tab. Keep the original character and column offsets for styling
+/// and tab stops.
+#[derive(Clone, Copy, Default)]
+struct TextOffset {
+    byte: usize,
+    character: usize,
+    column: usize,
+    tab_skip: usize,
+}
+
+impl TextOffset {
+    fn display_column(self) -> usize {
+        self.column + self.tab_skip
+    }
+}
+
+struct WrappedRow {
+    line: usize,
+    screen: usize,
+    left: std::ops::Range<usize>,
+    right: std::ops::Range<usize>,
+}
+
+impl WrappedRow {
+    fn end(&self) -> usize {
+        self.screen + 1 + self.left.len().max(self.right.len())
+    }
+}
+
+/// Only rows with continuations need an entry. The pair's taller side
+/// determines the height; the next pair starts together.
+#[derive(Default)]
+struct WrapLayout {
+    width: u16,
+    rows: Vec<WrappedRow>,
+    breaks: Vec<TextOffset>,
+}
+
+impl WrapLayout {
+    fn reflow(&mut self, diff: &Diff, split: &Split, layout: Layout, width: u16, number: usize) {
+        self.width = width;
+        self.rows.clear();
+        self.breaks.clear();
+        let (left, right) = layout.pane_widths(width);
+        let gutter = layout.gutter(number);
+        let room = |pane: u16| (pane as usize).saturating_sub(gutter);
+        let (left_width, right_width) = (room(left), room(right));
+        if left_width == 0 && right_width == 0 {
+            return;
+        }
+        let mut extra = 0;
+        for (index, line) in split.lines().iter().enumerate() {
+            if !line.is_content() {
+                continue;
+            }
+            let mut breaks = |row: Option<usize>, width| {
+                row.map_or(0..0, |row| {
+                    wrap_line(&mut self.breaks, diff.content(row), width)
+                })
+            };
+            let left = if layout == Layout::Split || line.right.is_none() {
+                breaks(line.left, left_width)
+            } else {
+                0..0
+            };
+            let right = if layout == Layout::Split
+                && line.left == line.right
+                && left_width == right_width
+            {
+                left.clone()
+            } else {
+                breaks(line.right, right_width)
+            };
+            let height = left.len().max(right.len());
+            if height != 0 {
+                self.rows.push(WrappedRow {
+                    line: index,
+                    screen: index + extra,
+                    left,
+                    right,
+                });
+                extra += height;
+            }
+        }
+    }
+
+    fn screen_line(&self, line: usize) -> usize {
+        let before = self.rows.partition_point(|row| row.line < line);
+        self.rows[..before]
+            .last()
+            .map_or(line, |row| line + (row.end() - row.line - 1))
+    }
+
+    fn logical_line(&self, screen: usize) -> usize {
+        let before = self.rows.partition_point(|row| row.screen <= screen);
+        self.rows[..before].last().map_or(screen, |row| {
+            row.line + (screen + 1).saturating_sub(row.end())
+        })
+    }
+
+    fn break_range(&self, line: usize, side: Side) -> std::ops::Range<usize> {
+        self.rows
+            .binary_search_by_key(&line, |row| row.line)
+            .map_or(0..0, |at| match side {
+                Side::Old => self.rows[at].left.clone(),
+                Side::New => self.rows[at].right.clone(),
+            })
+    }
+
+    fn line_breaks(&self, line: usize, side: Side) -> &[TextOffset] {
+        &self.breaks[self.break_range(line, side)]
+    }
+}
+
 struct App {
     loaded: Loaded,
     palette: Palette,
@@ -743,7 +860,7 @@ struct App {
     stale: bool,
     /// The split line the cursor is on.
     cursor: usize,
-    /// First split line on screen.
+    /// First screen row, not necessarily the start of a split line.
     scroll: usize,
     left: usize,
     /// Maximum old/new content widths, measured only on the first pan in a diff.
@@ -777,6 +894,8 @@ struct App {
     keys: KeysConfig,
     layout: Layout,
     split: Split,
+    wrap: bool,
+    wrapped: Option<WrapLayout>,
     /// The paths of the files shown as their heading alone.
     folded: HashSet<String>,
     /// The files marked viewed, kept so headings don't fingerprint a file
@@ -861,6 +980,8 @@ impl App {
             keys: options.keys,
             layout: options.layout,
             split,
+            wrap: options.wrap,
+            wrapped: None,
             folded: HashSet::new(),
             viewed: HashSet::new(),
             view: Rect::default(),
@@ -937,7 +1058,7 @@ impl App {
                     Event::Key(key) if key.kind != KeyEventKind::Release => self.key(key),
                     Event::Mouse(mouse) => self.mouse(mouse),
                     Event::Paste(text) => self.paste(&text),
-                    Event::Resize(..) => {}
+                    Event::Resize(..) => break,
                     _ => {}
                 }
                 if self.quit || !event::poll(Duration::ZERO)? {
@@ -1100,7 +1221,7 @@ impl App {
                         remember
                     };
                     let previous_cursor = self.cursor;
-                    let offset = previous_cursor.saturating_sub(self.scroll);
+                    let offset = self.screen_cursor().saturating_sub(self.scroll);
                     let picked = self
                         .overview
                         .filter(|at| *at > 0)
@@ -1160,7 +1281,10 @@ impl App {
                             .or_else(|| self.split.first_content())
                             .unwrap_or(0)
                     };
-                    self.scroll = self.cursor.saturating_sub(if background {
+                    self.wrapped = None;
+                    self.scroll = 0;
+                    self.update_wrap();
+                    self.scroll = self.screen_line(self.cursor).saturating_sub(if background {
                         offset
                     } else {
                         self.view.height as usize / 2
@@ -1698,12 +1822,17 @@ impl App {
             DiffAction::CopyAll => self.copy_payload(true),
             DiffAction::OtherSide => self.other_side(),
             DiffAction::Layout => self.toggle_layout(),
+            DiffAction::Wrap => self.toggle_wrap(),
             DiffAction::Reload => self.reload(),
             DiffAction::Fold => self.fold_current(true),
             DiffAction::Unfold => self.fold_current(false),
             DiffAction::ScrollLeft => self.scroll_sideways(false),
             DiffAction::ScrollRight => self.scroll_sideways(true),
-            DiffAction::ScrollReset => self.left = 0,
+            DiffAction::ScrollReset => {
+                if !self.wrap {
+                    self.left = 0;
+                }
+            }
             DiffAction::Help => self.dialog = Dialog::Help,
         }
         true
@@ -1884,23 +2013,11 @@ impl App {
             if inside < offset {
                 return pinned;
             }
-            Some(scroll + (inside - offset) as usize)
+            Some(self.logical_line(scroll + (inside - offset) as usize))
         };
         match mouse.kind {
-            MouseEventKind::ScrollDown => {
-                self.clear_selection_on_move();
-                let before = self.scroll;
-                self.scroll = (self.scroll + WHEEL_ROWS).min(self.max_scroll());
-                let moved = self.scroll - before;
-                self.cursor = self.snap(self.cursor + moved);
-            }
-            MouseEventKind::ScrollUp => {
-                self.clear_selection_on_move();
-                let before = self.scroll;
-                self.scroll = self.scroll.saturating_sub(WHEEL_ROWS);
-                let moved = before - self.scroll;
-                self.cursor = self.snap(self.cursor.saturating_sub(moved));
-            }
+            MouseEventKind::ScrollDown => self.scroll_vertical(true, WHEEL_ROWS),
+            MouseEventKind::ScrollUp => self.scroll_vertical(false, WHEEL_ROWS),
             MouseEventKind::Down(MouseButton::Left) => {
                 if let Some(row) = row_at(mouse.row)
                     && row < self.split.lines().len()
@@ -1958,11 +2075,27 @@ impl App {
     }
 
     fn scroll_sideways(&mut self, right: bool) {
+        if self.wrap {
+            return;
+        }
         self.left = if right {
             self.left.saturating_add(4).min(self.max_left())
         } else {
             self.left.saturating_sub(4)
         };
+    }
+
+    fn scroll_vertical(&mut self, forward: bool, rows: usize) {
+        self.clear_selection_on_move();
+        let cursor = self.screen_cursor();
+        let before = self.scroll;
+        self.scroll = if forward {
+            (before + rows).min(self.max_scroll())
+        } else {
+            before.saturating_sub(rows)
+        };
+        let target = cursor.saturating_add(self.scroll).saturating_sub(before);
+        self.cursor = self.snap(self.logical_line(target));
     }
 
     /// Scrolls when a drag reaches past the top or bottom of the view.
@@ -1987,11 +2120,43 @@ impl App {
         }
     }
 
+    fn screen_line(&self, line: usize) -> usize {
+        self.wrapped
+            .as_ref()
+            .map_or(line, |wrap| wrap.screen_line(line))
+    }
+
+    fn logical_line(&self, screen: usize) -> usize {
+        self.wrapped
+            .as_ref()
+            .map_or(screen, |wrap| wrap.logical_line(screen))
+    }
+
+    /// A cursor on a line taller than the viewport follows its visible part.
+    fn screen_cursor(&self) -> usize {
+        let first = self.screen_line(self.cursor);
+        let last = self.screen_line(self.cursor + 1) - 1;
+        first.max(self.scroll.min(last))
+    }
+
+    fn screen_len(&self) -> usize {
+        self.screen_line(self.split.lines().len())
+    }
+
+    fn screen_room(&self, top: usize) -> usize {
+        (self.view.height as usize).saturating_sub(usize::from(
+            self.wrap && self.pinned_header_at(top).is_some(),
+        ))
+    }
+
+    /// Scroll far enough to show `end - 1`, including room for a pinned name.
+    fn bottom_aligned(&self, end: usize) -> usize {
+        let top = end.saturating_sub(self.view.height as usize);
+        top + usize::from(self.wrap && self.pinned_header_at(top).is_some())
+    }
+
     fn max_scroll(&self) -> usize {
-        self.split
-            .lines()
-            .len()
-            .saturating_sub(self.view.height as usize)
+        self.bottom_aligned(self.screen_len())
     }
 
     /// The diff row the cursor is anchored to.
@@ -2029,13 +2194,18 @@ impl App {
     }
 
     fn page(&mut self, forward: bool, half: bool) {
-        self.clear_selection_on_move();
-        let step = (self.view.height as usize).max(1);
+        let step = self.screen_room(self.scroll).max(1);
         let step = if half {
             (step / 2).max(1)
         } else {
             step.saturating_sub(1).max(1)
         };
+        if self.wrap {
+            self.scroll_vertical(forward, step);
+            self.follow_cursor();
+            return;
+        }
+        self.clear_selection_on_move();
         let last = self.split.lines().len().saturating_sub(1);
         let target = if forward {
             (self.cursor + step).min(last)
@@ -2054,6 +2224,9 @@ impl App {
             self.split.first_content()
         }
         .unwrap_or(0);
+        if self.wrap {
+            self.scroll = if end { self.max_scroll() } else { 0 };
+        }
         self.follow_cursor();
     }
 
@@ -2210,16 +2383,16 @@ impl App {
     }
 
     fn follow_cursor(&mut self) {
-        let height = self.view.height as usize;
-        if height == 0 {
+        if self.view.height == 0 {
             return;
         }
-        if self.cursor <= self.scroll {
-            // Scrolling back up keeps the file and hunk headings directly
-            // above the cursor on screen, so a file's name does not disappear.
-            self.scroll = self.heading_start(self.cursor);
-        } else if self.cursor >= self.scroll + height {
-            self.scroll = self.cursor + 1 - height;
+        let first = self.screen_line(self.cursor);
+        if self.screen_line(self.cursor + 1) <= self.scroll || (!self.wrap && first == self.scroll)
+        {
+            // Leave room for the file and hunk headings when scrolling back up.
+            self.scroll = self.screen_line(self.heading_start(self.cursor));
+        } else if first >= self.scroll + self.screen_room(self.scroll) {
+            self.scroll = self.bottom_aligned(first + 1);
         }
         self.scroll = self.scroll.min(self.max_scroll());
     }
@@ -2227,21 +2400,20 @@ impl App {
     /// The file header pinned above the lines that are on screen, when the
     /// file it belongs to is scrolled under its own name.
     fn pinned_header(&self) -> Option<usize> {
-        if self.scroll == 0 {
+        self.pinned_header_at(self.scroll)
+    }
+
+    fn pinned_header_at(&self, screen: usize) -> Option<usize> {
+        if screen == 0 || (self.wrap && self.view.height <= 1) {
             return None;
         }
-        let diff = &self.loaded.diff;
         let lines = self.split.lines();
-        let last = self.scroll.min(lines.len().saturating_sub(1));
-        (0..=last)
-            .rev()
-            .find(|&index| {
-                lines
-                    .get(index)
-                    .and_then(|line| line.band)
-                    .is_some_and(|row| diff.rows()[row].kind == RowKind::File)
-            })
-            .filter(|&index| index < self.scroll)
+        let top = self.logical_line(screen).min(lines.len().saturating_sub(1));
+        let diff = &self.loaded.diff;
+        let row = lines.get(top)?.focus_row()?;
+        let file = diff.file(diff.file_index(row)?)?;
+        let header = self.split.line_for_row(file.header_row)?;
+        (header < top).then_some(header)
     }
 
     /// The line a scroll can stop at when bringing `line` to the top: the
@@ -2272,14 +2444,16 @@ impl App {
 
     /// Keeps a whole highlighted range on screen, not only its cursor.
     fn follow_focus(&mut self, first: usize, last: usize) {
-        let height = self.view.height as usize;
+        let first = self.screen_line(first);
+        let end = self.screen_line(last + 1);
+        let height = self.screen_room(first);
         if height == 0 {
             return;
         }
-        if last >= first + height || first < self.scroll {
+        if end > first + height || first < self.scroll {
             self.scroll = first;
-        } else if last >= self.scroll + height {
-            self.scroll = last + 1 - height;
+        } else if end > self.scroll + self.screen_room(self.scroll) {
+            self.scroll = self.bottom_aligned(end);
         }
         self.scroll = self.scroll.min(self.max_scroll());
     }
@@ -2308,6 +2482,59 @@ impl App {
             }
         }
         self.rebuild_split();
+    }
+
+    fn toggle_wrap(&mut self) {
+        self.wrap = !self.wrap;
+        self.update_wrap();
+        self.toast(if self.wrap {
+            "Word wrap on"
+        } else {
+            "Word wrap off"
+        });
+    }
+
+    fn update_wrap(&mut self) {
+        if !self.wrap {
+            if let Some(wrap) = self.wrapped.take() {
+                self.scroll = wrap.logical_line(self.scroll);
+            }
+            return;
+        }
+        let width = self.view.width;
+        if width == 0
+            || self
+                .wrapped
+                .as_ref()
+                .is_some_and(|wrap| wrap.width == width)
+        {
+            return;
+        }
+        let line = self.logical_line(self.scroll);
+        let part = self.scroll - self.screen_line(line);
+        let mut wrap = self.wrapped.take().unwrap_or_default();
+        // Anchor the top to the same code on resize, not to a fragment number
+        // that now starts at a different column.
+        let anchor = part.checked_sub(1).and_then(|part| {
+            [Side::New, Side::Old].into_iter().find_map(|side| {
+                wrap.line_breaks(line, side)
+                    .get(part)
+                    .map(|at| (side, at.display_column()))
+            })
+        });
+        wrap.reflow(
+            &self.loaded.diff,
+            &self.split,
+            self.layout,
+            width,
+            self.number_width(),
+        );
+        let part = anchor.map_or(0, |(side, column)| {
+            wrap.line_breaks(line, side)
+                .partition_point(|at| at.display_column() <= column)
+        });
+        self.scroll = wrap.screen_line(line) + part;
+        self.wrapped = Some(wrap);
     }
 
     /// The indices of the folded files in this diff.
@@ -2351,6 +2578,10 @@ impl App {
         let focus = self
             .focus
             .and_then(|(first, last)| self.split.rows_between(first, last));
+        let top = self
+            .wrapped
+            .as_ref()
+            .and_then(|wrap| row_of(&self.split, wrap.logical_line(self.scroll)));
         self.split = Split::new(&self.loaded.diff, self.layout, &self.folded_files());
         self.cursor = cursor
             .and_then(|row| self.split.line_for_row(row))
@@ -2359,6 +2590,11 @@ impl App {
             .unwrap_or(0);
         self.selection = selection.and_then(|row| self.split.line_for_row(row));
         self.focus = focus.and_then(|(first, last)| self.split.lines_for_rows(first, last));
+        if let Some(row) = top {
+            self.scroll = self.split.line_for_row(row).unwrap_or(self.cursor);
+        }
+        self.wrapped = None;
+        self.update_wrap();
         match self.focus {
             Some((first, last)) => self.follow_focus(first, last),
             None => self.follow_cursor(),
@@ -2388,7 +2624,7 @@ impl App {
         if let Some(line) = self.split.line_for_row(header) {
             self.cursor = self.split.snap(line);
             // Keep the heading on screen.
-            self.scroll = self.scroll.min(line);
+            self.scroll = self.scroll.min(self.screen_line(line));
         }
         self.follow_cursor();
         true
@@ -2836,7 +3072,8 @@ impl App {
             area.height.saturating_sub(1),
         );
         self.view = body;
-        if self.left > 0 {
+        self.update_wrap();
+        if !self.wrap && self.left > 0 {
             self.left = self.left.min(self.max_left());
         }
         self.follow_cursor();
@@ -3027,7 +3264,7 @@ impl App {
         let pinned = self.pinned_header();
         let offset = usize::from(pinned.is_some());
         let height = (area.height as usize).saturating_sub(offset);
-        let end = (self.scroll + height).min(self.split.lines().len());
+        let end = (self.scroll + height).min(self.screen_len());
         let mut lines = Vec::with_capacity(end.saturating_sub(self.scroll) + offset);
         // File headers, by screen row and the width of their text.
         let mut headers = Vec::new();
@@ -3041,15 +3278,22 @@ impl App {
             headers.push((0, drawn.width() as u16));
             lines.push(drawn);
         }
-        for index in self.scroll..end {
+        let mut screen = self.scroll;
+        while screen < end {
+            let index = self.logical_line(screen);
+            let part = screen - self.screen_line(index);
+            let after = self.screen_line(index + 1).min(end);
             let line = self.split.lines()[index];
-            let mut drawn = match line.band {
-                Some(row) => self.row_line(row),
-                None => self.split_content(index, area.width),
+            let Some(row) = line.band else {
+                let start = lines.len();
+                lines.resize_with(start + (after - screen), Line::default);
+                self.draw_content(&mut lines[start..], index, area.width, part);
+                screen = after;
+                continue;
             };
-            if let Some(row) = line.band
-                && self.loaded.diff.rows()[row].kind == RowKind::File
-            {
+            screen = after;
+            let mut drawn = self.row_line(row);
+            if self.loaded.diff.rows()[row].kind == RowKind::File {
                 if line.folded {
                     fold_heading(&mut drawn);
                 }
@@ -3164,12 +3408,15 @@ impl App {
         }
     }
 
-    fn split_content(&mut self, line_index: usize, width: u16) -> Line<'static> {
-        let Some(line) = self.split.lines().get(line_index).copied() else {
-            return Line::default();
-        };
+    fn draw_content(
+        &mut self,
+        lines: &mut [Line<'static>],
+        line_index: usize,
+        width: u16,
+        part: usize,
+    ) {
         if width < 3 {
-            return Line::default();
+            return;
         }
         let current = line_index == self.cursor;
         let selected = self.selection.is_some_and(|anchor| {
@@ -3178,23 +3425,23 @@ impl App {
         let focused = self
             .focus
             .is_some_and(|(first, last)| line_index >= first && line_index <= last);
-        let mut spans = Vec::new();
+        let row = self.split.lines()[line_index];
         let side = SideState {
             current,
             highlighted: focused || selected,
         };
         if self.layout == Layout::Inline {
             // A context row is on both sides: draw it once, with both numbers.
-            let (row, drawn) = match (line.left, line.right) {
-                (_, Some(row)) => (row, Side::New),
-                (Some(row), None) => (row, Side::Old),
-                (None, None) => return Line::default(),
+            let drawn = if row.right.is_some() {
+                Side::New
+            } else {
+                Side::Old
             };
-            self.side_line(&mut spans, Some(row), drawn, width, side, true);
-            return Line::from(spans);
+            self.draw_side(lines, line_index, part, drawn, width, side);
+            return;
         }
         let (left_width, right_width) = self.layout.pane_widths(width);
-        self.side_line(&mut spans, line.left, Side::Old, left_width, side, false);
+        self.draw_side(lines, line_index, part, Side::Old, left_width, side);
         let rule_style = if side.highlighted {
             Style::default().fg(ACCENT).bg(self.palette.focus)
         } else if current {
@@ -3202,35 +3449,51 @@ impl App {
         } else {
             Style::default().fg(DIM)
         };
-        spans.push(Span::styled("│", rule_style));
-        self.side_line(&mut spans, line.right, Side::New, right_width, side, false);
-        Line::from(spans)
+        for line in &mut *lines {
+            line.spans.push(Span::styled("│", rule_style));
+        }
+        self.draw_side(lines, line_index, part, Side::New, right_width, side);
     }
 
-    /// Draws one half of a split line, or a whole inline one (`both`): a
-    /// change or comment marker, the line number (inline: old and new), then
-    /// the code.
-    fn side_line(
+    /// Draws a pane's visible fragments. Only the first gets a number and
+    /// comment marker; keep the gutter width on continuations.
+    fn draw_side(
         &mut self,
-        spans: &mut Vec<Span<'static>>,
-        row: Option<usize>,
+        lines: &mut [Line<'static>],
+        line_index: usize,
+        part: usize,
         side: Side,
         width: u16,
         state: SideState,
-        both: bool,
     ) {
+        let width = width as usize;
         if width == 0 {
             return;
         }
-        let number = self.number_width();
-        let Some(index) = row else {
-            let style = match self.empty_bg(state) {
-                Some(bg) => Style::default().bg(bg),
-                None => Style::default(),
-            };
-            spans.push(Span::styled(" ".repeat(width as usize), style));
+        let row = self.split.lines()[line_index];
+        let index = match side {
+            Side::Old => row.left,
+            Side::New => row.right,
+        };
+        let breaks = self
+            .wrapped
+            .as_ref()
+            .map_or(0..0, |wrap| wrap.break_range(line_index, side));
+        let count = index.map_or(0, |_| (breaks.len() + 1).saturating_sub(part));
+        let (shown, blank) = lines.split_at_mut(lines.len().min(count));
+        if !blank.is_empty() {
+            let style = self
+                .empty_bg(state)
+                .map_or_else(Style::default, |bg| Style::default().bg(bg));
+            for line in blank {
+                line.spans.push(Span::styled(" ".repeat(width), style));
+            }
+        }
+        let Some(index) = index.filter(|_| !shown.is_empty()) else {
             return;
         };
+        let number = self.number_width();
+        let gutter = self.layout.gutter(number);
         let diff_row = self.loaded.diff.rows()[index];
         let tint = match (diff_row.kind, side) {
             (RowKind::Added, Side::New) => Some(self.palette.added),
@@ -3249,51 +3512,57 @@ impl App {
             tint
         };
         let base = Style::default().bg(bg.unwrap_or(Color::Reset));
-        let mark = self.marks.get(&index).copied();
-        let (lead, lead_style) = match (mark, diff_row.kind) {
-            (Some(mark), _) => {
-                let color = match mark {
-                    State::Draft => DIM,
-                    State::Agent => ACCENT,
-                    State::Github => ADDED_FG,
-                };
-                ("●", base.fg(color))
-            }
-            (None, _) if state.current => ("▌", base.fg(ACCENT)),
-            (None, RowKind::Added) if side == Side::New => ("▌", base.fg(ADDED_FG)),
-            (None, RowKind::Removed) if side == Side::Old => ("▌", base.fg(REMOVED_FG)),
-            _ => (" ", base),
-        };
-        spans.push(Span::styled(lead, lead_style));
+        if part == 0 {
+            let spans = &mut shown[0].spans;
+            let mark = self.marks.get(&index).copied();
+            let (lead, lead_style) = match (mark, diff_row.kind) {
+                (Some(mark), _) => {
+                    let color = match mark {
+                        State::Draft => DIM,
+                        State::Agent => ACCENT,
+                        State::Github => ADDED_FG,
+                    };
+                    ("●", base.fg(color))
+                }
+                (None, _) if state.current => ("▌", base.fg(ACCENT)),
+                (None, RowKind::Added) if side == Side::New => ("▌", base.fg(ADDED_FG)),
+                (None, RowKind::Removed) if side == Side::Old => ("▌", base.fg(REMOVED_FG)),
+                _ => (" ", base),
+            };
+            spans.push(Span::styled(lead, lead_style));
 
-        let numbered = |label: u32| {
-            if label > 0 {
-                format!("{label:>number$} ")
+            let mut label = String::with_capacity(gutter - 1);
+            let mut numbered = |n: u32| {
+                if n == 0 {
+                    let _ = write!(label, "{:number$} ", "");
+                } else {
+                    let _ = write!(label, "{n:>number$} ");
+                }
+            };
+            if self.layout == Layout::Inline || side == Side::Old {
+                numbered(diff_row.old);
+            }
+            if self.layout == Layout::Inline || side == Side::New {
+                numbered(diff_row.new);
+            }
+            label.truncate(width - 1);
+            let gutter_style = if state.current {
+                base.fg(ACCENT).add_modifier(Modifier::BOLD)
             } else {
-                " ".repeat(number + 1)
-            }
-        };
-        let label = match (both, side) {
-            (true, _) => numbered(diff_row.old) + &numbered(diff_row.new),
-            (false, Side::Old) => numbered(diff_row.old),
-            (false, Side::New) => numbered(diff_row.new),
-        };
-        let gutter_style = if state.current {
-            Style::default()
-                .fg(ACCENT)
-                .bg(bg.unwrap_or(Color::Reset))
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(DIM).bg(bg.unwrap_or(Color::Reset))
-        };
-        spans.push(Span::styled(label, gutter_style));
+                base.fg(DIM)
+            };
+            spans.push(Span::styled(label, gutter_style));
+        }
 
-        let text = self.loaded.diff.content(index).to_owned();
+        let available = width.saturating_sub(gutter);
+        if available == 0 {
+            return;
+        }
         let kinds = self.kinds_for(index);
-        let line_index = self.hunk_line(index);
+        let text = self.loaded.diff.content(index);
         let kinds_line = kinds
             .as_ref()
-            .and_then(|lines| lines.get(line_index))
+            .and_then(|lines| lines.get(self.hunk_line(index)))
             .map(Vec::as_slice);
         let emphasis = self.emphasis(index);
         let word = match (diff_row.kind, side) {
@@ -3301,18 +3570,40 @@ impl App {
             (RowKind::Removed, Side::Old) => self.palette.removed_word,
             _ => Color::Reset,
         };
-        let gutter = self.layout.gutter(number);
-        let available = (width as usize).saturating_sub(gutter);
+        let breaks = self
+            .wrapped
+            .as_ref()
+            .map_or(&[][..], |wrap| &wrap.breaks[breaks]);
+        let left = if self.wrap { 0 } else { self.left };
         let overlay = state.highlighted.then_some(self.palette.focus);
-        let used = text_spans(
-            spans, &text, self.left, available, base, kinds_line, &emphasis, word, overlay,
-        );
-        let filled = (gutter + used).min(width as usize);
-        if filled < width as usize {
-            spans.push(Span::styled(
-                " ".repeat(width as usize - filled),
-                Style::default().bg(bg.unwrap_or(Color::Reset)),
-            ));
+        for (part, line) in (part..).zip(shown) {
+            let spans = &mut line.spans;
+            if part != 0 {
+                spans.push(Span::styled(" ".repeat(gutter), base));
+            }
+            let start = part
+                .checked_sub(1)
+                .and_then(|at| breaks.get(at).copied())
+                .unwrap_or_default();
+            let end = breaks.get(part).map_or(text.len(), |at| {
+                // A tab can occupy cells on both sides of the break.
+                at.byte + usize::from(at.tab_skip > 0)
+            });
+            let used = text_spans(
+                spans,
+                &text[start.byte..end],
+                start,
+                left,
+                available,
+                base,
+                kinds_line,
+                &emphasis,
+                word,
+                overlay,
+            );
+            if used < available {
+                spans.push(Span::styled(" ".repeat(available - used), base));
+            }
         }
     }
 
@@ -3325,7 +3616,7 @@ impl App {
     }
 
     fn number_width(&self) -> usize {
-        self.loaded.diff.max_line().to_string().len().max(3)
+        ((self.loaded.diff.max_line().ilog10() + 1) as usize).max(3)
     }
 
     /// The index of `row` among its hunk's content rows, matching the lines
@@ -3782,12 +4073,58 @@ fn cells(text: &str) -> usize {
         .fold(0, |col, symbol| col + cell_width(symbol, col))
 }
 
-/// Appends `text` to `spans` one style run at a time, skipping `start` columns
-/// and stopping after `avail` columns.
+/// Find the continuation starts without copying text or flattening styles.
+fn wrap_line(breaks: &mut Vec<TextOffset>, text: &str, width: usize) -> std::ops::Range<usize> {
+    let first = breaks.len();
+    // Bytes bound display cells except for tab expansion.
+    if width == 0 || (text.len() <= width && !text.as_bytes().contains(&b'\t')) {
+        return first..first;
+    }
+    let mut next = TextOffset::default();
+    let mut start = next;
+    let mut word_end: Option<TextOffset> = None;
+    for symbol in text.graphemes(true) {
+        let cells = cell_width(symbol, next.column);
+        let end = next.column + cells;
+        if cells != 0
+            && end - start.display_column() > width
+            && next.column > start.display_column()
+        {
+            start = word_end
+                .take()
+                .filter(|at| {
+                    at.display_column() > start.display_column()
+                        && end - at.display_column() <= width
+                })
+                .unwrap_or(next);
+            breaks.push(start);
+        }
+        if symbol == "\t" {
+            while end - start.display_column() > width {
+                start = TextOffset {
+                    tab_skip: start.display_column() + width - next.column,
+                    ..next
+                };
+                breaks.push(start);
+            }
+        }
+        next.byte += symbol.len();
+        next.character += symbol.chars().count();
+        next.column = end;
+        if cells != 0 && symbol.chars().all(char::is_whitespace) {
+            word_end = Some(next);
+        }
+    }
+    first..breaks.len()
+}
+
+/// Appends the visible part of a fragment to `spans`, skipping `start`
+/// columns from its origin and stopping after `avail` columns.
 #[allow(clippy::too_many_arguments)]
 fn text_spans(
     spans: &mut Vec<Span<'static>>,
     text: &str,
+    origin: TextOffset,
     start: usize,
     avail: usize,
     base: Style,
@@ -3796,10 +4133,11 @@ fn text_spans(
     word: Color,
     selection: Option<Color>,
 ) -> usize {
+    let start = origin.display_column().saturating_add(start);
     let end = start.saturating_add(avail);
-    let mut column = 0;
+    let mut column = origin.column;
     let mut used = 0;
-    let mut char_index = 0;
+    let mut char_index = origin.character;
     for symbol in text.graphemes(true) {
         if column >= end {
             break;
@@ -3953,6 +4291,7 @@ fn draw_help(f: &mut Frame, area: Rect, ink: Option<art::Ink>, all: &KeysConfig)
             "other side of the diff, or reload",
         ),
         (keys(&[A::Layout]), "split or inline layout"),
+        (keys(&[A::Wrap]), "toggle wrapping long code lines"),
         (
             keys(&[A::ScrollLeft, A::ScrollRight]),
             "scroll sideways with keys, wheel or trackpad",
@@ -5311,7 +5650,12 @@ diff --git a/a.rs b/a.rs
                 app.palette.added_cursor,
                 app.palette.removed_cursor,
             );
-            let line = app.split_content(app.cursor, 80);
+            let render = |app: &mut App, offset| {
+                let mut line = Line::default();
+                app.draw_content(std::slice::from_mut(&mut line), app.cursor + offset, 80, 0);
+                line
+            };
+            let line = render(&mut app, 0);
             let width: usize = line.spans.iter().map(|s| s.content.chars().count()).sum();
             assert_eq!(width, 80, "{layout:?}");
             assert!(
@@ -5326,14 +5670,14 @@ diff --git a/a.rs b/a.rs
             );
 
             press(&mut app, KeyCode::Char('j'));
-            let line = app.split_content(app.cursor, 80);
+            let line = render(&mut app, 0);
             assert!(
                 line.spans
                     .iter()
                     .any(|s| s.style.bg == Some(added) || s.style.bg == Some(removed)),
                 "{layout:?}: a changed cursor line keeps its color, stronger"
             );
-            let other = app.split_content(app.cursor + 1, 80);
+            let other = render(&mut app, 1);
             assert!(
                 other
                     .spans
@@ -5839,6 +6183,157 @@ diff --git a/a.rs b/a.rs
     }
 
     #[test]
+    fn a_split_pair_waits_for_the_taller_side_before_drawing_the_next_pair() {
+        let patch = PATCH
+            .replace("let b = 2;", "LEFT0001LEFT0002LEFTTAIL")
+            .replace("let b = 3;", "R")
+            .replace("let c = 4;", "NEXT");
+        let mut app = App::new(loaded(&patch), Options::default());
+        assert!(!draw(&mut app, 27, 12).contains("LEFTTAIL"));
+        press(&mut app, KeyCode::Char('W'));
+        let screen = draw(&mut app, 27, 12);
+        let rows: Vec<_> = screen.lines().collect();
+        let first = rows
+            .iter()
+            .position(|line| line.contains("LEFT0001"))
+            .unwrap();
+        assert!(rows[first].contains(" 11 LEFT0001│"));
+        assert!(rows[first].ends_with("R"));
+        assert_eq!(rows[first + 1], "     LEFT0002│");
+        assert_eq!(rows[first + 2], "     LEFTTAIL│");
+        assert!(rows[first + 3].ends_with("NEXT"));
+    }
+
+    #[test]
+    fn turning_wrap_off_restores_the_pan_even_if_scroll_keys_were_pressed() {
+        let patch = PATCH.replace("let b = 2;", "000-old-TAIL");
+        let mut app = App::new(loaded(&patch), Options::default());
+        draw(&mut app, 27, 12);
+        press(&mut app, KeyCode::Char('L'));
+        assert!(draw(&mut app, 27, 12).contains(" 11 old-TAIL"));
+        press(&mut app, KeyCode::Char('W'));
+        press(&mut app, KeyCode::Char('0'));
+        wheel(&mut app, MouseEventKind::ScrollRight);
+        let wrapped = draw(&mut app, 27, 12);
+        assert!(wrapped.contains(" 11 000-old-") && wrapped.contains("     TAIL    │"));
+        press(&mut app, KeyCode::Char('W'));
+        assert!(draw(&mut app, 27, 12).contains(" 11 old-TAIL"));
+    }
+
+    #[test]
+    fn inline_wrap_keeps_graphemes_and_colors_on_the_continuation() {
+        let prefix = "\tlet name = \"界e\u{301}👩\u{200d}💻\"; let n = ";
+        let patch = PATCH
+            .replace("let b = 2;", &format!("{prefix}211;"))
+            .replace("let b = 3;", &format!("{prefix}347;"));
+        let mut app = App::new(
+            loaded(&patch),
+            Options {
+                layout: Layout::Inline,
+                wrap: true,
+                ..Options::default()
+            },
+        );
+        let mut terminal = Terminal::new(TestBackend::new(25, 16)).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+        let buffer = terminal.backend().buffer();
+        assert!((0..16).any(|y| {
+            let code: String = (9..25).map(|x| buffer[(x, y)].symbol()).collect();
+            code.trim_end() == "    let name ="
+        }));
+        let positions = || (0..16).flat_map(|y| (0..25).map(move |x| (x, y)));
+        for symbol in ["界", "e\u{301}", "👩\u{200d}💻"] {
+            assert!(
+                positions().any(|pos| buffer[pos].symbol() == symbol),
+                "{symbol}"
+            );
+        }
+        let style = |buffer: &ratatui::buffer::Buffer| {
+            let (x, y) = (0..buffer.area.height)
+                .flat_map(|y| (0..buffer.area.width - 2).map(move |x| (x, y)))
+                .find(|&(x, y)| {
+                    buffer[(x, y)].symbol() == "3"
+                        && buffer[(x + 1, y)].symbol() == "4"
+                        && buffer[(x + 2, y)].symbol() == "7"
+                })
+                .expect("the complete changed number is visible");
+            (buffer[(x, y)].fg, buffer[(x, y)].bg)
+        };
+        let wrapped = style(buffer);
+        assert_ne!(wrapped.0, Color::Reset);
+        assert_eq!(wrapped.1, app.palette.added_word);
+
+        press(&mut app, KeyCode::Char('W'));
+        let mut wide = Terminal::new(TestBackend::new(80, 16)).unwrap();
+        wide.draw(|f| app.draw(f)).unwrap();
+        assert_eq!(wrapped, style(wide.backend().buffer()));
+    }
+
+    #[test]
+    fn clicking_an_inline_continuation_keeps_the_old_line_anchor_after_resize() {
+        let patch = PATCH.replace("let b = 2;", "HEAD0001HEAD0002OLD_TAIL");
+        let mut app = App::new(
+            loaded(&patch),
+            Options {
+                layout: Layout::Inline,
+                tabs: true,
+                wrap: true,
+                ..Options::default()
+            },
+        );
+        let narrow = draw(&mut app, 17, 14);
+        let row = narrow
+            .lines()
+            .position(|line| line.contains("OLD_TAIL"))
+            .unwrap();
+        app.mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 10,
+            row: row as u16,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert!(draw(&mut app, 55, 14).contains("HEAD0001HEAD0002OLD_TAIL"));
+        press(&mut app, KeyCode::Char('c'));
+        let anchor = &app.composer.as_ref().unwrap().anchor;
+        assert_eq!(
+            (
+                anchor.file.as_str(),
+                anchor.side,
+                anchor.start_line,
+                anchor.end_line
+            ),
+            ("src/main.rs", Side::Old, 11, 11)
+        );
+    }
+
+    #[test]
+    fn paging_and_wheel_can_reach_the_end_of_one_tall_line() {
+        let code: String = (0..12).map(|n| format!("chunk{n:03}")).collect();
+        let patch = big_patch(1).replace(" line 1", &format!(" {code}FINALEND"));
+        let mut app = App::new(
+            loaded(&patch),
+            Options {
+                layout: Layout::Inline,
+                wrap: true,
+                ..Options::default()
+            },
+        );
+        let top = draw(&mut app, 17, 5);
+        assert!(top.contains("chunk000") && !top.contains("FINALEND"));
+        press(&mut app, KeyCode::PageDown);
+        let middle = draw(&mut app, 17, 5);
+        assert!(middle.contains("chunk003") && !middle.contains("chunk000"));
+        for _ in 0..6 {
+            wheel(&mut app, MouseEventKind::ScrollDown);
+            draw(&mut app, 17, 5);
+        }
+        let bottom = draw(&mut app, 17, 5);
+        assert!(bottom.contains("FINALEND") && bottom.contains("big.rs"));
+        press(&mut app, KeyCode::Char('g'));
+        assert!(draw(&mut app, 17, 5).contains("chunk000"));
+    }
+
+    #[test]
     fn horizontal_scroll_stops_at_the_last_content_column() {
         // 14 display columns: the tab after "ab" occupies two, as does 界.
         let patch = PATCH.replace("let b = 3;", "ab\t界12345END");
@@ -5875,6 +6370,7 @@ diff --git a/a.rs b/a.rs
             text_spans(
                 &mut spans,
                 text,
+                TextOffset::default(),
                 start,
                 room,
                 Style::default(),

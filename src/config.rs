@@ -51,6 +51,8 @@ pub struct DiffConfig {
     /// The layout a diff opens in. Left out, it opens in the one last used;
     /// `--inline` on the command line wins over either.
     pub layout: Option<Layout>,
+    /// Wrap long code lines when a diff opens.
+    pub wrap: bool,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -462,8 +464,10 @@ mod tests {
     #[test]
     fn minor_settings_read() {
         let config: Config =
-            toml::from_str("[diff]\nlayout = \"inline\"\n\n[outline]\nwidth = 40").unwrap();
+            toml::from_str("[diff]\nlayout = \"inline\"\nwrap = true\n\n[outline]\nwidth = 40")
+                .unwrap();
         assert_eq!(config.diff.layout, Some(crate::diffview::Layout::Inline));
+        assert!(config.diff.wrap);
         assert_eq!(config.outline.width, 40);
         assert!(toml::from_str::<Config>("[diff]\nlayout = \"sideways\"").is_err());
         let config: Config = toml::from_str("[plan]\njump = \"top\"").unwrap();
