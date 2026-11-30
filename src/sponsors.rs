@@ -24,7 +24,7 @@ use crate::kitty::{self, Kitty};
 
 /// The newest sponsor, shown in the spotlight: their GitHub login, or their
 /// name if they have none. Updated by hand when someone new joins.
-const NEWEST: &str = "ethanolivertroy";
+const NEWEST: &str = "wonglauren";
 
 const LIST_URL: &str = "https://leaf.dipxsy.app/api/sponsors";
 const SPONSOR_URL: &str = "https://leaf.dipxsy.app/sponsor";
@@ -727,9 +727,9 @@ mod tests {
 
     #[test]
     fn the_newest_sponsor_is_matched_by_login() {
-        assert!(sponsor("Ethan Troy", Some("EthanOliverTroy")).is_newest());
-        assert!(!sponsor("Ethan Troy", None).is_newest());
-        assert!(!sponsor("Nick", Some("xylophonehero")).is_newest());
+        assert!(sponsor("Lauren Wong", Some("WongLauren")).is_newest());
+        assert!(!sponsor("Lauren Wong", None).is_newest());
+        assert!(!sponsor("Ethan Troy", Some("ethanolivertroy")).is_newest());
     }
 
     #[test]
@@ -804,6 +804,7 @@ mod tests {
         let text = screen(
             vec![
                 sponsor("jensenojs", Some("jensenojs")),
+                sponsor("Lauren Wong", Some("wonglauren")),
                 sponsor("Ethan Troy", Some("ethanolivertroy")),
                 sponsor("Johnny Heo", Some("johnny4dev")),
             ],
@@ -813,10 +814,10 @@ mod tests {
         assert!(text.contains("leaf · sponsors"));
         assert!(text.contains("leaf exists because of these wonderful people. Thank you, truly."));
         assert!(text.contains("✦ newest sponsor ✦"));
-        let spot = text.find("Ethan Troy").unwrap_or(usize::MAX);
-        let grid = text.find("Johnny Heo").unwrap_or(0);
+        let spot = text.find("Lauren Wong").unwrap_or(usize::MAX);
+        let grid = text.find("Ethan Troy").unwrap_or(0);
         assert!(spot < grid, "the spotlight comes before the grid");
-        let name_line = text.lines().find(|l| l.contains("Ethan Troy"));
+        let name_line = text.lines().find(|l| l.contains("Lauren Wong"));
         assert_eq!(
             name_line.map(|l| l.matches('│').count()),
             Some(2),
@@ -839,7 +840,7 @@ mod tests {
         for (width, height) in [(0, 0), (1, 1), (10, 5), (19, 30)] {
             screen(
                 vec![
-                    sponsor("Ethan Troy", Some("ethanolivertroy")),
+                    sponsor("Lauren Wong", Some("wonglauren")),
                     sponsor("Ada", None),
                 ],
                 width,
@@ -853,13 +854,16 @@ mod tests {
         let sponsors = vec![
             sponsor("Nick Worrall", Some("xylophonehero")),
             sponsor("Ethan Troy", Some("ethanolivertroy")),
+            sponsor("Lauren Wong", Some("wonglauren")),
             sponsor("Ada", None),
         ];
         let mut out = Vec::new();
         assert!(print_plain(&mut out, &sponsors).is_ok());
         let text = String::from_utf8(out).unwrap_or_default();
-        assert!(text.contains("Newest: Ethan Troy  @ethanolivertroy"));
-        assert!(text.contains("\nNick Worrall  @xylophonehero\nAda\n"));
+        assert!(text.contains("Newest: Lauren Wong  @wonglauren"));
+        assert!(
+            text.contains("\nNick Worrall  @xylophonehero\nEthan Troy  @ethanolivertroy\nAda\n")
+        );
         assert!(!text.contains('\x1b'));
     }
 }
