@@ -843,6 +843,23 @@ impl WrapLayout {
     fn line_breaks(&self, line: usize, side: Side) -> &[TextOffset] {
         &self.breaks[self.break_range(line, side)]
     }
+
+    /// The code column continuation `part` of `line` starts at, and its side.
+    /// Part 0, the line's first row, has none.
+    fn fragment_column(&self, line: usize, part: usize) -> Option<(Side, usize)> {
+        let part = part.checked_sub(1)?;
+        [Side::New, Side::Old].into_iter().find_map(|side| {
+            self.line_breaks(line, side)
+                .get(part)
+                .map(|at| (side, at.display_column()))
+        })
+    }
+
+    /// The row of `line`, counted from its first, that shows `column`.
+    fn fragment_for(&self, line: usize, (side, column): (Side, usize)) -> usize {
+        self.line_breaks(line, side)
+            .partition_point(|at| at.display_column() <= column)
+    }
 }
 
 struct App {
@@ -1222,6 +1239,15 @@ impl App {
                     };
                     let previous_cursor = self.cursor;
                     let offset = self.screen_cursor().saturating_sub(self.scroll);
+                    // The top of the screen can be partway down the cursor's
+                    // wrapped line. Keep the code column it shows.
+                    let top_column = self.wrapped.as_ref().and_then(|wrap| {
+                        let first = wrap.screen_line(self.cursor);
+                        let part = self.scroll.checked_sub(first)?;
+                        (self.scroll < wrap.screen_line(self.cursor + 1))
+                            .then(|| wrap.fragment_column(self.cursor, part))
+                            .flatten()
+                    });
                     let picked = self
                         .overview
                         .filter(|at| *at > 0)
@@ -1265,13 +1291,16 @@ impl App {
                     if let Some(open) = self.outline.as_mut() {
                         open.retarget(outline::from_diff_files(self.loaded.diff.files()), false);
                     }
+                    // The remembered line, when a background reload still has it.
+                    let exact = remember
+                        .as_ref()
+                        .filter(|_| background)
+                        .and_then(|(file, side, line)| {
+                            self.loaded.diff.exact_row(file, *side, *line)
+                        })
+                        .and_then(|row| self.split.line_for_row(row));
                     self.cursor = if background {
-                        remember
-                            .and_then(|(file, side, line)| {
-                                self.loaded.diff.exact_row(&file, side, line)
-                            })
-                            .and_then(|row| self.split.line_for_row(row))
-                            .unwrap_or_else(|| self.split.snap(previous_cursor))
+                        exact.unwrap_or_else(|| self.split.snap(previous_cursor))
                     } else {
                         remember
                             .and_then(|(file, side, line)| {
@@ -1284,10 +1313,16 @@ impl App {
                     self.wrapped = None;
                     self.scroll = 0;
                     self.update_wrap();
-                    self.scroll = self.screen_line(self.cursor).saturating_sub(if background {
-                        offset
-                    } else {
-                        self.view.height as usize / 2
+                    let kept = exact.zip(top_column).and_then(|(line, anchor)| {
+                        let wrap = self.wrapped.as_ref()?;
+                        Some(wrap.screen_line(line) + wrap.fragment_for(line, anchor))
+                    });
+                    self.scroll = kept.unwrap_or_else(|| {
+                        self.screen_line(self.cursor).saturating_sub(if background {
+                            offset
+                        } else {
+                            self.view.height as usize / 2
+                        })
                     });
                     if let Some(picked) = picked {
                         self.overview = Some(
@@ -2487,6 +2522,9 @@ impl App {
     fn toggle_wrap(&mut self) {
         self.wrap = !self.wrap;
         self.update_wrap();
+        if let Some((first, last)) = self.focus {
+            self.follow_focus(first, last);
+        }
         self.toast(if self.wrap {
             "Word wrap on"
         } else {
@@ -2494,12 +2532,15 @@ impl App {
         });
     }
 
-    fn update_wrap(&mut self) {
+    /// Lays wrapped lines out for the current width. Returns whether the
+    /// screen rows changed.
+    fn update_wrap(&mut self) -> bool {
         if !self.wrap {
-            if let Some(wrap) = self.wrapped.take() {
-                self.scroll = wrap.logical_line(self.scroll);
-            }
-            return;
+            let Some(wrap) = self.wrapped.take() else {
+                return false;
+            };
+            self.scroll = wrap.logical_line(self.scroll);
+            return true;
         }
         let width = self.view.width;
         if width == 0
@@ -2508,20 +2549,14 @@ impl App {
                 .as_ref()
                 .is_some_and(|wrap| wrap.width == width)
         {
-            return;
+            return false;
         }
         let line = self.logical_line(self.scroll);
         let part = self.scroll - self.screen_line(line);
         let mut wrap = self.wrapped.take().unwrap_or_default();
         // Anchor the top to the same code on resize, not to a fragment number
         // that now starts at a different column.
-        let anchor = part.checked_sub(1).and_then(|part| {
-            [Side::New, Side::Old].into_iter().find_map(|side| {
-                wrap.line_breaks(line, side)
-                    .get(part)
-                    .map(|at| (side, at.display_column()))
-            })
-        });
+        let anchor = wrap.fragment_column(line, part);
         wrap.reflow(
             &self.loaded.diff,
             &self.split,
@@ -2529,12 +2564,10 @@ impl App {
             width,
             self.number_width(),
         );
-        let part = anchor.map_or(0, |(side, column)| {
-            wrap.line_breaks(line, side)
-                .partition_point(|at| at.display_column() <= column)
-        });
+        let part = anchor.map_or(0, |anchor| wrap.fragment_for(line, anchor));
         self.scroll = wrap.screen_line(line) + part;
         self.wrapped = Some(wrap);
+        true
     }
 
     /// The indices of the folded files in this diff.
@@ -3072,11 +3105,15 @@ impl App {
             area.height.saturating_sub(1),
         );
         self.view = body;
-        self.update_wrap();
+        let reflowed = self.update_wrap();
         if !self.wrap && self.left > 0 {
             self.left = self.left.min(self.max_left());
         }
-        self.follow_cursor();
+        match self.focus {
+            // A reflow can push a highlighted range's last line off screen.
+            Some((first, last)) if reflowed => self.follow_focus(first, last),
+            _ => self.follow_cursor(),
+        }
         // The cursor also moves without a key: by a reload.
         self.sync_outline();
         if let Some(selected) = self.overview {
@@ -4163,7 +4200,10 @@ fn text_spans(
         if let Some(selection) = selection {
             style = style.bg(selection);
         }
-        if symbol == "\t" || visible < width {
+        if symbol != "\t" && visible < width && avail < width {
+            // The pane is narrower than this glyph, so no scroll can reveal it.
+            push_text(spans, style, &"…".repeat(visible));
+        } else if symbol == "\t" || visible < width {
             // A clipped wide glyph can't be drawn in half. Keep its visible cells in place.
             push_text(spans, style, &" ".repeat(visible));
         } else {
@@ -4291,10 +4331,10 @@ fn draw_help(f: &mut Frame, area: Rect, ink: Option<art::Ink>, all: &KeysConfig)
             "other side of the diff, or reload",
         ),
         (keys(&[A::Layout]), "split or inline layout"),
-        (keys(&[A::Wrap]), "toggle wrapping long code lines"),
+        // One row for both, so the help still fits a 24-row terminal.
         (
-            keys(&[A::ScrollLeft, A::ScrollRight]),
-            "scroll sideways with keys, wheel or trackpad",
+            keys(&[A::Wrap, A::ScrollLeft, A::ScrollRight]),
+            "wrap long lines, or scroll sideways (wheel too)",
         ),
         (keys(&[A::ScrollReset]), "scroll back to the left edge"),
         (
@@ -6267,6 +6307,103 @@ diff --git a/a.rs b/a.rs
         let mut wide = Terminal::new(TestBackend::new(80, 16)).unwrap();
         wide.draw(|f| app.draw(f)).unwrap();
         assert_eq!(wrapped, style(wide.backend().buffer()));
+    }
+
+    #[test]
+    fn a_background_reload_keeps_the_visible_part_of_a_tall_wrapped_line() {
+        let code: String = (0..12).map(|n| format!("chunk{n:03}")).collect();
+        let patch = big_patch(1).replace(" line 1", &format!(" {code}FINALEND"));
+        let mut app = App::new(
+            loaded(&patch),
+            Options {
+                layout: Layout::Inline,
+                wrap: true,
+                ..Options::default()
+            },
+        );
+        draw(&mut app, 17, 5);
+        press(&mut app, KeyCode::PageDown);
+        let middle = draw(&mut app, 17, 5);
+        assert!(middle.contains("chunk003") && !middle.contains("chunk000"));
+
+        app.finish(Done::Load {
+            result: Box::new(Ok(loaded(&format!("{patch}{TWO_FILES}")))),
+            remember: None,
+            background: true,
+        });
+
+        let after = draw(&mut app, 17, 5);
+        assert!(
+            after.contains("chunk003") && !after.contains("chunk000"),
+            "{after}"
+        );
+    }
+
+    #[test]
+    fn a_highlighted_range_stays_whole_on_screen_when_a_narrower_pane_wraps_it() {
+        let mut patch = big_patch(40);
+        for n in 20..=22 {
+            patch = patch.replace(
+                &format!(" line {n}\n"),
+                &format!(" L{n}-abcdefghijkl-END{n}\n"),
+            );
+        }
+        let mut app = App::new(
+            loaded(&patch),
+            Options {
+                wrap: true,
+                ..Options::default()
+            },
+        );
+        draw(&mut app, 120, 10);
+        app.jump_to(&Anchor {
+            file: "src/big.rs".to_owned(),
+            side: Side::New,
+            start_line: 20,
+            end_line: 22,
+        });
+        assert!(draw(&mut app, 120, 10).contains("END22"));
+
+        let narrow = draw(&mut app, 40, 10);
+        assert!(
+            narrow.contains("L20-") && narrow.contains("END22"),
+            "{narrow}"
+        );
+    }
+
+    #[test]
+    fn a_glyph_wider_than_the_whole_code_column_is_marked_not_blanked() {
+        let spans = |text: &str, avail: usize| {
+            let mut spans = Vec::new();
+            text_spans(
+                &mut spans,
+                text,
+                TextOffset::default(),
+                0,
+                avail,
+                Style::default(),
+                None,
+                &[],
+                Color::Reset,
+                None,
+            );
+            spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+        };
+        assert_eq!(spans("界x", 1), "…");
+        // A glyph cut at the edge of a wide enough pane can be scrolled into view.
+        assert_eq!(spans("a界", 2), "a ");
+    }
+
+    #[test]
+    fn the_help_shows_wrap_and_sideways_scrolling_on_a_24_row_terminal() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('?'));
+        let screen = draw(&mut app, 80, 24);
+        assert!(screen.contains("wrap"), "{screen}");
+        assert!(screen.contains("scroll sideways"), "{screen}");
     }
 
     #[test]
