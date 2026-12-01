@@ -117,6 +117,14 @@ struct Chrome: Equatable {
         CFPreferencesCopyAppValue("Workspace.\(key)" as CFString, domain)
     }
 
+    /// Rex keeps a layout for every session, including sessions behind the visible one.
+    static func showsSession(_ session: String, selection: Any? = setting("lastFocusedSession")) -> Bool {
+        guard let data = selection as? Data,
+              let selection = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let selected = selection["sessionID"] as? String, !selected.isEmpty else { return true }
+        return selected == session
+    }
+
     static func current() -> Chrome {
         CFPreferencesAppSynchronize(domain)
         let compact = setting("paneDensity") as? String == "compact"
@@ -361,6 +369,8 @@ class PaneController: NSObject {
     /// Focus asked for before the window was first placed.
     var focusWhenShown = false
     var ticks = 0
+    private var sessionVisible = false
+    var displaysSession: Bool { Chrome.showsSession(session) }
     /// Rex's palette or another of its windows is over the pane.
     var coveredByRex = false
     /// The last mouse or key event delivered to this window.
@@ -517,6 +527,14 @@ class PaneController: NSObject {
         // otherwise a few checks a second are enough.
         let watching = NSApp.isActive || rexIsActive
         if !watching && ticks % 10 != 0 { return }
+        if !watching || ticks % 6 == 1 {
+            sessionVisible = displaysSession
+        }
+        guard sessionVisible else {
+            focusWhenShown = false
+            hide()
+            return
+        }
         guard let placement, Date() >= settleUntil else { hide(); return }
         var bounds = rex.flatMap { WindowServer.bounds(of: $0.number) }
         if bounds == nil {
@@ -633,11 +651,13 @@ class PaneController: NSObject {
         guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
               app.processIdentifier == rex?.pid else { return }
         // Rex raised its windows over this one; go back on top at once.
+        guard displaysSession else { hide(); return }
         if shown, let number = rex?.number { window.order(.above, relativeTo: Int(number)) }
         if placement?.focused == true && Date().timeIntervalSince(forwardedAt) > 1 { takeFocus() }
     }
 
     func takeFocus() {
+        guard displaysSession else { return }
         guard shown else { focusWhenShown = true; return }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKey()
@@ -651,7 +671,7 @@ class PaneController: NSObject {
 
     /// Clicking into this window makes its block Rex's focused one.
     func windowBecameKey() {
-        guard placement?.focused == false else { return }
+        guard placement?.focused == false, displaysSession else { return }
         let session = session, block = block
         Rex.background { _ = Rex.call("session.focus_block", ["session_id": session, "block_id": block]) }
     }
