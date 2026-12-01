@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Open branch diffs pick up new untracked files along with edits to tracked files. Press `r` to reload on demand, or set `[diff] auto_refresh = false` to reload only by key. If saved line comments keep a diff from refreshing, the footer shows that the review is out of date.
+- Open branch diffs pick up new untracked files along with edits to tracked files. Press `r` to reload on demand, or set `[diff] auto_refresh = false` to reload only by key. If saved line comments keep a diff from refreshing, the footer shows that the review is out of date (#101).
 
 ## 0.19.4
 
