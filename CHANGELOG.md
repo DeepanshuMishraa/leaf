@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- When a simulator shuts down outside Leaf, its pane clears the last frame and tells you how to open it again.
 - The iPhone 17 Pro Max simulator shows its live screen through the cover glass on macOS 26.
 - Linked image badges in Markdown show in the reader, including remote SVGs like the Sponsor, Website, and X badges in Leaf's README. Click a badge to open its link.
 - `leaf browser` draws the browser in the terminal pane with Kitty graphics, instead of floating a window over it. It shows on iPhone and iPad in Rex, and no longer disappears during Mission Control or when switching sessions. It's the same browser as before, with its address bar, loading line, find bar and the composer for asking your agent about picked elements. Only rows the terminal hasn't seen are sent, so scrolling moves the rows already there and sends the ones that come into view, sharp. `cmd` shortcuts work when the terminal passes them on, and `alt+a`, `alt+c`, `ctrl+l` and the other keys in `[keys.browser]` stand in for the ones it keeps. Copying reaches the clipboard of the device you're on. `<select>` menus, right-click menus, page dialogs and file uploads open in the pane. Toolbar buttons light up under the pointer, and pasted text lands in order with what you type. It also runs in Ghostty, kitty and WezTerm. `leaf browser --overlay` opens the floating window as before (#100).
