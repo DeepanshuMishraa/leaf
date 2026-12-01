@@ -14,6 +14,7 @@ pub struct Look {
     ui: Ui,
     /// Where the UI setting is read again from; `None` keeps the one read first.
     store: Option<Store>,
+    reader_font: Option<Option<String>>,
     checked: Instant,
 }
 
@@ -32,8 +33,21 @@ impl Look {
             colors,
             ui,
             store,
+            reader_font: None,
             checked: Instant::now(),
         }
+    }
+
+    pub fn watch_reader_font(&mut self) {
+        self.reader_font = Some(
+            self.store
+                .as_ref()
+                .and_then(|s| s.load_reader_font().ok().flatten()),
+        );
+    }
+
+    pub fn reader_font(&self) -> Option<&str> {
+        self.reader_font.as_ref()?.as_deref()
     }
 
     pub fn colors(&self) -> Colors {
@@ -74,6 +88,12 @@ impl Look {
             if let Some(ui) = self.store.as_ref().and_then(|s| s.load_ui().ok()) {
                 changed |= ui != self.ui;
                 self.ui = ui;
+            }
+            if let Some(current) = &mut self.reader_font
+                && let Some(font) = self.store.as_ref().and_then(|s| s.load_reader_font().ok())
+            {
+                changed |= *current != font;
+                *current = font;
             }
         }
         changed

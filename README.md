@@ -76,6 +76,27 @@ The connection verifies the TLS certificate and hostname by default. Use `sslroo
 
 PostgreSQL uses the same grid and SQL drawer. Leaf reuses the connection as you switch tables or move between 200-row batches. Press `r` to refresh the schema and active view, or `L` to turn on polling every five seconds. Remote polling starts paused.
 
+### Reader fonts
+
+Leaf uses your terminal font by default. In Rex, choose **Leaf: Reader Font…**
+from the command palette and search the installed font families. Rex opens a
+Leaf picker when its palette picker is unavailable or the reader is on a
+remote host. From any terminal, use the same setting:
+
+```sh
+leaf font list
+leaf font select "IBM Plex Serif"
+leaf font select ibm-plex-serif
+leaf font reset
+```
+
+The list marks your current choice. A change applies to open readers within a
+second and is saved for documents you open later on the same machine. Custom
+fonts work in the reflowable reader when the terminal supports direct Kitty
+graphics, including Rex and Ghostty. If the graphics or selected font are
+unavailable, Leaf uses the terminal font. Code blocks, tables, paragraphs with
+inline equations, and original-layout pages keep their own layout.
+
 ### Configuration
 
 Optional, at `$XDG_CONFIG_HOME/leaf/config.toml` (default `~/.config/leaf/config.toml`):

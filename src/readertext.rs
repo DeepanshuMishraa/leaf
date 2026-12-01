@@ -1,0 +1,400 @@
+//! Shape and draw the reader's proportional text. A line owns the glyph
+//! positions and source ranges used for painting, selection and links.
+
+use std::cell::RefCell;
+use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use image::{Pixel, Rgba, RgbaImage};
+use parley::{
+    Alignment, AlignmentOptions, FontData, FontFamily, FontStyle, FontWeight, Layout,
+    LayoutContext, LineHeight, OverflowWrap, StyleProperty,
+};
+use ratatui::style::{Color, Modifier, Style};
+use swash::scale::{Render, ScaleContext, Source, StrikeWith, image::Content};
+use swash::zeno::{Angle, Format, Transform};
+
+use crate::mono::Rgb;
+use crate::readerfont::FONTS;
+use crate::scheme::Colors;
+
+thread_local! {
+    static LAYOUT: RefCell<LayoutContext<Style>> = RefCell::new(LayoutContext::new());
+    static SCALE: RefCell<ScaleContext> = RefCell::new(ScaleContext::new());
+}
+
+const SOURCES: &[Source] = &[
+    Source::ColorOutline(0),
+    Source::ColorBitmap(StrikeWith::BestFit),
+    Source::Outline,
+    Source::Bitmap(StrikeWith::BestFit),
+];
+
+pub struct Span {
+    pub bytes: Range<usize>,
+    pub style: Style,
+}
+
+#[derive(Debug)]
+pub struct Line {
+    pub id: u64,
+    pub bytes: Range<usize>,
+    pub clusters: Vec<Cluster>,
+    pub left: f32,
+    runs: Vec<Glyphs>,
+    height: u16,
+}
+
+#[derive(Debug)]
+pub struct Cluster {
+    pub source: Option<Range<usize>>,
+    pub style: Style,
+    left: f32,
+    right: f32,
+    rtl: bool,
+}
+
+#[derive(Debug)]
+struct Glyphs {
+    font: FontData,
+    size: f32,
+    coords: Vec<i16>,
+    skew: Option<f32>,
+    bold: bool,
+    glyphs: Vec<Glyph>,
+}
+
+#[derive(Debug)]
+struct Glyph {
+    id: u16,
+    x: f32,
+    y: f32,
+    cluster: usize,
+}
+
+pub fn layout(
+    family: &str,
+    text: &str,
+    spans: &[Span],
+    sources: &[(usize, Option<usize>)],
+    column: Range<f32>,
+    height: u16,
+    centered: bool,
+) -> Vec<Line> {
+    let mut layout: Layout<Style> = FONTS.with_borrow_mut(|fonts| {
+        LAYOUT.with_borrow_mut(|context| {
+            let mut builder = context.ranged_builder(fonts, text, 1.0, false);
+            builder.push_default(StyleProperty::FontFamily(FontFamily::named(family)));
+            builder.push_default(StyleProperty::FontSize(f32::from(height) * 0.75));
+            builder.push_default(StyleProperty::LineHeight(LineHeight::Absolute(f32::from(
+                height,
+            ))));
+            builder.push_default(StyleProperty::OverflowWrap(OverflowWrap::Anywhere));
+            for span in spans {
+                builder.push(StyleProperty::Brush(span.style), span.bytes.clone());
+                if span.style.add_modifier.contains(Modifier::BOLD) {
+                    builder.push(
+                        StyleProperty::FontWeight(FontWeight::BOLD),
+                        span.bytes.clone(),
+                    );
+                }
+                if span.style.add_modifier.contains(Modifier::ITALIC) {
+                    builder.push(
+                        StyleProperty::FontStyle(FontStyle::Italic),
+                        span.bytes.clone(),
+                    );
+                }
+            }
+            builder.build(text)
+        })
+    });
+    layout.break_all_lines(Some(column.end - column.start));
+    if centered {
+        layout.align(Alignment::Center, AlignmentOptions::default());
+    } else {
+        layout.align(Alignment::Left, AlignmentOptions::default());
+    }
+    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+    layout
+        .lines()
+        .map(|line| {
+            let metrics = line.metrics();
+            let baseline = metrics.baseline - metrics.block_min_coord;
+            let mut output = Line {
+                id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+                bytes: line.text_range(),
+                clusters: Vec::new(),
+                left: column.start,
+                runs: Vec::new(),
+                height,
+            };
+            let mut left = column.start + metrics.offset;
+            for run in line.runs() {
+                let mut glyphs = Vec::new();
+                for cluster in run.visual_clusters() {
+                    let bytes = cluster.text_range();
+                    let start = sources.partition_point(|&(byte, _)| byte < bytes.start);
+                    let end = sources.partition_point(|&(byte, _)| byte < bytes.end);
+                    let mut offsets = sources[start..end].iter().filter_map(|&(_, offset)| offset);
+                    let source = offsets
+                        .next()
+                        .map(|first| first..offsets.next_back().unwrap_or(first) + 1);
+                    let right = left + cluster.advance();
+                    let slot = output.clusters.len();
+                    // In an RTL ligature its first logical cluster is on the right.
+                    let mut glyph_x = if cluster.is_rtl() && cluster.is_ligature_start() {
+                        right - cluster.glyphs().map(|glyph| glyph.advance).sum::<f32>()
+                    } else {
+                        left
+                    };
+                    for glyph in cluster.glyphs() {
+                        glyphs.push(Glyph {
+                            id: glyph.id as u16,
+                            x: glyph_x + glyph.x,
+                            y: baseline + glyph.y,
+                            cluster: slot,
+                        });
+                        glyph_x += glyph.advance;
+                    }
+                    output.clusters.push(Cluster {
+                        source,
+                        style: cluster.style().brush,
+                        left,
+                        right,
+                        rtl: cluster.is_rtl(),
+                    });
+                    left = right;
+                }
+                if !glyphs.is_empty() {
+                    let synthesis = run.synthesis();
+                    output.runs.push(Glyphs {
+                        font: run.font().clone(),
+                        size: run.font_size(),
+                        coords: run
+                            .normalized_coords()
+                            .iter()
+                            .map(|value| value.to_bits())
+                            .collect(),
+                        skew: synthesis.skew(),
+                        bold: synthesis.embolden(),
+                        glyphs,
+                    });
+                }
+            }
+            output
+        })
+        .collect()
+}
+
+impl Line {
+    pub fn offset_at(&self, x: f32, nearest: bool) -> Option<usize> {
+        let mut last = None;
+        for cluster in &self.clusters {
+            let Some(source) = &cluster.source else {
+                continue;
+            };
+            if (cluster.left..cluster.right).contains(&x) || (nearest && x < cluster.left) {
+                return Some(source.start);
+            }
+            last = Some(if cluster.rtl {
+                source.start
+            } else {
+                source.end
+            });
+        }
+        last.filter(|_| nearest)
+    }
+
+    pub fn column_at(&self, offset: usize, cell_width: u16) -> Option<u16> {
+        self.clusters.iter().find_map(|cluster| {
+            cluster
+                .source
+                .as_ref()
+                .filter(|source| source.contains(&offset))
+                .map(|_| (cluster.left / f32::from(cell_width.max(1))) as u16)
+        })
+    }
+
+    pub fn pixels(&self, width: u32, paints: &[Paint]) -> RgbaImage {
+        let mut pixels = RgbaImage::new(width, u32::from(self.height));
+        for (cluster, paint) in self.clusters.iter().zip(paints) {
+            if let Some(background) = paint.bg {
+                fill(
+                    &mut pixels,
+                    cluster.left,
+                    cluster.right,
+                    0..self.height,
+                    background,
+                );
+            }
+        }
+        SCALE.with_borrow_mut(|context| {
+            let mut glyph_image = swash::scale::image::Image::new();
+            for run in &self.runs {
+                let Some(font) =
+                    swash::FontRef::from_index(run.font.data.as_ref(), run.font.index as usize)
+                else {
+                    continue;
+                };
+                let mut scaler = context
+                    .builder(font)
+                    .size(run.size)
+                    .normalized_coords(&run.coords)
+                    .build();
+                let mut render = Render::new(SOURCES);
+                render.format(Format::Alpha);
+                if let Some(skew) = run.skew {
+                    render.transform(Some(Transform::skew(
+                        Angle::from_degrees(skew),
+                        Angle::ZERO,
+                    )));
+                }
+                if run.bold {
+                    render.embolden(run.size * 0.035);
+                }
+                for glyph in &run.glyphs {
+                    render.offset((glyph.x.fract(), -glyph.y.fract()).into());
+                    if !render.render_into(&mut scaler, glyph.id, &mut glyph_image) {
+                        continue;
+                    }
+                    blit(&mut pixels, &glyph_image, glyph, paints[glyph.cluster].fg);
+                }
+            }
+        });
+        for (cluster, paint) in self.clusters.iter().zip(paints) {
+            if paint.underline {
+                let y = self.height.saturating_sub(2);
+                fill(&mut pixels, cluster.left, cluster.right, y..y + 1, paint.fg);
+            }
+            if paint.strike {
+                let y = self.height / 2;
+                fill(&mut pixels, cluster.left, cluster.right, y..y + 1, paint.fg);
+            }
+        }
+        pixels
+    }
+}
+
+fn fill(pixels: &mut RgbaImage, left: f32, right: f32, rows: Range<u16>, [r, g, b]: Rgb) {
+    for y in rows {
+        for x in left.round().max(0.0) as u32..(right.round() as u32).min(pixels.width()) {
+            pixels.put_pixel(x, u32::from(y), Rgba([r, g, b, 255]));
+        }
+    }
+}
+
+fn blit(pixels: &mut RgbaImage, image: &swash::scale::image::Image, glyph: &Glyph, [r, g, b]: Rgb) {
+    let placement = image.placement;
+    let left = glyph.x.floor() as i32 + placement.left;
+    let top = glyph.y.floor() as i32 - placement.top;
+    for y in 0..placement.height {
+        for x in 0..placement.width {
+            let Some(pixel) =
+                pixels.get_pixel_mut_checked((left + x as i32) as u32, (top + y as i32) as u32)
+            else {
+                continue;
+            };
+            let index = (y * placement.width + x) as usize;
+            let rgba = match image.content {
+                Content::Mask => Rgba([r, g, b, image.data[index]]),
+                Content::Color => {
+                    let rgba = &image.data[index * 4..index * 4 + 4];
+                    Rgba([rgba[0], rgba[1], rgba[2], rgba[3]])
+                }
+                Content::SubpixelMask => continue,
+            };
+            if rgba.0[3] != 0 {
+                pixel.blend(&rgba);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Paint {
+    fg: Rgb,
+    bg: Option<Rgb>,
+    underline: bool,
+    strike: bool,
+}
+
+impl Paint {
+    pub fn new(style: Style, colors: Colors, foreground: Rgb) -> Self {
+        let paper = colors
+            .theme
+            .map_or(if colors.light { [255; 3] } else { [0; 3] }, |theme| {
+                theme.background
+            });
+        let mut fg = rgb(style.fg, colors).unwrap_or(foreground);
+        let mut bg = rgb(style.bg, colors);
+        if style.add_modifier.contains(Modifier::REVERSED) {
+            (fg, bg) = (bg.unwrap_or(paper), Some(fg));
+        }
+        Self {
+            fg,
+            bg,
+            underline: style.add_modifier.contains(Modifier::UNDERLINED),
+            strike: style.add_modifier.contains(Modifier::CROSSED_OUT),
+        }
+    }
+}
+
+fn rgb(color: Option<Color>, colors: Colors) -> Option<Rgb> {
+    const ANSI: [Rgb; 16] = [
+        [0, 0, 0],
+        [205, 49, 49],
+        [13, 188, 121],
+        [229, 229, 16],
+        [36, 114, 200],
+        [188, 63, 188],
+        [17, 168, 205],
+        [229, 229, 229],
+        [102, 102, 102],
+        [241, 76, 76],
+        [35, 209, 139],
+        [245, 245, 67],
+        [59, 142, 234],
+        [214, 112, 214],
+        [41, 184, 219],
+        [255, 255, 255],
+    ];
+    let index = match color? {
+        Color::Reset => return None,
+        Color::Rgb(r, g, b) => return Some([r, g, b]),
+        Color::Black => 0,
+        Color::Red => 1,
+        Color::Green => 2,
+        Color::Yellow => 3,
+        Color::Blue => 4,
+        Color::Magenta => 5,
+        Color::Cyan => 6,
+        Color::Gray => 7,
+        Color::DarkGray => 8,
+        Color::LightRed => 9,
+        Color::LightGreen => 10,
+        Color::LightYellow => 11,
+        Color::LightBlue => 12,
+        Color::LightMagenta => 13,
+        Color::LightCyan => 14,
+        Color::White => 15,
+        Color::Indexed(index) => index,
+    };
+    if let Some(theme) = colors.theme {
+        match index {
+            1 => return Some(theme.red),
+            2 => return Some(theme.green),
+            4 => return Some(theme.blue),
+            5 => return Some(theme.magenta),
+            _ => {}
+        }
+    }
+    Some(match index {
+        0..=15 => ANSI[usize::from(index)],
+        16..=231 => {
+            let index = index - 16;
+            let level = |n| if n == 0 { 0 } else { 55 + 40 * n };
+            [level(index / 36), level(index / 6 % 6), level(index % 6)]
+        }
+        _ => [8 + (index - 232) * 10; 3],
+    })
+}

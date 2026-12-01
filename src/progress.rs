@@ -424,6 +424,16 @@ impl Store {
         self.save_setting("ui", ui.as_str())
     }
 
+    pub fn load_reader_font(&self) -> Result<Option<String>, StoreFailed> {
+        Ok(self
+            .setting("reader_font")?
+            .filter(|value| !value.is_empty()))
+    }
+
+    pub fn save_reader_font(&self, family: Option<&str>) -> Result<(), StoreFailed> {
+        self.save_setting("reader_font", family.unwrap_or_default())
+    }
+
     /// The diff layout `i` last switched to; `None` until it's been used.
     pub fn load_diff_layout(&self) -> Result<Option<Layout>, StoreFailed> {
         Ok(self
@@ -901,6 +911,19 @@ mod tests {
         assert_eq!(Ui::Classic.toggled(), Ui::Dither);
         assert_eq!(Ui::parse("off"), Some(Ui::Classic));
         assert_eq!(Ui::parse("nope"), None);
+    }
+
+    #[test]
+    fn the_reader_font_defaults_to_terminal_and_can_be_reset() {
+        let store = memory();
+        assert_eq!(store.load_reader_font().unwrap(), None);
+        store.save_reader_font(Some("IBM Plex Serif")).unwrap();
+        assert_eq!(
+            store.load_reader_font().unwrap().as_deref(),
+            Some("IBM Plex Serif")
+        );
+        store.save_reader_font(None).unwrap();
+        assert_eq!(store.load_reader_font().unwrap(), None);
     }
 
     #[test]

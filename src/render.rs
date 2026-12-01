@@ -126,6 +126,10 @@ pub struct Heading {
 #[derive(Debug, Default)]
 pub struct Laid {
     pub rows: Vec<Row>,
+    /// Proportional text on a row. Its segments still carry logical offsets
+    /// so the reader's anchors and search work the same in both layouts.
+    pub font_rows: std::collections::HashMap<usize, crate::readertext::Line>,
+    font_cell_width: u16,
     pub figures: Vec<Figure>,
     /// The page's readable text: each block's text followed by a newline.
     pub text: Vec<char>,
@@ -161,6 +165,11 @@ impl Laid {
                 let mut x = seg.x;
                 for (n, c) in seg.text.chars().enumerate() {
                     if start + n >= offset {
+                        let x = self
+                            .font_rows
+                            .get(&r)
+                            .and_then(|line| line.column_at(start + n, self.font_cell_width))
+                            .unwrap_or(x);
                         return (r, x);
                     }
                     x += char_width(c);
@@ -875,6 +884,8 @@ struct Ctx<'a> {
     link_urls: LinkUrls,
     /// A terminal cell's size in pixels.
     cell: (u16, u16),
+    family: Option<&'a str>,
+    quote_depth: usize,
 }
 
 /// A unit that can wrap as text or as one indivisible equation.
@@ -992,6 +1003,10 @@ impl Ctx<'_> {
 
     /// Lays out cells in rows `width` wide from column `x`.
     fn flow(&mut self, cells: &[Cell<'_>], x: u16, width: u16, align: Align, wrap: Wrap) {
+        if self.family.is_some() && cells.iter().all(|cell| matches!(cell, Cell::Text(..))) {
+            self.font_flow(cells, x, width, align);
+            return;
+        }
         for line in wrap_cells(cells, width, wrap) {
             let x = match align {
                 Align::Left => x,
@@ -1004,6 +1019,52 @@ impl Ctx<'_> {
                 .resize_with(self.laid.rows.len() + height as usize, Row::default);
             let row = self.laid.rows.len() - height.div_ceil(2) as usize;
             self.laid.rows[row] = Row { segs };
+        }
+    }
+
+    fn font_flow(&mut self, cells: &[Cell<'_>], x: u16, width: u16, align: Align) {
+        let Some(family) = self.family else { return };
+        let mut text = String::new();
+        let mut sources = Vec::with_capacity(cells.len());
+        let mut spans: Vec<crate::readertext::Span> = Vec::new();
+        for cell in cells {
+            let Cell::Text(character, mut style, offset) = *cell else {
+                unreachable!("text flow")
+            };
+            if self.quote_depth != 0 {
+                if self.colors.link.is_none_or(|color| style.fg != Some(color)) {
+                    style = style.fg(DIM);
+                }
+                style = style.add_modifier(Modifier::ITALIC);
+            }
+            let start = text.len();
+            text.push(character);
+            sources.push((start, offset));
+            if let Some(span) = spans.last_mut().filter(|span| span.style == style) {
+                span.bytes.end = text.len();
+            } else {
+                spans.push(crate::readertext::Span {
+                    bytes: start..text.len(),
+                    style,
+                });
+            }
+        }
+        let px = |cols: u16| f32::from(cols) * f32::from(self.cell.0);
+        let lines = crate::readertext::layout(
+            family,
+            &text,
+            &spans,
+            &sources,
+            px(x)..px(x) + px(width),
+            self.cell.1,
+            matches!(align, Align::Center),
+        );
+        for line in lines {
+            let start = sources.partition_point(|&(byte, _)| byte < line.bytes.start);
+            let end = sources.partition_point(|&(byte, _)| byte < line.bytes.end);
+            let segs = segs(&cells[start..end], x);
+            self.laid.font_rows.insert(self.laid.rows.len(), line);
+            self.laid.rows.push(Row { segs });
         }
     }
 
@@ -1079,6 +1140,12 @@ impl Ctx<'_> {
                 .any(|r| r.math.is_some() || r.style.add_modifier.contains(Modifier::UNDERLINED))
             && font::width(&text) <= width as usize
         {
+            if self.family.is_some() {
+                let style = accent.add_modifier(Modifier::BOLD);
+                let cells: Vec<_> = text.chars().map(|c| Cell::Text(c, style, None)).collect();
+                self.font_flow(&cells, x, width, align);
+                return;
+            }
             let w = font::width(&text) as u16;
             let x = if align == Align::Center {
                 x + (width - w) / 2
@@ -1353,7 +1420,9 @@ impl Ctx<'_> {
             });
         }
         let body = self.laid.rows.len();
+        self.quote_depth += usize::from(kind.is_none());
         self.children(blocks, x + 2, width.saturating_sub(2).max(1), true);
+        self.quote_depth -= usize::from(kind.is_none());
         if kind.is_none() {
             for row in &mut self.laid.rows[body..] {
                 for seg in &mut row.segs {
@@ -1800,12 +1869,29 @@ pub fn layout_with_colors(
     colors: MarkdownColors,
     link_urls: LinkUrls,
 ) -> Laid {
+    layout_reader(markdown, width, cell, image_sizes, colors, link_urls, None)
+}
+
+pub fn layout_reader(
+    markdown: &str,
+    width: u16,
+    cell: (u16, u16),
+    image_sizes: ImageSizes,
+    colors: MarkdownColors,
+    link_urls: LinkUrls,
+    family: Option<&str>,
+) -> Laid {
     let mut ctx = Ctx {
-        laid: Laid::default(),
+        laid: Laid {
+            font_cell_width: cell.0,
+            ..Laid::default()
+        },
         image_sizes,
         colors,
         link_urls,
         cell,
+        family,
+        quote_depth: 0,
     };
     for node in parse(markdown, true) {
         if spaced_above(&node) {

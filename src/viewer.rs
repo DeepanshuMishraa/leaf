@@ -46,6 +46,7 @@ use crate::outline::{self, Ask, OpenOutline, OutlineAction, OutlineForm, Pinned}
 use crate::picture;
 use crate::progress::{Bookmark, ImageMode, Progress, Scroll};
 use crate::readerkeys::{BookmarksAction, InkAction, ReaderAction};
+use crate::readertext::{self, Paint};
 use crate::remote::{self, Command};
 use crate::render::{self, DIM, Laid};
 use crate::stroke::{self, Cells, Corner, FRAME_PAD, Point, Stroke, Trace};
@@ -135,6 +136,7 @@ pub(crate) struct Viewport {
     width: u16,
     mode: Mode,
     look: Option<crate::doc::Look>,
+    font: Option<(String, (u16, u16))>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -379,6 +381,55 @@ struct Marks<'a> {
     said: Option<Said>,
 }
 
+impl Marks<'_> {
+    fn style(
+        self,
+        mut style: Style,
+        highlights: &[Highlight],
+        page: usize,
+        source: Option<std::ops::Range<usize>>,
+    ) -> Style {
+        let Some(source) = source else { return style };
+        let overlaps = |start, end| source.start < end && start < source.end;
+        if let Some(h) = highlights
+            .iter()
+            .find(|h| h.page == page && overlaps(h.start, h.end))
+        {
+            style = style.bg(h.hue.marker()).fg(MARK_INK);
+        }
+        if self.found.iter().any(|&(start, end)| overlaps(start, end)) {
+            let here = self
+                .here
+                .is_some_and(|m| m.page == page && overlaps(m.start, m.end));
+            style = style.bg(if here { FOUND_HERE } else { FOUND }).fg(MARK_INK);
+        }
+        if self
+            .said
+            .is_some_and(|s| s.page == page && overlaps(s.start, s.end))
+        {
+            style = style
+                .fg(Color::Reset)
+                .bg(Color::Reset)
+                .add_modifier(Modifier::REVERSED | Modifier::BOLD);
+        }
+        let first = TextPos {
+            page,
+            offset: source.start,
+        };
+        let last = TextPos {
+            page,
+            offset: source.end,
+        };
+        if self
+            .selection
+            .is_some_and(|(start, end)| start < last && first < end)
+        {
+            style = style.bg(SELECTION).fg(Color::Reset);
+        }
+        style
+    }
+}
+
 /// What a row on screen shows.
 #[derive(Debug, Clone, Copy)]
 struct ScreenRow {
@@ -479,6 +530,10 @@ pub struct App {
     doc: Doc,
     options: ViewerOptions,
     picker: Picker,
+    reader_font: Option<String>,
+    font_notice: Option<String>,
+    font_cell: (u16, u16),
+    font_images: HashMap<u64, (Vec<Paint>, kitty::Image)>,
     /// Column width pages are laid out at.
     width: u16,
     /// Starts at the configured width; `<`, `>` and `=` change it.
@@ -635,7 +690,11 @@ impl App {
             options.speed,
             std::mem::replace(&mut options.speech, Backend::Edge),
         );
-        App {
+        let font = picker.font_size();
+        let mut look = Look::detect();
+        look.watch_reader_font();
+        let saved_font = look.reader_font().map(str::to_owned);
+        let mut app = App {
             narrator,
             follow: true,
             next_serial: strokes.len() as u64,
@@ -662,6 +721,10 @@ impl App {
             doc,
             options,
             picker,
+            reader_font: None,
+            font_notice: None,
+            font_cell: (font.width.max(1), font.height.max(1)),
+            font_images: HashMap::new(),
             width: 0,
             laid: HashMap::new(),
             mode: Mode::Scroll,
@@ -670,7 +733,7 @@ impl App {
             view_height: 1,
             ink: None,
             paper: None,
-            look: Look::detect(),
+            look,
             news: News::unseen(),
             clock: usage::Clock::start(),
             selection: None,
@@ -693,7 +756,36 @@ impl App {
             folder,
             go: None,
             quit: false,
+        };
+        app.set_reader_font(saved_font);
+        app
+    }
+
+    fn set_reader_font(&mut self, requested: Option<String>) {
+        self.font_notice = None;
+        let family = requested.filter(|family| {
+            if self.kitty.is_none() {
+                self.font_notice =
+                    Some("reader fonts need Kitty graphics here · using terminal font".into());
+                return false;
+            }
+            if !crate::readerfont::available(family) {
+                self.font_notice = Some(format!("{family} is missing · using terminal font"));
+                return false;
+            }
+            true
+        });
+        if self.reader_font != family {
+            self.reflow_reader_font();
+            self.reader_font = family;
         }
+    }
+
+    fn reflow_reader_font(&mut self) {
+        if self.width > 0 && self.anchor.is_none() {
+            self.anchor = self.first_anchor();
+        }
+        self.laid.clear();
     }
 
     /// Where a picture file sits among the pictures in its folder, if it has company.
@@ -799,13 +891,24 @@ impl App {
         } else {
             render::LinkUrls::Show
         };
-        let laid = Rc::new(render::layout_with_colors(
+        let family = if self.shown_as == Some(crate::doc::Look::Original) {
+            None
+        } else {
+            self.reader_font.as_deref()
+        };
+        let cell = if family.is_some() {
+            self.font_cell
+        } else {
+            (font.width, font.height)
+        };
+        let laid = Rc::new(render::layout_reader(
             &markdown,
             self.width,
-            (font.width, font.height),
+            cell,
             &sizes,
             self.markdown_colors(),
             link_urls,
+            family,
         ));
         self.laid.insert(page, (laid.clone(), markdown.is_empty()));
         laid
@@ -982,7 +1085,7 @@ impl App {
                 crate::doc::Look::Terminal => format!("{footer} · o original look"),
             };
         }
-        match &self.notice {
+        match self.notice.as_ref().or(self.font_notice.as_ref()) {
             Some(notice) => format!("{footer} · {notice}"),
             None if hidden => format!("{footer} · drawings here need Kitty graphics to show"),
             None => footer,
@@ -1077,6 +1180,10 @@ impl App {
                 width: self.width,
                 mode: self.mode,
                 look: self.shown_as,
+                font: self
+                    .reader_font
+                    .clone()
+                    .map(|family| (family, self.font_cell)),
             },
         })
     }
@@ -1110,7 +1217,12 @@ impl App {
                 return;
             }
         }
-        if self.width != viewport.width || self.mode != viewport.mode {
+        let same_font = match (&self.reader_font, &viewport.font) {
+            (None, None) => true,
+            (Some(family), Some((old, cell))) => family == old && self.font_cell == *cell,
+            _ => false,
+        };
+        if self.width != viewport.width || self.mode != viewport.mode || !same_font {
             self.scroll_to_anchor(anchor.offset);
         }
     }
@@ -1136,7 +1248,10 @@ impl App {
     }
 
     fn hold_anchor(&mut self) {
-        if self.mode == Mode::Scroll && self.width > 0 && self.anchor.is_none() {
+        if (self.mode == Mode::Scroll || self.reader_font.is_some())
+            && self.width > 0
+            && self.anchor.is_none()
+        {
             self.anchor = Some(self.top_anchor());
         }
     }
@@ -1349,6 +1464,7 @@ impl App {
             art::curtains(f.buffer_mut(), text, self.column, ink);
         }
 
+        self.placements.clear();
         let selection = self.selection.map(Selection::range);
         let screen = self.screen.clone();
         let found = self.matches_on(&screen);
@@ -1363,6 +1479,16 @@ impl App {
                 said: self.narrator.said(),
             };
             self.draw_row(f, page, row, self.column.y + y as u16, marks);
+        }
+        if let Some(kitty) = &mut self.kitty {
+            let used: HashSet<_> = self.placements.iter().map(|(image, _)| image.id).collect();
+            self.font_images.retain(|_, (_, image)| {
+                let keep = used.contains(&image.id);
+                if !keep {
+                    kitty.free(*image);
+                }
+                keep
+            });
         }
         self.draw_figures(f, &screen);
         self.draw_strokes(text);
@@ -1483,49 +1609,25 @@ impl App {
         let Some(line) = laid.rows.get(row - prefix) else {
             return;
         };
-        let highlights: Vec<&Highlight> =
-            self.highlights.iter().filter(|h| h.page == page).collect();
+        let font_line = laid.font_rows.get(&(row - prefix));
+        let drawn = font_line.is_some_and(|line| self.draw_font_row(line, page, y, marks));
         let buf = f.buffer_mut();
         for seg in &line.segs {
+            if drawn
+                && font_line
+                    .is_some_and(|line| f32::from(seg.x) * f32::from(self.font_cell.0) >= line.left)
+            {
+                continue;
+            }
             let mut x = column.x + seg.x;
             for (i, c) in seg.text.chars().enumerate() {
-                let mut style = seg.style;
-                if let Some(offset) = seg.offset.map(|o| o + i) {
-                    let at = TextPos { page, offset };
-                    if let Some(h) = highlights
-                        .iter()
-                        .find(|h| h.start <= offset && offset < h.end)
-                    {
-                        style = style.bg(h.hue.marker()).fg(MARK_INK);
-                    }
-                    if marks
-                        .found
-                        .iter()
-                        .any(|&(start, end)| start <= offset && offset < end)
-                    {
-                        let here = marks
-                            .here
-                            .is_some_and(|m| m.page == page && m.start <= offset && offset < m.end);
-                        style = style.bg(if here { FOUND_HERE } else { FOUND }).fg(MARK_INK);
-                    }
-                    // The word being read aloud, in the terminal's own colors turned over.
-                    if marks
-                        .said
-                        .is_some_and(|s| s.page == page && s.start <= offset && offset < s.end)
-                    {
-                        style = style
-                            .fg(Color::Reset)
-                            .bg(Color::Reset)
-                            .add_modifier(Modifier::REVERSED | Modifier::BOLD);
-                    }
-                    if marks
-                        .selection
-                        .is_some_and(|(start, end)| start <= at && at < end)
-                    {
-                        style = style.bg(SELECTION).fg(Color::Reset);
-                    }
-                }
                 if x < column.right() {
+                    let style = marks.style(
+                        seg.style,
+                        &self.highlights,
+                        page,
+                        seg.offset.map(|o| o + i..o + i + 1),
+                    );
                     buf.set_string(x, y, c.to_string(), style);
                 }
                 x += char_width(c);
@@ -1533,9 +1635,56 @@ impl App {
         }
     }
 
+    fn draw_font_row(
+        &mut self,
+        line: &readertext::Line,
+        page: usize,
+        y: u16,
+        marks: Marks,
+    ) -> bool {
+        if line.clusters.is_empty() {
+            return true;
+        }
+        let colors = self.look.colors();
+        let fg = *self.ink.get_or_insert_with(|| {
+            query_color(10).unwrap_or(if colors.light { [32; 3] } else { FALLBACK_INK })
+        });
+        let paints = line
+            .clusters
+            .iter()
+            .map(|cluster| {
+                let style = marks.style(
+                    cluster.style,
+                    &self.highlights,
+                    page,
+                    cluster.source.clone(),
+                );
+                Paint::new(style, colors, fg)
+            })
+            .collect::<Vec<_>>();
+        let Some(kitty) = &mut self.kitty else {
+            return false;
+        };
+        let rect = Rect::new(self.column.x, y, self.column.width, 1);
+        if let Some((previous, image)) = self.font_images.get(&line.id)
+            && *previous == paints
+        {
+            self.placements.push((*image, rect));
+            return true;
+        }
+        let pixels = line.pixels(u32::from(rect.width) * u32::from(self.font_cell.0), &paints);
+        let Some(image) = kitty.upload(&pixels, rect.width, 1, 0) else {
+            return false;
+        };
+        if let Some((_, old)) = self.font_images.insert(line.id, (paints, image)) {
+            kitty.free(old);
+        }
+        self.placements.push((image, rect));
+        true
+    }
+
     /// Draws the visible part of each figure on screen.
     fn draw_figures(&mut self, f: &mut Frame, screen: &[Option<ScreenRow>]) {
-        self.placements.clear();
         let mut used: HashSet<ProtocolKey> = HashSet::new();
         let mut pixels_used: HashSet<(String, ImageMode)> = HashSet::new();
         let pages: Vec<usize> = {
@@ -1698,9 +1847,22 @@ impl App {
     /// ids again shows nothing: every figure and stroke is uploaded afresh.
     fn resized(&mut self, width: u16) {
         self.screen_width = width;
+        if let Ok(window) = crossterm::terminal::window_size()
+            && let Some(w) = window.width.checked_div(window.columns).filter(|&n| n > 0)
+            && let Some(h) = window.height.checked_div(window.rows).filter(|&n| n > 0)
+            && self.font_cell != (w, h)
+        {
+            if self.reader_font.is_some() {
+                self.reflow_reader_font();
+            }
+            self.font_cell = (w, h);
+        }
         if let Some(kitty) = &mut self.kitty {
             kitty.reset();
             for (_, image) in self.ink_drawn.drain() {
+                kitty.free(image);
+            }
+            for (_, (_, image)) in self.font_images.drain() {
                 kitty.free(image);
             }
         }
@@ -3409,10 +3571,13 @@ impl App {
         let row = y.checked_sub(self.column.y)?;
         let slot = (*self.screen.get(row as usize)?)?;
         let laid = self.laid(slot.page);
-        let row = laid
-            .rows
-            .get(slot.row.checked_sub(self.prefix(slot.page))?)?;
+        let index = slot.row.checked_sub(self.prefix(slot.page))?;
+        let row = laid.rows.get(index)?;
         let col = x.checked_sub(self.column.x)?;
+        if let Some(line) = laid.font_rows.get(&index) {
+            let pixel = (f32::from(col) + 0.5) * f32::from(self.font_cell.0);
+            return laid.link_at(line.offset_at(pixel, false)?).cloned();
+        }
         for seg in &row.segs {
             let Some(offset) = seg.offset else { continue };
             let mut sx = seg.x;
@@ -3515,6 +3680,21 @@ impl App {
             .enumerate()
             .skip(slot.row.saturating_sub(prefix));
         for (i, row) in text_rows {
+            if let Some(line) = laid.font_rows.get(&i) {
+                let offset = if i + prefix != slot.row {
+                    row.segs.iter().find_map(|seg| seg.offset)
+                } else {
+                    let pixel = (f32::from(col) + 0.5) * f32::from(self.font_cell.0);
+                    line.offset_at(pixel, true)
+                };
+                if let Some(offset) = offset {
+                    return Some(TextPos {
+                        page: slot.page,
+                        offset,
+                    });
+                }
+                continue;
+            }
             let segs: Vec<&render::Seg> = row.segs.iter().filter(|s| s.offset.is_some()).collect();
             let (Some(first), Some(last)) = (segs.first(), segs.last()) else {
                 continue;
@@ -4121,7 +4301,15 @@ impl App {
             // Following the terminal's theme reads its reply from stdin, so it's
             // asked only after a wait that no key broke.
             let markdown_colors = self.markdown_colors();
+            let font = self.look.reader_font().map(str::to_owned);
+            let colors = self.look.colors();
             if self.look.refresh(quiet && !event::poll(Duration::ZERO)?) {
+                if self.look.reader_font() != font.as_deref() {
+                    self.set_reader_font(self.look.reader_font().map(str::to_owned));
+                }
+                if self.look.colors() != colors {
+                    self.ink = None;
+                }
                 if self.markdown_colors() != markdown_colors {
                     self.laid.clear();
                 }
@@ -4530,6 +4718,85 @@ mod tests {
     }
 
     #[test]
+    fn a_font_switch_reflows_in_place_and_links_and_selection_follow_the_pixels() {
+        let Some(family) = ["Georgia", "DejaVu Serif", "Liberation Serif"]
+            .into_iter()
+            .find(|family| crate::readerfont::available(family))
+        else {
+            return;
+        };
+        let first =
+            "This opening paragraph contains enough words to wrap around the reading column. "
+                .repeat(5);
+        let last = "More text to leave space below the link when the book reflows. ".repeat(45);
+        let text = format!(
+            "{first}\n\n[The reference link](https://example.org) is in this paragraph.\n\n{last}"
+        );
+        let options = ViewerOptions {
+            hide_link_urls: true,
+            ..ViewerOptions::default()
+        };
+        let mut screen = Screen::new(book(&[&text]), 55, 14, options);
+        screen.app.scroll_by(3);
+        screen.draw();
+        let before = screen.app.top_anchor();
+        let source = screen.app.laid(0).text.clone();
+        screen.app.kitty = Some(Kitty::default());
+        screen.app.ink = Some(FALLBACK_INK);
+        screen.app.font_cell = (9, 20);
+        screen.app.set_reader_font(Some(family.into()));
+        screen.draw();
+        assert_eq!(screen.app.laid(0).text, source);
+        assert_eq!(screen.app.screen_row(0, before), Some(0));
+        assert!(!screen.app.placements.is_empty());
+
+        let laid = screen.app.laid(0);
+        let (range, target) = laid.links.first().unwrap().clone();
+        screen.app.scroll_to_anchor(range.start);
+        screen.draw();
+        let y = screen.app.screen_row(0, range.start).unwrap() as u16;
+        let x = screen.app.column.x..screen.app.column.right();
+        let link_cell = x
+            .clone()
+            .find(|&x| screen.app.link_under(x, y) == Some(target.clone()))
+            .expect("the drawn link can be reached by the mouse");
+        let start = screen.app.hit(link_cell, y).unwrap();
+        assert!(range.contains(&start.offset));
+        let end = x
+            .filter_map(|x| screen.app.hit(x, y))
+            .find(|at| at.offset == range.end)
+            .unwrap();
+        screen.app.selection = Some(Selection {
+            anchor: start,
+            head: end,
+        });
+        let expected: String = source[start.offset..end.offset].iter().collect();
+        assert_eq!(screen.app.selected_text(), expected);
+        screen.draw();
+
+        screen.app.set_reader_font(None);
+        let frame = screen.draw();
+        assert!(frame.contains("The reference link"));
+        assert!(screen.app.placements.is_empty());
+        assert_eq!(screen.app.selected_text(), expected);
+    }
+
+    #[test]
+    fn a_saved_font_falls_back_when_the_terminal_cannot_draw_it() {
+        let mut screen = Screen::new(
+            book(&["A paragraph of text."]),
+            100,
+            12,
+            ViewerOptions::default(),
+        );
+        screen.app.set_reader_font(Some("Georgia".into()));
+        let frame = screen.draw();
+        assert!(frame.contains("A paragraph of text."));
+        assert!(screen.app.laid(0).font_rows.is_empty());
+        assert!(frame.contains("using terminal font"));
+    }
+
+    #[test]
     fn clicking_a_web_link_opens_it_in_the_browser() {
         let (mut s, dir, opened) = linked_note("web", "Read [the docs](https://x.dev/a) now.");
         let (x, y) = s.find("docs");
@@ -4855,6 +5122,7 @@ mod tests {
                 width: 76,
                 mode: Mode::Scroll,
                 look: None,
+                font: None,
             },
         };
         for stack in [&mut history.back, &mut history.forward] {

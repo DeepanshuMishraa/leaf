@@ -25,6 +25,7 @@ pub struct Item {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub subtitle: String,
     /// One of Rex's icon names; any other is dropped with a warning.
+    #[serde(skip_serializing_if = "str::is_empty")]
     pub icon: &'static str,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub detail: String,

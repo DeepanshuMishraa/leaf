@@ -558,6 +558,31 @@ function M.setup(opts)
     end,
   }
 
+  rex.action{
+    name = "leaf_reader_font",
+    title = "Leaf: Reader Font…",
+    description = "Choose an installed font for reading documents in Leaf.",
+    category = "Leaf",
+    keywords = "leaf reader font typeface typography terminal",
+    run = function(ctx)
+      if ctx.server == nil then
+        local picked, reason = ask_from("font", {
+          title = "Reader font",
+          placeholder = "Search installed fonts",
+        })
+        if picked ~= nil then
+          local result = rex.exec(argv("font", "select", picked), { env = env, timeout = 15 })
+          if result == nil or not result.ok then
+            error((result and result.stderr) or "leaf: couldn't save the reader font", 0)
+          end
+          return
+        end
+        if reason ~= "fallback" then return end
+      end
+      popover(ctx, "Reader font", pane_command(ctx, "font", "--pick"), cwd(ctx))
+    end,
+  }
+
   -- While a document or a diff is open --------------------------------------------
   --
   -- Rex can't hide an action per pane, so these are only defined while leaf
