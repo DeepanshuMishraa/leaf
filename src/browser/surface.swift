@@ -80,7 +80,9 @@ final class Surface: NSObject {
     var lastCapture = Date.distantPast
     /// The last press, to count double and triple clicks.
     var lastPress: (point: NSPoint, time: TimeInterval, count: Int)?
-    var pasteboardCount = NSPasteboard.general.changeCount
+    /// What was on the clipboard before leaf put pasted text there, and the
+    /// change count of leaf's own text, until it's put back.
+    var pasteSnapshot: (items: [NSPasteboardItem], ours: Int)?
     /// The toolbar button under the pointer, drawn lit.
     var hovered: ToolButton?
 
@@ -216,9 +218,12 @@ final class Surface: NSObject {
         capturing = true
         lastCapture = Date()
         window.displayIfNeeded()
+        // The size goes with the picture: a resize can land before it's sent.
+        let (size, pixels) = (browser.root.frame.size, self.pixels)
         if let picture = windowPicture() {
-            let size = browser.root.frame.size
-            output.queue.async { self.send(layers: [(picture, CGRect(origin: .zero, size: size))]) }
+            output.queue.async {
+                self.send(layers: [(picture, CGRect(origin: .zero, size: size))], size: size, pixels: pixels)
+            }
             return
         }
         // No picture from the window server (the displays are asleep, say):
@@ -233,7 +238,8 @@ final class Surface: NSObject {
             answered = true
             if let page { self.lastPage = page }
             let layers = self.composed(page: self.lastPage)
-            self.output.queue.async { self.send(layers: layers) }
+            let (size, pixels) = (self.browser.root.frame.size, self.pixels)
+            self.output.queue.async { self.send(layers: layers, size: size, pixels: pixels) }
         }
         browser.web.takeSnapshot(with: configuration) { page, _ in
             finish(page?.cgImage(forProposedRect: nil, context: nil, hints: nil))
@@ -264,9 +270,8 @@ final class Surface: NSObject {
 
     /// Turns layers into a frame and sends it, unless it's the one sent
     /// last. Runs on `output.queue`. leaf decides how sharp to show it.
-    func send(layers: [(image: CGImage, rect: CGRect)]) {
+    func send(layers: [(image: CGImage, rect: CGRect)], size: CGSize, pixels: CGSize) {
         let (width, height) = (Int(pixels.width), Int(pixels.height))
-        let size = browser.root.frame.size
         let frame: Data?
         if layers.count == 1, let only = layers.first, only.image.width == width, only.image.height == height {
             frame = Surface.bytes(of: only.image)
@@ -574,48 +579,56 @@ final class Surface: NSObject {
         // ⌘ and ⌃ shortcuts go to the menu bar first, as they would in front:
         // the app is never active, so AppKit won't offer them itself.
         if flags.contains(.command) || flags.contains(.control) {
-            if performMenuItem(for: down, in: NSApp.mainMenu) || target.performKeyEquivalent(with: down) {
-                if unmodified == "c" || unmodified == "x" { shareClipboard() }
+            let before = NSPasteboard.general.changeCount
+            if let action = performMenuItem(for: down, in: NSApp.mainMenu) {
+                // Only what a copy or cut put there leaves the Mac.
+                if action == #selector(NSText.copy(_:)) || action == #selector(NSText.cut(_:)) {
+                    shareClipboard(changedFrom: before)
+                }
                 return
             }
+            if target.performKeyEquivalent(with: down) { return }
         }
         target.sendEvent(down)
         target.sendEvent(up)
     }
 
     /// Finds the menu item a key event names and performs it, aiming items
-    /// without a target at the window's focus.
-    func performMenuItem(for event: NSEvent, in menu: NSMenu?) -> Bool {
-        guard let menu else { return false }
+    /// without a target at the window's focus. The action, when one ran.
+    func performMenuItem(for event: NSEvent, in menu: NSMenu?) -> Selector? {
+        guard let menu else { return nil }
         let wanted = event.modifierFlags.intersection([.command, .shift, .option, .control])
         let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
         for item in menu.items {
-            if performMenuItem(for: event, in: item.submenu) { return true }
+            if let action = performMenuItem(for: event, in: item.submenu) { return action }
             guard let action = item.action, !item.keyEquivalent.isEmpty else { continue }
             var mask = item.keyEquivalentModifierMask
             // An upper-case key equivalent means shift.
             if item.keyEquivalent != item.keyEquivalent.lowercased() { mask.insert(.shift) }
             guard item.keyEquivalent.lowercased() == key, mask == wanted else { continue }
+            let performed: Bool
             if let target = item.target {
-                return NSApp.sendAction(action, to: target, from: item)
+                performed = NSApp.sendAction(action, to: target, from: item)
+            } else {
+                performed = (window.attachedSheet ?? window).firstResponder?.tryToPerform(action, with: item) ?? false
             }
-            let focus = (window.attachedSheet ?? window).firstResponder
-            return focus?.tryToPerform(action, with: item) ?? false
+            return performed ? action : nil
         }
-        return false
+        return nil
     }
 
-    /// After a copy or cut, hands what was copied to leaf, which puts it on
-    /// the clipboard of whatever device shows the terminal.
-    func shareClipboard(tries: Int = 6) {
+    /// After a copy or cut, hands what it copied to leaf, which puts it on
+    /// the clipboard of whatever device shows the terminal. WebKit copies a
+    /// moment later, so this waits for the clipboard to change from `count`,
+    /// what it was just before.
+    func shareClipboard(changedFrom count: Int, tries: Int = 6) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
             guard let self else { return }
             let board = NSPasteboard.general
-            guard board.changeCount != self.pasteboardCount else {
-                if tries > 0 { self.shareClipboard(tries: tries - 1) }
+            guard board.changeCount != count else {
+                if tries > 0 { self.shareClipboard(changedFrom: count, tries: tries - 1) }
                 return
             }
-            self.pasteboardCount = board.changeCount
             if let text = board.string(forType: .string), !text.isEmpty {
                 _ = self.output.tell(["clipboard": ["text": text]])
             }
@@ -640,24 +653,32 @@ final class Surface: NSObject {
     func insert(_ text: String) {
         guard !text.isEmpty else { return }
         let board = NSPasteboard.general
-        let saved = board.pasteboardItems?.map { item -> NSPasteboardItem in
-            let copy = NSPasteboardItem()
-            for type in item.types {
-                if let data = item.data(forType: type) { copy.setData(data, forType: type) }
-            }
-            return copy
+        // Pastes in quick succession keep the clipboard from before the
+        // first: the one in between is leaf's own.
+        let saved: [NSPasteboardItem]
+        if let pending = pasteSnapshot, board.changeCount == pending.ours {
+            saved = pending.items
+        } else {
+            saved = board.pasteboardItems?.map { item -> NSPasteboardItem in
+                let copy = NSPasteboardItem()
+                for type in item.types {
+                    if let data = item.data(forType: type) { copy.setData(data, forType: type) }
+                }
+                return copy
+            } ?? []
         }
         board.clearContents()
         board.setString(text, forType: .string)
         let ours = board.changeCount
-        pasteboardCount = ours
+        pasteSnapshot = (saved, ours)
         key("", text: "v", mods: .command)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-            // Something copied since then stays.
+            // A later paste restores instead; something copied since stays.
+            guard let self, let pending = self.pasteSnapshot, pending.ours == ours else { return }
+            self.pasteSnapshot = nil
             guard board.changeCount == ours else { return }
             board.clearContents()
-            if let saved, !saved.isEmpty { board.writeObjects(saved) }
-            self?.pasteboardCount = board.changeCount
+            if !pending.items.isEmpty { board.writeObjects(pending.items) }
         }
     }
 
@@ -716,17 +737,22 @@ final class Chooser: NSView {
             event.preventDefault();
             el.focus();
             window.__leafSelect = el;
+            // The rows stand for these options, wherever the page moves them.
+            window.__leafOptions = Array.from(el.options).slice(0, 1000);
             const rect = el.getBoundingClientRect();
-            const options = Array.from(el.options).slice(0, 1000).map((o) => ({
+            const options = window.__leafOptions.map((o) => ({
               label: (o.label || o.text || "").trim(),
               disabled: o.disabled || (o.parentElement && o.parentElement.tagName === "OPTGROUP" && o.parentElement.disabled),
             }));
             window.webkit.messageHandlers.leaf.postMessage({ choose: options, selected: el.selectedIndex,
               at: [rect.left, rect.bottom, rect.width] });
           }, true);
-          window.__leafChoose = (index) => {
+          window.__leafChoose = (row) => {
             const el = window.__leafSelect;
-            if (!el || index < 0 || index >= el.options.length || el.selectedIndex === index) return;
+            const option = (window.__leafOptions || [])[row];
+            if (!el || !option || option.disabled) return;
+            const index = Array.from(el.options).indexOf(option);
+            if (index < 0 || el.selectedIndex === index) return;
             el.selectedIndex = index;
             el.dispatchEvent(new Event("input", { bubbles: true }));
             el.dispatchEvent(new Event("change", { bubbles: true }));
@@ -888,7 +914,11 @@ final class Dialog: NSView, NSTextFieldDelegate {
     }
 
     let field: NSTextField?
-    let message = NSTextField(wrappingLabelWithString: "")
+    /// The message scrolls in its own space, so a long one never pushes the
+    /// buttons out of the pane.
+    let message = NSTextView()
+    let messageScroll = NSScrollView()
+    var messageHeight: CGFloat = 0
     let note = NSTextField(labelWithString: "")
     let titleLabel = NSTextField(labelWithString: "")
     var buttons: [NSButton] = []
@@ -938,10 +968,19 @@ final class Dialog: NSView, NSTextFieldDelegate {
         titleLabel.font = .boldSystemFont(ofSize: 13)
         titleLabel.lineBreakMode = .byTruncatingTail
         addSubview(titleLabel)
-        self.message.stringValue = message
+        self.message.string = message
         self.message.font = .systemFont(ofSize: 12)
+        self.message.textColor = .labelColor
+        self.message.isEditable = false
         self.message.isSelectable = false
-        addSubview(self.message)
+        self.message.drawsBackground = false
+        self.message.textContainerInset = .zero
+        self.message.textContainer?.lineFragmentPadding = 0
+        messageScroll.documentView = self.message
+        messageScroll.drawsBackground = false
+        messageScroll.hasVerticalScroller = true
+        messageScroll.autohidesScrollers = true
+        addSubview(messageScroll)
         if let input = self.field {
             input.delegate = self
             input.target = self
@@ -968,10 +1007,13 @@ final class Dialog: NSView, NSTextFieldDelegate {
     func place() {
         guard let root = superview else { return }
         let width = min(460, root.bounds.width - 24)
-        message.preferredMaxLayoutWidth = width - 32
-        let textHeight: CGFloat = message.stringValue.isEmpty ? 0 : 6 + ceil(message.fittingSize.height)
         let fieldHeight: CGFloat = field == nil ? 0 : 34
-        let height: CGFloat = 32 + textHeight + fieldHeight + 64
+        // The title, the field and the buttons always fit; the message gets
+        // what's left of the pane, and scrolls past that.
+        let fixed: CGFloat = 32 + fieldHeight + 64 + (message.string.isEmpty ? 0 : 6)
+        let room = max(36, root.bounds.height - 24 - fixed)
+        messageHeight = message.string.isEmpty ? 0 : min(naturalHeight(width: width - 32), room)
+        let height: CGFloat = fixed + messageHeight
         frame = NSRect(x: (root.bounds.width - width) / 2, y: max(12, root.bounds.height - height - 64),
                        width: width, height: height)
         needsLayout = true
@@ -983,10 +1025,11 @@ final class Dialog: NSView, NSTextFieldDelegate {
         var y: CGFloat = 14
         titleLabel.frame = NSRect(x: 16, y: y, width: width - 32, height: 18)
         y += 18
-        if !message.stringValue.isEmpty {
-            let height = ceil(message.fittingSize.height)
-            message.frame = NSRect(x: 16, y: y + 6, width: width - 32, height: height)
-            y += 6 + height
+        if !message.string.isEmpty {
+            messageScroll.frame = NSRect(x: 16, y: y + 6, width: width - 32, height: messageHeight)
+            let natural = naturalHeight(width: width - 32)
+            message.frame = NSRect(x: 0, y: 0, width: messageScroll.contentSize.width, height: natural)
+            y += 6 + messageHeight
         }
         if let field {
             field.frame = NSRect(x: 16, y: y + 10, width: width - 32, height: 24)
@@ -1000,6 +1043,14 @@ final class Dialog: NSView, NSTextFieldDelegate {
             button.frame = NSRect(x: x, y: bounds.height - 12 - 30, width: buttonWidth, height: 30)
             x -= 8
         }
+    }
+
+    /// How tall the message is laid out `width` wide.
+    func naturalHeight(width: CGFloat) -> CGFloat {
+        guard let container = message.textContainer, let layout = message.layoutManager else { return 0 }
+        container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+        layout.ensureLayout(for: container)
+        return ceil(layout.usedRect(for: container).height)
     }
 
     @objc func pressDefault() { press(buttons.first) }
@@ -1043,7 +1094,10 @@ final class Dialog: NSView, NSTextFieldDelegate {
     /// Asks for the paths of files to upload, checking each exists.
     static func upload(in root: NSView, multiple: Bool, directories: Bool, done: @escaping ([URL]?) -> Void) {
         func urls(_ text: String) -> Result<[URL], DialogProblem> {
-            let parts = multiple ? text.split(separator: ",").map(String.init) : [text]
+            // A path that exists as typed is one path, commas and all.
+            let whole = (text.trimmingCharacters(in: .whitespaces) as NSString).expandingTildeInPath
+            let parts = multiple && !FileManager.default.fileExists(atPath: whole)
+                ? text.split(separator: ",").map(String.init) : [text]
             var found: [URL] = []
             for part in parts {
                 let path = (part.trimmingCharacters(in: .whitespaces) as NSString).expandingTildeInPath

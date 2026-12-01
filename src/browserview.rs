@@ -67,7 +67,7 @@ pub enum ViewFailed {
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Command {
     /// The pane's size in pixels, and device pixels per point.
-    Resize { width: u32, height: u32, scale: u32 },
+    Resize { width: u32, height: u32, scale: f64 },
     Mouse {
         action: MouseAction,
         button: Button,
@@ -281,15 +281,16 @@ impl Update {
     /// newer one counts on the older one's having arrived.
     fn merge(&mut self, newer: Update) {
         let older = std::mem::replace(self, newer);
-        if let (
-            Update::Rows {
-                pictures: mut kept, ..
-            },
-            Update::Rows { pictures, .. },
-        ) = (older, &mut *self)
+        if let (Update::Rows { pictures: kept, .. }, Update::Rows { rows, pictures }) =
+            (older, self)
         {
-            kept.extend(std::mem::take(pictures));
-            *pictures = kept;
+            // Rows the newest layout doesn't show are of no use; one that
+            // comes back later is encoded again.
+            for (key, picture) in kept {
+                if rows.contains(&key) {
+                    pictures.entry(key).or_insert(picture);
+                }
+            }
         }
     }
 }
@@ -534,6 +535,9 @@ struct App {
     cell: (u16, u16),
     /// Mouse positions come in pixels (SGR-Pixels, mode 1016), not cells.
     pixel_mouse: bool,
+    /// How many times smaller than the pane the helper draws: 1, except for
+    /// a pane too big for one frame to fit in a message.
+    reduce: u32,
     /// The button held since a press, so its release goes to the browser too.
     pressed: Option<MouseButton>,
     kitty: Kitty,
@@ -583,20 +587,40 @@ impl App {
             rows,
             cell: self.cell,
         };
-        if let Ok(mut shared) = self.grid.lock() {
-            *shared = grid;
+        let changed = self
+            .grid
+            .lock()
+            .map(|mut shared| std::mem::replace(&mut *shared, grid) != grid);
+        if changed.unwrap_or(true) {
+            // Pictures are placed at the size they were made for.
+            for (_, old) in self.pictures.drain() {
+                self.kitty.free(old);
+            }
+            if let Some(old) = self.whole.take() {
+                self.kitty.free(old);
+            }
+            self.rows.clear();
         }
         let (width, height) = grid.pixels();
+        self.reduce = reduction(width, height);
         let command = Command::Resize {
-            width,
-            height,
-            scale: self.scale(),
+            width: width / self.reduce,
+            height: height / self.reduce,
+            scale: f64::from(self.scale()) / f64::from(self.reduce),
         };
         self.send(&command);
     }
 
     fn key(&mut self, key: KeyEvent) {
         if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
+            return;
+        }
+        // `cmd` belongs to the page. Key bindings can't name it, so a plain
+        // `z` binding would otherwise take `cmd+z` too.
+        if key.modifiers.contains(KeyModifiers::SUPER) {
+            if let Some(command) = page_key(&key) {
+                self.send(&command);
+            }
             return;
         }
         match self.keys.actions(&key).first().copied() {
@@ -615,7 +639,14 @@ impl App {
     }
 
     /// The pixel a mouse report points at.
+    /// The pixel a mouse report points at, in the frames the helper draws.
     fn pixel(&self, event: &MouseEvent) -> (u32, u32) {
+        let (x, y) = self.pane_pixel(event);
+        (x / self.reduce, y / self.reduce)
+    }
+
+    /// The pixel a mouse report points at, in the pane.
+    fn pane_pixel(&self, event: &MouseEvent) -> (u32, u32) {
         if self.pixel_mouse {
             // crossterm takes one off the reported position, and Rex counts
             // pixels from 0, which comes out as the largest number.
@@ -635,7 +666,7 @@ impl App {
     fn mouse(&mut self, event: MouseEvent) {
         let (x, y) = self.pixel(&event);
         let held = mods(event.modifiers);
-        let step = 3 * i32::from(self.cell.1);
+        let step = 3 * i32::from(self.cell.1) / self.reduce as i32;
         let mouse = |action, button: MouseButton, mods| Command::Mouse {
             action,
             button: button.into(),
@@ -668,6 +699,9 @@ impl App {
     fn event(&mut self, event: Event) {
         match event {
             Event::Title { title } => {
+                // A page writes its title, and a control character in it
+                // could end the terminal's title sequence early.
+                let title: String = title.chars().filter(|c| !c.is_control()).collect();
                 let title = match title.trim() {
                     "" | "browser" => "leaf browser".to_owned(),
                     title => title.to_owned(),
@@ -758,6 +792,18 @@ impl App {
         };
         self.kitty.flush(&mut io::stdout(), &wanted)
     }
+}
+
+/// The smallest whole factor that brings a `width` × `height` pane under
+/// the largest frame the helper may send. The page lays out the same; it's
+/// drawn with fewer pixels and stretched over the pane.
+fn reduction(width: u32, height: u32) -> u32 {
+    (1..)
+        .find(|d| {
+            let pixels = u64::from(width / d) * u64::from(height / d);
+            pixels * 4 + 8 <= MAX_MESSAGE as u64
+        })
+        .unwrap_or(1)
 }
 
 /// Whether the terminal reports mouse positions in pixels (DECRQM for mode
@@ -859,6 +905,7 @@ pub fn run(
         size: (cols, rows),
         cell,
         pixel_mouse,
+        reduce: 1,
         pressed: None,
         kitty: Kitty::default(),
         pictures: HashMap::new(),
@@ -1177,7 +1224,15 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_update_keeps_the_pictures_an_unshown_one_brought() {
+    fn a_pane_too_big_for_one_frame_is_drawn_smaller() {
+        assert_eq!(reduction(2109, 1634), 1);
+        let d = reduction(15360, 8640);
+        assert!(d > 1);
+        assert!(u64::from(15360 / d) * u64::from(8640 / d) * 4 + 8 <= MAX_MESSAGE as u64);
+    }
+
+    #[test]
+    fn a_newer_update_keeps_the_pictures_an_unshown_one_brought_that_it_still_shows() {
         let picture = || Encoded::bgra(1, 1, &[0, 0, 0, 255]).unwrap();
         let mut waiting = Update::Rows {
             rows: vec![1, 2],
@@ -1190,6 +1245,8 @@ mod tests {
         let (rows, pictures) = rows_of(waiting);
         assert_eq!(rows, vec![2, 3]);
         assert!(pictures.contains_key(&2) && pictures.contains_key(&3));
+        // Row 1 left the layout, so its picture is dropped.
+        assert!(!pictures.contains_key(&1));
         let mut whole = Update::Whole(picture());
         whole.merge(Update::Rows {
             rows: vec![5],
