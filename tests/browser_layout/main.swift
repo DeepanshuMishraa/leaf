@@ -25,16 +25,18 @@ for compact in [false, true] {
     let toolbar: CGFloat = compact ? 41 : 46
     let preferences: Object = ["paneDensity": compact ? "compact" : "comfortable",
                                "tabStyle": "horizontal", "toolbarBehavior": "alwaysShow"]
-    func configured(_ overrides: Object = [:]) -> Chrome {
+    func configured(_ overrides: Object = [:], fullScreen: Bool = false) -> Chrome {
         let values = preferences.merging(overrides) { _, new in new }
-        return Chrome.current(setting: { values[$0] })
+        return Chrome.current(fullScreen: fullScreen, setting: { values[$0] })
     }
     let top = configured(["tabBarEdge": "top"])
     let bottom = configured(["tabBarEdge": "bottom"])
     precondition(configured() == top)
     precondition(top.top == toolbar && top.bottom == edge && top.floatTop == toolbar)
     precondition(bottom.top == edge && bottom.bottom == toolbar && bottom.floatTop == edge + 34,
-                 "bottom tabs must retain the title area above the floating canvas")
+                 "windowed bottom tabs leave a title strip above the floating canvas")
+    let fullscreenBottom = configured(["tabBarEdge": "bottom"], fullScreen: true)
+    precondition(fullscreenBottom.top == edge && fullscreenBottom.floatTop == edge && fullscreenBottom.bottom == toolbar)
     let window = CGRect(x: 100, y: 50, width: 1000, height: 700)
     for floating in [false, true] {
         let pane = Placement(rect: CGRect(x: 0, y: 0, width: 1, height: 1), focused: true,
@@ -57,8 +59,36 @@ for compact in [false, true] {
         let sidebarTop = configured(values.merging(["tabBarEdge": "top"]) { _, new in new })
         let sidebarBottom = configured(values.merging(["tabBarEdge": "bottom"]) { _, new in new })
         precondition(sidebarTop == sidebarBottom)
-        precondition(sidebarTop.top == edge && sidebarTop.bottom == edge && sidebarTop.floatTop == edge + 34)
+        precondition(sidebarTop.top == edge && sidebarTop.bottom == edge)
+        precondition(sidebarTop.floatTop == edge + (side == "right" ? 34 : 0))
         precondition(side == "left" ? sidebarTop.left == 230 : sidebarTop.right == 230)
+        for fullscreen in [false, true] {
+            let sidebar = configured(values, fullScreen: fullscreen)
+            precondition(sidebar.left == sidebarTop.left && sidebar.right == sidebarTop.right)
+            precondition(sidebar.floatTop == (fullscreen ? edge : sidebarTop.floatTop))
+            let collapsed = configured(values.merging(["sidebarCollapsed": true]) { _, new in new }, fullScreen: fullscreen)
+            precondition(collapsed.left == edge && collapsed.right == edge && collapsed.floatTop == edge + (fullscreen ? 0 : 34))
+        }
+    }
+}
+
+// Visible browser frames recorded for the same Rex float in both window modes.
+let partialFloat = Placement(rect: CGRect(x: 0.1, y: 0.2, width: 0.5, height: 0.6), focused: true,
+                             floating: true, gapOffset: .zero, layerBounds: nil)
+let windowedHost = CGRect(x: 122, y: 87, width: 1512, height: 938)
+let fullscreenHost = CGRect(x: 0, y: 33, width: 1728, height: 1084)
+let frameCases: [(Object, CGRect, CGRect)] = [
+    (["tabStyle": "vertical", "sidebarPosition": "right"], CGRect(x: 258, y: 343, width: 635, height: 495), CGRect(x: 158, y: 291, width: 743, height: 603)),
+    (["tabStyle": "vertical", "sidebarPosition": "left"], CGRect(x: 480, y: 315, width: 635, height: 517), CGRect(x: 380, y: 291, width: 743, height: 603)),
+    (["tabStyle": "horizontal", "tabBarEdge": "top"], CGRect(x: 281, y: 346, width: 746, height: 493), CGRect(x: 180, y: 321, width: 854, height: 581)),
+    // Rex's windowed card spans y=299..<809: the header takes 36pt and the bottom border 1pt.
+    (["tabStyle": "horizontal", "tabBarEdge": "bottom"], CGRect(x: 281, y: 335, width: 746, height: 473), CGRect(x: 180, y: 283, width: 854, height: 581)),
+]
+for (settings, windowed, fullscreen) in frameCases {
+    let values = settings.merging(["sidebarWidth": 230]) { first, _ in first }
+    for (mode, host, expected) in [(false, windowedHost, windowed), (true, fullscreenHost, fullscreen)] {
+        let chrome = Chrome.current(fullScreen: mode) { values[$0] }
+        precondition(chrome.body(partialFloat, in: host) == expected, "incorrect floating frame for \(settings), fullscreen=\(mode)")
     }
 }
 

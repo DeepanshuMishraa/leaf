@@ -199,7 +199,7 @@ struct Chrome: Equatable {
         return sessionID(from: setting("lastFocusedSession"))
     }
 
-    static func current(setting: (String) -> Any? = Chrome.setting) -> Chrome {
+    static func current(fullScreen: Bool = false, setting: (String) -> Any? = Chrome.setting) -> Chrome {
         CFPreferencesAppSynchronize(domain)
         let compact = setting("paneDensity") as? String == "compact"
         let edge: CGFloat = compact ? 0 : 8
@@ -221,16 +221,19 @@ struct Chrome: Equatable {
             chrome.bottom = chrome.top
             chrome.top = edge
         }
-        chrome.floatTop = chrome.top
-        if (vertical || bottomTabs) && toolbar == "alwaysShow" {
-            // Side and bottom tabs leave a title area above Rex's floating
-            // canvas. Tiled panes extend into that area; floats start below it.
-            chrome.floatTop += 34
+        var needsTitleStrip = bottomTabs
+        if vertical {
+            let collapsed = (setting("sidebarCollapsed") as? NSNumber)?.boolValue ?? false
+            let onRight = setting("sidebarPosition") as? String == "right"
+            if !collapsed {
+                let width = CGFloat((setting("sidebarWidth") as? NSNumber)?.doubleValue ?? 240)
+                if onRight { chrome.right = width } else { chrome.left = width }
+            }
+            needsTitleStrip = onRight || collapsed
         }
-        if vertical, !((setting("sidebarCollapsed") as? NSNumber)?.boolValue ?? false) {
-            let width = CGFloat((setting("sidebarWidth") as? NSNumber)?.doubleValue ?? 240)
-            if setting("sidebarPosition") as? String == "right" { chrome.right = width } else { chrome.left = width }
-        }
+        // Bottom tabs and sidebars that leave the window controls exposed reserve
+        // a title strip above windowed floats. Tiled panes use the whole canvas.
+        chrome.floatTop = chrome.top + (needsTitleStrip && !fullScreen && toolbar == "alwaysShow" ? 34 : 0)
         return chrome
     }
 
@@ -368,6 +371,27 @@ enum WindowServer {
             return RexWindow(number: number, pid: pid, bounds: bounds)
         }
     }
+
+    /// AppKit exposes fullscreen state only for our own windows. Query the Rex window's
+    /// live Space membership; the saved Spaces preference can lag even after a transition.
+    static let isFullScreen: (CGWindowID) -> Bool = {
+        typealias Connection = @convention(c) () -> UInt32
+        typealias CopySpaces = @convention(c) (UInt32, UInt32, CFArray) -> Unmanaged<CFArray>?
+        typealias SpaceType = @convention(c) (UInt32, UInt64) -> Int32
+        let loaded = UnsafeMutableRawPointer(bitPattern: -2) // RTLD_DEFAULT
+        guard let connection = dlsym(loaded, "CGSMainConnectionID"),
+              let copy = dlsym(loaded, "CGSCopySpacesForWindows"),
+              let kind = dlsym(loaded, "CGSSpaceGetType") else { return { _ in false } }
+        let mainConnection = unsafeBitCast(connection, to: Connection.self)
+        let copySpaces = unsafeBitCast(copy, to: CopySpaces.self)
+        let spaceType = unsafeBitCast(kind, to: SpaceType.self)
+        return { window in
+            let cid = mainConnection()
+            let allSpaces: UInt32 = 7
+            let spaces = copySpaces(cid, allSpaces, [window] as CFArray)?.takeRetainedValue() as? [NSNumber] ?? []
+            return spaces.contains { spaceType(cid, $0.uint64Value) == 4 } // fullscreen Space
+        }
+    }()
 
     /// One window's current bounds, if it's still on screen.
     static func bounds(of number: CGWindowID) -> CGRect? {
@@ -2028,6 +2052,17 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         }
     }
 
+    func refreshChrome() {
+        let fullScreen = rex.map { WindowServer.isFullScreen($0.number) } ?? false
+        chrome = Chrome.current(fullScreen: fullScreen)
+        // A fullscreen host lives in a new Space each time. follow() orders the page out
+        // when its host isn't on screen, so it only paints while Rex is visible.
+        if window.collectionBehavior.contains(.canJoinAllSpaces) != fullScreen {
+            if fullScreen { window.collectionBehavior.insert(.canJoinAllSpaces) }
+            else { window.collectionBehavior.remove(.canJoinAllSpaces) }
+        }
+    }
+
     func start() {
         // Switching sessions in the Rex sidebar need not change this session's server-side layout.
         shownSession = Chrome.shownSession()
@@ -2062,12 +2097,15 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self else { return }
             if getppid() != self.parent { self.shutDown() }
-            self.chrome = Chrome.current()
+            self.refreshChrome()
             self.followRexAppearance()
             self.pollBarMode(animated: true)
             self.refresh()
         }
         let center = NSWorkspace.shared.notificationCenter
+        center.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) {
+            [weak self] _ in self?.refreshChrome()
+        }
         center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) {
             [weak self] note in self?.applicationActivated(note)
         }
@@ -2216,6 +2254,7 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         var bounds = rex.flatMap { WindowServer.bounds(of: $0.number) }
         if bounds == nil {
             rex = pickRexWindow()
+            if rex != nil { refreshChrome() }
             bounds = rex.flatMap { WindowServer.bounds(of: $0.number) }
         }
         guard let target = rex, let bounds,
