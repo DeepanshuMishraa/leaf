@@ -181,8 +181,8 @@ pub trait Source {
     /// The pixels of an embedded image, at most `width` pixels wide, or `None`
     /// if it can't be decoded.
     fn decode(&self, id: &str, width: u32) -> Option<RgbaImage>;
-    /// Whether an embedded image is a diagram, drawn in the terminal's colors.
-    fn is_diagram(&self, _id: &str) -> bool {
+    /// Whether an embedded image is drawn in the terminal's colors.
+    fn is_themed_image(&self, _id: &str) -> bool {
         false
     }
     /// Whether an embedded image is a whole page drawn as designed, shown
@@ -190,7 +190,7 @@ pub trait Source {
     fn is_page(&self, _id: &str) -> bool {
         false
     }
-    /// A diagram drawn in `ink` on a transparent `paper`, at most `width` pixels wide.
+    /// An image drawn in `ink` on a transparent `paper`, at most `width` pixels wide.
     fn draw(&self, _id: &str, _width: u32, _ink: Rgb, _paper: Rgb) -> Option<RgbaImage> {
         None
     }

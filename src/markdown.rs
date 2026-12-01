@@ -1,5 +1,5 @@
 //! Markdown files and links, read as written. Images beside the file (or
-//! relative to the link) show inline, and so do Mermaid diagrams.
+//! relative to the link) show inline, along with Mermaid diagrams and TeX math.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -15,6 +15,7 @@ use regex::Regex;
 use url::Url;
 
 use crate::doc::{Doc, Source};
+use crate::math::{self, Formula};
 use crate::mermaid::{self, Diagram};
 use crate::mono::Rgb;
 use crate::render;
@@ -236,6 +237,7 @@ struct MarkdownSource {
     text: Rc<str>,
     images: Vec<Image>,
     diagrams: Vec<Diagram>,
+    formulas: RefCell<HashMap<String, Option<Formula>>>,
     /// Pixel sizes read from file headers, asked for on every layout.
     sizes: RefCell<HashMap<usize, Option<(u32, u32)>>>,
 }
@@ -250,6 +252,15 @@ impl MarkdownSource {
         self.diagrams
             .get(id.strip_prefix(DIAGRAM)?.parse::<usize>().ok()?)
     }
+
+    fn with_formula<T>(&self, id: &str, f: impl FnOnce(&Formula) -> T) -> Option<T> {
+        let (tex, display) = math::source(id)?;
+        let mut formulas = self.formulas.borrow_mut();
+        if !formulas.contains_key(id) {
+            formulas.insert(id.to_owned(), Formula::new(tex, display));
+        }
+        formulas.get(id)?.as_ref().map(f)
+    }
 }
 
 impl Source for MarkdownSource {
@@ -262,6 +273,9 @@ impl Source for MarkdownSource {
     fn image_size(&self, id: &str) -> Option<(u32, u32)> {
         if let Some(diagram) = self.diagram(id) {
             return Some(diagram.size);
+        }
+        if math::source(id).is_some() {
+            return self.with_formula(id, Formula::size);
         }
         let (index, image) = self.image(id)?;
         *self
@@ -299,12 +313,15 @@ impl Source for MarkdownSource {
         crate::prmedia::draw_svg(&tree, width.min(tree.size().width().ceil() as u32))
     }
 
-    fn is_diagram(&self, id: &str) -> bool {
-        self.diagram(id).is_some()
+    fn is_themed_image(&self, id: &str) -> bool {
+        self.diagram(id).is_some() || math::source(id).is_some()
     }
 
     fn draw(&self, id: &str, width: u32, ink: Rgb, paper: Rgb) -> Option<RgbaImage> {
-        self.diagram(id)?.rasterize(width, ink, paper)
+        if let Some(diagram) = self.diagram(id) {
+            return diagram.rasterize(width, ink, paper);
+        }
+        self.with_formula(id, |formula| formula.rasterize(width, ink))?
     }
 }
 
@@ -350,7 +367,8 @@ pub fn from_url(title: String, text: &str, url: &Url) -> Doc {
 }
 
 fn document(title: String, text: &str, base: Base) -> Doc {
-    let (markdown, images) = localize(&FRONT_MATTER.replace(text, ""), base);
+    let text = FRONT_MATTER.replace(text, "");
+    let (markdown, images) = localize(&math::normalize(&text), base);
     let (markdown, diagrams) = diagrams(&markdown, |sources| cached(sources, mermaid::render));
     Doc {
         title,
@@ -360,6 +378,7 @@ fn document(title: String, text: &str, base: Base) -> Doc {
             text: markdown.into(),
             images,
             diagrams,
+            formulas: RefCell::default(),
             sizes: RefCell::default(),
         }),
     }
@@ -368,6 +387,91 @@ fn document(title: String, text: &str, base: Base) -> Doc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn math_layout(doc: &Doc, width: u16) -> render::Laid {
+        let sizes = |href: &str| match Doc::image_ref(href) {
+            crate::doc::ImageRef::Embedded(id) => doc.source.image_size(id).map(Into::into),
+            _ => None,
+        };
+        render::layout_with_heading_color(
+            &doc.source.page(0),
+            width,
+            (8, 16),
+            &sizes,
+            ratatui::style::Color::White,
+        )
+    }
+
+    #[test]
+    fn every_math_example_draws_through_the_markdown_reader() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/math.md");
+        let doc = open(&path).expect("sample document");
+        let laid = math_layout(&doc, 72);
+        assert_eq!(laid.figures.len(), 9);
+        for (index, figure) in laid.figures.iter().enumerate() {
+            let crate::doc::ImageRef::Embedded(id) = Doc::image_ref(&figure.href) else {
+                panic!("math is embedded");
+            };
+            let (_, display) = math::source(id).expect("math figure");
+            assert_eq!(display, index >= 3);
+            if display {
+                assert_eq!(figure.x, (72 - figure.cols) / 2);
+            }
+            let image = doc
+                .source
+                .draw(id, 8 * u32::from(figure.cols), [235; 3], [0; 3])
+                .expect("typed equation draws");
+            assert!(image.pixels().any(|pixel| pixel.0[3] != 0));
+        }
+    }
+
+    #[test]
+    fn inline_math_stays_together_when_wrapping_in_prose_and_tables() {
+        let doc = from_converted(
+            "Math".into(),
+            r"Before $\frac{a+b+c}{d+e+f}$ after.
+
+| Formula | Value |
+| --- | --- |
+| \(\frac{1}{2}\) | One half |",
+            Path::new("math.md"),
+        );
+        let wide = math_layout(&doc, 64);
+        let narrow = math_layout(&doc, 14);
+        assert_eq!(wide.figures.len(), 2);
+        assert_eq!(narrow.figures.len(), 2);
+        assert_eq!(wide.text, narrow.text);
+        for figure in &narrow.figures {
+            assert!(figure.x + figure.cols <= 14);
+        }
+        let figure = &wide.figures[0];
+        let after = wide.rows[figure.top..figure.top + usize::from(figure.rows)]
+            .iter()
+            .flat_map(|row| &row.segs)
+            .find(|seg| seg.text.contains("after"))
+            .expect("prose stays beside the formula");
+        assert!(after.x >= figure.x + figure.cols);
+    }
+
+    #[test]
+    fn code_and_unrecognized_tex_stay_readable() {
+        let md = r"`$x$` and $\leafUnknown$.
+
+```text
+\[x\]
+```
+
+```latex
+\definitelyUnknown{x}
+```";
+        let doc = from_converted("Math".into(), md, Path::new("math.md"));
+        let laid = math_layout(&doc, 72);
+        assert!(laid.figures.is_empty());
+        let text: String = laid.text.into_iter().collect();
+        assert!(text.contains(r"$x$ and $\leafUnknown$."));
+        assert!(text.contains(r"\[x\]"));
+        assert!(text.contains(r"\definitelyUnknown{x}"));
+    }
 
     #[test]
     fn local_images_become_embedded_and_web_images_stay() {
