@@ -90,8 +90,7 @@ leaf font select ibm-plex-serif
 leaf font reset
 ```
 
-The list marks your current choice. A change applies to open readers within a
-second and is saved for documents you open later on the same machine. Custom
+The list marks your current choice, and it is saved for documents you open later on the same machine. Open readers check for changes about once a second. Custom
 fonts work in the reflowable reader when the terminal supports direct Kitty
 graphics, including Rex and Ghostty. If the graphics or selected font are
 unavailable, Leaf uses the terminal font. Code blocks, tables, paragraphs with

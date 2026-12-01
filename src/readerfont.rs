@@ -74,7 +74,9 @@ fn installed() -> Vec<Family> {
 pub fn available(name: &str) -> bool {
     FONTS.with_borrow_mut(|fonts| {
         if fonts.collection.family_id(name).is_none() {
-            fonts.collection.load_system_fonts();
+            // Fontique's collection caches system fonts at creation and ignores
+            // later load_system_fonts calls, so rebuild it when a family is missing.
+            *fonts = FontContext::new();
         }
         fonts.collection.family_id(name).is_some()
     })

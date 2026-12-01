@@ -1001,9 +1001,27 @@ impl Ctx<'_> {
         (cols, rows)
     }
 
+    /// Lays out `runs` in rows `width` wide from column `x`.
+    fn flow_runs(&mut self, runs: &[Run], x: u16, width: u16, align: Align, wrap: Wrap) {
+        let has_math = runs.iter().any(|run| run.math.is_some());
+        let cells = self.cells(runs);
+        self.flow(&cells, x, width, align, wrap, !has_math);
+    }
+
     /// Lays out cells in rows `width` wide from column `x`.
-    fn flow(&mut self, cells: &[Cell<'_>], x: u16, width: u16, align: Align, wrap: Wrap) {
-        if self.family.is_some() && cells.iter().all(|cell| matches!(cell, Cell::Text(..))) {
+    fn flow(
+        &mut self,
+        cells: &[Cell<'_>],
+        x: u16,
+        width: u16,
+        align: Align,
+        wrap: Wrap,
+        allow_font: bool,
+    ) {
+        if allow_font
+            && self.family.is_some()
+            && cells.iter().all(|cell| matches!(cell, Cell::Text(..)))
+        {
             self.font_flow(cells, x, width, align);
             return;
         }
@@ -1134,18 +1152,15 @@ impl Ctx<'_> {
         // The terminal has one font size, so rank comes from size where it fits
         // (large letters for a short title), then weight and space. Links
         // stay in regular text so their underline and label are readable.
-        if depth == 1
+        // Custom reader fonts draw headings with the same proportional layout at
+        // every width, so their source offsets never shift across this threshold.
+        if self.family.is_none()
+            && depth == 1
             && !runs
                 .iter()
                 .any(|r| r.math.is_some() || r.style.add_modifier.contains(Modifier::UNDERLINED))
             && font::width(&text) <= width as usize
         {
-            if self.family.is_some() {
-                let style = accent.add_modifier(Modifier::BOLD);
-                let cells: Vec<_> = text.chars().map(|c| Cell::Text(c, style, None)).collect();
-                self.font_flow(&cells, x, width, align);
-                return;
-            }
             let w = font::width(&text) as u16;
             let x = if align == Align::Center {
                 x + (width - w) / 2
@@ -1176,8 +1191,7 @@ impl Ctx<'_> {
                 ..r.clone()
             })
             .collect();
-        let cells = self.cells(&runs);
-        self.flow(&cells, x, width, align, Wrap::Word);
+        self.flow_runs(&runs, x, width, align, Wrap::Word);
     }
 
     fn figures(&mut self, images: &[Image], x: u16, width: u16) {
@@ -1265,8 +1279,13 @@ impl Ctx<'_> {
                 link_suffix: LinkSuffix::None,
                 math: None,
             };
-            let cells = self.cells(std::slice::from_ref(&run));
-            self.flow(&cells, x, width, Align::Center, Wrap::Word);
+            self.flow_runs(
+                std::slice::from_ref(&run),
+                x,
+                width,
+                Align::Center,
+                Wrap::Word,
+            );
         }
     }
 
@@ -1568,8 +1587,7 @@ impl Ctx<'_> {
     fn block(&mut self, node: &Node, x: u16, width: u16) {
         match node {
             Node::Paragraph(runs) => {
-                let cells = self.cells(runs);
-                self.flow(&cells, x, width, Align::Left, Wrap::Word);
+                self.flow_runs(runs, x, width, Align::Left, Wrap::Word);
             }
             Node::Heading(depth, runs) => self.heading(*depth, runs, x, width, Align::Left),
             Node::Quote(kind, blocks) => self.quote(*kind, blocks, x, width),
@@ -1605,8 +1623,7 @@ impl Ctx<'_> {
                 {
                     return;
                 }
-                let cells = self.cells(std::slice::from_ref(run));
-                self.flow(&cells, x, width, Align::Left, Wrap::Word);
+                self.flow_runs(std::slice::from_ref(run), x, width, Align::Left, Wrap::Word);
             }
             Node::Centered(content) => {
                 let lines: Vec<&str> = content.lines().collect();
@@ -2582,5 +2599,60 @@ mod tests {
         assert_eq!(sub.title, "A long enough title to wrap");
         assert!(draw("## A long enough title to wrap\n\nAfter", 40)[sub.row].starts_with("A long"));
         assert_eq!(laid.heading(1), None);
+    }
+
+    #[test]
+    fn proportional_h1_keeps_the_same_offsets_across_widths() {
+        let md = "# ABCDEFG\n\nBody text continues.";
+        let narrow = layout_reader(
+            md,
+            20,
+            (8, 16),
+            &no_images,
+            MarkdownColors::uniform(Color::Blue),
+            LinkUrls::Show,
+            Some("Georgia"),
+        );
+        let wide = layout_reader(
+            md,
+            76,
+            (8, 16),
+            &no_images,
+            MarkdownColors::uniform(Color::Blue),
+            LinkUrls::Show,
+            Some("Georgia"),
+        );
+        assert_eq!(narrow.text, wide.text);
+        assert_eq!(
+            narrow.text.iter().collect::<String>(),
+            "ABCDEFG\nBody text continues.\n"
+        );
+    }
+
+    #[test]
+    fn oversized_inline_math_fallback_stays_on_the_terminal_path() {
+        let big_tex = "x".repeat(16_385);
+        let md = format!("Before ${big_tex}$ after\n\nPlain text");
+        let laid = layout_reader(
+            &md,
+            80,
+            (8, 16),
+            &no_images,
+            MarkdownColors::uniform(Color::Blue),
+            LinkUrls::Show,
+            Some("Georgia"),
+        );
+        let math_row = laid
+            .rows
+            .iter()
+            .position(|row| row.segs.iter().any(|seg| seg.text.contains("Before")))
+            .expect("inline math fallback row");
+        assert!(!laid.font_rows.contains_key(&math_row));
+        let plain_row = laid
+            .rows
+            .iter()
+            .position(|row| row.segs.iter().any(|seg| seg.text.contains("Plain")))
+            .expect("plain paragraph row");
+        assert!(laid.font_rows.contains_key(&plain_row));
     }
 }

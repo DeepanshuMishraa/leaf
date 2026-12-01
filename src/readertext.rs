@@ -193,8 +193,15 @@ impl Line {
             let Some(source) = &cluster.source else {
                 continue;
             };
-            if (cluster.left..cluster.right).contains(&x) || (nearest && x < cluster.left) {
+            if (cluster.left..cluster.right).contains(&x) {
                 return Some(source.start);
+            }
+            if nearest && x < cluster.left {
+                return Some(if cluster.rtl {
+                    source.end
+                } else {
+                    source.start
+                });
             }
             last = Some(if cluster.rtl {
                 source.start
@@ -203,6 +210,28 @@ impl Line {
             });
         }
         last.filter(|_| nearest)
+    }
+
+    /// Logical offsets of clusters overlapping the horizontal pixel `span`,
+    /// preferring the cluster under its center when one covers it.
+    pub fn offsets_in(&self, span: Range<f32>) -> Vec<usize> {
+        let center = (span.start + span.end) * 0.5;
+        let mut offsets = Vec::new();
+        if let Some(offset) = self.offset_at(center, false) {
+            offsets.push(offset);
+        }
+        for cluster in &self.clusters {
+            let Some(source) = &cluster.source else {
+                continue;
+            };
+            if cluster.right > span.start
+                && cluster.left < span.end
+                && !offsets.contains(&source.start)
+            {
+                offsets.push(source.start);
+            }
+        }
+        offsets
     }
 
     pub fn column_at(&self, offset: usize, cell_width: u16) -> Option<u16> {
@@ -435,5 +464,63 @@ mod tests {
             image::imageops::crop_imm(&both, 50, 0, 50, 32).to_image(),
             alone
         );
+    }
+
+    #[test]
+    fn nearest_hit_left_of_rtl_run_returns_logical_end() {
+        let line = Line {
+            id: 0,
+            bytes: 0..6,
+            clusters: vec![
+                Cluster {
+                    source: Some(2..3),
+                    style: Style::default(),
+                    left: 20.0,
+                    right: 30.0,
+                    rtl: true,
+                },
+                Cluster {
+                    source: Some(1..2),
+                    style: Style::default(),
+                    left: 30.0,
+                    right: 40.0,
+                    rtl: true,
+                },
+                Cluster {
+                    source: Some(0..1),
+                    style: Style::default(),
+                    left: 40.0,
+                    right: 50.0,
+                    rtl: true,
+                },
+            ],
+            left: 20.0,
+            runs: Vec::new(),
+            height: 16,
+        };
+        assert_eq!(line.offset_at(5.0, true), Some(3));
+        assert_eq!(line.offset_at(5.0, false), None);
+        assert_eq!(line.offset_at(25.0, true), Some(2));
+        assert_eq!(line.offset_at(55.0, true), Some(0));
+    }
+
+    #[test]
+    fn offsets_in_finds_narrow_clusters_that_miss_the_cell_center() {
+        let line = Line {
+            id: 0,
+            bytes: 0..1,
+            clusters: vec![Cluster {
+                source: Some(0..1),
+                style: Style::default(),
+                left: 0.0,
+                right: 4.0,
+                rtl: false,
+            }],
+            left: 0.0,
+            runs: Vec::new(),
+            height: 16,
+        };
+        assert_eq!(line.offset_at(5.0, false), None);
+        assert_eq!(line.offsets_in(0.0..10.0), vec![0]);
     }
 }
