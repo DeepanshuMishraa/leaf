@@ -41,6 +41,7 @@ mod linediff;
 mod look;
 mod margin;
 mod markdown;
+mod math;
 mod memory;
 mod mermaid;
 mod mono;

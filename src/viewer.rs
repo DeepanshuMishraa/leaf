@@ -1218,8 +1218,8 @@ impl App {
         }
         let width = cols as u32 * self.picker.font_size().width as u32;
         let original = match Doc::image_ref(href) {
-            // A diagram is drawn in the terminal's colors, so it isn't painted.
-            ImageRef::Embedded(id) if self.doc.source.is_diagram(id) => {
+            // The source draws this image in the terminal colors.
+            ImageRef::Embedded(id) if self.doc.source.is_themed_image(id) => {
                 let (ink, paper) = (self.ink(), self.paper());
                 let pixels = self.doc.source.draw(id, width, ink, paper).map(Rc::new);
                 self.pixels.insert(key, pixels.clone());
@@ -1624,14 +1624,28 @@ impl App {
                     };
                     let drawn = match &mut self.kitty {
                         Some(kitty) => {
-                            let cells = |px: u32, cell: u16, max: u16| {
-                                (px.div_ceil(cell.max(1) as u32) as u16).clamp(1, max)
-                            };
-                            let (cols, rows) = (
-                                cells(slice.width(), font.width, figure.cols),
-                                cells(slice.height(), font.height, to - from),
-                            );
-                            kitty.upload(&slice, cols, rows, 0).map(Drawn::Kitty)
+                            let is_math = matches!(Doc::image_ref(&figure.href),
+                                ImageRef::Embedded(id) if crate::math::source(id).is_some());
+                            if is_math {
+                                // Kitty stretches an image to its full cell rectangle.
+                                // Pad the equation so glyphs keep their proportions.
+                                let mut padded = RgbaImage::new(box_w as u32, box_h as u32);
+                                let x = padded.width().saturating_sub(slice.width()) / 2;
+                                let y = padded.height().saturating_sub(slice.height()) / 2;
+                                image::imageops::replace(&mut padded, &slice, x.into(), y.into());
+                                kitty
+                                    .upload(&padded, figure.cols, to - from, 0)
+                                    .map(Drawn::Kitty)
+                            } else {
+                                let cells = |px: u32, cell: u16, max: u16| {
+                                    (px.div_ceil(cell.max(1) as u32) as u16).clamp(1, max)
+                                };
+                                let (cols, rows) = (
+                                    cells(slice.width(), font.width, figure.cols),
+                                    cells(slice.height(), font.height, to - from),
+                                );
+                                kitty.upload(&slice, cols, rows, 0).map(Drawn::Kitty)
+                            }
                         }
                         None => self
                             .picker

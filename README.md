@@ -45,7 +45,9 @@ leaf --type md NOTES       # read a file in a format its name doesn't show
 leaf                       # pick a recent or nearby document
 ```
 
-Supports PDF, EPUB, Markdown (GitHub extensions, wikilinks, mermaid), reStructuredText, saved HTML, pictures, Word, PowerPoint, Excel/ODS and CSV/TSV. Any other text file (source code, scripts, config, logs) opens as code, colored by its language. `--type` reads a file in a format its name doesn't show: `leaf --type md NOTES` reads a markdown file called `NOTES`, and `--type py` colors a script as Python. It takes `md`, `rst`, `html`, `txt` or a language name, and the file keeps the format when it reloads. Links to PDFs, arXiv papers and raw Markdown open as such; other pages go through Readability.
+Supports PDF, EPUB, Markdown (GitHub extensions, wikilinks, Mermaid, LaTeX math), reStructuredText, saved HTML, pictures, Word, PowerPoint, Excel/ODS and CSV/TSV. Any other text file (source code, scripts, config, logs) opens as code, colored by its language. `--type` reads a file in a format its name doesn't show: `leaf --type md NOTES` reads a markdown file called `NOTES`, and `--type py` colors a script as Python. It takes `md`, `rst`, `html`, `txt` or a language name, and the file keeps the format when it reloads. Links to PDFs, arXiv papers and raw Markdown open as such; other pages go through Readability.
+
+Leaf renders TeX math offline in Markdown. Use `$…$`, `\(…\)`, or GitHub's `` $`…`$ `` for inline math. Use `$$…$$`, `\[…\]`, or a `math`, `latex`, `tex`, or `katex` fence for a display equation. Try `leaf open examples/math.md`.
 
 - `←/→` page, `j/k` scroll, `g/G` first/last, `f` find, `?` all keys, `q` quit
 - Drag to select and copy; `y` highlights, `d` draws, `@` asks your agent about the selection
