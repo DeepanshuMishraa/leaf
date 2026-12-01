@@ -31,6 +31,9 @@ use crate::sheet::{self, Sheet, SheetFailed};
 use crate::sheetkeys::SheetAction;
 use crate::theme::{self, Theme};
 
+#[path = "dbview.rs"]
+pub mod dbview;
+
 /// Narrowest and widest a column opens at, in cells, before padding.
 const MIN_WIDTH: u16 = 3;
 const MAX_WIDTH: u16 = 40;
@@ -95,6 +98,8 @@ struct Tab {
     left: usize,
     /// Whether the next draw scrolls to the cursor. Off after the wheel.
     follow: bool,
+    /// Database grids use the SQL column names as the only header.
+    database: bool,
 }
 
 /// A cell's text as a number, for sorting, totals and alignment. Thousands
@@ -194,7 +199,13 @@ fn numeric(sheet: &Sheet) -> Vec<bool> {
 fn one_line(text: &str) -> String {
     text.trim()
         .chars()
-        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .map(|c| {
+            if c.is_whitespace() || c.is_control() {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect()
 }
 
@@ -247,6 +258,7 @@ impl Tab {
             top: 0,
             left: 0,
             follow: true,
+            database: false,
         }
     }
 
@@ -1314,13 +1326,15 @@ impl App {
                 }
                 let gutter = self.geometry.gutter;
                 let letters_y = self.geometry.letters_y;
+                let show_letters = self.tabs.get(self.current).is_some_and(|tab| !tab.database);
                 let column = self
                     .geometry
                     .columns
                     .iter()
                     .find(|(from, to, _)| (*from..=*to).contains(&x))
                     .map(|(_, _, c)| *c);
-                if y == letters_y
+                if show_letters
+                    && y == letters_y
                     && let Some(col) = column
                 {
                     // A column letter selects the whole column.
@@ -1606,10 +1620,12 @@ fn draw_grid(tab: &mut Tab, colors: &Colors, area: Rect, buf: &mut Buffer, g: &m
     g.gutter = area.x + gutter;
     let bar_y = area.y;
     g.letters_y = area.y + 1;
-    g.header_y = area.y + 2;
-    let rule_y = area.y + 3;
-    g.body_y = area.y + 4;
-    g.body_rows = g.status_y.saturating_sub(g.body_y + 1);
+    g.header_y = area.y + if tab.database { 1 } else { 2 };
+    let rule_y = g.header_y + 1;
+    g.body_y = rule_y + 1;
+    g.body_rows = g
+        .status_y
+        .saturating_sub(g.body_y + u16::from(!tab.database));
     let body_rows = usize::from(g.body_rows.max(1));
 
     // Scroll to the cursor after it moved.
@@ -1625,19 +1641,43 @@ fn draw_grid(tab: &mut Tab, colors: &Colors, area: Rect, buf: &mut Buffer, g: &m
         if tab.cursor.col < tab.left {
             tab.left = tab.cursor.col;
         }
-        let room = area.width.saturating_sub(gutter);
-        let span =
-            |from: usize, to: usize| -> u16 { tab.widths[from..=to].iter().map(|w| w + 3).sum() };
-        while tab.left < tab.cursor.col && span(tab.left, tab.cursor.col) > room {
-            tab.left += 1;
+        if tab.left < tab.cursor.col {
+            let room = usize::from(area.width.saturating_sub(gutter));
+            let mut span: usize = tab.widths[tab.left..=tab.cursor.col]
+                .iter()
+                .map(|&w| usize::from(w) + 3)
+                .sum();
+            while tab.left < tab.cursor.col && span > room {
+                span -= usize::from(tab.widths[tab.left]) + 3;
+                tab.left += 1;
+            }
         }
     }
     tab.top = tab.top.min(tab.order.len().saturating_sub(1));
 
     // The cell bar: where the cursor is, and its whole text or formula.
     let cursor = tab.cursor;
-    let address = tab.address(cursor);
-    buf.set_string(area.x + 1, bar_y, &address, colors.accent);
+    let address = if tab.database {
+        let column = one_line(tab.cell(Pos {
+            row: 0,
+            col: cursor.col,
+        }));
+        let row = tab.source(cursor.row).unwrap_or(0);
+        if row == 0 {
+            column
+        } else {
+            format!("{column} · {}", top_origin + row)
+        }
+    } else {
+        tab.address(cursor)
+    };
+    let address = fit(&address, usize::from((area.width / 2).max(1)));
+    buf.set_string(
+        area.x + 1,
+        bar_y,
+        &address,
+        if tab.database { dim } else { colors.accent },
+    );
     let content = match tab.formula(cursor) {
         Some(formula) => format!("{formula}  →  {}", one_line(tab.cell(cursor))),
         None => one_line(tab.cell(cursor)),
@@ -1668,7 +1708,7 @@ fn draw_grid(tab: &mut Tab, colors: &Colors, area: Rect, buf: &mut Buffer, g: &m
     let selecting = tab.anchor.is_some();
 
     // Column letters, the cursor's in the accent.
-    for &(from, to, col) in &g.columns {
+    for &(from, to, col) in g.columns.iter().filter(|_| !tab.database) {
         let label = letters(left_origin + col);
         let w = usize::from(to - from + 1);
         let text = format!("{label:^w$}");
@@ -1684,7 +1724,11 @@ fn draw_grid(tab: &mut Tab, colors: &Colors, area: Rect, buf: &mut Buffer, g: &m
 
     let draw_row = |buf: &mut Buffer, y: u16, line: usize, tab: &Tab| {
         let source = tab.source(line).unwrap_or(0);
-        let number = (top_origin + source + 1).to_string();
+        let number = if tab.database && line == 0 {
+            String::new()
+        } else {
+            (top_origin + source + usize::from(!tab.database)).to_string()
+        };
         let number_style = if line == cursor.row {
             colors.accent
         } else {
@@ -1723,7 +1767,7 @@ fn draw_grid(tab: &mut Tab, colors: &Colors, area: Rect, buf: &mut Buffer, g: &m
                 style = style.patch(colors.selection);
             }
             buf.set_string(from, y, fit(&padded, w), style);
-            if i + 1 < g.columns.len() || to + 1 < area.right() {
+            if !tab.database && (i + 1 < g.columns.len() || to + 1 < area.right()) {
                 buf.set_string(to + 1, y, "│", dim);
             }
         }
@@ -1736,7 +1780,7 @@ fn draw_grid(tab: &mut Tab, colors: &Colors, area: Rect, buf: &mut Buffer, g: &m
         .last()
         .map_or(area.x + gutter, |&(_, to, _)| to + 1);
     for col in area.x + gutter.saturating_sub(1)..=rule_end.min(area.right() - 1) {
-        let crossing = g.columns.iter().any(|&(_, to, _)| to + 1 == col);
+        let crossing = !tab.database && g.columns.iter().any(|&(_, to, _)| to + 1 == col);
         buf.set_string(col, rule_y, if crossing { "┼" } else { "─" }, dim);
     }
     for i in 0..body_rows {
@@ -1777,18 +1821,21 @@ pub fn run(path: &Path, keys: Keymap<SheetAction>) -> Result<(), SheetViewFailed
     Ok(result?)
 }
 
+fn copy_selection(app: &mut App) {
+    if let Some(text) = app.copy.take() {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(text);
+        let mut out = io::stdout();
+        let _ = write!(out, "\x1b]52;c;{encoded}\x07").and_then(|()| out.flush());
+    }
+}
+
 fn event_loop(app: &mut App, terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
     loop {
         terminal.draw(|f| {
             let area = f.area();
             app.draw(area, f.buffer_mut());
         })?;
-        if let Some(text) = app.copy.take() {
-            let encoded = base64::engine::general_purpose::STANDARD.encode(text);
-            let mut out = io::stdout();
-            // A terminal that refuses the clipboard write only loses the copy.
-            let _ = write!(out, "\x1b]52;c;{encoded}\x07").and_then(|()| out.flush());
-        }
+        copy_selection(app);
         if app.quit {
             return Ok(());
         }

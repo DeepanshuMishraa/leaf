@@ -5,6 +5,7 @@ use serde::Deserialize;
 
 use crate::boardkeys::BoardAction;
 use crate::browserkeys::BrowserAction;
+use crate::dbkeys::{DbAction, DbInputAction};
 use crate::diffkeys::{CommentsAction, ConfirmAction, DiffAction, OverviewAction, VerdictAction};
 use crate::diffview::Layout;
 use crate::keymap::{self, Keymap};
@@ -132,6 +133,8 @@ keys_config! {
     pr_list: PrListAction,
     pr: PrAction,
     sheet: SheetAction,
+    db: DbAction,
+    db_input: DbInputAction,
 }
 
 #[derive(Debug, Clone, Deserialize)]
