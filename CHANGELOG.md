@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Switching Rex sessions hides the simulator pane from the previous session. Switching back shows it again.
 - When a simulator shuts down outside Leaf, its pane clears the last frame and tells you how to open it again.
 - Markdown renders LaTeX math inline and as centered equations. Dollar and backslash delimiters, GitHub's inline math syntax, and `math`, `latex`, `tex`, and `katex` fences work offline (#107).
 - The iPhone 17 Pro Max simulator shows its live screen through the cover glass on macOS 26.
