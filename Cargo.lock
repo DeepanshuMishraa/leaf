@@ -2200,6 +2200,7 @@ dependencies = [
  "dom_smoothie",
  "flate2",
  "font-kit",
+ "fontique",
  "futures-util",
  "htmd",
  "image",
