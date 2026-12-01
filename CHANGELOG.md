@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- CSV files with quoted separators in the first row open in the right columns and keep their delimiter after saving.
 - Switching Rex sessions hides the simulator pane from the previous session. Switching back shows it again (#108).
 - When a simulator shuts down outside Leaf, its pane clears the last frame and tells you how to open it again.
 - Markdown renders LaTeX math inline and as centered equations. Dollar and backslash delimiters, GitHub's inline math syntax, and `math`, `latex`, `tex`, and `katex` fences work offline (#107).
