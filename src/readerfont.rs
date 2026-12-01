@@ -52,14 +52,20 @@ impl Family {
 
 fn installed() -> Vec<Family> {
     FONTS.with_borrow_mut(|fonts| {
-        let mut names: Vec<_> = fonts
-            .collection
-            .family_names()
-            // Core Text also exposes its private fallback and interface families.
-            .filter(|name| !name.starts_with('.') && !name.trim().is_empty())
-            .map(Family::new)
+        // Family IDs group localized names together. Core Text also exposes
+        // private fallback and interface families, whose names start with a dot.
+        let ids: Vec<_> = fonts.collection.family_ids().collect();
+        let mut names: Vec<_> = ids
+            .into_iter()
+            .filter_map(|id| {
+                fonts
+                    .collection
+                    .family_name(id)
+                    .filter(|name| !name.starts_with('.') && !name.trim().is_empty())
+                    .map(Family::new)
+            })
             .collect();
-        names.sort_unstable_by(|a, b| a.id.cmp(&b.id).then_with(|| a.name.cmp(&b.name)));
+        names.sort_by_cached_key(|family| family.name.to_lowercase());
         names.dedup_by(|a, b| a.id == b.id);
         names
     })
