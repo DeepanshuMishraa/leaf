@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Open a SQLite database with `leaf data.db`. Browse tables and views in the spreadsheet grid, inspect columns with `i`, or press `x` to run read-only SQL. The active view refreshes when another process changes the database. The sidebar groups tables and views, and `t` hides it. Rebind viewer and text controls under `[keys.db]` and `[keys.db_input]`.
+- Open a PostgreSQL URL in the same viewer. Leaf accepts the password in the URL or in `PGPASSWORD` and verifies the TLS certificate by default.
 - CSV files with quoted separators in the first row open in the right columns and keep their delimiter after saving (#109).
 - Switching Rex sessions hides the simulator pane from the previous session. Switching back shows it again (#108).
 - When a simulator shuts down outside Leaf, its pane clears the last frame and tells you how to open it again.

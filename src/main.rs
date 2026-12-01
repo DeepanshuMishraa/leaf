@@ -14,6 +14,8 @@ mod chart;
 mod comment;
 mod config;
 mod csvfile;
+mod database;
+mod dbkeys;
 mod diff;
 mod diffkeys;
 mod diffreview;
@@ -51,6 +53,7 @@ mod ooxml;
 mod outline;
 mod palette;
 mod pdf;
+mod pg;
 mod picker;
 mod picture;
 mod place;
@@ -159,6 +162,9 @@ Comments: leaf comments lists every saved review comment with its diff key.
   --json prints them for tools and agents.
 
 Reader keys: ←/→ page, j/k scroll, ctrl+d/u half, space/b screen, g/G ends, : go to page, t outline beside the text (T over it), m bookmark, ' bookmarks, f find (n/N next/previous), i painted images, drag select + copy, @ or ctrl+enter send the selection, with the lines around it, to an agent, y highlight, 1-6 color, d pen, e eraser, v move ink, ! guide, ? keys, q quit
+
+Database connections: leaf open postgres://user@host/database or leaf open --database-url
+Database keys: t show or hide sidebar, tab focus sidebar, [ ] switch, i columns, x SQL, ctrl+r run SQL, - + change row batch, r refresh, ? keys, q quit
 
 Sheet keys: arrows/hjkl or click move, shift+arrows/HJKL or drag select, g/G first/last row, 0/$ first/last column, / find (n/N), : go to a cell, s sort, F filter, y copy, @ ask the agent about the cells, [ ] sheets, < > column width, e edit, x empty, o/O add a row, D delete rows, I add a column, X delete columns, u/U undo/redo, ctrl+s save (CSV and TSV), ? keys, q quit
 
@@ -539,6 +545,15 @@ fn main() -> ExitCode {
     match command.as_str() {
         "open" => match rest {
             [] => pick_and_open(None),
+            [flag] if flag == "--database-url" => match std::env::var("DATABASE_URL") {
+                Ok(url) if pg::recognizes(&url) => open(&url, None),
+                _ => {
+                    eprintln!(
+                        "leaf: Set DATABASE_URL to a PostgreSQL URL, then run leaf open --database-url."
+                    );
+                    ExitCode::FAILURE
+                }
+            },
             [flag, block] if flag == "--beside" => pick_and_open(Some(block)),
             [flag, path] if flag == "--list" => list_documents(path, false),
             [flag, path, recent] if flag == "--list" && recent == "--recent" => {
@@ -954,6 +969,11 @@ fn typed_open_args(args: &[String]) -> Result<(String, format::Format), String> 
                 "{arg} can't be used with --type. Open a file as in `leaf --type md NOTES`."
             ));
         } else if target.is_some() {
+            let arg = if pg::recognizes(arg) {
+                "a PostgreSQL URL"
+            } else {
+                arg
+            };
             return Err(format!(
                 "leaf opens one file at a time, and {arg} is a second one. Open them one by one."
             ));
@@ -961,12 +981,18 @@ fn typed_open_args(args: &[String]) -> Result<(String, format::Format), String> 
             target = Some(arg.clone());
             continue;
         };
+        if pg::recognizes(&name) {
+            return Err("--type needs a file format. Open PostgreSQL with leaf open.".into());
+        }
         if format.is_some() {
             return Err("--type is given twice. Name one format.".to_owned());
         }
         format = Some(format::Format::parse(&name).map_err(|e| e.to_string())?);
     }
     let target = target.ok_or("--type needs a file to open, as in `leaf --type md NOTES`.")?;
+    if pg::recognizes(&target) {
+        return Err("Open PostgreSQL with leaf open and omit --type.".into());
+    }
     if is_url(&target) {
         return Err(format!(
             "--type reads a file, and {target} is a web page. Drop --type to read it: `leaf open {target}`."
@@ -999,6 +1025,19 @@ fn open(first: &str, format: Option<format::Format>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if format.is_none() && pg::recognizes(first) {
+        return match pg::Target::parse(first) {
+            Ok(target) => open_database(
+                sheetview::dbview::Source::Postgres(Box::new(target)),
+                config.keys.db,
+                config.keys.db_input,
+            ),
+            Err(error) => {
+                eprintln!("leaf: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     std::thread::spawn(syntax::warm);
     let mut target = first.to_owned();
     let mut path_override: Option<PathBuf> = None;
@@ -1013,6 +1052,17 @@ fn open(first: &str, format: Option<format::Format>) -> ExitCode {
         let source_path = path_override
             .clone()
             .unwrap_or_else(|| PathBuf::from(&target));
+        if pending.is_none()
+            && format.is_none()
+            && !is_url(&target)
+            && database::recognizes(&source_path)
+        {
+            return open_database(
+                sheetview::dbview::Source::Sqlite(source_path),
+                config.keys.db,
+                config.keys.db_input,
+            );
+        }
         // Spreadsheets open in their own grid, where cells can be picked.
         if pending.is_none()
             && format.is_none()
@@ -1107,6 +1157,20 @@ fn open(first: &str, format: Option<format::Format>) -> ExitCode {
                 );
                 return ExitCode::from(1);
             }
+        }
+    }
+}
+
+fn open_database(
+    source: sheetview::dbview::Source,
+    keys: keymap::Keymap<dbkeys::DbAction>,
+    input: keymap::Keymap<dbkeys::DbInputAction>,
+) -> ExitCode {
+    match sheetview::dbview::run(source, keys, input) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("leaf: {error}");
+            ExitCode::FAILURE
         }
     }
 }

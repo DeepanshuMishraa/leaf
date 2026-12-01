@@ -56,6 +56,7 @@ _leaf() {
     open)
       # Any text file opens too, so every file is offered.
       _arguments \
+        '--database-url[open the PostgreSQL URL in DATABASE_URL]' \
         '--type=[read the file in this format, whatever its name]:format:(md rst html txt)' \
         '*:document:_files'
       ;;
