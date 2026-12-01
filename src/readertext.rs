@@ -254,6 +254,8 @@ impl Line {
                 }
                 for glyph in &run.glyphs {
                     render.offset((glyph.x.fract(), -glyph.y.fract()).into());
+                    // The rasterizer can leave untouched pixels in a reused mask.
+                    glyph_image.clear();
                     if !render.render_into(&mut scaler, glyph.id, &mut glyph_image) {
                         continue;
                     }
@@ -397,4 +399,41 @@ fn rgb(color: Option<Color>, colors: Colors) -> Option<Rgb> {
         }
         _ => [8 + (index - 232) * 10; 3],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_glyph_does_not_inherit_pixels_from_the_previous_mask() {
+        let Some(family) = ["Georgia", "DejaVu Serif", "Liberation Serif"]
+            .into_iter()
+            .find(|family| crate::readerfont::available(family))
+        else {
+            return;
+        };
+        let mut lines = layout(
+            family,
+            "Wi",
+            &[],
+            &[(0, Some(0)), (1, Some(1))],
+            0.0..100.0,
+            32,
+            false,
+        );
+        let line = &mut lines[0];
+        assert_eq!(line.runs[0].glyphs.len(), 2);
+        line.runs[0].glyphs[1].x = 60.0;
+        let paint = Paint::new(Style::default(), Colors::DARK, [255; 3]);
+        let both = line.pixels(100, &[paint; 2]);
+        line.runs[0].glyphs.remove(0);
+        let one = line.pixels(100, &[paint; 2]);
+        let alone = image::imageops::crop_imm(&one, 50, 0, 50, 32).to_image();
+        assert!(alone.pixels().any(|pixel| pixel.0[3] > 0));
+        assert_eq!(
+            image::imageops::crop_imm(&both, 50, 0, 50, 32).to_image(),
+            alone
+        );
+    }
 }
