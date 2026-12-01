@@ -160,6 +160,7 @@ pub struct Options {
     pub tabs: bool,
     pub layout: Layout,
     pub wrap: bool,
+    pub auto_refresh: bool,
     /// The keys the diff answers to, as `[keys.diff]` sets them.
     pub keys: KeysConfig,
     /// The outline sidebar's width when it first opens, as `[outline] width` sets it.
@@ -229,6 +230,7 @@ impl Default for Options {
             tabs: false,
             layout: Layout::Split,
             wrap: false,
+            auto_refresh: true,
             keys: KeysConfig::default(),
             outline_width: outline::SIDEBAR_COLUMNS,
             margin: Margin::default(),
@@ -874,6 +876,7 @@ struct App {
     /// about its theme only once the reader has paused.
     last_input: Instant,
     polled: Instant,
+    auto_refresh: bool,
     stale: bool,
     /// The split line the cursor is on.
     cursor: usize,
@@ -971,6 +974,7 @@ impl App {
             clock: usage::Clock::start(),
             last_input: Instant::now(),
             polled: Instant::now(),
+            auto_refresh: options.auto_refresh,
             stale: false,
             cursor,
             scroll: 0,
@@ -1112,7 +1116,8 @@ impl App {
     }
 
     fn poll(&mut self) {
-        if self.job.is_none()
+        if self.auto_refresh
+            && self.job.is_none()
             && self.can_refresh()
             && self.polled.elapsed() >= self.loaded.request.refresh_interval()
         {
@@ -3164,7 +3169,7 @@ impl App {
                 ),
                 Style::default().fg(DIM),
             ))
-        } else if self.overview.is_some() {
+        } else if self.overview.is_some() && !self.stale {
             let unsent = self.unsent();
             let right = match unsent {
                 0 => String::new(),
@@ -3201,6 +3206,14 @@ impl App {
             Line::from(Span::styled(
                 clip(keys, area.width as usize),
                 Style::default().fg(DIM),
+            ))
+        } else if self.stale {
+            Line::from(Span::styled(
+                clip(
+                    " Diff out of date. Clear line comments on changed files to refresh.",
+                    area.width as usize,
+                ),
+                Style::default().fg(ACCENT),
             ))
         } else {
             self.status_line(area.width)
@@ -4635,8 +4648,15 @@ impl App {
         } else {
             None
         };
-        // Wakes in time to follow the theme and the UI setting.
-        let due = self.look.due().min(self.loaded.request.refresh_interval());
+        let mut due = self.look.due();
+        if self.auto_refresh && self.job.is_none() && self.can_refresh() {
+            let refresh = self
+                .loaded
+                .request
+                .refresh_interval()
+                .saturating_sub(self.polled.elapsed());
+            due = due.min(refresh);
+        }
         Some(wait.map_or(due, |wait| wait.min(due)))
     }
 }
@@ -5372,6 +5392,52 @@ diff --git a/a.rs b/a.rs
     }
 
     #[test]
+    fn disabling_auto_refresh_still_allows_a_rebound_reload_key() {
+        let path =
+            std::env::temp_dir().join(format!("leaf-diff-manual-{}.patch", std::process::id()));
+        std::fs::write(&path, PATCH).unwrap();
+        let request = Request {
+            origin: Origin::Patch { path: path.clone() },
+            repo: None,
+            paths: Vec::new(),
+        };
+        let config: crate::config::Config =
+            toml::from_str("[diff]\nauto_refresh = false\n[keys.diff]\nreload = 'R'").unwrap();
+        let mut app = App::new(
+            request.load().unwrap(),
+            Options {
+                auto_refresh: config.diff.auto_refresh,
+                keys: config.keys,
+                ..Options::default()
+            },
+        );
+        let changed = PATCH.replace("let b = 3;", "let b = 30;");
+        std::fs::write(&path, &changed).unwrap();
+        app.polled -= Duration::from_secs(2);
+        app.poll();
+        press(&mut app, KeyCode::Char('r'));
+        assert!(app.job.is_none());
+
+        press(&mut app, KeyCode::Char('R'));
+        let Some(Job::Load {
+            rx,
+            remember,
+            background,
+        }) = app.job.take()
+        else {
+            panic!("the rebound key should start a reload");
+        };
+        assert!(!background);
+        app.finish(Done::Load {
+            result: Box::new(rx.recv_timeout(Duration::from_secs(2)).unwrap()),
+            remember,
+            background,
+        });
+        assert!(app.loaded.diff.same_content(&Diff::parse(changed)));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn live_diff_refreshes_wait_for_drafts_and_keep_saved_comments() {
         let path =
             std::env::temp_dir().join(format!("leaf-diff-live-{}.patch", std::process::id()));
@@ -5421,6 +5487,10 @@ diff --git a/a.rs b/a.rs
         assert_eq!(app.comments.len(), 1);
         assert_eq!(app.comments[0].comment.body, "Keep this note");
         assert!(!app.marks.is_empty());
+        app.toast = None;
+        assert!(draw(&mut app, 100, 24).contains("Diff out of date."));
+        app.show_overview();
+        assert!(draw(&mut app, 100, 24).contains("Diff out of date."));
         app.remove(0);
         app.polled -= Duration::from_secs(2);
         app.poll();
@@ -5431,6 +5501,9 @@ diff --git a/a.rs b/a.rs
         }
         assert!(!app.stale);
         assert!(app.loaded.diff.same_content(&Diff::parse(changed)));
+        let overview = draw(&mut app, 100, 24);
+        assert!(!overview.contains("Diff out of date."));
+        assert!(overview.contains("enter open"));
         std::fs::remove_file(path).unwrap();
     }
 

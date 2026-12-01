@@ -1,6 +1,16 @@
+<div align="center">
+
+<img src="site/public/apple-touch-icon.png" alt="leaf" width="112" height="112">
+
 # leaf
 
 Read PDFs, Markdown, office files and web articles in the terminal, review diffs and pull requests, sketch on a whiteboard, and review your coding agent's plans.
+
+<a href="https://leaf.dipxsy.app/sponsor"><img src="https://img.shields.io/badge/Sponsor-%E2%9D%A4-db61a2?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="Sponsor"></a>
+<a href="https://leaf.dipxsy.app"><img src="https://img.shields.io/badge/Website-leaf.dipxsy.app-2f7d4f?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Website"></a>
+<a href="https://x.com/dipxsyy"><img src="https://img.shields.io/badge/@dipxsyy-000000?style=for-the-badge&logo=x&logoColor=white" alt="@dipxsyy on X"></a>
+
+</div>
 
 ## Install
 
@@ -61,6 +71,7 @@ hide_link_urls = true   # hide URLs printed after clickable link labels, default
 [diff]
 layout = "inline"   # "split" or "inline"; left out, a diff opens in the layout last used
 wrap = false        # wrap long code lines when a diff opens, default false
+auto_refresh = true # refresh open diffs in the background, default true
 
 [outline]
 width = 40   # the outline sidebar's width when it opens, 20 through 80, default 32
@@ -78,6 +89,7 @@ pen = []
 
 [keys.diff]
 next_file = ["]", "n", "tab"]
+reload = "R"        # rebind the default reload key, r
 
 [keys.board]
 tool_box = "R"
@@ -94,7 +106,7 @@ Keys are written as `q`, `G`, `ctrl+d`, `alt+enter`, `shift+tab`, `space`, `ente
 ```sh
 leaf diff                  # unstaged changes
 leaf diff --staged
-leaf diff --branch         # this branch against its base
+leaf diff --branch         # working tree, including untracked files, against the merge base
 leaf diff main...HEAD
 leaf diff changes.patch
 leaf diff https://github.com/owner/repo/pull/12
@@ -103,6 +115,8 @@ leaf diff https://github.com/owner/repo/pull/12
 Side-by-side by default; `i` switches to one column. `c` comments on a line or range, `ctrl+enter` sends it to your agent, `ctrl+g` posts it to GitHub. GitLab merge requests work too (via `glab` or `GITLAB_TOKEN`). `leaf comments --json` exports saved comments.
 
 `W` toggles code line wrapping in both layouts, including in a pull request's Code tab. With wrapping off, `H` and `L` scroll sideways.
+
+Press `r` to reload a diff, or rebind it with `[keys.diff] reload`. Leaf also checks for local changes about once a second. Set `[diff] auto_refresh = false` to refresh by key only. Automatic refresh waits while you're typing a comment or selecting lines. If a file with saved line comments changes, Leaf keeps the reviewed snapshot until you clear those comments.
 
 ## Pull requests and issues
 
