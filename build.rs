@@ -24,7 +24,11 @@ struct Helper {
 const HELPERS: [Helper; 2] = [
     Helper {
         name: "leaf-webkit-host",
-        sources: &["src/browser.swift", "src/browser/main.swift"],
+        sources: &[
+            "src/browser.swift",
+            "src/browser/surface.swift",
+            "src/browser/main.swift",
+        ],
         library: false,
         what: "the WebKit browser helper",
     },

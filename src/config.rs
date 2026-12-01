@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use serde::Deserialize;
 
 use crate::boardkeys::BoardAction;
+use crate::browserkeys::BrowserAction;
 use crate::diffkeys::{CommentsAction, ConfirmAction, DiffAction, OverviewAction, VerdictAction};
 use crate::diffview::Layout;
 use crate::keymap::{self, Keymap};
@@ -127,6 +128,7 @@ keys_config! {
     plan_notes: PlanNotesAction,
     plan_quit: PlanQuitAction,
     board: BoardAction,
+    browser: BrowserAction,
     pr_list: PrListAction,
     pr: PrAction,
     sheet: SheetAction,
@@ -517,10 +519,10 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("keys.reader.quit"), "{error}");
-        let error = toml::from_str::<Config>("[keys.browser]\nquit = \"q\"")
+        let error = toml::from_str::<Config>("[keys.nowhere]\nquit = \"q\"")
             .unwrap_err()
             .to_string();
-        assert!(error.contains("browser"), "{error}");
+        assert!(error.contains("nowhere"), "{error}");
     }
 
     #[test]

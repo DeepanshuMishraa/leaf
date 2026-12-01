@@ -4184,7 +4184,7 @@ fn parse_scheme_reply(reply: &[u8]) -> Option<bool> {
 /// answer, so a terminal that ignores `request` costs one round trip, not
 /// the whole half-second deadline. Returns what came before the answer.
 /// Reads a byte at a time, so no key typed after it is taken.
-fn query_terminal(request: &str) -> Option<Vec<u8>> {
+pub(crate) fn query_terminal(request: &str) -> Option<Vec<u8>> {
     let mut out = io::stdout();
     out.write_all(request.as_bytes()).ok()?;
     out.write_all(b"\x1b[c").ok()?;

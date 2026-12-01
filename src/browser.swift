@@ -445,7 +445,9 @@ struct Binding {
 
 /// A borderless symbol button that shows a soft fill under the pointer.
 final class ToolButton: NSButton {
-    private var hovering = false { didSet { needsDisplay = true } }
+    /// Set by tracking areas on screen, and by `Surface` for a browser the
+    /// terminal draws, where the pointer never reaches the window server.
+    var hovering = false { didSet { if hovering != oldValue { needsDisplay = true } } }
 
     init(symbol: String, label: String, target: AnyObject?, action: Selector) {
         super.init(frame: .zero)
@@ -491,6 +493,17 @@ final class ToolButton: NSButton {
     }
 }
 
+/// The page. A browser the terminal draws shows the page's context menu
+/// itself (`onMenu`): a native menu is a window nobody there would see.
+final class PageView: WKWebView {
+    /// Takes the menu about to open; true when it's shown another way.
+    var onMenu: ((NSMenu, NSEvent) -> Bool)?
+
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        if onMenu?(menu, event) != true { super.willOpenMenu(menu, with: event) }
+    }
+}
+
 /// The address pill: a lock or globe, then the field.
 final class AddressField: NSTextField {
     var onFocus: (() -> Void)?
@@ -511,9 +524,18 @@ final class Bar: NSView {
 }
 
 final class PaneWindow: NSWindow {
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { true }
+    // A terminal-drawn window can't really become key (the app is never
+    // active), and AppKit would spend each press trying.
+    override var canBecomeKey: Bool { !drawnByTerminal }
+    override var canBecomeMain: Bool { !drawnByTerminal }
     var handleEdgeEvent: ((NSEvent) -> Bool)?
+    /// Drawn by the terminal (src/browser/surface.swift): the window is
+    /// never really key, since the app is never active, yet the person is
+    /// typing into it. Saying it's key draws the caret, the selection and
+    /// the page's focus as they'd look.
+    var drawnByTerminal = false
+    override var isKeyWindow: Bool { drawnByTerminal || super.isKeyWindow }
+    override var isMainWindow: Bool { drawnByTerminal || super.isMainWindow }
 
     override func sendEvent(_ event: NSEvent) {
         if handleEdgeEvent?(event) != true { super.sendEvent(event) }
@@ -609,14 +631,22 @@ final class Composer: NSView {
 
 // MARK: - Browser
 
+/// Where the browser is shown.
+enum Host {
+    /// A window kept over a Rex block, which `start` follows.
+    case rex(session: String, block: String)
+    /// Off screen, drawn into the terminal by `Surface`, which carries what
+    /// would go to leaf's stdout.
+    case terminal(LeafOutput)
+}
+
 final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, NSSearchFieldDelegate,
     WKScriptMessageHandler {
-    let session: String
-    let block: String
+    let host: Host
     let window: PaneWindow
     let root = NSView()
     let bar = Bar()
-    let web: WKWebView
+    let web: PageView
     let back: ToolButton
     let forward: ToolButton
     let reload: ToolButton
@@ -645,7 +675,10 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     var shown = false
     var shownSession: String?
     var sessionPoll: Timer?
-    var sessionIsShown: Bool { shownSession == nil || shownSession == session }
+    var sessionIsShown: Bool {
+        guard case .rex(let session, _) = host else { return true }
+        return shownSession == nil || shownSession == session
+    }
     var lastFrame = NSRect.zero
     var resizeStart: (grip: ResizeGrip, mouse: CGPoint, down: NSEvent)?
     var resizingLayer: String?
@@ -693,6 +726,7 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     /// Local web servers found for the start page, as JSON for its script.
     var homeServers: String?
     var titleSent = ""
+    var lastPaneAddress = ""
     var observers: [NSKeyValueObservation] = []
     var downloads: [WKDownload: URL] = [:]
 
@@ -718,14 +752,13 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     /// How close to the top, in points, the pointer has to be before a hidden bar returns.
     static let revealHeight: CGFloat = 28
 
-    init(session: String, block: String) {
-        self.session = session
-        self.block = block
+    init(host: Host) {
+        self.host = host
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
         configuration.applicationNameForUserAgent = Browser.userAgentSuffix()
         configuration.preferences.isElementFullscreenEnabled = true
-        web = WKWebView(frame: .zero, configuration: configuration)
+        web = PageView(frame: .zero, configuration: configuration)
         window = PaneWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
                             styleMask: [.borderless], backing: .buffered, defer: false)
         back = ToolButton(symbol: "chevron.left", label: "Back", target: nil, action: #selector(Browser.goBack))
@@ -1089,6 +1122,12 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
 
     func showURL() {
         let url = onHome ? nil : (failedURL ?? web.url)
+        // The terminal block is also what clients without the Mac window see.
+        let paneAddress = url?.absoluteString ?? ""
+        if case .rex = host, paneAddress != lastPaneAddress {
+            lastPaneAddress = paneAddress
+            _ = tellLeaf(["pane_address": ["url": paneAddress]])
+        }
         let secure = url?.scheme == "https"
         let symbol = url == nil ? "magnifyingglass" : (secure ? "lock.fill" : "globe")
         badge.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
@@ -1143,8 +1182,12 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         let label = onHome ? "browser" : title.isEmpty ? (web.url?.host ?? "browser") : String(title.prefix(48))
         guard label != titleSent else { return }
         titleSent = label
-        let session = session, block = block
-        Rex.background { Rex.run(["block", "rename", "-s", session, block, label]) }
+        switch host {
+        case .rex(let session, let block):
+            Rex.background { Rex.run(["block", "rename", "-s", session, block, label]) }
+        case .terminal:
+            _ = tellLeaf(["title": ["title": label]])
+        }
     }
 
     // MARK: Navigation
@@ -1212,10 +1255,14 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     @objc func zoomReset() { web.pageZoom = 1 }
 
     @objc func closePane() {
-        let session = session, block = block
         window.orderOut(nil)
-        Rex.run(["block", "close", "--session", session, block])
-        shutDown()
+        switch host {
+        case .rex(let session, let block):
+            Rex.run(["block", "close", "--session", session, block])
+            shutDown()
+        case .terminal(let output):
+            output.close()
+        }
     }
 
     // MARK: Find
@@ -1308,8 +1355,13 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     }
 
     func downloadDidFinish(_ download: WKDownload) {
-        if let target = downloads.removeValue(forKey: download) {
+        guard let target = downloads.removeValue(forKey: download) else { return }
+        switch host {
+        case .rex:
             NSWorkspace.shared.activateFileViewerSelecting([target])
+        case .terminal:
+            // The person may be on another device: say where it went.
+            notice("Downloaded \(target.lastPathComponent)", "It's in \(target.deletingLastPathComponent().path) on this Mac.")
         }
     }
 
@@ -1555,6 +1607,11 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
 
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+        if case .terminal = host {
+            Dialog.show(in: root, title: frame.request.url?.host ?? "This page says", message: message,
+                        buttons: ["OK"]) { _, _ in completionHandler() }
+            return
+        }
         let alert = NSAlert()
         alert.messageText = frame.request.url?.host ?? "This page says"
         alert.informativeText = message
@@ -1564,6 +1621,11 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
 
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        if case .terminal = host {
+            Dialog.show(in: root, title: frame.request.url?.host ?? "This page asks", message: message,
+                        buttons: ["OK", "Cancel"]) { index, _ in completionHandler(index == 0) }
+            return
+        }
         let alert = NSAlert()
         alert.messageText = frame.request.url?.host ?? "This page asks"
         alert.informativeText = message
@@ -1574,6 +1636,13 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
 
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
+        if case .terminal = host {
+            Dialog.show(in: root, title: frame.request.url?.host ?? "This page asks", message: prompt,
+                        field: Dialog.Field(value: defaultText ?? ""), buttons: ["OK", "Cancel"]) { index, text in
+                completionHandler(index == 0 ? text : nil)
+            }
+            return
+        }
         let alert = NSAlert()
         alert.messageText = frame.request.url?.host ?? "This page asks"
         alert.informativeText = prompt
@@ -1587,6 +1656,13 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
 
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+        // The open panel runs in a process of its own, which the terminal
+        // can't show: the terminal-drawn browser asks for paths instead.
+        if case .terminal = host {
+            Dialog.upload(in: root, multiple: parameters.allowsMultipleSelection,
+                          directories: parameters.allowsDirectories, done: completionHandler)
+            return
+        }
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = parameters.allowsMultipleSelection
         panel.canChooseDirectories = parameters.allowsDirectories
@@ -1595,6 +1671,10 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     }
 
     func notice(_ title: String, _ detail: String) {
+        if case .terminal = host {
+            Dialog.show(in: root, title: title, message: detail, buttons: ["OK"]) { _, _ in }
+            return
+        }
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = detail
@@ -1662,6 +1742,7 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
 
     /// Writes one request line for leaf; false when leaf is gone.
     func tellLeaf(_ request: [String: Any]) -> Bool {
+        if case .terminal(let output) = host { return output.tell(request) }
         guard let data = try? JSONSerialization.data(withJSONObject: request) else { return false }
         do {
             try FileHandle.standardOutput.write(contentsOf: data + Data("\n".utf8))
@@ -1701,6 +1782,24 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        // A `<select>` pressed in the terminal-drawn browser, in any frame.
+        // Like a pick, it follows the person's own press.
+        if case .terminal = host, let body = message.body as? [String: Any],
+           let choices = body["choose"] as? [[String: Any]], Date().timeIntervalSince(lastInputAt) < 2 {
+            let options = choices.map {
+                Chooser.Option(label: String(($0["label"] as? String ?? "").prefix(200)),
+                               disabled: $0["disabled"] as? Bool ?? false)
+            }
+            guard !options.isEmpty else { return }
+            let anchor = (body["at"] as? [NSNumber] ?? []).map { CGFloat(truncating: $0) }
+            Chooser.show(over: web, in: root, options: options, selected: body["selected"] as? Int ?? 0,
+                         anchor: message.frameInfo.isMainFrame ? anchor : []) { [weak self] index in
+                guard let index else { return }
+                self?.web.evaluateJavaScript("window.__leafChoose && window.__leafChoose(\(index))",
+                                             in: message.frameInfo, in: .page)
+            }
+            return
+        }
         guard message.frameInfo.isMainFrame, let body = message.body as? [String: Any] else { return }
         if let editing = body["editing"] as? Bool {
             pageEditing = editing
@@ -1919,7 +2018,8 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         resizeInFlight = next.id
         let r = next.bounds
         Rex.background {
-            _ = Rex.call("session.resize_layer", ["session_id": self.session, "layer_id": next.id,
+            guard case .rex(let session, _) = self.host else { return }
+            _ = Rex.call("session.resize_layer", ["session_id": session, "layer_id": next.id,
                          "bounds": [r.minX, r.minY, r.width, r.height]])
             DispatchQueue.main.async {
                 self.resizeInFlight = nil
@@ -1980,6 +2080,7 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     }
 
     func watchEvents() {
+        guard case .rex(let session, _) = host else { return }
         let task = Process()
         if Rex.program.contains("/") {
             task.executableURL = URL(fileURLWithPath: Rex.program)
@@ -2026,8 +2127,8 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     /// Fetches the session layout, one request at a time.
     func refresh() {
         if refreshing { refreshAgain = true; return }
+        guard case .rex(let session, _) = host else { return }
         refreshing = true
-        let session = session
         Rex.background {
             let view = Rex.call("session.view", ["session_id": session])
             DispatchQueue.main.async { self.apply(view) }
@@ -2036,6 +2137,7 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
 
     func apply(_ view: [String: Any]?) {
         refreshing = false
+        guard case .rex(_, let block) = host else { return }
         if let view {
             self.view = view
             if SessionView.contains(view, block: block) {
@@ -2104,14 +2206,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
 
     func follow() {
         guard sessionIsShown else { focusWhenShown = false; hide(); return }
-        if let drag = floatDrag {
-            // Hold the dragged frame until Rex reports where the float landed,
-            // or briefly after a click that didn't move it.
-            let landed = placement?.rect != drag.rect
-            let settled = drag.released.map { Date().timeIntervalSince($0) > 0.5 } ?? false
-            if !landed && !settled { return }
-            floatDrag = nil
-        }
         ticks &+= 1
         if ticks % 8 == 0 { pollBarMode(animated: true) }
         // Rex's window only moves while Rex (or this pane) is in front;
@@ -2140,30 +2234,27 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
             coveredByRex = covered
         }
         if coveredByRex { hide(); return }
+        if let drag = floatDrag {
+            // Hold the dragged frame until Rex reports where the float landed,
+            // or briefly after a click that didn't move it.
+            let landed = placement.rect != drag.rect
+            let settled = drag.released.map { Date().timeIntervalSince($0) > 0.5 } ?? false
+            if !landed && !settled {
+                if ticks % 10 == 0 { syncPresentation(above: target, body: body) }
+                return
+            }
+            floatDrag = nil
+        }
         let frame = NSRect(x: body.minX.rounded(), y: (primary - body.maxY).rounded(),
                            width: body.width.rounded(), height: body.height.rounded())
-        if frame != lastFrame {
+        if frame != window.frame {
             if shown { updateSiblingLevel(covering: body) }
             window.setFrame(frame, display: true)
-            lastFrame = frame
         }
+        lastFrame = frame
         let radius = placement.floating ? Chrome.cardRadius : chrome.radius
         if root.layer?.cornerRadius != radius { root.layer?.cornerRadius = radius }
-        if !shown {
-            window.alphaValue = 0
-            if let app = NSWorkspace.shared.frontmostApplication {
-                updateLevel(for: app.processIdentifier, executable: app.executableURL, body: body)
-            }
-            if window.level == .floating { window.orderFront(nil) }
-            else { window.order(.above, relativeTo: Int(target.number)) }
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.12
-                window.animator().alphaValue = 1
-            }
-        } else if window.level == .normal && ticks % 10 == 0 && !directlyAbove(target.number) {
-            window.order(.above, relativeTo: Int(target.number))
-        }
-        shown = true
+        if !shown || ticks % 10 == 0 { syncPresentation(above: target, body: body) }
         if focusWhenShown {
             focusWhenShown = false
             focusRequestedByActivation = nil
@@ -2172,6 +2263,26 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
             reclaimFocusAfterActivation(at: requestedAt)
         }
         if shown { updateAddressBarHover() }
+    }
+
+    func syncPresentation(above target: RexWindow, body: CGRect) {
+        // Mission Control and app deactivation can remove a transient window
+        // from the screen independently of Leaf's last order request.
+        let onScreen = shown && CGWindowID(exactly: window.windowNumber)
+            .flatMap { WindowServer.bounds(of: $0) } != nil
+        if !onScreen {
+            if let app = NSWorkspace.shared.frontmostApplication {
+                updateLevel(for: app.processIdentifier, executable: app.executableURL, body: body)
+            }
+            if window.level == .floating { window.orderFrontRegardless() }
+            else { window.order(.above, relativeTo: Int(target.number)) }
+            root.needsDisplay = true
+            web.needsDisplay = true
+            window.displayIfNeeded()
+        } else if window.level == .normal && !directlyAbove(target.number) {
+            window.order(.above, relativeTo: Int(target.number))
+        }
+        shown = true
     }
 
     /// Whether another window of Rex's, in front of its main window, overlaps
@@ -2339,8 +2450,7 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
 
     /// Clicking into this window makes its block Rex's focused one.
     func windowBecameKey() {
-        guard placement?.focused == false else { return }
-        let session = session, block = block
+        guard placement?.focused == false, case .rex(let session, let block) = host else { return }
         Rex.background { _ = Rex.call("session.focus_block", ["session_id": session, "block_id": block]) }
     }
 
@@ -2358,7 +2468,7 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     var bindingsRetriedAt: TimeInterval?
 
     func loadBindings() {
-        let session = session
+        guard case .rex(let session, _) = host else { return }
         Rex.background {
             // Nil when the keymap couldn't be read, unlike an empty keymap.
             var parsed: [Binding]?
@@ -2442,7 +2552,7 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     }
 
     func perform(_ binding: Binding) {
-        guard let client = appClient else { return }
+        guard let client = appClient, case .rex(let session, let block) = host else { return }
         forwardedAt = Date()
         var input: [String: Any] = ["client_id": client, "action": binding.action, "session_id": session,
                                     "block_id": block, "origin": "key"]

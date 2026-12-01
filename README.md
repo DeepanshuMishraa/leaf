@@ -95,7 +95,7 @@ reload = "R"        # rebind the default reload key, r
 tool_box = "R"
 ```
 
-Every view has its own key table: `reader`, `ink`, `bookmarks`, `outline`, `diff`, `diff_comments`, `diff_overview`, `confirm_post`, `verdict`, `plan`, `plan_notes`, `plan_quit`, `board`, `pr_list`, `pr` and `sheet`. `leaf config keys` prints them all with every action, its default keys and what it does, ready to copy. Text you type, such as comments, find and filters, keeps its own keys.
+Every view has its own key table: `reader`, `ink`, `bookmarks`, `outline`, `diff`, `diff_comments`, `diff_overview`, `confirm_post`, `verdict`, `plan`, `plan_notes`, `plan_quit`, `board`, `browser`, `pr_list`, `pr` and `sheet`. `leaf config keys` prints them all with every action, its default keys and what it does, ready to copy. Text you type, such as comments, find and filters, keeps its own keys.
 
 Keys are written as `q`, `G`, `ctrl+d`, `alt+enter`, `shift+tab`, `space`, `enter`, `esc`, `tab`, `up`, `pagedown`, `home`, `f1` and so on. A key an action didn't have before is taken from any other action that had it, so each key does one thing; restating an action's defaults changes nothing. A reader color can't share a key with a `[keys.ink]` action, since ink keys come first while a stroke is picked. `?` lists the keys as you set them.
 
@@ -154,7 +154,26 @@ leaf rex install
 
 Adds Leaf to Rex's command palette (`cmd+shift+p`): open documents, review diffs, browse PRs, pick an agent and control reading aloud. Remote sessions work too.
 
-**Open Browser** (or `leaf browser [url]`) opens a WebKit browser in a pane, macOS 13+. Its start page lists local dev servers. Press the pointer button (`shift+cmd+c`) to pick an element with [React Grab](https://github.com/aidenybai/react-grab) and ask your agent about it.
+**Open Browser** (or `leaf browser [url]`) opens a WebKit browser in a pane, macOS 13+. Its start page lists local dev servers. The browser runs off screen and the terminal draws it with Kitty graphics, bar, dialogs and all, so the pane is the browser: it shows on iPhone and iPad in Rex too, and stays put through Mission Control and session switches. Only rows of the pane the terminal hasn't seen are sent, so a scroll sends the rows that come into view. It also works in Ghostty, kitty and WezTerm, outside tmux.
+
+Click, scroll, type and paste as in Safari. The browser's `cmd` shortcuts work when the terminal passes `cmd` on: `cmd+l` address, `cmd+r` reload, `cmd+[` and `cmd+]` back and forward, `cmd+f` find, `cmd+=`, `cmd+-` and `cmd+0` zoom, `shift+cmd+c` point, `cmd+w` close. For the `cmd` keys a terminal keeps for itself, and terminals that don't report `cmd`:
+
+| Key | Does |
+| --- | --- |
+| `ctrl+l` | type an address, `localhost:3000` or search words |
+| `ctrl+r` | reload |
+| `alt+left`, `alt+right` | back, forward |
+| `ctrl+f` | find on the page |
+| `alt+p` | point at part of the page to ask your agent about it |
+| `alt+a`, `alt+c`, `alt+x`, `alt+z` | select all, copy, cut, undo |
+| `alt+=`, `alt+-`, `alt+0` | zoom |
+| `ctrl+q`, `ctrl+c` | close |
+
+Change these under `[keys.browser]`. Copying puts the text on the clipboard of the device you're on, phone included. `<select>` menus and right-click menus open as lists over the page. A page's alerts, confirmations and prompts, and its requests to upload files, open as dialogs in the pane; uploads take a path on the Mac.
+
+To point at UI, press `alt+p` (or the pointer button in the bar), click elements with [React Grab](https://github.com/aidenybai/react-grab), type a question in the card at the bottom and press `enter`. It goes to your agent.
+
+`leaf browser --overlay [url]` opens the earlier browser instead: a native window floating over the Rex pane, on the Mac only. **Minimal Address Bar** in the palette hides its address strip.
 
 **Open Simulator…** (or `leaf sim open <udid>`) opens an iPhone Duo, iPhone 18 Pro Max or iPhone 17 Pro Max simulator on a 3D iPhone in a pane, macOS 13+ with Xcode. Other iPhones stay out of the list. The 3D phones (about 13 MB) aren't part of leaf: run `leaf sim install` (or **Install Simulator…** in the palette) once, which lists them, asks, downloads them and turns the simulator on. The iPhone Duo runs its own iOS and folds and opens with `cmd+f`. Your agent drives it, or any booted iPhone simulator, without screenshots: `leaf sim snapshot` lists the screen's elements from iOS accessibility, each with a ref, and `leaf sim tap @e3`, `fill`, `scroll`, `wait` and `launch` act on them (see `leaf sim help` and the `leaf-sim` skill).
 

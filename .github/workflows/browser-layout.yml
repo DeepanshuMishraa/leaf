@@ -20,5 +20,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Compile and run the Swift layout tests
         run: |
-          xcrun swiftc -swift-version 5 src/browser.swift tests/browser_layout/main.swift -o "$RUNNER_TEMP/leaf-layout"
+          # The helper's own sources and target, as build.rs compiles them.
+          xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macos13.0" \
+            src/browser.swift src/browser/surface.swift tests/browser_layout/main.swift -o "$RUNNER_TEMP/leaf-layout"
           "$RUNNER_TEMP/leaf-layout"
