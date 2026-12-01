@@ -3169,7 +3169,7 @@ impl App {
                 ),
                 Style::default().fg(DIM),
             ))
-        } else if self.overview.is_some() {
+        } else if self.overview.is_some() && !self.stale {
             let unsent = self.unsent();
             let right = match unsent {
                 0 => String::new(),
@@ -5489,6 +5489,8 @@ diff --git a/a.rs b/a.rs
         assert!(!app.marks.is_empty());
         app.toast = None;
         assert!(draw(&mut app, 100, 24).contains("Diff out of date."));
+        app.show_overview();
+        assert!(draw(&mut app, 100, 24).contains("Diff out of date."));
         app.remove(0);
         app.polled -= Duration::from_secs(2);
         app.poll();
@@ -5499,7 +5501,9 @@ diff --git a/a.rs b/a.rs
         }
         assert!(!app.stale);
         assert!(app.loaded.diff.same_content(&Diff::parse(changed)));
-        assert!(!draw(&mut app, 100, 24).contains("Diff out of date."));
+        let overview = draw(&mut app, 100, 24);
+        assert!(!overview.contains("Diff out of date."));
+        assert!(overview.contains("enter open"));
         std::fs::remove_file(path).unwrap();
     }
 

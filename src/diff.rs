@@ -924,7 +924,9 @@ impl Repo {
     }
 
     fn diff(&self, base: &[&str], paths: &[String]) -> Result<String, DiffFailed> {
-        let mut args: Vec<String> = base.iter().map(|arg| (*arg).to_owned()).collect();
+        // Filters come from filesystem paths and may contain Git pattern characters.
+        let mut args = vec!["--literal-pathspecs".to_owned()];
+        args.extend(base.iter().map(|arg| (*arg).to_owned()));
         args.extend(
             [
                 "--no-ext-diff",
@@ -946,7 +948,14 @@ impl Repo {
 
     /// Text for files Git doesn't track yet, made into new-file patches.
     fn untracked_patch(&self, paths: &[String]) -> Result<String, DiffFailed> {
-        let mut args = vec!["ls-files", "--others", "--exclude-standard", "-z", "--"];
+        let mut args = vec![
+            "--literal-pathspecs",
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+        ];
         args.extend(paths.iter().map(String::as_str));
         let list = self.git_bytes(&args)?;
         let mut patch = String::new();
@@ -1304,6 +1313,29 @@ pub struct Loaded {
 mod tests {
     use super::*;
 
+    struct TempRepo(Repo);
+
+    impl TempRepo {
+        fn new() -> Self {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir()
+                .join(format!("leaf-branch-diff-{}-{stamp}", std::process::id()));
+            std::fs::create_dir(&root).unwrap();
+            let temp = Self(Repo { root });
+            temp.0.git_text(&["init", "-q"]).unwrap();
+            temp
+        }
+    }
+
+    impl Drop for TempRepo {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0.root);
+        }
+    }
+
     const SIMPLE: &str = "\
 diff --git a/src/main.rs b/src/main.rs
 index 1111111..2222222 100644
@@ -1325,11 +1357,9 @@ diff --git a/README.md b/README.md
 
     #[test]
     fn branch_diff_reloads_external_replacements_and_new_files() {
-        let root = std::env::temp_dir().join(format!("leaf-branch-diff-{}", std::process::id()));
-        std::fs::create_dir(&root).unwrap();
-        let repo = Repo { root };
+        let temp = TempRepo::new();
+        let repo = &temp.0;
         let write = |name, text: &str| std::fs::write(repo.root.join(name), text).unwrap();
-        repo.git_text(&["init", "-q"]).unwrap();
         write(".gitignore", "*.tmp\n");
         write("tracked.txt", "before\n");
         repo.git_text(&["add", "."]).unwrap();
@@ -1390,7 +1420,27 @@ diff --git a/README.md b/README.md
             let row = diff.exact_row("link", Side::New, 1).unwrap();
             assert_eq!(diff.content(row), "tracked.txt");
         }
-        std::fs::remove_dir_all(&repo.root).unwrap();
+    }
+
+    #[test]
+    fn diff_filters_match_literal_paths_and_recurse_into_directories() {
+        let temp = TempRepo::new();
+        let repo = &temp.0;
+        for dir in ["[ab]/sub", "a/sub"] {
+            std::fs::create_dir_all(repo.root.join(dir)).unwrap();
+            std::fs::write(repo.root.join(dir).join("file.txt"), "content\n").unwrap();
+        }
+        let paths = |dir: &str| vec![dir.to_owned()];
+        let filtered = || {
+            for path in ["[ab]", "[ab]/sub/file.txt"] {
+                let diff = Diff::parse(repo.working_patch(&paths(path)).unwrap());
+                assert_eq!(diff.files().len(), 1);
+                assert_eq!(diff.files()[0].path(), "[ab]/sub/file.txt");
+            }
+        };
+        filtered();
+        repo.git_text(&["add", "."]).unwrap();
+        filtered();
     }
 
     #[test]
