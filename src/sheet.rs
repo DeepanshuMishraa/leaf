@@ -295,14 +295,36 @@ fn duration(days: f64) -> String {
     )
 }
 
-/// Comma, unless the first line has more semicolons (as exported where a
-/// comma is the decimal point) or tabs.
+/// Guesses the delimiter from the unquoted separators in the first record.
 pub fn delimiter(text: &str) -> char {
-    let first = text.lines().next().unwrap_or("");
-    [',', ';', '\t']
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut bytes = text.bytes().peekable();
+    let (mut commas, mut semicolons, mut tabs) = (0usize, 0, 0);
+    let mut quoted = false;
+    let mut field_start = true;
+    while let Some(b) = bytes.next() {
+        if quoted {
+            if b == b'"' {
+                quoted = bytes.next_if_eq(&b'"').is_some();
+            }
+            continue;
+        }
+        if b == b'"' && field_start {
+            quoted = true;
+        }
+        field_start = true;
+        match b {
+            b',' => commas += 1,
+            b';' => semicolons += 1,
+            b'\t' => tabs += 1,
+            b'\r' | b'\n' => break,
+            _ => field_start = false,
+        }
+    }
+    [(',', commas), (';', semicolons), ('\t', tabs)]
         .into_iter()
-        .max_by_key(|d| (first.matches(*d).count(), *d == ','))
-        .unwrap_or(',')
+        .max_by_key(|&(d, count)| (count, d == ','))
+        .map_or(',', |(d, _)| d)
 }
 
 /// RFC 4180 CSV: quoted fields may hold the delimiter, newlines and doubled

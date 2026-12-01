@@ -62,10 +62,23 @@ impl CsvFile {
             out.push_str(newline);
         }
         let lead = std::iter::repeat_n(String::new(), origin.1);
-        for row in rows {
+        let quote_for_guess = origin.0 == 0
+            && self
+                .path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"));
+        let special = [self.delimiter, '"', '\n', '\r'];
+        for (i, row) in rows.iter().enumerate() {
+            // A later open guesses the CSV delimiter from the first record.
+            let quote_chars: &[_] = if quote_for_guess && i == 0 {
+                &[',', ';', '\t', '"', '\n', '\r']
+            } else {
+                &special
+            };
             let fields: Vec<String> = lead
                 .clone()
-                .chain(row.iter().map(|field| self.field(field)))
+                .chain(row.iter().map(|field| Self::field(field, quote_chars)))
                 .collect();
             out.push_str(&fields.join(&self.delimiter.to_string()));
             out.push_str(newline);
@@ -73,10 +86,9 @@ impl CsvFile {
         out
     }
 
-    fn field(&self, field: &str) -> String {
-        let needs_quotes = field.contains([self.delimiter, '"', '\n', '\r'])
-            || field.starts_with(' ')
-            || field.ends_with(' ');
+    fn field(field: &str, quote_chars: &[char]) -> String {
+        let needs_quotes =
+            field.contains(quote_chars) || field.starts_with(' ') || field.ends_with(' ');
         if needs_quotes {
             format!("\"{}\"", field.replace('"', "\"\""))
         } else {
@@ -135,8 +147,8 @@ mod tests {
 
     #[test]
     fn the_files_own_delimiter_line_ending_and_mark_come_back() {
-        let text = file(';', true, true).text(&rows(&[&["a", "1,5"], &["b", "2"]]), (0, 0));
-        assert_eq!(text, "\u{feff}a;1,5\r\nb;2\r\n");
+        let text = file(';', true, true).text(&rows(&[&["id", "price"], &["b", "1,5"]]), (0, 0));
+        assert_eq!(text, "\u{feff}id;price\r\nb;1,5\r\n");
     }
 
     #[test]
@@ -172,5 +184,43 @@ mod tests {
         assert!(!dir.join("data.csv.leaf-saving").exists());
         assert_eq!(CsvFile::detect(&dir.join("book.xlsx")), None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn editing_a_delimited_file_preserves_its_delimiter_and_columns() {
+        let dir = std::env::temp_dir().join(format!("leaf-csvfile-quoted-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, delimiter, header, fields) in [
+            ("quoted.CSV", ',', "name,\"a;b;c\"", ["name", "a;b;c"]),
+            (
+                "multiline.csv",
+                ';',
+                "\u{feff}\"name, \"\"full\"\"\nlabel\";note",
+                ["name, \"full\"\nlabel", "note"],
+            ),
+            ("fixed.tsv", '\t', "name\tnote,,,", ["name", "note,,,"]),
+        ] {
+            let path = dir.join(name);
+            std::fs::write(&path, format!("{header}\nAda{delimiter}ok\n")).unwrap();
+
+            let mut sheet = crate::sheet::load(&path).unwrap().remove(0);
+            assert_eq!(sheet.rows, rows(&[&fields, &["Ada", "ok"]]), "{name}");
+            sheet.rows[1][0] = "Eve".into();
+            CsvFile::detect(&path)
+                .unwrap()
+                .save(&sheet.rows, sheet.origin)
+                .unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                format!("{header}\nEve{delimiter}ok\n"),
+                "{name}"
+            );
+            assert_eq!(
+                crate::sheet::load(&path).unwrap()[0].rows,
+                sheet.rows,
+                "{name}"
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
