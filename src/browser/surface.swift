@@ -83,6 +83,8 @@ final class Surface: NSObject {
     /// What was on the clipboard before leaf put pasted text there, and the
     /// change count of leaf's own text, until it's put back.
     var pasteSnapshot: (items: [NSPasteboardItem], ours: Int)?
+    /// The change count leaf's own restore left, which no copy made.
+    var restoredCount = -1
     /// The toolbar button under the pointer, drawn lit.
     var hovered: ToolButton?
 
@@ -151,6 +153,8 @@ final class Surface: NSObject {
                         display: true)
         // After the window: its size isn't the page's, which stops a point short.
         browser.root.frame = NSRect(origin: .zero, size: size)
+        // An open dialog keeps its buttons in the new bounds.
+        browser.root.subviews.compactMap { $0 as? Dialog }.forEach { $0.place() }
     }
 
     // MARK: Starting
@@ -419,7 +423,9 @@ final class Surface: NSObject {
 
     func resize(width: CGFloat, height: CGFloat, scale: CGFloat) {
         guard width >= 1, height >= 1 else { return }
-        self.scale = max(1, scale)
+        // Fractional for a pane drawn smaller than it shows (see leaf's
+        // `reduction`): the page keeps its layout.
+        self.scale = scale > 0 ? scale : 1
         pixels = CGSize(width: width.rounded(), height: height.rounded())
         size = NSSize(width: (width / self.scale).rounded(), height: (height / self.scale).rounded())
         place()
@@ -625,7 +631,7 @@ final class Surface: NSObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
             guard let self else { return }
             let board = NSPasteboard.general
-            guard board.changeCount != count else {
+            guard board.changeCount != count, board.changeCount != self.restoredCount else {
                 if tries > 0 { self.shareClipboard(changedFrom: count, tries: tries - 1) }
                 return
             }
@@ -679,6 +685,7 @@ final class Surface: NSObject {
             guard board.changeCount == ours else { return }
             board.clearContents()
             if !pending.items.isEmpty { board.writeObjects(pending.items) }
+            self.restoredCount = board.changeCount
         }
     }
 

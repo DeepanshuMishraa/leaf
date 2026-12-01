@@ -224,6 +224,10 @@ struct Grid {
     cols: u16,
     rows: u16,
     cell: (u16, u16),
+    /// Counts the changes of size. The terminal's pictures are let go of at
+    /// each one, so a grid that comes back to an earlier size is still a
+    /// new one, whose rows all have to be sent again.
+    generation: u64,
 }
 
 impl Grid {
@@ -390,7 +394,7 @@ struct Latest {
 fn read_helper(
     from: impl Read + Send + 'static,
     to: Sender<Incoming>,
-    slot: Arc<Mutex<Option<Update>>>,
+    slot: Arc<Mutex<Option<(u64, Update)>>>,
     grid: Arc<Mutex<Grid>>,
 ) {
     let latest = Arc::new(Latest::default());
@@ -432,7 +436,7 @@ fn read_helper(
 fn cut_frames(
     latest: &Latest,
     grid: &Mutex<Grid>,
-    slot: &Mutex<Option<Update>>,
+    slot: &Mutex<Option<(u64, Update)>>,
     to: &Sender<Incoming>,
 ) {
     let mut rows = Rows::default();
@@ -454,9 +458,12 @@ fn cut_frames(
             continue;
         };
         if let Ok(mut slot) = slot.lock() {
+            // An update for an earlier size is of no use any more.
             match slot.as_mut() {
-                Some(waiting) => waiting.merge(update),
-                None => *slot = Some(update),
+                Some((generation, waiting)) if *generation == grid.generation => {
+                    waiting.merge(update)
+                }
+                _ => *slot = Some((grid.generation, update)),
             }
         }
         if to.send(Incoming::Frame).is_err() {
@@ -582,16 +589,22 @@ impl App {
         {
             self.cell = (window.width / window.columns, window.height / window.rows);
         }
-        let grid = Grid {
-            cols,
-            rows,
-            cell: self.cell,
+        let cell = self.cell;
+        let Ok(mut shared) = self.grid.lock() else {
+            return;
         };
-        let changed = self
-            .grid
-            .lock()
-            .map(|mut shared| std::mem::replace(&mut *shared, grid) != grid);
-        if changed.unwrap_or(true) {
+        let changed = (shared.cols, shared.rows, shared.cell) != (cols, rows, cell);
+        if changed {
+            *shared = Grid {
+                cols,
+                rows,
+                cell,
+                generation: shared.generation + 1,
+            };
+        }
+        let grid = *shared;
+        drop(shared);
+        if changed {
             // Pictures are placed at the size they were made for.
             for (_, old) in self.pictures.drain() {
                 self.kitty.free(old);
@@ -732,10 +745,18 @@ impl App {
 
     /// Takes the latest update: uploads the rows the terminal lacks, and
     /// lets go of the ones no row shows any more.
-    fn take_update(&mut self, slot: &Mutex<Option<Update>>) -> bool {
-        let Some(update) = slot.lock().ok().and_then(|mut slot| slot.take()) else {
+    fn take_update(&mut self, slot: &Mutex<Option<(u64, Update)>>) -> bool {
+        let Some((generation, update)) = slot.lock().ok().and_then(|mut slot| slot.take()) else {
             return false;
         };
+        // Cut before the last resize: the rows it counts on were let go of.
+        if self
+            .grid
+            .lock()
+            .map_or(true, |grid| grid.generation != generation)
+        {
+            return false;
+        }
         let cols = self.size.0;
         match update {
             Update::Whole(encoded) => {
@@ -893,7 +914,12 @@ pub fn run(
     let font = picker.font_size();
     let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
     let cell = (font.width.max(1), font.height.max(1));
-    let grid = Arc::new(Mutex::new(Grid { cols, rows, cell }));
+    let grid = Arc::new(Mutex::new(Grid {
+        cols,
+        rows,
+        cell,
+        generation: 0,
+    }));
     let (sender, receiver) = mpsc::channel();
     let slot = Arc::new(Mutex::new(None));
     read_helper(from_helper, sender, Arc::clone(&slot), Arc::clone(&grid));
@@ -962,7 +988,7 @@ fn event_loop(
     app: &mut App,
     receiver: &Receiver<Incoming>,
     replied: &Receiver<String>,
-    slot: &Mutex<Option<Update>>,
+    slot: &Mutex<Option<(u64, Update)>>,
 ) -> Result<(), ViewFailed> {
     while !app.quit {
         if event::poll(POLL)? {
@@ -1170,6 +1196,7 @@ mod tests {
             cols: 4,
             rows: 5,
             cell: (2, 3),
+            generation: 0,
         };
         let mut frame = filled(grid, 0);
         for row in 0..5 {
@@ -1197,6 +1224,7 @@ mod tests {
             cols: 3,
             rows: 4,
             cell: (1, 2),
+            generation: 0,
         };
         let mut cut = Rows::default();
         let (rows, pictures) = rows_of(cut.update(grid, &filled(grid, 9)).unwrap());
@@ -1210,6 +1238,7 @@ mod tests {
             cols: 4,
             rows: 2,
             cell: (1, 1),
+            generation: 0,
         };
         let mut cut = Rows::default();
         cut.update(grid, &filled(grid, 1));
@@ -1220,6 +1249,24 @@ mod tests {
         };
         assert!(matches!(cut.update(grid, &odd), Some(Update::Whole(_))));
         let (_, pictures) = rows_of(cut.update(grid, &filled(grid, 1)).unwrap());
+        assert_eq!(pictures.len(), 1);
+    }
+
+    #[test]
+    fn a_grid_back_at_an_earlier_size_sends_every_row_again() {
+        let grid = Grid {
+            cols: 4,
+            rows: 2,
+            cell: (1, 1),
+            generation: 0,
+        };
+        let mut cut = Rows::default();
+        cut.update(grid, &filled(grid, 1));
+        let again = Grid {
+            generation: 2,
+            ..grid
+        };
+        let (_, pictures) = rows_of(cut.update(again, &filled(again, 1)).unwrap());
         assert_eq!(pictures.len(), 1);
     }
 
