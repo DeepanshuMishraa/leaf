@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.20.0
 
 - Open a SQLite database with `leaf data.db`. Browse tables and views in the spreadsheet grid, inspect columns with `i`, or press `x` to run read-only SQL. The active view refreshes when another process changes the database. The sidebar groups tables and views, and `t` hides it. Rebind viewer and text controls under `[keys.db]` and `[keys.db_input]`.
 - Open a PostgreSQL URL in the same viewer. Leaf accepts the password in the URL or in `PGPASSWORD` and verifies the TLS certificate by default.
