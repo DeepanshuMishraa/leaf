@@ -888,7 +888,7 @@ impl Repo {
         self.diff(&["diff", spec], paths)
     }
 
-    /// Changes on this branch since it parted from `base`, and the base's name.
+    /// Changes between the merge base and the working tree, including untracked files.
     pub fn branch_patch(
         &self,
         base: Option<&str>,
@@ -918,7 +918,8 @@ impl Repo {
                     command: format!("git merge-base {base} HEAD"),
                     cause: format!("this branch and {base} have no common ancestor"),
                 })?;
-        let patch = self.diff(&["diff", merge_base.trim()], paths)?;
+        let mut patch = self.diff(&["diff", merge_base.trim()], paths)?;
+        patch.push_str(&self.untracked_patch(paths)?);
         Ok((patch, base))
     }
 
@@ -945,20 +946,15 @@ impl Repo {
 
     /// Text for files Git doesn't track yet, made into new-file patches.
     fn untracked_patch(&self, paths: &[String]) -> Result<String, DiffFailed> {
-        let list = self.git_bytes(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+        let mut args = vec!["ls-files", "--others", "--exclude-standard", "-z", "--"];
+        args.extend(paths.iter().map(String::as_str));
+        let list = self.git_bytes(&args)?;
         let mut patch = String::new();
         for raw in list.split(|byte| *byte == 0) {
             if raw.is_empty() {
                 continue;
             }
             let path = String::from_utf8_lossy(raw);
-            if !paths.is_empty()
-                && !paths
-                    .iter()
-                    .any(|p| path == *p || path.starts_with(&format!("{p}/")))
-            {
-                continue;
-            }
             synth_untracked(&self.root, &path, &mut patch);
         }
         Ok(patch)
@@ -1042,14 +1038,24 @@ impl Repo {
 /// Adds a new-file patch for `path`, which Git doesn't track yet.
 fn synth_untracked(root: &Path, path: &str, patch: &mut String) {
     let full = root.join(path);
-    let Ok(metadata) = std::fs::metadata(&full) else {
+    let Ok(metadata) = std::fs::symlink_metadata(&full) else {
         return;
     };
+    let old = quote_path(&format!("a/{path}"));
+    let new = quote_path(&format!("b/{path}"));
+    // Git sees the link target as the file's content. Reading the target file
+    // could bring in unrelated contents from outside the working tree.
+    if metadata.is_symlink() {
+        if let Ok(target) = std::fs::read_link(&full) {
+            let _ = writeln!(patch, "diff --git {old} {new}");
+            let _ = writeln!(patch, "new file mode 120000");
+            synth_added_lines(&target.to_string_lossy(), patch);
+        }
+        return;
+    }
     if !metadata.is_file() {
         return;
     }
-    let old = quote_path(&format!("a/{path}"));
-    let new = quote_path(&format!("b/{path}"));
     let _ = writeln!(patch, "diff --git {old} {new}");
     let _ = writeln!(patch, "new file mode 100644");
     // Git leaves untracked files unhashed, so leaf stamps a binary or
@@ -1081,7 +1087,10 @@ fn synth_untracked(root: &Path, path: &str, patch: &mut String) {
         let _ = writeln!(patch, "Binary files {old} and {new} differ");
         return;
     }
-    let text = String::from_utf8_lossy(&bytes);
+    synth_added_lines(&String::from_utf8_lossy(&bytes), patch);
+}
+
+fn synth_added_lines(text: &str, patch: &mut String) {
     if text.is_empty() {
         return;
     }
@@ -1130,7 +1139,7 @@ pub enum Origin {
     Working,
     /// The index against the last commit.
     Staged,
-    /// This branch since it parted from a base branch.
+    /// The working tree against this branch's merge base.
     Branch { base: Option<String> },
     /// Any revision or range Git understands.
     Range { spec: String },
@@ -1313,6 +1322,76 @@ diff --git a/README.md b/README.md
 -Hello
 +Hello, world
 ";
+
+    #[test]
+    fn branch_diff_reloads_external_replacements_and_new_files() {
+        let root = std::env::temp_dir().join(format!("leaf-branch-diff-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let repo = Repo { root };
+        let write = |name, text: &str| std::fs::write(repo.root.join(name), text).unwrap();
+        repo.git_text(&["init", "-q"]).unwrap();
+        write(".gitignore", "*.tmp\n");
+        write("tracked.txt", "before\n");
+        repo.git_text(&["add", "."]).unwrap();
+        repo.git_text(&[
+            "-c",
+            "user.name=Leaf",
+            "-c",
+            "user.email=leaf@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "Base",
+        ])
+        .unwrap();
+        let request = Request {
+            origin: Origin::Branch {
+                base: Some("HEAD".to_owned()),
+            },
+            repo: Some(repo.clone()),
+            paths: Vec::new(),
+        };
+        assert!(request.load().unwrap().diff.files().is_empty());
+
+        write("replacement.tmp", "after\n");
+        std::fs::rename(
+            repo.root.join("replacement.tmp"),
+            repo.root.join("tracked.txt"),
+        )
+        .unwrap();
+        write("new.txt", "new file\n");
+        write("ignored.tmp", "ignored file\n");
+
+        let loaded = request.load().unwrap();
+        let diff = &loaded.diff;
+        assert_eq!(diff.files().len(), 2);
+        for (path, content) in [("tracked.txt", "after"), ("new.txt", "new file")] {
+            let row = diff.exact_row(path, Side::New, 1).unwrap();
+            assert_eq!(diff.content(row), content);
+        }
+        let filtered = Request {
+            paths: vec!["new.txt".to_owned()],
+            ..request.clone()
+        };
+        let filtered = filtered.load().unwrap();
+        assert_eq!(filtered.diff.files().len(), 1);
+        assert_eq!(filtered.diff.files()[0].path(), "new.txt");
+
+        repo.git_text(&["add", "new.txt"]).unwrap();
+        let staged = request.load().unwrap();
+        assert_eq!(staged.diff.files().len(), 2);
+        assert!(staged.diff.exact_row("new.txt", Side::New, 1).is_some());
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("tracked.txt", repo.root.join("link")).unwrap();
+            let diff = request.load().unwrap().diff;
+            let row = diff.exact_row("link", Side::New, 1).unwrap();
+            assert_eq!(diff.content(row), "tracked.txt");
+        }
+        std::fs::remove_dir_all(&repo.root).unwrap();
+    }
 
     #[test]
     fn parses_files_hunks_and_line_numbers() {

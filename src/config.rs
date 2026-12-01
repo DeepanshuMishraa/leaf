@@ -45,7 +45,7 @@ pub struct PlanConfig {
     pub scrolloff: usize,
 }
 
-#[derive(Debug, Default, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DiffConfig {
     /// The layout a diff opens in. Left out, it opens in the one last used;
@@ -53,6 +53,18 @@ pub struct DiffConfig {
     pub layout: Option<Layout>,
     /// Wrap long code lines when a diff opens.
     pub wrap: bool,
+    /// Check for changes while a diff is open.
+    pub auto_refresh: bool,
+}
+
+impl Default for DiffConfig {
+    fn default() -> Self {
+        Self {
+            layout: None,
+            wrap: false,
+            auto_refresh: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -459,6 +471,15 @@ mod tests {
             toml::from_str("[keys.reader]\ncolor_1 = \"h\"\n\n[keys.ink]\nleft = \"left\"")
                 .unwrap();
         assert!(moved.keys.check_overlaps().is_ok());
+    }
+
+    #[test]
+    fn diff_auto_refresh_defaults_to_on_and_accepts_a_boolean_override() {
+        let config: Config = toml::from_str("[diff]\nwrap = true").unwrap();
+        assert!(config.diff.auto_refresh);
+        let config: Config = toml::from_str("[diff]\nauto_refresh = false").unwrap();
+        assert!(!config.diff.auto_refresh);
+        assert!(toml::from_str::<Config>("[diff]\nauto_refresh = 1").is_err());
     }
 
     #[test]

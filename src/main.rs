@@ -137,8 +137,8 @@ macro_rules! usage {
 
 Diff options:
   --staged           staged changes
-  --branch           this branch against its base branch
-  --base <ref>       this branch against <ref>
+  --branch           working tree (including untracked files) against the branch's merge base
+  --base <ref>       like --branch, with <ref> as the base branch
   --range <spec>     any revision or range, such as main...HEAD
   --patch <file>     a .diff or .patch file
   --inline           one column, removed lines above added ones (i switches)
@@ -1469,6 +1469,7 @@ fn diff_options(
         tabs: false,
         layout: diffview::Layout::Split,
         wrap: config.diff.wrap,
+        auto_refresh: config.diff.auto_refresh,
         keys: config.keys,
         outline_width: config.outline.width,
         margin: margin::diff_margin(key, failure.clone()),
