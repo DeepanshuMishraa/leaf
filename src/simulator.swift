@@ -1079,6 +1079,8 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     var lastHingeAngle: Double?
     var surface: IOSurface?
     var hid: HID?
+    private var didShutDown = false
+    private var shutdownMessage: String { "\(name) shut down. Close this pane and open the simulator again." }
     var bootedHere = false
     var server: ControlServer?
     var dragging: Dragging = .none
@@ -1251,12 +1253,12 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         let live = hid != nil
         home.isEnabled = live
         lock.isEnabled = live
-        ask.isEnabled = true
+        ask.isEnabled = !didShutDown
         turn.setSymbol(orbit.front ? "rotate.3d" : "iphone", label: orbit.front ? "Turn in 3D (⌘0)" : "Face Front (⌘0)")
         let open = pose == .open
         fold.setSymbol(open ? "book.closed" : "book",
                        label: open ? "Fold iPhone Duo (⌘F)" : "Expand iPhone Duo (⌘F)")
-        fold.isEnabled = canFold || folding
+        fold.isEnabled = !didShutDown && (canFold || folding)
         ask.contentTintColor = askShown ? .controlAccentColor : (ask.isEnabled ? .secondaryLabelColor : .tertiaryLabelColor)
     }
 
@@ -1270,6 +1272,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     }
 
     func fail(_ failure: SimFailure) {
+        guard !didShutDown else { return }
         showStatus(failure.message, busy: false)
         statusLabel.textColor = .systemRed
     }
@@ -1550,6 +1553,8 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     // MARK: Mouse
 
     func mouseDown(_ event: NSEvent) {
+        checkForShutdown()
+        guard !didShutDown else { return }
         lastInputAt = Date()
         window.makeFirstResponder(phoneView)
         if marking {
@@ -1719,7 +1724,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         // between. One already shutting it down finished first, so the state
         // read here is fresh.
         defer { if let owner = ownerFile { BootOwner.unlock(owner) } }
-        let state = device.responds(to: NSSelectorFromString("stateString")) ? device.value(forKey: "stateString") as? String : nil
+        let state = CoreSim.object(device, "stateString") as? String
         let booted = state == "Booted"
         // Booted, but by a leaf pane that's gone: still leaf's to shut down.
         // The Duo is shut down with its pane however it was booted: it's
@@ -1799,7 +1804,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     }
 
     func bootProgress(_ step: String) {
-        guard !booted else { return }
+        guard !booted, !didShutDown else { return }
         showStatus("Booting \(name): \(step)…", busy: true)
     }
 
@@ -1814,6 +1819,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     /// counts while the screen hasn't appeared; `attachDisplay` clears it
     /// if the screen comes after all.
     func bootFinished(_ status: Int32) {
+        guard !didShutDown else { return }
         booted = true
         if display == nil, status != 0 {
             bootFailed = true
@@ -1834,8 +1840,8 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
             context.duration = 0.3
             status.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
-            guard let self, self.hid != nil else { return }
-            self.status.isHidden = true
+            guard let self else { return }
+            if self.hid != nil { self.status.isHidden = true }
             self.status.alphaValue = 1
         })
     }
@@ -1906,6 +1912,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     /// Shows the Duo's screen that faces front: the inner one open, the
     /// cover folded.
     func showDuoScreen() {
+        guard !didShutDown else { return }
         if duoDisplays == nil { findDuoDisplays() }
         guard let pose else { return }
         guard let duoDisplays else {
@@ -1966,7 +1973,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     /// Whether the Duo can open now: iOS's hinge has to move with the
     /// model, or the pane would show the inner screen iOS isn't using.
     /// Folding an open one is always allowed.
-    var canFold: Bool { pose != nil && !folding && (pose == .open || Simulator.hingeHelper != nil) }
+    var canFold: Bool { !didShutDown && pose != nil && !folding && (pose == .open || Simulator.hingeHelper != nil) }
 
     func startHinge() {
         guard hingeInput == nil, let pose else { return }
@@ -2005,6 +2012,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     /// steps smaller than a few degrees are skipped; a settled angle is
     /// always sent.
     func moveHinge(to degrees: Double, settled: Bool) {
+        guard !didShutDown else { return }
         if hingeInput == nil, !settled { return }
         if hingeInput == nil { startHinge() }
         guard let hingeInput else { return }
@@ -2108,8 +2116,10 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
 
     /// One request from `leaf sim`, on the server's thread (see `Driver`).
     func handle(_ request: [String: Any]) -> [String: Any] {
-        enum State { case starting, folding, live(LiveScreen) }
+        enum State { case starting, shutDown, folding, live(LiveScreen) }
         let state = DispatchQueue.main.sync { () -> State in
+            self.checkForShutdown()
+            if self.didShutDown { return .shutDown }
             guard let hid = self.hid, let surface = self.surface, let device = self.device else { return .starting }
             if self.folding || !self.touchable { return .folding }
             var info: [String: Any] = ["udid": self.udid, "name": self.name, "runtime": self.runtime]
@@ -2122,6 +2132,8 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
                                     turned: turned, info: info))
         }
         switch state {
+        case .shutDown:
+            return Driver.failed(shutdownMessage)
         case .starting:
             return Driver.failed("\(name) is still starting. Wait for its home screen, then try again.")
         case .folding:
@@ -2159,6 +2171,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     // MARK: Asking the agent
 
     @objc func toggleAsk() {
+        guard !didShutDown else { return }
         if askShown { closeAsk(); return }
         askShown = true
         askOpening += 1
@@ -2331,6 +2344,42 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     }
 
     // MARK: Lifecycle
+
+    override func refresh() {
+        // The pane refreshes even when the display stops sending surface callbacks.
+        checkForShutdown()
+        super.refresh()
+    }
+
+    private func checkForShutdown() {
+        guard display != nil, let device, let state = CoreSim.object(device, "stateString") as? String,
+              state == "Shutdown" || state == "Shutting Down" else { return }
+        didShutDown = true
+        self.device = nil
+        display = nil
+        duoDisplays = nil
+        surfacePoll?.invalidate()
+        surfacePoll = nil
+        surface = nil
+        hid = nil
+        dragging = .none
+        phone?.pivot.removeAction(forKey: "loading")
+        phone?.material.diffuse.contents = NSColor.black
+        if askShown { closeAsk() }
+        updateControls()
+        showStatus(shutdownMessage, busy: false)
+
+        // A later boot outside this pane belongs to whoever started it.
+        if bootedHere, let owner = ownerFile {
+            DispatchQueue.global(qos: .utility).async {
+                guard BootOwner.lock(owner, wait: 60) else { return }
+                defer { BootOwner.unlock(owner) }
+                if (try? String(contentsOfFile: owner, encoding: .utf8)) == "\(getpid())" {
+                    BootOwner.release(owner)
+                }
+            }
+        }
+    }
 
     override func start() {
         super.start()

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- When a simulator shuts down outside Leaf, its pane clears the last frame and tells you how to open it again.
 - Markdown renders LaTeX math inline and as centered equations. Dollar and backslash delimiters, GitHub's inline math syntax, and `math`, `latex`, `tex`, and `katex` fences work offline (#107).
 - The iPhone 17 Pro Max simulator shows its live screen through the cover glass on macOS 26.
 - Linked image badges in Markdown show in the reader, including remote SVGs like the Sponsor, Website, and X badges in Leaf's README. Click a badge to open its link.
