@@ -263,12 +263,40 @@ pub fn fetch_image(url: &str) -> Option<image::RgbaImage> {
         .limit(64 * 1024 * 1024)
         .read_to_vec()
         .ok()?;
-    image::load_from_memory(&bytes).ok().map(|i| i.to_rgba8())
+    crate::prmedia::decode(&bytes)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_svg_images_are_decoded_without_a_file_extension() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/badge?style=flat", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = BufReader::new(&stream);
+            let mut line = String::new();
+            while request.read_line(&mut line).unwrap() != 0 && line != "\r\n" {
+                line.clear();
+            }
+            let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16"><rect width="32" height="16" fill="#dd44aa"/></svg>"##;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml\r\nContent-Length: {}\r\n\r\n{svg}",
+                svg.len()
+            )
+            .unwrap();
+        });
+        let image = fetch_image(&url).expect("downloads and rasterizes the SVG");
+        assert_eq!(image.dimensions(), (32, 16));
+        assert_eq!(image.get_pixel(0, 0).0, [221, 68, 170, 255]);
+        server.join().unwrap();
+    }
 
     fn page(body: &str) -> String {
         let filler = "<p>Filler sentence to look like an article, with commas, and enough text to count as content.</p>".repeat(8);

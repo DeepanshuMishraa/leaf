@@ -65,6 +65,8 @@ static HTML_TAG: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"</?[A-Za-z][^>]*>").expect("pattern is valid"));
 static LINE_BREAK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^<br\s*/?>$").expect("pattern is valid"));
+static HTML_IMAGE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^<img\b").expect("pattern is valid"));
 
 /// The markdown leaf reads: CommonMark with GitHub's extensions (tables,
 /// task lists, strikethrough, footnotes, alerts), definition lists and math.
@@ -96,6 +98,7 @@ pub struct Row {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Figure {
     pub href: String,
+    pub link: Option<Link>,
     pub top: usize,
     pub x: u16,
     pub cols: u16,
@@ -210,11 +213,23 @@ struct Run {
     style: Style,
     /// The link this text belongs to.
     link: Option<Link>,
-    /// A destination appended after a visible link label.
-    link_url_suffix: bool,
+    link_suffix: LinkSuffix,
 }
 
 type Inlines = Vec<Run>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinkSuffix {
+    None,
+    AfterText,
+    AfterImage,
+}
+
+#[derive(Debug, Clone)]
+struct Image {
+    href: String,
+    link: Option<Link>,
+}
 
 #[derive(Debug, Clone)]
 enum Node {
@@ -238,7 +253,7 @@ enum Node {
         head: Vec<Inlines>,
         rows: Vec<Vec<Inlines>>,
     },
-    Figures(Vec<String>),
+    Figures(Vec<Image>),
     Centered(String),
     Footnote(String, Vec<Node>),
     /// Terms (bold paragraphs) and their definitions.
@@ -256,7 +271,7 @@ struct Builder {
     /// Inline styles in force.
     styles: Vec<Style>,
     inlines: Inlines,
-    images: Vec<String>,
+    images: Vec<Image>,
     /// Open links and wikilink embeds, innermost last.
     links: Vec<Link>,
     /// The open code block: its language, its first line's number when it
@@ -322,14 +337,18 @@ impl Builder {
         let style = self.style();
         let link = self.links.last().cloned();
         match self.inlines.last_mut() {
-            Some(run) if run.style == style && run.link == link && !run.link_url_suffix => {
+            Some(run)
+                if run.style == style
+                    && run.link == link
+                    && run.link_suffix == LinkSuffix::None =>
+            {
                 run.text.push_str(text);
             }
             _ => self.inlines.push(Run {
                 text: text.to_owned(),
                 style,
                 link,
-                link_url_suffix: false,
+                link_suffix: LinkSuffix::None,
             }),
         }
     }
@@ -340,14 +359,26 @@ impl Builder {
         }
     }
 
+    fn image(&mut self, href: String, link: Option<Link>) {
+        self.images.push(Image {
+            href,
+            link: link.or_else(|| self.links.last().cloned()),
+        });
+        self.text(&IMAGE_MARK.to_string());
+    }
+
     /// Ends the inline text gathered so far as a paragraph (or figures).
     fn flush_paragraph(&mut self) {
         let inlines = std::mem::take(&mut self.inlines);
         let images = std::mem::take(&mut self.images);
         let only_images = !images.is_empty()
-            && inlines
-                .iter()
-                .all(|r| r.text.chars().all(|c| c == IMAGE_MARK || c.is_whitespace()));
+            && inlines.iter().all(|run| {
+                run.link_suffix == LinkSuffix::AfterImage
+                    || run
+                        .text
+                        .chars()
+                        .all(|c| c == IMAGE_MARK || c.is_whitespace())
+            });
         if only_images {
             self.emit(Node::Figures(images));
         } else if inlines.iter().any(|r| !r.text.trim().is_empty()) {
@@ -421,7 +452,9 @@ fn parse(markdown: &str, read_html: bool) -> Vec<Node> {
     let mut image_depth = 0usize;
     let mut image_kinds = Vec::new();
     // Keep wikilink embeds out of the image loader, which uses MARKDOWN.
-    for event in Parser::new_ext(markdown, MARKDOWN.union(Options::ENABLE_WIKILINKS)) {
+    let mut events =
+        Parser::new_ext(markdown, MARKDOWN.union(Options::ENABLE_WIKILINKS)).peekable();
+    while let Some(event) = events.next() {
         match event {
             Event::Start(tag) => match tag {
                 Tag::Paragraph => b.flush_paragraph(),
@@ -500,8 +533,7 @@ fn parse(markdown: &str, read_html: bool) -> Vec<Node> {
                         b.push_style(|s| s.add_modifier(Modifier::UNDERLINED));
                     } else {
                         image_depth += 1;
-                        b.images.push(dest_url.to_string());
-                        b.text(&IMAGE_MARK.to_string());
+                        b.image(dest_url.to_string(), None);
                     }
                 }
                 _ => {}
@@ -646,19 +678,29 @@ fn parse(markdown: &str, read_html: bool) -> Vec<Node> {
                         && !url.starts_with('#')
                         && !label.ends_with(url)
                     {
-                        let has_label = last.is_some_and(|run| {
+                        let label_runs = b.inlines.iter().rev().take_while(|run| {
                             run.link.as_ref() == b.links.last()
-                                && run.style.add_modifier.contains(Modifier::UNDERLINED)
-                                && run
-                                    .text
-                                    .chars()
-                                    .any(|c| !c.is_whitespace() && c != IMAGE_MARK)
+                                && run.link_suffix == LinkSuffix::None
                         });
+                        let mut suffix = LinkSuffix::None;
+                        for run in label_runs {
+                            if run
+                                .text
+                                .chars()
+                                .any(|c| !c.is_whitespace() && c != IMAGE_MARK)
+                            {
+                                suffix = LinkSuffix::AfterText;
+                                break;
+                            }
+                            if run.text.contains(IMAGE_MARK) {
+                                suffix = LinkSuffix::AfterImage;
+                            }
+                        }
                         b.inlines.push(Run {
                             text: format!(" ({url})"),
                             style: b.style().fg(DIM).remove_modifier(Modifier::UNDERLINED),
                             link: Some(Link::Url(url.clone())),
-                            link_url_suffix: has_label,
+                            link_suffix: suffix,
                         });
                     }
                     b.links.pop();
@@ -692,6 +734,28 @@ fn parse(markdown: &str, read_html: bool) -> Vec<Node> {
             Event::InlineHtml(html) => {
                 if LINE_BREAK.is_match(&html) {
                     b.text("\n");
+                } else if b.read_html && image_depth == 0 {
+                    // CommonMark emits each tag in <a><img></a> separately.
+                    // Convert them together so the image keeps its link.
+                    let mut html = html.into_string();
+                    let mut has_image = HTML_IMAGE.is_match(&html);
+                    while matches!(events.peek(), Some(Event::InlineHtml(tag)) if !LINE_BREAK.is_match(tag))
+                    {
+                        let Some(Event::InlineHtml(tag)) = events.next() else {
+                            break;
+                        };
+                        has_image |= HTML_IMAGE.is_match(&tag);
+                        html.push_str(&tag);
+                    }
+                    if has_image && let Ok(markdown) = htmd::convert(&html) {
+                        for node in parse(&markdown, false) {
+                            if let Node::Figures(images) = node {
+                                for image in images {
+                                    b.image(image.href, image.link);
+                                }
+                            }
+                        }
+                    }
                 }
             }
             Event::FootnoteReference(label) => {
@@ -818,7 +882,7 @@ impl Ctx<'_> {
             // Keep saved reading positions, highlights and ink at the same offsets.
             self.laid.text.extend(run.text.chars());
             let end = self.laid.text.len();
-            if self.link_urls == LinkUrls::Show || !run.link_url_suffix {
+            if self.link_urls == LinkUrls::Show || run.link_suffix != LinkSuffix::AfterText {
                 cells.extend(
                     run.text
                         .chars()
@@ -911,24 +975,48 @@ impl Ctx<'_> {
         self.flow(&cells, x, width, align, Wrap::Word);
     }
 
-    fn figures(&mut self, hrefs: &[String], x: u16, width: u16) {
-        for href in hrefs {
-            let (cols, rows) = match (self.image_sizes)(href) {
+    fn figures(&mut self, images: &[Image], x: u16, width: u16) {
+        let mut line = Vec::new();
+        let mut used: u16 = 0;
+        for image in images {
+            let (cols, rows) = match (self.image_sizes)(&image.href) {
                 Some(size) => image_cells(width, size, self.cell),
-                None if href.starts_with("http") => (width, REMOTE_IMAGE_ROWS),
+                None if image.href.starts_with("http") => (width, REMOTE_IMAGE_ROWS),
                 None => continue,
             };
-            let top = self.laid.rows.len();
-            self.laid.figures.push(Figure {
-                href: href.clone(),
-                top,
-                x: x + (width - cols.min(width)) / 2,
+            let gap = u16::from(!line.is_empty());
+            if used.saturating_add(gap).saturating_add(cols) > width || image.link.is_none() {
+                self.figure_line(&mut line, x, width, used);
+                used = 0;
+            }
+            let left = used + u16::from(!line.is_empty());
+            line.push(Figure {
+                href: image.href.clone(),
+                link: image.link.clone(),
+                top: self.laid.rows.len(),
+                x: left,
                 cols,
                 rows,
             });
-            for _ in 0..rows {
-                self.blank();
+            used = left + cols;
+            if image.link.is_none() {
+                self.figure_line(&mut line, x, width, used);
+                used = 0;
             }
+        }
+        self.figure_line(&mut line, x, width, used);
+    }
+
+    fn figure_line(&mut self, line: &mut Vec<Figure>, x: u16, width: u16, used: u16) {
+        let left = x + (width - used) / 2;
+        let mut rows = 0;
+        for mut figure in line.drain(..) {
+            figure.x += left;
+            rows = rows.max(figure.rows);
+            self.laid.figures.push(figure);
+        }
+        for _ in 0..rows {
+            self.blank();
         }
     }
 
@@ -944,7 +1032,7 @@ impl Ctx<'_> {
                         text: m[2].to_owned(),
                         style: Style::default(),
                         link: None,
-                        link_url_suffix: false,
+                        link_suffix: LinkSuffix::None,
                     }],
                     x,
                     width,
@@ -968,7 +1056,7 @@ impl Ctx<'_> {
                 text,
                 style,
                 link: None,
-                link_url_suffix: false,
+                link_suffix: LinkSuffix::None,
             }]);
             self.flow(&cells, x, width, Align::Center, Wrap::Word);
         }
@@ -1297,7 +1385,7 @@ impl Ctx<'_> {
                                 text: m[2].to_owned(),
                                 style: Style::default(),
                                 link: None,
-                                link_url_suffix: false,
+                                link_suffix: LinkSuffix::None,
                             }],
                             x,
                             width,
@@ -1548,6 +1636,37 @@ mod tests {
 
     fn no_images(_: &str) -> Option<ImageSize> {
         None
+    }
+
+    #[test]
+    fn readme_badges_are_figures_with_their_own_links() {
+        let markdown = include_str!("../README.md");
+        let laid = layout(markdown, 80, (8, 16), &|_| Some((120, 28).into()));
+        let badges: Vec<_> = laid
+            .figures
+            .iter()
+            .filter(|figure| figure.href.starts_with("https://img.shields.io/"))
+            .collect();
+        assert_eq!(badges.len(), 3, "{:?}", laid.figures);
+        for (badge, url) in badges.iter().zip([
+            "https://leaf.dipxsy.app/sponsor",
+            "https://leaf.dipxsy.app",
+            "https://x.com/dipxsyy",
+        ]) {
+            assert_eq!(badge.link, Some(Link::Url(url.into())));
+            assert_eq!(badge.top, badges[0].top);
+        }
+        assert_eq!(badges[0].x, (80 - (3 * 15 + 2)) / 2);
+
+        let narrow = layout(markdown, 32, (8, 16), &|_| Some((120, 28).into()));
+        let badges: Vec<_> = narrow
+            .figures
+            .iter()
+            .filter(|figure| figure.href.starts_with("https://img.shields.io/"))
+            .collect();
+        assert_eq!(badges.len(), 3);
+        assert_eq!(badges[0].top, badges[1].top);
+        assert_eq!(badges[2].top, badges[0].top + badges[0].rows as usize);
     }
 
     /// The page as plain rows of text, trailing spaces trimmed.
@@ -1982,6 +2101,7 @@ mod tests {
             laid.figures,
             vec![Figure {
                 href: "leaf-image:a".into(),
+                link: None,
                 top: 1,
                 x: 28,
                 cols: 20,
@@ -1989,6 +2109,17 @@ mod tests {
             }]
         );
         assert_eq!(laid.rows.len(), 1 + 5 + 1);
+    }
+
+    #[test]
+    fn a_linked_image_among_text_keeps_its_destination_as_text() {
+        let url = "https://example.com";
+        let markdown = format!("See [![badge](badge.png)]({url}) for more.");
+        let laid = layout(&markdown, 80, (8, 16), &no_images);
+        let text: String = laid.text.iter().collect();
+        let offset = text.find(url).unwrap();
+        assert!(laid.figures.is_empty());
+        assert_eq!(laid.link_at(offset), Some(&Link::Url(url.into())));
     }
 
     #[test]

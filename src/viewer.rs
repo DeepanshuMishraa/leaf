@@ -316,6 +316,7 @@ struct Inked {
 enum Drag {
     Idle,
     Selecting,
+    FollowingFigure(render::Link),
     Inking(Inked),
     /// `erased` once a stroke has gone, so letting go saves.
     Erasing {
@@ -3412,6 +3413,22 @@ impl App {
         None
     }
 
+    fn figure_link_under(&mut self, x: u16, y: u16) -> Option<render::Link> {
+        let col = x.checked_sub(self.column.x)?;
+        let row = y.checked_sub(self.column.y)?;
+        let slot = (*self.screen.get(row as usize)?)?;
+        let row = slot.row.checked_sub(self.prefix(slot.page))?;
+        self.laid(slot.page)
+            .figures
+            .iter()
+            .find(|figure| {
+                (figure.top..figure.top + figure.rows as usize).contains(&row)
+                    && (figure.x..figure.x + figure.cols).contains(&col)
+            })?
+            .link
+            .clone()
+    }
+
     /// Opens a web link in the browser or loads a local link in the reader.
     fn follow_link(&mut self, link: &render::Link, history: &mut ReaderHistory) {
         let doc = self
@@ -3544,6 +3561,11 @@ impl App {
         let (x, y) = (mouse.column, mouse.row);
         match (mouse.kind, self.tool) {
             (MouseEventKind::Down(MouseButton::Left), Tool::Select) => {
+                if let Some(link) = self.figure_link_under(x, y) {
+                    self.selection = None;
+                    self.drag = Drag::FollowingFigure(link);
+                    return;
+                }
                 self.selection = self.hit(x, y).map(|at| Selection {
                     anchor: at,
                     head: at,
@@ -3576,6 +3598,7 @@ impl App {
             }
             (MouseEventKind::Drag(MouseButton::Left), _) => match &self.drag {
                 Drag::Idle => {}
+                Drag::FollowingFigure(_) => self.drag = Drag::Idle,
                 Drag::Selecting => {
                     if let (Some(selection), Some(head)) = (self.selection, self.hit(x, y)) {
                         self.selection = Some(Selection { head, ..selection });
@@ -3612,6 +3635,11 @@ impl App {
             (MouseEventKind::Up(MouseButton::Left), _) => {
                 match std::mem::replace(&mut self.drag, Drag::Idle) {
                     Drag::Idle | Drag::Erasing { erased: false } => {}
+                    Drag::FollowingFigure(link) => {
+                        if self.figure_link_under(x, y).as_ref() == Some(&link) {
+                            self.follow_link(&link, history);
+                        }
+                    }
                     Drag::Selecting => {
                         let text = self.selected_text();
                         if text.is_empty() {
@@ -4504,6 +4532,28 @@ mod tests {
         let (x, y) = s.find("now");
         click(&mut s, (x + 1, y));
         assert_eq!(opened.borrow().len(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_linked_badge_opens_its_destination_on_click() {
+        let url = "https://example.com/sponsor";
+        let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='28'><rect width='64' height='28'/></svg>";
+        let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, svg);
+        let markdown = format!(
+            r#"<a href="{url}"><img src="data:image/svg+xml;base64,{encoded}" alt="Sponsor"></a>"#
+        );
+        let (mut s, dir, opened) = linked_note("badge", &markdown);
+        let badge = s.app.laid(0).figures[0].clone();
+        let x = s.app.column.x + badge.x;
+        let y = s.app.column.y + (s.app.prefix(0) + badge.top) as u16;
+        click(&mut s, (x, y));
+        assert_eq!(*opened.borrow(), [url]);
+
+        s.mouse(MouseEventKind::Down(MouseButton::Left), x, y);
+        s.mouse(MouseEventKind::Drag(MouseButton::Left), x + 1, y);
+        s.mouse(MouseEventKind::Up(MouseButton::Left), x + 1, y);
+        assert_eq!(*opened.borrow(), [url]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
