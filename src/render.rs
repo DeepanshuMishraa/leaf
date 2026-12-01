@@ -13,9 +13,9 @@ use ratatui::style::{Color, Modifier, Style};
 use regex::Regex;
 use unicode_width::UnicodeWidthChar;
 
-use crate::font;
 use crate::scheme::Colors;
 use crate::syntax;
+use crate::{font, math};
 
 /// Tallest an image gets, in rows, so one figure never fills several screens.
 const MAX_IMAGE_ROWS: u16 = 28;
@@ -214,6 +214,7 @@ struct Run {
     /// The link this text belongs to.
     link: Option<Link>,
     link_suffix: LinkSuffix,
+    math: Option<String>,
 }
 
 type Inlines = Vec<Run>;
@@ -254,6 +255,7 @@ enum Node {
         rows: Vec<Vec<Inlines>>,
     },
     Figures(Vec<Image>),
+    DisplayMath(Run),
     Centered(String),
     Footnote(String, Vec<Node>),
     /// Terms (bold paragraphs) and their definitions.
@@ -281,6 +283,7 @@ struct Builder {
     table: Option<TableParts>,
     /// Whether HTML blocks are converted to markdown and read; off while reading a converted block.
     read_html: bool,
+    in_heading: bool,
 }
 
 /// A table being read: its head, the rows so far, and the cells of the row in progress.
@@ -340,7 +343,8 @@ impl Builder {
             Some(run)
                 if run.style == style
                     && run.link == link
-                    && run.link_suffix == LinkSuffix::None =>
+                    && run.link_suffix == LinkSuffix::None
+                    && run.math.is_none() =>
             {
                 run.text.push_str(text);
             }
@@ -349,7 +353,24 @@ impl Builder {
                 style,
                 link,
                 link_suffix: LinkSuffix::None,
+                math: None,
             }),
+        }
+    }
+
+    fn math(&mut self, source: String, tex: &str, display: bool) {
+        let run = Run {
+            text: source,
+            style: self.style().fg(CODE),
+            link: self.links.last().cloned(),
+            link_suffix: LinkSuffix::None,
+            math: Some(math::href(tex, display)),
+        };
+        if display && self.table.is_none() && !self.in_heading && self.links.is_empty() {
+            self.flush_paragraph();
+            self.emit(Node::DisplayMath(run));
+        } else {
+            self.inlines.push(run);
         }
     }
 
@@ -448,6 +469,7 @@ fn parse(markdown: &str, read_html: bool) -> Vec<Node> {
         html: None,
         table: None,
         read_html,
+        in_heading: false,
     };
     let mut image_depth = 0usize;
     let mut image_kinds = Vec::new();
@@ -458,7 +480,10 @@ fn parse(markdown: &str, read_html: bool) -> Vec<Node> {
         match event {
             Event::Start(tag) => match tag {
                 Tag::Paragraph => b.flush_paragraph(),
-                Tag::Heading { .. } => b.flush_paragraph(),
+                Tag::Heading { .. } => {
+                    b.flush_paragraph();
+                    b.in_heading = true;
+                }
                 Tag::BlockQuote(kind) => {
                     b.flush_paragraph();
                     b.stack.push(Frame::Quote(kind, Vec::new()));
@@ -549,6 +574,7 @@ fn parse(markdown: &str, read_html: bool) -> Vec<Node> {
                     b.flush_paragraph();
                 }
                 TagEnd::Heading(level) => {
+                    b.in_heading = false;
                     let depth = match level {
                         HeadingLevel::H1 => 1,
                         HeadingLevel::H2 => 2,
@@ -701,6 +727,7 @@ fn parse(markdown: &str, read_html: bool) -> Vec<Node> {
                             style: b.style().fg(DIM).remove_modifier(Modifier::UNDERLINED),
                             link: Some(Link::Url(url.clone())),
                             link_suffix: suffix,
+                            math: None,
                         });
                     }
                     b.links.pop();
@@ -763,16 +790,18 @@ fn parse(markdown: &str, read_html: bool) -> Vec<Node> {
                 b.text(&format!("[{label}]"));
                 b.styles.pop();
             }
-            Event::InlineMath(math) => {
-                b.push_style(|s| s.fg(CODE));
-                b.text(&format!("${math}$"));
-                b.styles.pop();
+            Event::InlineMath(tex) if image_depth == 0 => {
+                // GitHub also accepts $`...`$ for inline math.
+                let inner = tex
+                    .strip_prefix('`')
+                    .and_then(|tex| tex.strip_suffix('`'))
+                    .unwrap_or(&tex);
+                b.math(format!("${tex}$"), inner, false);
             }
-            Event::DisplayMath(math) => {
-                b.push_style(|s| s.fg(CODE));
-                b.text(&format!("$${math}$$"));
-                b.styles.pop();
+            Event::DisplayMath(tex) if image_depth == 0 => {
+                b.math(format!("$${tex}$$"), &tex, true);
             }
+            Event::InlineMath(_) | Event::DisplayMath(_) => {}
             Event::SoftBreak => b.text(" "),
             Event::HardBreak => b.text("\n"),
             Event::Rule => {
@@ -848,8 +877,39 @@ struct Ctx<'a> {
     cell: (u16, u16),
 }
 
-/// A character to lay out: its style and its place in the page text, if it has one.
-type Cell = (char, Style, Option<usize>);
+/// A unit that can wrap as text or as one indivisible equation.
+enum Cell<'a> {
+    Text(char, Style, Option<usize>),
+    Math(InlineMath<'a>),
+}
+
+struct InlineMath<'a> {
+    href: &'a str,
+    link: Option<&'a Link>,
+    offset: usize,
+    cols: u16,
+    rows: u16,
+}
+
+impl Cell<'_> {
+    fn cols(&self, width: u16) -> u16 {
+        match self {
+            Self::Text(c, ..) => char_width(*c),
+            Self::Math(math) => math.cols.min(width),
+        }
+    }
+
+    fn is(&self, ch: char) -> bool {
+        matches!(self, Self::Text(c, ..) if *c == ch)
+    }
+}
+
+impl InlineMath<'_> {
+    fn rows(&self, width: u16) -> u16 {
+        (u32::from(self.rows) * u32::from(self.cols.min(width))).div_ceil(u32::from(self.cols))
+            as u16
+    }
+}
 
 impl Ctx<'_> {
     fn blank(&mut self) {
@@ -866,7 +926,7 @@ impl Ctx<'_> {
 
     /// Characters of inline runs, recorded in the page text.
     /// Same as `record` on the runs' joined text, without joining it.
-    fn cells(&mut self, runs: &[Run]) -> Vec<Cell> {
+    fn cells<'a>(&mut self, runs: &'a [Run]) -> Vec<Cell<'a>> {
         let bytes: usize = runs.iter().map(|r| r.text.len()).sum();
         let mut cells = Vec::with_capacity(bytes);
         self.laid.text.reserve(bytes + 1);
@@ -882,12 +942,23 @@ impl Ctx<'_> {
             // Keep saved reading positions, highlights and ink at the same offsets.
             self.laid.text.extend(run.text.chars());
             let end = self.laid.text.len();
-            if self.link_urls == LinkUrls::Show || run.link_suffix != LinkSuffix::AfterText {
+            if let Some(href) = &run.math
+                && let Some(size) = (self.image_sizes)(href)
+            {
+                let (cols, rows) = self.math_cells(u16::MAX, size);
+                cells.push(Cell::Math(InlineMath {
+                    href,
+                    link: run.link.as_ref(),
+                    offset: start,
+                    cols,
+                    rows,
+                }));
+            } else if self.link_urls == LinkUrls::Show || run.link_suffix != LinkSuffix::AfterText {
                 cells.extend(
                     run.text
                         .chars()
                         .enumerate()
-                        .map(|(i, c)| (c, style, Some(start + i))),
+                        .map(|(i, c)| Cell::Text(c, style, Some(start + i))),
                 );
             } else {
                 self.laid.hidden_link_urls.push(start..end);
@@ -906,20 +977,87 @@ impl Ctx<'_> {
         cells
     }
 
+    // Equations have a fixed em size relative to terminal text. Adjust for
+    // cells' aspect ratio and round up so tall glyphs have room on their line.
+    fn math_cells(&self, width: u16, size: ImageSize) -> (u16, u16) {
+        let (w, h) = size.pixels;
+        let natural = w.div_ceil(PIXELS_PER_COLUMN).clamp(1, u16::MAX as u32) as u16;
+        let cols = natural.min(width.max(1));
+        let height = h as f64 * f64::from(cols) / f64::from(natural);
+        let row_height = f64::from(PIXELS_PER_COLUMN) * f64::from(self.cell.1.max(1))
+            / f64::from(self.cell.0.max(1));
+        let rows = ((height / row_height).ceil() as u16).clamp(1, MAX_IMAGE_ROWS);
+        (cols, rows)
+    }
+
     /// Lays out cells in rows `width` wide from column `x`.
-    fn flow(&mut self, cells: &[Cell], x: u16, width: u16, align: Align, wrap: Wrap) {
+    fn flow(&mut self, cells: &[Cell<'_>], x: u16, width: u16, align: Align, wrap: Wrap) {
         for line in wrap_cells(cells, width, wrap) {
             let x = match align {
                 Align::Left => x,
-                Align::Center => {
-                    let line_width: u16 = line.iter().map(|c| char_width(c.0)).sum();
-                    x + width.saturating_sub(line_width) / 2
-                }
+                Align::Center => x + width.saturating_sub(cells_width(line, width)) / 2,
             };
-            self.laid.rows.push(Row {
-                segs: segs(line, x),
-            });
+            let height = line_height(line, width);
+            let segs = self.line(line, x, width, height);
+            self.laid
+                .rows
+                .resize_with(self.laid.rows.len() + height as usize, Row::default);
+            let row = self.laid.rows.len() - height.div_ceil(2) as usize;
+            self.laid.rows[row] = Row { segs };
         }
+    }
+
+    /// Places math beside the line's text, centered within its row budget.
+    fn line(&mut self, cells: &[Cell<'_>], x: u16, width: u16, height: u16) -> Vec<Seg> {
+        let mut col = x;
+        let mut start = 0;
+        let mut output = Vec::new();
+        for (i, cell) in cells.iter().enumerate() {
+            let Cell::Math(math) = cell else { continue };
+            let text = &cells[start..i];
+            output.extend(segs(text, col));
+            col += cells_width(text, width);
+            let cols = cell.cols(width);
+            let rows = math.rows(width);
+            self.laid.figures.push(Figure {
+                href: math.href.to_owned(),
+                link: math.link.cloned(),
+                top: self.laid.rows.len() + ((height - rows) / 2) as usize,
+                x: col,
+                cols,
+                rows,
+            });
+            output.push(Seg {
+                x: col,
+                text: " ".to_owned(),
+                style: Style::default(),
+                offset: Some(math.offset),
+            });
+            col += cols;
+            start = i + 1;
+        }
+        output.extend(segs(&cells[start..], col));
+        output
+    }
+
+    fn display_math(&mut self, href: &str, source: &str, x: u16, width: u16) -> bool {
+        let Some(size) = (self.image_sizes)(href) else {
+            return false;
+        };
+        let (cols, rows) = self.math_cells(width, size);
+        self.record(source);
+        self.laid.figures.push(Figure {
+            href: href.to_owned(),
+            link: None,
+            top: self.laid.rows.len(),
+            x: x + width.saturating_sub(cols) / 2,
+            cols,
+            rows,
+        });
+        self.laid
+            .rows
+            .resize_with(self.laid.rows.len() + rows as usize, Row::default);
+        true
     }
 
     fn heading(&mut self, depth: u8, runs: &[Run], x: u16, width: u16, align: Align) {
@@ -938,7 +1076,7 @@ impl Ctx<'_> {
         if depth == 1
             && !runs
                 .iter()
-                .any(|r| r.style.add_modifier.contains(Modifier::UNDERLINED))
+                .any(|r| r.math.is_some() || r.style.add_modifier.contains(Modifier::UNDERLINED))
             && font::width(&text) <= width as usize
         {
             let w = font::width(&text) as u16;
@@ -1033,6 +1171,7 @@ impl Ctx<'_> {
                         style: Style::default(),
                         link: None,
                         link_suffix: LinkSuffix::None,
+                        math: None,
                     }],
                     x,
                     width,
@@ -1052,12 +1191,14 @@ impl Ctx<'_> {
                 Some(rest) => format!("• {rest}"),
                 None => text,
             };
-            let cells = self.cells(&[Run {
+            let run = Run {
                 text,
                 style,
                 link: None,
                 link_suffix: LinkSuffix::None,
-            }]);
+                math: None,
+            };
+            let cells = self.cells(std::slice::from_ref(&run));
             self.flow(&cells, x, width, Align::Center, Wrap::Word);
         }
     }
@@ -1068,13 +1209,13 @@ impl Ctx<'_> {
         let kinds = syntax::kinds(code, lang);
         let mut line_start = 0usize;
         for line in code.split('\n') {
-            let cells: Vec<Cell> = line
+            let cells: Vec<Cell<'_>> = line
                 .chars()
                 .enumerate()
                 .map(|(i, c)| {
                     let index = line_start + i;
                     let kind = kinds.get(index).copied().unwrap_or(syntax::Kind::Plain);
-                    (c, code_style(kind), Some(start + index))
+                    Cell::Text(c, code_style(kind), Some(start + index))
                 })
                 .collect();
             line_start += cells.len() + 1;
@@ -1113,13 +1254,13 @@ impl Ctx<'_> {
         let kinds = syntax::kinds(code, lang);
         let mut line_start = 0usize;
         for (n, line) in code.split('\n').enumerate() {
-            let cells: Vec<Cell> = line
+            let cells: Vec<Cell<'_>> = line
                 .chars()
                 .enumerate()
                 .map(|(i, c)| {
                     let index = line_start + i;
                     let kind = kinds.get(index).copied().unwrap_or(syntax::Kind::Plain);
-                    (c, code_style(kind), Some(start + index))
+                    Cell::Text(c, code_style(kind), Some(start + index))
                 })
                 .collect();
             line_start += cells.len() + 1;
@@ -1252,33 +1393,26 @@ impl Ctx<'_> {
             return;
         }
         let bold = Style::default().add_modifier(Modifier::BOLD);
-        let rows: Vec<(Vec<Inlines>, bool)> = std::iter::once((head.to_vec(), true))
-            .chain(body.iter().map(|r| (r.clone(), false)))
-            .collect();
-        // Cell characters, recorded in the page text row by row.
-        let mut cells: Vec<Vec<Vec<Cell>>> = Vec::new();
-        for (row, is_head) in &rows {
-            let mut out = Vec::new();
-            for c in 0..columns {
-                let runs: Vec<Run> = row
-                    .get(c)
-                    .map(|r| {
-                        r.iter()
-                            .map(|run| Run {
-                                style: if *is_head {
-                                    run.style.patch(bold)
-                                } else {
-                                    run.style
-                                },
-                                ..run.clone()
-                            })
-                            .collect()
+        let head: Vec<Inlines> = head
+            .iter()
+            .map(|runs| {
+                runs.iter()
+                    .map(|run| Run {
+                        style: run.style.patch(bold),
+                        ..run.clone()
                     })
-                    .unwrap_or_default();
-                out.push(self.cells(&runs));
-            }
-            cells.push(out);
-        }
+                    .collect()
+            })
+            .collect();
+        let rows = std::iter::once(head.as_slice()).chain(body.iter().map(Vec::as_slice));
+        // Cell characters, recorded in the page text row by row.
+        let cells: Vec<Vec<Vec<Cell<'_>>>> = rows
+            .map(|row| {
+                (0..columns)
+                    .map(|c| self.cells(row.get(c).map(Vec::as_slice).unwrap_or_default()))
+                    .collect()
+            })
+            .collect();
         let natural = |c: usize| {
             cells
                 .iter()
@@ -1320,29 +1454,43 @@ impl Ctx<'_> {
                 .zip(&widths)
                 .map(|(cell, w)| wrap_cells(cell, *w, Wrap::Word))
                 .collect();
-            let height = wrapped.iter().map(Vec::len).max().unwrap_or(1).max(1);
-            for line in 0..height {
-                let mut row_segs = Vec::new();
+            let lines = wrapped.iter().map(Vec::len).max().unwrap_or(1);
+            for line in 0..lines {
+                let height = wrapped
+                    .iter()
+                    .zip(&widths)
+                    .filter_map(|(cell, &w)| cell.get(line).map(|part| line_height(part, w)))
+                    .max()
+                    .unwrap_or(1);
+                let mut text = Vec::new();
+                let mut border_segs = Vec::new();
                 let mut cx = x;
-                for (c, w) in widths.iter().enumerate() {
-                    row_segs.push(Seg {
+                for (c, &w) in widths.iter().enumerate() {
+                    border_segs.push(Seg {
                         x: cx,
                         text: "│".into(),
                         style: border,
                         offset: None,
                     });
                     if let Some(part) = wrapped[c].get(line) {
-                        row_segs.extend(segs(part, cx + 1));
+                        text.extend(self.line(part, cx + 1, w, height));
                     }
                     cx += w + 1;
                 }
-                row_segs.push(Seg {
+                border_segs.push(Seg {
                     x: cx,
                     text: "│".into(),
                     style: border,
                     offset: None,
                 });
-                self.laid.rows.push(Row { segs: row_segs });
+                for row in 0..height {
+                    let mut segs = border_segs.clone();
+                    if row == height / 2 {
+                        segs.append(&mut text);
+                        segs.sort_by_key(|seg| seg.x);
+                    }
+                    self.laid.rows.push(Row { segs });
+                }
             }
         }
         self.laid.rows.push(rule("└", "┴", "┘"));
@@ -1360,7 +1508,16 @@ impl Ctx<'_> {
                 lang,
                 text,
                 first_line: None,
-            } => self.code(text, lang.as_deref(), x, width),
+            } => {
+                let math_fence = lang.as_deref().is_some_and(|lang| {
+                    ["math", "tex", "latex", "katex"]
+                        .iter()
+                        .any(|alias| lang.eq_ignore_ascii_case(alias))
+                });
+                if !math_fence || !self.display_math(&math::href(text, true), text, x, width) {
+                    self.code(text, lang.as_deref(), x, width);
+                }
+            }
             Node::Code {
                 lang,
                 text,
@@ -1373,6 +1530,15 @@ impl Ctx<'_> {
             } => self.list(*start, items, *tight, x, width),
             Node::Table { head, rows } => self.table(head, rows, x, width),
             Node::Figures(hrefs) => self.figures(hrefs, x, width),
+            Node::DisplayMath(run) => {
+                if let Some(href) = &run.math
+                    && self.display_math(href, &run.text, x, width)
+                {
+                    return;
+                }
+                let cells = self.cells(std::slice::from_ref(run));
+                self.flow(&cells, x, width, Align::Left, Wrap::Word);
+            }
             Node::Centered(content) => {
                 let lines: Vec<&str> = content.lines().collect();
                 match lines.as_slice() {
@@ -1386,6 +1552,7 @@ impl Ctx<'_> {
                                 style: Style::default(),
                                 link: None,
                                 link_suffix: LinkSuffix::None,
+                                math: None,
                             }],
                             x,
                             width,
@@ -1451,10 +1618,27 @@ fn char_width(c: char) -> u16 {
     }
 }
 
-fn line_width(cells: &[Cell]) -> u16 {
+fn cells_width(cells: &[Cell<'_>], width: u16) -> u16 {
     cells
-        .split(|c| c.0 == '\n')
-        .map(|l| l.iter().map(|c| char_width(c.0)).sum::<u16>())
+        .iter()
+        .fold(0u16, |total, cell| total.saturating_add(cell.cols(width)))
+}
+
+fn line_height(cells: &[Cell<'_>], width: u16) -> u16 {
+    cells
+        .iter()
+        .filter_map(|cell| match cell {
+            Cell::Math(math) => Some(math.rows(width)),
+            Cell::Text(..) => None,
+        })
+        .max()
+        .unwrap_or(1)
+}
+
+fn line_width(cells: &[Cell<'_>]) -> u16 {
+    cells
+        .split(|c| c.is('\n'))
+        .map(|line| cells_width(line, u16::MAX))
         .max()
         .unwrap_or(0)
 }
@@ -1465,10 +1649,10 @@ fn line_width(cells: &[Cell]) -> u16 {
 ///
 /// Each line is a run of consecutive cells (a break only ever drops the
 /// spaces at its own edge), so lines borrow from `cells` rather than copy them.
-fn wrap_cells(cells: &[Cell], width: u16, wrap: Wrap) -> Vec<&[Cell]> {
+fn wrap_cells<'a, 'b>(cells: &'b [Cell<'a>], width: u16, wrap: Wrap) -> Vec<&'b [Cell<'a>]> {
     let width = width.max(1);
-    let mut lines: Vec<&[Cell]> = Vec::new();
-    for hard in cells.split(|c| c.0 == '\n') {
+    let mut lines = Vec::new();
+    for hard in cells.split(|c| c.is('\n')) {
         // The line in progress is `hard[start..end]`, `used` columns wide.
         let mut start = 0;
         let mut end = 0;
@@ -1476,8 +1660,8 @@ fn wrap_cells(cells: &[Cell], width: u16, wrap: Wrap) -> Vec<&[Cell]> {
         match wrap {
             Wrap::Char => {
                 for (i, cell) in hard.iter().enumerate() {
-                    let w = char_width(cell.0);
-                    if used + w > width && end > start {
+                    let w = cell.cols(width);
+                    if w > width.saturating_sub(used) && end > start {
                         lines.push(&hard[start..end]);
                         start = i;
                         used = 0;
@@ -1491,17 +1675,20 @@ fn wrap_cells(cells: &[Cell], width: u16, wrap: Wrap) -> Vec<&[Cell]> {
                 let mut i = 0;
                 while i < hard.len() {
                     let space_start = i;
-                    while i < hard.len() && hard[i].0 == ' ' {
+                    while i < hard.len() && hard[i].is(' ') {
                         i += 1;
                     }
                     let word_start = i;
-                    while i < hard.len() && hard[i].0 != ' ' {
+                    while i < hard.len() && !hard[i].is(' ') {
                         i += 1;
                     }
                     let (space, word) = (&hard[space_start..word_start], &hard[word_start..i]);
-                    let space_w: u16 = space.iter().map(|c| char_width(c.0)).sum();
-                    let word_w: u16 = word.iter().map(|c| char_width(c.0)).sum();
-                    if end > start && used + space_w + word_w > width {
+                    let space_w = cells_width(space, width);
+                    let word_w = cells_width(word, width);
+                    if end > start
+                        && u32::from(used) + u32::from(space_w) + u32::from(word_w)
+                            > u32::from(width)
+                    {
                         lines.push(&hard[start..end]);
                         start = word_start;
                         end = word_start;
@@ -1516,8 +1703,8 @@ fn wrap_cells(cells: &[Cell], width: u16, wrap: Wrap) -> Vec<&[Cell]> {
                     }
                     if word_w > width {
                         for j in word_start..i {
-                            let w = char_width(hard[j].0);
-                            if used + w > width && end > start {
+                            let w = hard[j].cols(width);
+                            if w > width.saturating_sub(used) && end > start {
                                 lines.push(&hard[start..end]);
                                 start = j;
                                 used = 0;
@@ -1540,16 +1727,23 @@ fn wrap_cells(cells: &[Cell], width: u16, wrap: Wrap) -> Vec<&[Cell]> {
 /// Groups a line's cells into same-styled segments starting at column `x`.
 /// A segment runs while the style holds and the page-text offsets stay
 /// consecutive (or absent).
-fn segs(line: &[Cell], x: u16) -> Vec<Seg> {
+fn segs(line: &[Cell<'_>], x: u16) -> Vec<Seg> {
     let mut out: Vec<Seg> = Vec::new();
     let mut col = x;
     let mut i = 0;
     while i < line.len() {
-        let (_, style, offset) = line[i];
+        let Cell::Text(_, style, offset) = line[i] else {
+            unreachable!("text segment")
+        };
         let mut j = i + 1;
         while j < line.len() {
-            let (_, s, o) = line[j];
-            let continues = match line[j - 1].2 {
+            let Cell::Text(_, s, o) = line[j] else {
+                unreachable!("text segment")
+            };
+            let Cell::Text(_, _, previous) = line[j - 1] else {
+                unreachable!("text segment")
+            };
+            let continues = match previous {
                 Some(prev) => s == style && o == Some(prev + 1),
                 None => s == style && o.is_none(),
             };
@@ -1560,7 +1754,10 @@ fn segs(line: &[Cell], x: u16) -> Vec<Seg> {
         }
         let seg_x = col;
         let mut text = String::with_capacity(j - i);
-        for &(c, _, _) in &line[i..j] {
+        for cell in &line[i..j] {
+            let Cell::Text(c, ..) = *cell else {
+                unreachable!("text segment")
+            };
             text.push(c);
             col += char_width(c);
         }
@@ -2144,17 +2341,24 @@ mod tests {
         assert_eq!(image_cells(76, figure, (8, 16)).1, MAX_IMAGE_ROWS);
     }
 
-    fn plain_cells(text: &str) -> Vec<Cell> {
+    fn plain_cells(text: &str) -> Vec<Cell<'static>> {
         text.chars()
             .enumerate()
-            .map(|(i, c)| (c, Style::default(), Some(i)))
+            .map(|(i, c)| Cell::Text(c, Style::default(), Some(i)))
             .collect()
     }
 
     fn wrapped(text: &str, width: u16, wrap: Wrap) -> Vec<String> {
         wrap_cells(&plain_cells(text), width, wrap)
             .iter()
-            .map(|line| line.iter().map(|c| c.0).collect())
+            .map(|line| {
+                line.iter()
+                    .map(|c| match c {
+                        Cell::Text(ch, ..) => *ch,
+                        Cell::Math(_) => unreachable!("plain text"),
+                    })
+                    .collect()
+            })
             .collect()
     }
 
@@ -2191,7 +2395,13 @@ mod tests {
     fn wrapped_lines_keep_their_cells_offsets() {
         let cells = plain_cells("one two three");
         let lines = wrap_cells(&cells, 7, Wrap::Word);
-        let starts: Vec<Option<usize>> = lines.iter().map(|l| l[0].2).collect();
+        let starts: Vec<Option<usize>> = lines
+            .iter()
+            .map(|l| match l[0] {
+                Cell::Text(_, _, offset) => offset,
+                Cell::Math(_) => unreachable!("plain text"),
+            })
+            .collect();
         assert_eq!(starts, vec![Some(0), Some(8)]);
     }
 
@@ -2199,14 +2409,14 @@ mod tests {
     fn segments_split_on_style_offset_gaps_and_decorations() {
         let bold = Style::default().add_modifier(Modifier::BOLD);
         let line: Vec<Cell> = vec![
-            ('a', Style::default(), Some(0)),
-            ('b', Style::default(), Some(1)),
-            ('c', bold, Some(2)),
-            ('d', bold, Some(5)),
-            ('漢', bold, Some(6)),
-            ('-', bold, None),
-            ('-', bold, None),
-            ('e', bold, Some(7)),
+            Cell::Text('a', Style::default(), Some(0)),
+            Cell::Text('b', Style::default(), Some(1)),
+            Cell::Text('c', bold, Some(2)),
+            Cell::Text('d', bold, Some(5)),
+            Cell::Text('漢', bold, Some(6)),
+            Cell::Text('-', bold, None),
+            Cell::Text('-', bold, None),
+            Cell::Text('e', bold, Some(7)),
         ];
         let got: Vec<(u16, String, Option<usize>)> = segs(&line, 3)
             .into_iter()

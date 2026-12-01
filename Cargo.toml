@@ -29,6 +29,10 @@ mupdf-sys = { version = "0.8.0", default-features = false, features = ["epub", "
 pulldown-cmark = { version = "0.13", default-features = false }
 ratatui = "0.30"
 ratatui-image = { version = "12.0.0-rc.2", default-features = false, features = ["crossterm"] }
+ratex-layout = { version = "0.1.16", default-features = false }
+ratex-parser = { version = "0.1.16", default-features = false }
+ratex-svg = { version = "0.1.16", default-features = false, features = ["embed-fonts"] }
+ratex-types = { version = "0.1.16", default-features = false }
 regex = "1"
 resvg = { version = "0.48", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
 rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
