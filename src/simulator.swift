@@ -597,6 +597,10 @@ struct Phone {
         let (low, high) = screen.boundingBox
         let material = SCNMaterial()
         material.lightingModel = .constant
+        if !model.coverGlass.isEmpty {
+            // Only the cover glass is translucent. Draw the framebuffer behind it as opaque.
+            material.blendMode = .replace
+        }
         material.diffuse.contents = NSColor.black
         material.diffuse.mipFilter = .none
         material.diffuse.magnificationFilter = .linear
