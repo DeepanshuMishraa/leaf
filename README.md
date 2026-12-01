@@ -66,6 +66,8 @@ Open a local SQLite file with `leaf data.db` or `leaf open data.sqlite3`. The si
 
 Press `x` to open the SQL drawer. The first draft starts with a query for the current table, and `X` starts a fresh one. `ctrl+o` inserts the selected grid column's name. `ctrl+r` runs one read-only SQL statement and shows up to 200 result rows in the same grid. `esc` returns to the table. The current view refreshes as other programs commit changes. Press `L` to pause live refresh or `r` to refresh on demand. Rebind viewer actions and grid navigation under `[keys.db]`. Rebind text controls such as Enter and Backspace under `[keys.db_input]`. Run `leaf config keys` to see the defaults, or press `?` in the viewer to see your active bindings.
 
+Try [bookshop.db](examples/bookshop.db) or [transit.sqlite3](examples/transit.sqlite3). The [database tour](examples/database-tour.md) has keys to try, join and aggregation queries, and a live refresh demo.
+
 ### PostgreSQL databases
 
 Open a PostgreSQL URL with `leaf open 'postgresql://reader@db.example.com/catalog'`. Use `postgres://` or `postgresql://`. A password in the URL takes precedence over `PGPASSWORD`. Percent-encode characters such as `@` in a URL password. To keep the entire URL out of command arguments, set `DATABASE_URL` and run `leaf open --database-url`.
