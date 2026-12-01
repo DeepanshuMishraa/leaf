@@ -1,6 +1,16 @@
+<div align="center">
+
+<img src="site/public/apple-touch-icon.png" alt="leaf" width="112" height="112">
+
 # leaf
 
 Read PDFs, Markdown, office files and web articles in the terminal, review diffs and pull requests, sketch on a whiteboard, and review your coding agent's plans.
+
+<a href="https://leaf.dipxsy.app/sponsor"><img src="https://img.shields.io/badge/Sponsor-%E2%9D%A4-db61a2?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="Sponsor"></a>
+<a href="https://leaf.dipxsy.app"><img src="https://img.shields.io/badge/Website-leaf.dipxsy.app-2f7d4f?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Website"></a>
+<a href="https://x.com/dipxsyy"><img src="https://img.shields.io/badge/@dipxsyy-000000?style=for-the-badge&logo=x&logoColor=white" alt="@dipxsyy on X"></a>
+
+</div>
 
 ## Install
 
