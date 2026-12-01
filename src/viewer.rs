@@ -776,6 +776,15 @@ impl App {
         app
     }
 
+    fn sync_reader_font(&mut self, previous: Option<&str>, previous_rev: u64) {
+        if self.look.reader_font() != previous
+            || (self.look.reader_font_rev() != previous_rev
+                && self.reader_font.as_deref() != self.look.reader_font())
+        {
+            self.set_reader_font(self.look.reader_font().map(str::to_owned));
+        }
+    }
+
     fn set_reader_font(&mut self, requested: Option<String>) {
         self.font_notice = None;
         let family = requested.filter(|family| {
@@ -4420,11 +4429,10 @@ impl App {
             // asked only after a wait that no key broke.
             let markdown_colors = self.markdown_colors();
             let font = self.look.reader_font().map(str::to_owned);
+            let font_rev = self.look.reader_font_rev();
             let colors = self.look.colors();
             if self.look.refresh(quiet && !event::poll(Duration::ZERO)?) {
-                if self.look.reader_font() != font.as_deref() {
-                    self.set_reader_font(self.look.reader_font().map(str::to_owned));
-                }
+                self.sync_reader_font(font.as_deref(), font_rev);
                 if self.look.colors() != colors {
                     self.ink = None;
                 }
@@ -5049,6 +5057,71 @@ mod tests {
         );
         let y = screen.app.screen_row(0, range.start).unwrap() as u16;
         assert_eq!(screen.app.link_under(screen.app.column.x, y), Some(target));
+    }
+
+    #[test]
+    fn reselecting_an_unresolved_font_retries_resolution() {
+        use crate::progress::Store;
+
+        let path = std::env::temp_dir().join(format!(
+            "leaf-viewer-font-reselect-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let writer = Store::open(&path).unwrap();
+        writer.save_reader_font(Some("NoSuchReaderFont")).unwrap();
+
+        let mut screen = Screen::new(book(&["Body text."]), 80, 10, ViewerOptions::default());
+        screen.app.kitty = Some(Kitty::default());
+        screen.app.look.set_test_store(Store::open(&path).unwrap());
+        screen.app.look.watch_reader_font();
+        screen
+            .app
+            .set_reader_font(screen.app.look.reader_font().map(str::to_owned));
+        assert_eq!(screen.app.reader_font, None);
+        assert!(
+            screen
+                .app
+                .font_notice
+                .as_deref()
+                .is_some_and(|notice| notice.contains("NoSuchReaderFont"))
+        );
+
+        let previous = screen.app.look.reader_font().map(str::to_owned);
+        let previous_rev = screen.app.look.reader_font_rev();
+        writer.save_reader_font(Some("NoSuchReaderFont")).unwrap();
+        let mut look = Look::detect();
+        look.set_test_store(Store::open(&path).unwrap());
+        look.watch_reader_font();
+        screen.app.look = look;
+        screen.app.font_notice = None;
+        screen
+            .app
+            .sync_reader_font(previous.as_deref(), previous_rev);
+        assert_ne!(screen.app.look.reader_font_rev(), previous_rev);
+        assert!(
+            screen
+                .app
+                .font_notice
+                .as_deref()
+                .is_some_and(|notice| notice.contains("NoSuchReaderFont"))
+        );
+
+        screen.app.reader_font = Some("NoSuchReaderFont".into());
+        screen.app.font_notice = None;
+        let active_rev = screen.app.look.reader_font_rev();
+        writer.save_reader_font(Some("NoSuchReaderFont")).unwrap();
+        let mut look = Look::detect();
+        look.set_test_store(Store::open(&path).unwrap());
+        look.watch_reader_font();
+        screen.app.look = look;
+        screen
+            .app
+            .sync_reader_font(Some("NoSuchReaderFont"), active_rev);
+        assert_eq!(screen.app.font_notice, None);
+        drop(screen);
+        drop(writer);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

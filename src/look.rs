@@ -15,6 +15,7 @@ pub struct Look {
     /// Where the UI setting is read again from; `None` keeps the one read first.
     store: Option<Store>,
     reader_font: Option<Option<String>>,
+    reader_font_rev: u64,
     checked: Instant,
 }
 
@@ -34,6 +35,7 @@ impl Look {
             ui,
             store,
             reader_font: None,
+            reader_font_rev: 0,
             checked: Instant::now(),
         }
     }
@@ -44,10 +46,19 @@ impl Look {
                 .as_ref()
                 .and_then(|s| s.load_reader_font().ok().flatten()),
         );
+        self.reader_font_rev = self
+            .store
+            .as_ref()
+            .and_then(|s| s.load_reader_font_rev().ok())
+            .unwrap_or(0);
     }
 
     pub fn reader_font(&self) -> Option<&str> {
         self.reader_font.as_ref()?.as_deref()
+    }
+
+    pub fn reader_font_rev(&self) -> u64 {
+        self.reader_font_rev
     }
 
     pub fn colors(&self) -> Colors {
@@ -57,6 +68,11 @@ impl Look {
     #[cfg(test)]
     pub(crate) fn set_test_colors(&mut self, colors: Colors) {
         self.colors = colors;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_store(&mut self, store: Store) {
+        self.store = Some(store);
     }
 
     /// The dither's tints, or `None` when the classic UI is on.
@@ -90,10 +106,13 @@ impl Look {
                 self.ui = ui;
             }
             if let Some(current) = &mut self.reader_font
-                && let Some(font) = self.store.as_ref().and_then(|s| s.load_reader_font().ok())
+                && let Some(store) = &self.store
+                && let Ok(font) = store.load_reader_font()
             {
-                changed |= *current != font;
+                let rev = store.load_reader_font_rev().unwrap_or(self.reader_font_rev);
+                changed |= *current != font || rev != self.reader_font_rev;
                 *current = font;
+                self.reader_font_rev = rev;
             }
         }
         changed
@@ -132,5 +151,32 @@ mod tests {
         look.ui = Ui::Classic;
         assert!(look.due() <= scheme::EVERY);
         assert!(!look.refresh(true), "nothing changed");
+    }
+
+    #[test]
+    fn reselecting_the_same_font_triggers_a_refresh() {
+        let path =
+            std::env::temp_dir().join(format!("leaf-look-font-reselect-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let writer = Store::open(&path).unwrap();
+        writer.save_reader_font(Some("Missing Font")).unwrap();
+
+        let mut look = Look::detect();
+        look.set_test_store(Store::open(&path).unwrap());
+        look.watch_reader_font();
+        assert_eq!(look.reader_font(), Some("Missing Font"));
+        let first_rev = look.reader_font_rev();
+
+        look.checked = Instant::now() - scheme::EVERY;
+        assert!(!look.refresh(true));
+
+        writer.save_reader_font(Some("Missing Font")).unwrap();
+        look.checked = Instant::now() - scheme::EVERY;
+        assert!(look.refresh(true));
+        assert_eq!(look.reader_font(), Some("Missing Font"));
+        assert_eq!(look.reader_font_rev(), first_rev + 1);
+        drop(look);
+        drop(writer);
+        let _ = std::fs::remove_file(&path);
     }
 }
