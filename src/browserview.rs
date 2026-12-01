@@ -1,25 +1,30 @@
 //! `leaf browser` drawn by the terminal itself.
 //!
-//! The WebKit helper (src/browser/surface.swift) keeps the page in a window
-//! off the Mac's screen and sends its pixels here; this view draws them into
-//! the pane with Kitty graphics (`kitty`) and sends back the mouse, keys and
-//! pastes the terminal reports. Because the pane itself holds the page, it
-//! shows wherever the terminal does: in Rex on the Mac, on an iPhone or iPad
+//! The WebKit helper (src/browser/surface.swift) runs the whole browser, its
+//! bar, find bar, composer and dialogs included, in a window off the Mac's
+//! screen, and sends pictures of it here. This view draws them into the pane
+//! with Kitty graphics (`kitty`) and sends back the mouse, keys and pastes
+//! the terminal reports. Because the pane itself holds the browser, it shows
+//! wherever the terminal does: in Rex on the Mac, on an iPhone or iPad
 //! connected to the same session, or in any other terminal with Kitty
 //! graphics. Nothing floats over the terminal, so nothing can drift away
 //! from it or disappear when spaces change.
 //!
-//! The top row is the browser's own bar: back, forward, reload, point and
-//! the address, or the address being typed, or a question about elements
-//! picked in the page (`browser::Ask`). `<select>` menus are listed in the
-//! pane, since the helper can't show native menus.
+//! The pane is cut into rows of cells, each known by its content (`Rows`),
+//! and only rows the terminal doesn't hold yet are sent: typing in a field
+//! sends a row, and scrolling sends the rows that come into view while the
+//! rest move, which matters most over a phone's connection.
+//!
+//! Questions about elements picked in the page come from the helper as the
+//! overlay's requests do, and are answered by `browser::answer`.
 
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{ChildStdin, Command as Process, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use base64::Engine;
 use crossterm::event::{
@@ -30,23 +35,16 @@ use crossterm::event::{
 };
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate, SetTitle};
 use crossterm::{execute, queue};
-use ratatui::Frame;
-use ratatui::layout::{Position, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::layout::Rect;
 use ratatui_image::picker::{Picker, ProtocolType};
 use serde::{Deserialize, Serialize};
 
-use crate::browser::Ask;
 use crate::browserkeys::BrowserAction;
 use crate::keymap::Keymap;
 use crate::kitty::{self, Encoded, Kitty};
 
 /// The largest message the helper may send: a frame for a 6K pane.
 const MAX_MESSAGE: usize = 8 + 6144 * 3456 * 4;
-/// How long a notice stays in the bar.
-const NOTICE_FOR: Duration = Duration::from_secs(6);
 /// How often the loop looks for input and frames.
 const POLL: Duration = Duration::from_millis(8);
 
@@ -64,16 +62,12 @@ pub enum ViewFailed {
 
 // MARK: The helper's protocol
 
-/// A request for the helper, one JSON line on its stdin.
+/// Input for the helper, one JSON line on its stdin.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Command {
-    /// The pane's size in pixels, and device pixels per CSS pixel.
-    Resize {
-        width: u32,
-        height: u32,
-        scale: u32,
-    },
+    /// The pane's size in pixels, and device pixels per point.
+    Resize { width: u32, height: u32, scale: u32 },
     Mouse {
         action: MouseAction,
         button: Button,
@@ -95,26 +89,8 @@ enum Command {
         text: String,
         mods: Vec<&'static str>,
     },
-    Text {
-        text: String,
-    },
-    Navigate {
-        address: String,
-    },
-    Back,
-    Forward,
-    Reload,
-    Stop,
-    Zoom {
-        step: i8,
-    },
-    Point,
-    Unpoint,
-    /// `None` leaves the menu as it was.
-    Choose {
-        index: Option<usize>,
-    },
-    Copy,
+    /// Pasted text.
+    Text { text: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -144,91 +120,76 @@ impl From<MouseButton> for Button {
     }
 }
 
-/// What the page is showing, as the helper last said.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-struct PageState {
-    url: String,
-    title: String,
-    loading: bool,
-    progress: f64,
-    back: bool,
-    forward: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-struct Choice {
-    label: String,
-    #[serde(default)]
-    disabled: bool,
-}
-
-/// An event from the helper.
+/// What the helper tells this view, beside the requests `browser::answer`
+/// handles.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(tag = "event", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 enum Event {
-    State(PageState),
-    Notice {
-        text: String,
-    },
-    Pointing {
-        on: bool,
-    },
-    Pick {
-        element: String,
-        #[serde(default)]
-        comment: String,
-        label: String,
-        url: String,
-        title: String,
-    },
-    Choose {
-        options: Vec<Choice>,
-        selected: i64,
-    },
-    Copied {
-        text: String,
-    },
+    /// The page's title, for the terminal's.
+    Title { title: String },
+    /// What a copy put on the Mac's clipboard, for the person's own.
+    Clipboard { text: String },
+    /// The person closed the browser (`cmd+w`, the bar's close button).
+    Closed {},
 }
 
 /// One message from the helper's stdout.
 #[derive(Debug, PartialEq)]
 enum Message {
     Event(Event),
+    /// A request for leaf, as the overlay sends them: a question for the
+    /// agent, or which agent that would be.
+    Request(String),
     Frame {
         width: u32,
         height: u32,
         pixels: Vec<u8>,
     },
-    /// An event this leaf doesn't know, from a newer helper; it's skipped.
-    Unknown,
 }
+
+/// The requests `browser::answer` handles, by their key.
+const REQUESTS: [&str; 3] = ["ask", "agent", "pane_address"];
 
 impl Message {
     /// Reads one message: a kind byte, a little-endian u32 length, the body.
     /// `None` at the end of the stream.
     fn read(from: &mut impl Read) -> io::Result<Option<Message>> {
-        let mut header = [0u8; 5];
-        match from.read_exact(&mut header) {
-            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
-            other => other?,
+        loop {
+            let mut header = [0u8; 5];
+            match from.read_exact(&mut header) {
+                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+                other => other?,
+            }
+            let length = u32::from_le_bytes([header[1], header[2], header[3], header[4]]) as usize;
+            if length > MAX_MESSAGE {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("a message of {length} bytes, more than a frame can be"),
+                ));
+            }
+            let mut body = vec![0; length];
+            from.read_exact(&mut body)?;
+            // An event from a newer helper is skipped, not fatal.
+            if let Some(message) = Message::decode(header[0], body)? {
+                return Ok(Some(message));
+            }
         }
-        let length = u32::from_le_bytes([header[1], header[2], header[3], header[4]]) as usize;
-        if length > MAX_MESSAGE {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("a message of {length} bytes, more than a frame can be"),
-            ));
-        }
-        let mut body = vec![0; length];
-        from.read_exact(&mut body)?;
-        Message::decode(header[0], body).map(Some)
     }
 
-    fn decode(kind: u8, body: Vec<u8>) -> io::Result<Message> {
+    fn decode(kind: u8, body: Vec<u8>) -> io::Result<Option<Message>> {
         let invalid = |why: String| io::Error::new(io::ErrorKind::InvalidData, why);
         match kind {
-            b'J' => Ok(serde_json::from_slice(&body).map_or(Message::Unknown, Message::Event)),
+            b'J' => {
+                let value: serde_json::Value = serde_json::from_slice(&body)
+                    .map_err(|e| invalid(format!("an event that isn't JSON ({e})")))?;
+                let request = value
+                    .as_object()
+                    .is_some_and(|object| REQUESTS.iter().any(|key| object.contains_key(*key)));
+                if request {
+                    return Ok(Some(Message::Request(value.to_string())));
+                }
+                Ok(serde_json::from_value(value).ok().map(Message::Event))
+            }
             b'F' => {
                 if body.len() < 8 {
                     return Err(invalid(format!("a frame of {} bytes", body.len())));
@@ -244,55 +205,218 @@ impl Message {
                 }
                 let mut pixels = body;
                 pixels.drain(..8);
-                Ok(Message::Frame {
+                Ok(Some(Message::Frame {
                     width,
                     height,
                     pixels,
-                })
+                }))
             }
             other => Err(invalid(format!("a message of unknown kind {other}"))),
         }
     }
 }
 
+// MARK: Rows
+
+/// How the pane is cut: its size in cells and a cell's size in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Grid {
+    cols: u16,
+    rows: u16,
+    cell: (u16, u16),
+}
+
+impl Grid {
+    /// The frame size, in pixels, that fills the grid exactly.
+    fn pixels(self) -> (u32, u32) {
+        (
+            u32::from(self.cols) * u32::from(self.cell.0),
+            u32::from(self.rows) * u32::from(self.cell.1),
+        )
+    }
+}
+
+/// A frame as the helper sends it: BGRA, rows packed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Frame {
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+}
+
+/// A row of the pane's pixels, known by their content.
+type RowKey = u64;
+
+/// FNV-style hashing a word at a time: fast enough to run over every pixel
+/// of every frame, and 64 bits leave collisions out of reach.
+fn row_key(pixels: &[u8]) -> RowKey {
+    let (words, rest) = pixels.as_chunks::<8>();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for word in words {
+        hash = (hash ^ u64::from_le_bytes(*word)).wrapping_mul(0x0100_0000_01b3);
+        hash ^= hash >> 29;
+    }
+    for byte in rest {
+        hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+/// What the screen is to show next.
+enum Update {
+    /// A frame that doesn't fit the grid, shown whole, stretched over the
+    /// pane, while the helper catches up with a new size.
+    Whole(Encoded),
+    /// The pane row by row, each row named by its content, with pictures
+    /// for the rows the terminal doesn't have yet.
+    Rows {
+        rows: Vec<RowKey>,
+        pictures: HashMap<RowKey, Encoded>,
+    },
+}
+
+impl Update {
+    /// Folds a newer update into this one, which hasn't been shown yet: the
+    /// newer layout wins, and every picture either brings stays, since the
+    /// newer one counts on the older one's having arrived.
+    fn merge(&mut self, newer: Update) {
+        let older = std::mem::replace(self, newer);
+        if let (
+            Update::Rows {
+                pictures: mut kept, ..
+            },
+            Update::Rows { pictures, .. },
+        ) = (older, &mut *self)
+        {
+            kept.extend(std::mem::take(pictures));
+            *pictures = kept;
+        }
+    }
+}
+
+/// Cuts frames into rows of cells and finds the ones the terminal lacks.
+/// A page that scrolls brings back rows it already has, one cell lower or
+/// higher, so a scroll costs only the rows that come into view, and a fixed
+/// header costs nothing. Every row is sent sharp.
+#[derive(Default)]
+struct Rows {
+    /// The rows of the last frame, which the terminal holds.
+    known: HashSet<RowKey>,
+    grid: Option<Grid>,
+}
+
+impl Rows {
+    fn update(&mut self, grid: Grid, frame: &Frame) -> Option<Update> {
+        if grid.cols == 0 || grid.rows == 0 {
+            return None;
+        }
+        if (frame.width, frame.height) != grid.pixels() {
+            self.known.clear();
+            self.grid = None;
+            return Encoded::bgra(frame.width, frame.height, &frame.pixels).map(Update::Whole);
+        }
+        if self.grid != Some(grid) {
+            self.known.clear();
+            self.grid = Some(grid);
+        }
+        let size = frame.width as usize * 4 * usize::from(grid.cell.1);
+        let mut rows = Vec::with_capacity(usize::from(grid.rows));
+        let mut fresh: Vec<(RowKey, &[u8])> = Vec::new();
+        for pixels in frame.pixels.chunks_exact(size) {
+            let key = row_key(pixels);
+            rows.push(key);
+            if !self.known.contains(&key) && !fresh.iter().any(|(seen, _)| *seen == key) {
+                fresh.push((key, pixels));
+            }
+        }
+        let height = u32::from(grid.cell.1);
+        let pictures = encode_all(&fresh, frame.width, height);
+        self.known = rows.iter().copied().collect();
+        Some(Update::Rows { rows, pictures })
+    }
+}
+
+/// Compresses rows on every core: a page's first frame brings them all.
+fn encode_all(rows: &[(RowKey, &[u8])], width: u32, height: u32) -> HashMap<RowKey, Encoded> {
+    if rows.is_empty() {
+        return HashMap::new();
+    }
+    let workers = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(rows.len());
+    let per = rows.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        let jobs: Vec<_> = rows
+            .chunks(per)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .filter_map(|(key, pixels)| {
+                            Some((*key, Encoded::bgra(width, height, pixels)?))
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        jobs.into_iter()
+            .filter_map(|job| job.join().ok())
+            .flatten()
+            .collect()
+    })
+}
+
 /// What reaches the loop from other threads.
 enum Incoming {
     Event(Event),
-    /// A new frame is in the slot.
+    Request(String),
+    /// A new update is in the slot.
     Frame,
-    /// The helper closed its output, with why when known.
+    /// The helper closed its output, with why.
     Gone(String),
-    /// A question went to the agent (its name) or didn't (why).
-    Delivered(Result<String, String>),
 }
 
-/// Reads the helper's messages on a thread of its own. Frames are encoded
-/// there too, so compressing one never holds up input, and only the newest
-/// waits in `slot`: a slow terminal skips frames rather than falling behind.
+/// The newest frame not yet cut, and the signal that one arrived.
+#[derive(Default)]
+struct Latest {
+    frame: Mutex<Option<Frame>>,
+    arrived: Condvar,
+}
+
+/// Reads the helper's messages on a thread of its own, and cuts frames on
+/// another. Only the newest frame is ever cut: a slow terminal skips frames
+/// rather than falling behind, and updates not yet shown merge in `slot`.
 fn read_helper(
     from: impl Read + Send + 'static,
     to: Sender<Incoming>,
-    slot: Arc<Mutex<Option<Encoded>>>,
+    slot: Arc<Mutex<Option<Update>>>,
+    grid: Arc<Mutex<Grid>>,
 ) {
+    let latest = Arc::new(Latest::default());
+    let frames = Arc::clone(&latest);
+    let wake = to.clone();
+    std::thread::spawn(move || cut_frames(&frames, &grid, &slot, &wake));
     std::thread::spawn(move || {
         let mut from = BufReader::with_capacity(1 << 20, from);
         loop {
             let incoming = match Message::read(&mut from) {
                 Ok(Some(Message::Event(event))) => Incoming::Event(event),
+                Ok(Some(Message::Request(line))) => Incoming::Request(line),
                 Ok(Some(Message::Frame {
                     width,
                     height,
                     pixels,
                 })) => {
-                    let Some(encoded) = Encoded::opaque(width, height, &pixels) else {
-                        continue;
-                    };
-                    if let Ok(mut slot) = slot.lock() {
-                        *slot = Some(encoded);
+                    if let Ok(mut waiting) = latest.frame.lock() {
+                        *waiting = Some(Frame {
+                            width,
+                            height,
+                            pixels,
+                        });
+                        latest.arrived.notify_one();
                     }
-                    Incoming::Frame
+                    continue;
                 }
-                Ok(Some(Message::Unknown)) => continue,
                 Ok(None) => Incoming::Gone("it closed its output".into()),
                 Err(error) => Incoming::Gone(error.to_string()),
             };
@@ -304,100 +428,39 @@ fn read_helper(
     });
 }
 
-// MARK: Typing in the bar
-
-/// A line of text being typed, with a cursor counted in characters.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct LineEdit {
-    text: String,
-    cursor: usize,
-}
-
-impl LineEdit {
-    fn new(text: &str) -> LineEdit {
-        LineEdit {
-            text: text.to_owned(),
-            cursor: text.chars().count(),
-        }
-    }
-
-    fn byte(&self, at: usize) -> usize {
-        self.text
-            .char_indices()
-            .nth(at)
-            .map_or(self.text.len(), |(i, _)| i)
-    }
-
-    fn len(&self) -> usize {
-        self.text.chars().count()
-    }
-
-    fn insert(&mut self, text: &str) {
-        // One line: a pasted newline would submit nothing useful.
-        let text: String = text
-            .chars()
-            .map(|c| if c.is_control() { ' ' } else { c })
-            .collect();
-        let at = self.byte(self.cursor);
-        self.text.insert_str(at, &text);
-        self.cursor += text.chars().count();
-    }
-
-    fn remove(&mut self, from: usize, to: usize) {
-        let (start, end) = (self.byte(from), self.byte(to));
-        self.text.replace_range(start..end, "");
-        self.cursor = from;
-    }
-
-    /// The start of the word before the cursor, as Ctrl-W finds it.
-    fn word_start(&self) -> usize {
-        let chars: Vec<char> = self.text.chars().take(self.cursor).collect();
-        let mut at = chars.len();
-        while at > 0 && chars[at - 1].is_whitespace() {
-            at -= 1;
-        }
-        while at > 0 && !chars[at - 1].is_whitespace() && chars[at - 1] != '/' {
-            at -= 1;
-        }
-        if at == chars.len() && at > 0 {
-            at -= 1;
-        }
-        at
-    }
-
-    /// Edits for a key; false when the key isn't an edit.
-    fn key(&mut self, key: &KeyEvent) -> bool {
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let alt = key.modifiers.contains(KeyModifiers::ALT);
-        match key.code {
-            KeyCode::Char('u') if ctrl => self.remove(0, self.cursor),
-            KeyCode::Char('k') if ctrl => self.remove(self.cursor, self.len()),
-            KeyCode::Char('w') if ctrl => self.remove(self.word_start(), self.cursor),
-            KeyCode::Backspace if alt || ctrl => self.remove(self.word_start(), self.cursor),
-            KeyCode::Char('a') if ctrl => self.cursor = 0,
-            KeyCode::Char('e') if ctrl => self.cursor = self.len(),
-            KeyCode::Char(c) if !ctrl && !alt => self.insert(&c.to_string()),
-            KeyCode::Backspace if self.cursor > 0 => self.remove(self.cursor - 1, self.cursor),
-            KeyCode::Delete if self.cursor < self.len() => {
-                self.remove(self.cursor, self.cursor + 1)
+fn cut_frames(
+    latest: &Latest,
+    grid: &Mutex<Grid>,
+    slot: &Mutex<Option<Update>>,
+    to: &Sender<Incoming>,
+) {
+    let mut rows = Rows::default();
+    loop {
+        let frame = {
+            let Ok(waiting) = latest.frame.lock() else {
+                return;
+            };
+            let Ok(mut waiting) = latest.arrived.wait_while(waiting, |frame| frame.is_none())
+            else {
+                return;
+            };
+            waiting.take()
+        };
+        let (Some(frame), Ok(grid)) = (frame, grid.lock().map(|grid| *grid)) else {
+            continue;
+        };
+        let Some(update) = rows.update(grid, &frame) else {
+            continue;
+        };
+        if let Ok(mut slot) = slot.lock() {
+            match slot.as_mut() {
+                Some(waiting) => waiting.merge(update),
+                None => *slot = Some(update),
             }
-            KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
-            KeyCode::Right => self.cursor = (self.cursor + 1).min(self.len()),
-            KeyCode::Home => self.cursor = 0,
-            KeyCode::End => self.cursor = self.len(),
-            KeyCode::Backspace | KeyCode::Delete => {}
-            _ => return false,
         }
-        true
-    }
-
-    /// The part that fits in `width` cells with the cursor in view, and the
-    /// cursor's column within it.
-    fn view(&self, width: usize) -> (String, usize) {
-        let width = width.max(1);
-        let start = (self.cursor + 1).saturating_sub(width);
-        let shown: String = self.text.chars().skip(start).take(width).collect();
-        (shown, self.cursor - start)
+        if to.send(Incoming::Frame).is_err() {
+            return;
+        }
     }
 }
 
@@ -416,29 +479,30 @@ fn mods(modifiers: KeyModifiers) -> Vec<&'static str> {
     .collect()
 }
 
-/// The key the page gets for a key typed in the terminal.
+/// The key the browser gets for a key typed in the terminal.
 fn page_key(key: &KeyEvent) -> Option<Command> {
     let mut modifiers = key.modifiers;
+    let named = |name: &str| (name.to_owned(), String::new());
     let (name, text) = match key.code {
         KeyCode::Char(c) => (String::new(), c.to_string()),
-        KeyCode::Enter => ("enter".into(), String::new()),
-        KeyCode::Tab => ("tab".into(), String::new()),
+        KeyCode::Enter => named("enter"),
+        KeyCode::Tab => named("tab"),
         KeyCode::BackTab => {
             modifiers |= KeyModifiers::SHIFT;
-            ("tab".into(), String::new())
+            named("tab")
         }
-        KeyCode::Backspace => ("backspace".into(), String::new()),
-        KeyCode::Esc => ("esc".into(), String::new()),
-        KeyCode::Left => ("left".into(), String::new()),
-        KeyCode::Right => ("right".into(), String::new()),
-        KeyCode::Up => ("up".into(), String::new()),
-        KeyCode::Down => ("down".into(), String::new()),
-        KeyCode::Home => ("home".into(), String::new()),
-        KeyCode::End => ("end".into(), String::new()),
-        KeyCode::PageUp => ("pageup".into(), String::new()),
-        KeyCode::PageDown => ("pagedown".into(), String::new()),
-        KeyCode::Delete => ("delete".into(), String::new()),
-        KeyCode::Insert => ("insert".into(), String::new()),
+        KeyCode::Backspace => named("backspace"),
+        KeyCode::Esc => named("esc"),
+        KeyCode::Left => named("left"),
+        KeyCode::Right => named("right"),
+        KeyCode::Up => named("up"),
+        KeyCode::Down => named("down"),
+        KeyCode::Home => named("home"),
+        KeyCode::End => named("end"),
+        KeyCode::PageUp => named("pageup"),
+        KeyCode::PageDown => named("pagedown"),
+        KeyCode::Delete => named("delete"),
+        KeyCode::Insert => named("insert"),
         KeyCode::F(n @ 1..=12) => (format!("f{n}"), String::new()),
         _ => return None,
     };
@@ -449,64 +513,14 @@ fn page_key(key: &KeyEvent) -> Option<Command> {
     })
 }
 
-// MARK: The bar
-
-/// What a click in the bar lands on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BarHit {
-    Back,
-    Forward,
-    Reload,
-    Point,
-    Address,
-}
-
-/// Each button is three cells wide, the address takes the rest.
-const BUTTONS: [BarHit; 4] = [BarHit::Back, BarHit::Forward, BarHit::Reload, BarHit::Point];
-const BUTTON_WIDTH: u16 = 3;
-
-fn bar_hit(column: u16) -> BarHit {
-    BUTTONS
-        .get(usize::from(column / BUTTON_WIDTH))
-        .copied()
-        .unwrap_or(BarHit::Address)
-}
-
-/// An address as the bar shows it: no scheme, no trailing slash.
-fn short_address(url: &str) -> &str {
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))
-        .unwrap_or(url);
-    match rest.strip_suffix('/') {
-        Some(trimmed) if !trimmed.contains('/') => trimmed,
-        _ => rest,
-    }
-}
-
-/// An element picked in the page.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Pick {
-    label: String,
-    element: String,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-enum Mode {
-    Browse,
-    Address(LineEdit),
-    Ask {
-        picks: Vec<Pick>,
-        url: String,
-        title: String,
-        question: LineEdit,
-        sending: bool,
-    },
-    Choose {
-        options: Vec<Choice>,
-        cursor: usize,
-        top: usize,
-    },
+/// The browser shortcut an action stands for, as a key for the helper.
+fn shortcut(action: BrowserAction) -> Option<Command> {
+    let (text, mods) = action.shortcut()?;
+    Some(Command::Key {
+        key: String::new(),
+        text: text.to_owned(),
+        mods: mods.to_vec(),
+    })
 }
 
 // MARK: The view
@@ -514,23 +528,25 @@ enum Mode {
 struct App {
     helper: ChildStdin,
     keys: Keymap<BrowserAction>,
-    page: PageState,
-    mode: Mode,
-    notice: Option<(String, Instant)>,
-    pointing: bool,
-    agent: Option<String>,
+    grid: Arc<Mutex<Grid>>,
     /// Columns and rows of the terminal, and the pixels of one cell.
     size: (u16, u16),
     cell: (u16, u16),
-    /// The button held since a press in the page, so its release goes there too.
+    /// Mouse positions come in pixels (SGR-Pixels, mode 1016), not cells.
+    pixel_mouse: bool,
+    /// The button held since a press, so its release goes to the browser too.
     pressed: Option<MouseButton>,
     kitty: Kitty,
-    shown: Option<kitty::Image>,
-    layer: i32,
+    /// The pictures in the terminal, by the row they show, and which row
+    /// goes where. A frame that didn't fit is shown whole instead.
+    pictures: HashMap<RowKey, kitty::Image>,
+    rows: Vec<RowKey>,
+    whole: Option<kitty::Image>,
     title: String,
-    /// Text to put on the clipboard with OSC 52 after the next draw.
+    /// Text to put on the clipboard with OSC 52.
     copy: Option<String>,
-    sender: Sender<Incoming>,
+    /// Replies to requests, from the threads that answer them.
+    replies: Sender<String>,
     quit: bool,
 }
 
@@ -546,16 +562,7 @@ impl App {
         }
     }
 
-    fn say(&mut self, text: impl Into<String>) {
-        self.notice = Some((text.into(), Instant::now()));
-    }
-
-    fn page_area(&self) -> Rect {
-        let (cols, rows) = self.size;
-        Rect::new(0, 1, cols, rows.saturating_sub(1))
-    }
-
-    /// Device pixels per CSS pixel. A cell over 24 pixels tall comes from a
+    /// Device pixels per point. A cell over 24 pixels tall comes from a
     /// Retina screen; terminals report device pixels.
     fn scale(&self) -> u32 {
         if self.cell.1 >= 24 { 2 } else { 1 }
@@ -571,592 +578,208 @@ impl App {
         {
             self.cell = (window.width / window.columns, window.height / window.rows);
         }
-        let area = self.page_area();
+        let grid = Grid {
+            cols,
+            rows,
+            cell: self.cell,
+        };
+        if let Ok(mut shared) = self.grid.lock() {
+            *shared = grid;
+        }
+        let (width, height) = grid.pixels();
         let command = Command::Resize {
-            width: u32::from(area.width) * u32::from(self.cell.0),
-            height: u32::from(area.height) * u32::from(self.cell.1),
+            width,
+            height,
             scale: self.scale(),
         };
         self.send(&command);
-    }
-
-    fn act(&mut self, action: BrowserAction) {
-        match action {
-            BrowserAction::Quit => self.quit = true,
-            BrowserAction::Address => self.mode = Mode::Address(LineEdit::new(&self.page.url)),
-            BrowserAction::Back => self.send(&Command::Back),
-            BrowserAction::Forward => self.send(&Command::Forward),
-            BrowserAction::Reload if self.page.loading => self.send(&Command::Stop),
-            BrowserAction::Reload => self.send(&Command::Reload),
-            BrowserAction::Point => {
-                self.agent = crate::agent::current();
-                self.send(&Command::Point);
-            }
-            BrowserAction::Copy => self.send(&Command::Copy),
-            BrowserAction::ZoomIn => self.send(&Command::Zoom { step: 1 }),
-            BrowserAction::ZoomOut => self.send(&Command::Zoom { step: -1 }),
-            BrowserAction::ZoomReset => self.send(&Command::Zoom { step: 0 }),
-        }
     }
 
     fn key(&mut self, key: KeyEvent) {
         if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
             return;
         }
-        let action = self.keys.actions(&key).first().copied();
-        match &mut self.mode {
-            Mode::Browse => {
-                if let Some(action) = action {
-                    self.act(action);
-                } else if let Some(command) = page_key(&key) {
+        match self.keys.actions(&key).first().copied() {
+            Some(BrowserAction::Quit) => self.quit = true,
+            Some(action) => {
+                if let Some(command) = shortcut(action) {
                     self.send(&command);
                 }
             }
-            Mode::Address(line) => match key.code {
-                KeyCode::Enter => {
-                    let address = line.text.trim().to_owned();
-                    self.mode = Mode::Browse;
-                    if !address.is_empty() {
-                        self.send(&Command::Navigate { address });
-                    }
+            None => {
+                if let Some(command) = page_key(&key) {
+                    self.send(&command);
                 }
-                KeyCode::Esc => self.mode = Mode::Browse,
-                _ if line.key(&key) => {}
-                _ => {
-                    if action == Some(BrowserAction::Quit) {
-                        self.quit = true;
-                    }
-                }
-            },
-            Mode::Ask {
-                question, sending, ..
-            } => match key.code {
-                KeyCode::Enter if !*sending => self.deliver(),
-                KeyCode::Esc => {
-                    self.mode = Mode::Browse;
-                    self.send(&Command::Unpoint);
-                }
-                _ if question.key(&key) => {}
-                _ => match action {
-                    Some(BrowserAction::Quit) => self.quit = true,
-                    Some(BrowserAction::Point) => self.act(BrowserAction::Point),
-                    _ => {}
-                },
-            },
-            Mode::Choose {
-                options,
-                cursor,
-                top,
-            } => {
-                let last = options.len().saturating_sub(1);
-                let page = usize::from(self.size.1.saturating_sub(3)).max(1);
-                match key.code {
-                    KeyCode::Up | KeyCode::Char('k') => *cursor = cursor.saturating_sub(1),
-                    KeyCode::Down | KeyCode::Char('j') => *cursor = (*cursor + 1).min(last),
-                    KeyCode::PageUp => *cursor = cursor.saturating_sub(page),
-                    KeyCode::PageDown => *cursor = (*cursor + page).min(last),
-                    KeyCode::Home => *cursor = 0,
-                    KeyCode::End => *cursor = last,
-                    KeyCode::Enter => {
-                        let index = *cursor;
-                        self.choose(Some(index));
-                        return;
-                    }
-                    KeyCode::Esc => {
-                        self.choose(None);
-                        return;
-                    }
-                    _ => {
-                        if action == Some(BrowserAction::Quit) {
-                            self.quit = true;
-                        }
-                        return;
-                    }
-                }
-                *top = keep_in_view(*cursor, *top, page);
             }
         }
     }
 
-    fn choose(&mut self, index: Option<usize>) {
-        if let (Mode::Choose { options, .. }, Some(at)) = (&self.mode, index)
-            && options.get(at).is_some_and(|choice| choice.disabled)
-        {
-            return;
-        }
-        self.mode = Mode::Browse;
-        self.send(&Command::Choose { index });
-    }
-
-    fn paste(&mut self, text: String) {
-        match &mut self.mode {
-            Mode::Address(line) => line.insert(&text),
-            Mode::Ask { question, .. } => question.insert(&text),
-            Mode::Choose { .. } => {}
-            Mode::Browse => self.send(&Command::Text { text }),
-        }
-    }
-
-    /// The pixel a mouse report points at, in the whole pane.
+    /// The pixel a mouse report points at.
     fn pixel(&self, event: &MouseEvent) -> (u32, u32) {
-        // Terminals report cells. SGR-Pixels (mode 1016) would be finer, but
-        // Rex counts its pixels from 0, which crossterm can't read.
-        let (w, h) = (u32::from(self.cell.0), u32::from(self.cell.1));
-        (
-            u32::from(event.column) * w + w / 2,
-            u32::from(event.row) * h + h / 2,
-        )
+        if self.pixel_mouse {
+            // crossterm takes one off the reported position, and Rex counts
+            // pixels from 0, which comes out as the largest number.
+            (
+                u32::from(event.column.wrapping_add(1)),
+                u32::from(event.row.wrapping_add(1)),
+            )
+        } else {
+            let (w, h) = (u32::from(self.cell.0), u32::from(self.cell.1));
+            (
+                u32::from(event.column) * w + w / 2,
+                u32::from(event.row) * h + h / 2,
+            )
+        }
     }
 
     fn mouse(&mut self, event: MouseEvent) {
-        let (px, py) = self.pixel(&event);
-        let (w, h) = (u32::from(self.cell.0.max(1)), u32::from(self.cell.1.max(1)));
-        let column = u16::try_from(px / w).unwrap_or(u16::MAX);
-        let row = u16::try_from(py / h).unwrap_or(u16::MAX);
-        if let Mode::Choose { .. } = self.mode {
-            self.mouse_in_list(event.kind, row);
-            return;
-        }
-        let in_bar = row == 0;
-        let x = px;
-        let y = py.saturating_sub(h);
+        let (x, y) = self.pixel(&event);
         let held = mods(event.modifiers);
-        let step = 3 * h as i32;
+        let step = 3 * i32::from(self.cell.1);
+        let mouse = |action, button: MouseButton, mods| Command::Mouse {
+            action,
+            button: button.into(),
+            x,
+            y,
+            mods,
+        };
+        let scroll = |dx, dy, mods| Command::Scroll { x, y, dx, dy, mods };
         let command = match event.kind {
-            MouseEventKind::Down(MouseButton::Left) if in_bar => {
-                self.click_bar(column);
-                return;
-            }
-            MouseEventKind::Down(_) | MouseEventKind::Moved if in_bar => return,
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if in_bar => return,
             MouseEventKind::Down(button) => {
                 self.pressed = Some(button);
-                if let Mode::Address(_) = self.mode {
-                    self.mode = Mode::Browse;
-                }
-                Command::Mouse {
-                    action: MouseAction::Down,
-                    button: button.into(),
-                    x,
-                    y,
-                    mods: held,
-                }
+                mouse(MouseAction::Down, button, held)
             }
             MouseEventKind::Up(button) => {
                 if self.pressed.take().is_none() {
                     return;
                 }
-                Command::Mouse {
-                    action: MouseAction::Up,
-                    button: button.into(),
-                    x,
-                    y,
-                    mods: held,
-                }
+                mouse(MouseAction::Up, button, held)
             }
-            MouseEventKind::Drag(button) => Command::Mouse {
-                action: MouseAction::Drag,
-                button: button.into(),
-                x,
-                y,
-                mods: held,
-            },
-            MouseEventKind::Moved => Command::Mouse {
-                action: MouseAction::Move,
-                button: Button::Left,
-                x,
-                y,
-                mods: held,
-            },
-            MouseEventKind::ScrollDown => scroll(x, y, 0, step, held),
-            MouseEventKind::ScrollUp => scroll(x, y, 0, -step, held),
-            MouseEventKind::ScrollRight => scroll(x, y, step, 0, held),
-            MouseEventKind::ScrollLeft => scroll(x, y, -step, 0, held),
+            MouseEventKind::Drag(button) => mouse(MouseAction::Drag, button, held),
+            MouseEventKind::Moved => mouse(MouseAction::Move, MouseButton::Left, held),
+            MouseEventKind::ScrollDown => scroll(0, step, held),
+            MouseEventKind::ScrollUp => scroll(0, -step, held),
+            MouseEventKind::ScrollRight => scroll(step, 0, held),
+            MouseEventKind::ScrollLeft => scroll(-step, 0, held),
         };
         self.send(&command);
     }
 
-    fn mouse_in_list(&mut self, kind: MouseEventKind, row: u16) {
-        let Mode::Choose {
-            options,
-            cursor,
-            top,
-        } = &mut self.mode
-        else {
-            return;
-        };
-        let page = usize::from(self.size.1.saturating_sub(3)).max(1);
-        let last = options.len().saturating_sub(1);
-        match kind {
-            MouseEventKind::ScrollDown => *cursor = (*cursor + 3).min(last),
-            MouseEventKind::ScrollUp => *cursor = cursor.saturating_sub(3),
-            MouseEventKind::Moved => {
-                // Rows start under the bar and the list's own heading.
-                if let Some(at) = usize::from(row).checked_sub(2).map(|r| r + *top)
-                    && at <= last
-                {
-                    *cursor = at;
-                }
-            }
-            MouseEventKind::Down(MouseButton::Left) => {
-                let at = usize::from(row).checked_sub(2).map(|r| r + *top);
-                match at {
-                    Some(at) if at <= last => self.choose(Some(at)),
-                    _ => self.choose(None),
-                }
-                return;
-            }
-            _ => {}
-        }
-        *top = keep_in_view(*cursor, *top, page);
-    }
-
-    fn click_bar(&mut self, column: u16) {
-        match bar_hit(column) {
-            BarHit::Back => self.act(BrowserAction::Back),
-            BarHit::Forward => self.act(BrowserAction::Forward),
-            BarHit::Reload => self.act(BrowserAction::Reload),
-            BarHit::Point => self.act(BrowserAction::Point),
-            BarHit::Address => {
-                if let Mode::Browse = self.mode {
-                    self.act(BrowserAction::Address);
-                }
-            }
-        }
-    }
-
     fn event(&mut self, event: Event) {
         match event {
-            Event::State(state) => self.page = state,
-            Event::Notice { text } => self.say(text),
-            Event::Pointing { on } => self.pointing = on,
-            Event::Pick {
-                element,
-                comment,
-                label,
-                url,
-                title,
-            } => {
-                let pick = Pick { label, element };
-                match &mut self.mode {
-                    Mode::Ask {
-                        picks,
-                        sending: false,
-                        ..
-                    } => picks.push(pick),
-                    _ => {
-                        self.agent = crate::agent::current();
-                        self.mode = Mode::Ask {
-                            picks: vec![pick],
-                            url,
-                            title,
-                            question: LineEdit::new(comment.trim()),
-                            sending: false,
-                        };
+            Event::Title { title } => {
+                let title = match title.trim() {
+                    "" | "browser" => "leaf browser".to_owned(),
+                    title => title.to_owned(),
+                };
+                if title != self.title {
+                    let _ = queue!(io::stdout(), SetTitle(&title));
+                    self.title = title;
+                }
+            }
+            Event::Clipboard { text } => self.copy = Some(text),
+            Event::Closed {} => self.quit = true,
+        }
+    }
+
+    /// Answers a request on a thread: sending a question to the agent can
+    /// take a moment. The reply goes back to the helper by `replies`.
+    fn request(&self, line: String) {
+        let replies = self.replies.clone();
+        std::thread::spawn(move || {
+            // The pane is the browser now; there's no address line to show.
+            if let Some(reply) = crate::browser::answer(&line, |_| {})
+                && let Ok(text) = serde_json::to_string(&reply)
+            {
+                let _ = replies.send(text);
+            }
+        });
+    }
+
+    /// Takes the latest update: uploads the rows the terminal lacks, and
+    /// lets go of the ones no row shows any more.
+    fn take_update(&mut self, slot: &Mutex<Option<Update>>) -> bool {
+        let Some(update) = slot.lock().ok().and_then(|mut slot| slot.take()) else {
+            return false;
+        };
+        let cols = self.size.0;
+        match update {
+            Update::Whole(encoded) => {
+                if let Some(old) = self.whole.take() {
+                    self.kitty.free(old);
+                }
+                for (_, old) in self.pictures.drain() {
+                    self.kitty.free(old);
+                }
+                self.rows.clear();
+                self.whole = Some(self.kitty.upload_encoded(&encoded, cols, self.size.1, 1));
+            }
+            Update::Rows { rows, pictures } => {
+                if let Some(old) = self.whole.take() {
+                    self.kitty.free(old);
+                }
+                let wanted: HashSet<RowKey> = rows.iter().copied().collect();
+                for (key, encoded) in pictures {
+                    if wanted.contains(&key) && !self.pictures.contains_key(&key) {
+                        let image = self.kitty.upload_encoded(&encoded, cols, 1, 1);
+                        self.pictures.insert(key, image);
                     }
                 }
-            }
-            Event::Choose { options, selected } => {
-                if options.is_empty() {
-                    return;
+                let gone: Vec<RowKey> = self
+                    .pictures
+                    .keys()
+                    .filter(|key| !wanted.contains(key))
+                    .copied()
+                    .collect();
+                for key in gone {
+                    if let Some(old) = self.pictures.remove(&key) {
+                        self.kitty.free(old);
+                    }
                 }
-                let cursor = usize::try_from(selected)
-                    .unwrap_or(0)
-                    .min(options.len() - 1);
-                let page = usize::from(self.size.1.saturating_sub(3)).max(1);
-                self.mode = Mode::Choose {
-                    top: keep_in_view(cursor, 0, page),
-                    options,
-                    cursor,
-                };
-            }
-            Event::Copied { text } if text.is_empty() => {
-                self.say("Nothing is selected on the page. Select some text first.");
-            }
-            Event::Copied { text } => {
-                self.say(format!("Copied {} characters.", text.chars().count()));
-                self.copy = Some(text);
+                self.rows = rows;
             }
         }
-    }
-
-    /// Sends the question to the agent on a thread, since finding the agent
-    /// can take a moment; the answer arrives as `Incoming::Delivered`.
-    fn deliver(&mut self) {
-        let Mode::Ask {
-            picks,
-            url,
-            title,
-            question,
-            sending,
-        } = &mut self.mode
-        else {
-            return;
-        };
-        let ask = Ask {
-            question: question.text.clone(),
-            url: url.clone(),
-            title: title.clone(),
-            elements: picks.iter().map(|pick| pick.element.clone()).collect(),
-        };
-        *sending = true;
-        let to = self.sender.clone();
-        std::thread::spawn(move || {
-            let result = crate::agent::deliver(&ask.prompt())
-                .map(|agent| agent.command)
-                .map_err(|error| error.to_string());
-            let _ = to.send(Incoming::Delivered(result));
-        });
-        self.send(&Command::Unpoint);
-    }
-
-    fn delivered(&mut self, result: Result<String, String>) {
-        match result {
-            Ok(agent) => {
-                self.mode = Mode::Browse;
-                self.say(format!(
-                    "Sent to {agent}. Its answer is in the {agent} pane."
-                ));
-            }
-            Err(error) => {
-                if let Mode::Ask { sending, .. } = &mut self.mode {
-                    *sending = false;
-                }
-                self.say(format!(
-                    "{error} The question is still here; press enter to try again."
-                ));
-            }
-        }
-    }
-
-    fn take_frame(&mut self, slot: &Mutex<Option<Encoded>>) -> bool {
-        let Some(encoded) = slot.lock().ok().and_then(|mut slot| slot.take()) else {
-            return false;
-        };
-        let area = self.page_area();
-        if area.is_empty() {
-            return false;
-        }
-        // The old frame stays beneath until the new one shows, so the page
-        // never blinks while the terminal takes it in.
-        if let Some(old) = self.shown.take() {
-            self.kitty.retire(old);
-        }
-        self.layer = self.layer.saturating_add(1);
-        self.shown = Some(
-            self.kitty
-                .upload_encoded(&encoded, area.width, area.height, self.layer),
-        );
         true
     }
 
     fn flush_pixels(&mut self) -> io::Result<()> {
-        let wanted: Vec<(kitty::Image, Rect)> = match (&self.mode, self.shown) {
-            (Mode::Choose { .. }, _) | (_, None) => Vec::new(),
-            (_, Some(image)) => vec![(image, self.page_area())],
+        let (cols, rows) = self.size;
+        let wanted: Vec<(kitty::Image, Rect)> = match self.whole {
+            Some(image) => vec![(image, Rect::new(0, 0, cols, rows))],
+            None => self
+                .rows
+                .iter()
+                .enumerate()
+                .filter_map(|(row, key)| {
+                    let image = self.pictures.get(key)?;
+                    Some((*image, Rect::new(0, u16::try_from(row).ok()?, cols, 1)))
+                })
+                .collect(),
         };
         self.kitty.flush(&mut io::stdout(), &wanted)
     }
-
-    fn draw(&self, f: &mut Frame) {
-        let area = f.area();
-        if area.height == 0 {
-            return;
-        }
-        let bar = Rect::new(0, 0, area.width, 1);
-        let dim = Style::new().fg(Color::DarkGray);
-        let width = usize::from(area.width);
-        match &self.mode {
-            Mode::Address(line) => {
-                let label = " Go to ";
-                let used = label.chars().count() + 1;
-                let (shown, cursor) = line.view(width.saturating_sub(used));
-                f.render_widget(
-                    Paragraph::new(Line::from(vec![
-                        Span::styled(label, Style::new().add_modifier(Modifier::REVERSED)),
-                        Span::raw(" "),
-                        Span::raw(shown),
-                    ])),
-                    bar,
-                );
-                f.set_cursor_position(Position::new((used + cursor) as u16, 0));
-            }
-            Mode::Ask {
-                picks,
-                question,
-                sending,
-                ..
-            } => {
-                let agent = self.agent.as_deref().unwrap_or("your agent");
-                let what = match picks.as_slice() {
-                    [one] => one.label.clone(),
-                    [first, rest @ ..] => format!("{} and {} more", first.label, rest.len()),
-                    [] => "the page".into(),
-                };
-                let label = if *sending {
-                    format!(" Sending to {agent}… ")
-                } else {
-                    format!(" Ask {agent} about {what} ")
-                };
-                let used = label.chars().count() + 1;
-                let (shown, cursor) = question.view(width.saturating_sub(used));
-                f.render_widget(
-                    Paragraph::new(Line::from(vec![
-                        Span::styled(
-                            label,
-                            Style::new()
-                                .fg(Color::Cyan)
-                                .add_modifier(Modifier::REVERSED),
-                        ),
-                        Span::raw(" "),
-                        Span::raw(shown),
-                    ])),
-                    bar,
-                );
-                if !*sending {
-                    f.set_cursor_position(Position::new((used + cursor) as u16, 0));
-                }
-            }
-            Mode::Browse | Mode::Choose { .. } => {
-                let button = |on: bool| if on { Style::new() } else { dim };
-                let mut spans = vec![
-                    Span::styled(" ‹ ", button(self.page.back)),
-                    Span::styled(" › ", button(self.page.forward)),
-                    Span::raw(if self.page.loading { " × " } else { " ↻ " }),
-                    Span::styled(
-                        " ◎ ",
-                        if self.pointing {
-                            Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)
-                        } else {
-                            Style::new()
-                        },
-                    ),
-                    Span::raw(" "),
-                ];
-                let room = width.saturating_sub(13);
-                match &self.notice {
-                    Some((text, _)) => {
-                        spans.push(Span::styled(
-                            cut(text, room),
-                            Style::new().fg(Color::Yellow),
-                        ));
-                    }
-                    None => spans.extend(self.address_spans(room)),
-                }
-                f.render_widget(Paragraph::new(Line::from(spans)), bar);
-            }
-        }
-        if let Mode::Choose {
-            options,
-            cursor,
-            top,
-        } = &self.mode
-        {
-            self.draw_choices(f, options, *cursor, *top);
-        }
-    }
-
-    /// The address, then the title, dimmed. While loading, the part of the
-    /// address loaded so far is underlined.
-    fn address_spans(&self, room: usize) -> Vec<Span<'static>> {
-        if self.page.url.is_empty() {
-            let hint = format!(
-                "New page · {} to type an address",
-                self.keys.first(BrowserAction::Address)
-            );
-            return vec![Span::styled(
-                cut(&hint, room),
-                Style::new().fg(Color::DarkGray),
-            )];
-        }
-        let address = cut(short_address(&self.page.url), room);
-        let mut spans = Vec::new();
-        if self.page.loading {
-            let done =
-                ((address.chars().count() as f64) * self.page.progress.clamp(0.0, 1.0)) as usize;
-            let (loaded, rest): (String, String) = (
-                address.chars().take(done).collect(),
-                address.chars().skip(done).collect(),
-            );
-            spans.push(Span::styled(
-                loaded,
-                Style::new().add_modifier(Modifier::UNDERLINED),
-            ));
-            spans.push(Span::raw(rest));
-        } else {
-            spans.push(Span::raw(address.clone()));
-        }
-        let left = room.saturating_sub(address.chars().count() + 3);
-        let title = self.page.title.trim();
-        if left > 3 && !title.is_empty() {
-            spans.push(Span::styled(
-                format!(" · {}", cut(title, left)),
-                Style::new().fg(Color::DarkGray),
-            ));
-        }
-        spans
-    }
-
-    fn draw_choices(&self, f: &mut Frame, options: &[Choice], cursor: usize, top: usize) {
-        let area = self.page_area();
-        if area.height < 2 {
-            return;
-        }
-        let heading = Rect::new(area.x, area.y, area.width, 1);
-        f.render_widget(
-            Paragraph::new(Span::styled(
-                " Choose an option · enter picks it · esc keeps the current one",
-                Style::new().fg(Color::DarkGray),
-            )),
-            heading,
-        );
-        let rows = usize::from(area.height - 1);
-        for (n, (index, choice)) in options.iter().enumerate().skip(top).take(rows).enumerate() {
-            let mut style = Style::new();
-            if choice.disabled {
-                style = style.fg(Color::DarkGray);
-            }
-            if index == cursor {
-                style = style.add_modifier(Modifier::REVERSED);
-            }
-            let row = Rect::new(area.x, area.y + 1 + n as u16, area.width, 1);
-            f.render_widget(
-                Paragraph::new(Span::styled(
-                    format!(
-                        "  {}",
-                        cut(&choice.label, usize::from(area.width).saturating_sub(3))
-                    ),
-                    style,
-                )),
-                row,
-            );
-        }
-    }
 }
 
-fn scroll(x: u32, y: u32, dx: i32, dy: i32, mods: Vec<&'static str>) -> Command {
-    Command::Scroll { x, y, dx, dy, mods }
+/// Whether the terminal reports mouse positions in pixels (DECRQM for mode
+/// 1016 answers 1 or 2 when it knows the mode, 3 when it's always on).
+/// Debug builds go by cells: crossterm overflows on a position of 0 there.
+fn pixel_mouse_supported() -> bool {
+    !cfg!(debug_assertions)
+        && crate::viewer::query_terminal("\x1b[?1016$p")
+            .is_some_and(|reply| decrpm_supported(&reply, b"1016"))
 }
 
-/// The first row to show so `cursor` stays among `rows` rows.
-fn keep_in_view(cursor: usize, top: usize, rows: usize) -> usize {
-    if cursor < top {
-        cursor
-    } else if cursor >= top + rows {
-        cursor + 1 - rows
-    } else {
-        top
-    }
-}
-
-/// `text` cut to `limit` characters, marked with … when cut.
-fn cut(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
-        return text.to_owned();
-    }
-    let mut out: String = text.chars().take(limit.saturating_sub(1)).collect();
-    out.push('…');
-    out
+fn decrpm_supported(reply: &[u8], mode: &[u8]) -> bool {
+    let mut needle = b"[?".to_vec();
+    needle.extend_from_slice(mode);
+    needle.push(b';');
+    let Some(at) = reply
+        .windows(needle.len())
+        .position(|window| window == needle.as_slice())
+    else {
+        return false;
+    };
+    matches!(reply.get(at + needle.len()), Some(b'1' | b'2' | b'3'))
 }
 
 /// Opens the page (or the start page) in this terminal until the person
@@ -1174,14 +797,18 @@ pub fn run(
             DisableBracketedPaste,
             PopKeyboardEnhancementFlags
         );
+        let _ = io::stdout().write_all(b"\x1b[?1016l");
         previous(info);
     }));
-    let mut terminal = ratatui::init();
+    // Cells are never drawn: ratatui only sets up the screen and puts it back.
+    let _terminal = ratatui::init();
     let picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
     if picker.protocol_type() != ProtocolType::Kitty || picker.tmux_detected() {
         ratatui::restore();
         return Err(ViewFailed::NoGraphics);
     }
+    let pixel_mouse = pixel_mouse_supported();
+    let light = crate::viewer::query_color_scheme();
     let enhanced = crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false);
     let mut command = Process::new(executable);
     command
@@ -1193,6 +820,9 @@ pub fn run(
             "LEAF_AGENT",
             crate::agent::default_agent().unwrap_or_default(),
         );
+    if let Some(light) = light {
+        command.env("LEAF_BROWSER_DARK", if light { "0" } else { "1" });
+    }
     if let Some(url) = url {
         command.env("LEAF_BROWSER_URL", url);
     }
@@ -1214,32 +844,34 @@ pub fn run(
             error: io::Error::other("its input and output weren't connected"),
         });
     };
-    let (sender, receiver) = mpsc::channel();
-    let slot = Arc::new(Mutex::new(None));
-    read_helper(from_helper, sender.clone(), Arc::clone(&slot));
     let font = picker.font_size();
     let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
+    let cell = (font.width.max(1), font.height.max(1));
+    let grid = Arc::new(Mutex::new(Grid { cols, rows, cell }));
+    let (sender, receiver) = mpsc::channel();
+    let slot = Arc::new(Mutex::new(None));
+    read_helper(from_helper, sender, Arc::clone(&slot), Arc::clone(&grid));
+    let (replies, replied) = mpsc::channel();
     let mut app = App {
         helper: to_helper,
         keys,
-        page: PageState::default(),
-        mode: Mode::Browse,
-        notice: None,
-        pointing: false,
-        agent: crate::agent::current(),
+        grid,
         size: (cols, rows),
-        cell: (font.width.max(1), font.height.max(1)),
+        cell,
+        pixel_mouse,
         pressed: None,
         kitty: Kitty::default(),
-        shown: None,
-        layer: 0,
+        pictures: HashMap::new(),
+        rows: Vec::new(),
+        whole: None,
         title: String::new(),
         copy: None,
-        sender,
+        replies,
         quit: false,
     };
     let setup = execute!(
         io::stdout(),
+        crossterm::cursor::Hide,
         EnableMouseCapture,
         EnableBracketedPaste,
         SetTitle("leaf browser")
@@ -1251,17 +883,27 @@ pub fn run(
                 PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
             )?;
         }
+        if pixel_mouse {
+            io::stdout().write_all(b"\x1b[?1016h")?;
+            io::stdout().flush()?;
+        }
         Ok(())
     });
     app.resize(cols, rows);
     let result = setup
         .map_err(ViewFailed::from)
-        .and_then(|()| event_loop(&mut app, &mut terminal, &receiver, &slot));
+        .and_then(|()| event_loop(&mut app, &receiver, &replied, &slot));
     let _ = app.kitty.flush(&mut io::stdout(), &[]);
+    let _ = io::stdout().write_all(b"\x1b[?1016l");
     if enhanced {
         let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
     }
-    let _ = execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste);
+    let _ = execute!(
+        io::stdout(),
+        DisableMouseCapture,
+        DisableBracketedPaste,
+        crossterm::cursor::Show
+    );
     ratatui::restore();
     drop(app);
     let _ = child.kill();
@@ -1271,30 +913,22 @@ pub fn run(
 
 fn event_loop(
     app: &mut App,
-    terminal: &mut ratatui::DefaultTerminal,
     receiver: &Receiver<Incoming>,
-    slot: &Mutex<Option<Encoded>>,
+    replied: &Receiver<String>,
+    slot: &Mutex<Option<Update>>,
 ) -> Result<(), ViewFailed> {
-    let mut dirty = true;
     while !app.quit {
         if event::poll(POLL)? {
-            // Everything already waiting is taken before drawing, so a burst
-            // of mouse moves costs one frame.
+            // Everything already waiting is sent before drawing.
             loop {
                 match event::read()? {
                     TermEvent::Key(key) => app.key(key),
                     TermEvent::Mouse(mouse) => app.mouse(mouse),
-                    TermEvent::Paste(text) => app.paste(text),
-                    TermEvent::Resize(cols, rows) => {
-                        app.resize(cols, rows);
-                        terminal
-                            .autoresize()
-                            .map_err(|e| io::Error::other(e.to_string()))?;
-                    }
+                    TermEvent::Paste(text) => app.send(&Command::Text { text }),
+                    TermEvent::Resize(cols, rows) => app.resize(cols, rows),
                     TermEvent::FocusGained | TermEvent::FocusLost => {}
                 }
-                dirty = true;
-                if !event::poll(Duration::ZERO)? {
+                if app.quit || !event::poll(Duration::ZERO)? {
                     break;
                 }
             }
@@ -1302,41 +936,29 @@ fn event_loop(
         while let Ok(incoming) = receiver.try_recv() {
             match incoming {
                 Incoming::Event(event) => app.event(event),
+                Incoming::Request(line) => app.request(line),
                 Incoming::Frame => {}
+                // Closing from the browser sends `Closed` first.
+                Incoming::Gone(_) if app.quit => {}
                 Incoming::Gone(why) => return Err(ViewFailed::HelperStopped(why)),
-                Incoming::Delivered(result) => app.delivered(result),
             }
-            dirty = true;
         }
-        dirty |= app.take_frame(slot);
-        if app
-            .notice
-            .as_ref()
-            .is_some_and(|(_, at)| at.elapsed() >= NOTICE_FOR)
-        {
-            app.notice = None;
-            dirty = true;
+        while let Ok(mut reply) = replied.try_recv() {
+            reply.push('\n');
+            let _ = app
+                .helper
+                .write_all(reply.as_bytes())
+                .and_then(|()| app.helper.flush());
         }
-        let title = match app.page.title.trim() {
-            "" => "leaf browser".to_owned(),
-            title => title.to_owned(),
-        };
-        if title != app.title {
-            queue!(io::stdout(), SetTitle(&title))?;
-            app.title = title;
-        }
-        if dirty {
-            dirty = false;
-            // One synchronized update covers the bar and the page, so the
-            // terminal never shows half of a change.
+        if app.take_update(slot) {
+            // One synchronized update covers every row, so the terminal
+            // never shows half of a change.
             queue!(io::stdout(), BeginSynchronizedUpdate)?;
-            let drawn = terminal
-                .draw(|f| app.draw(f))
-                .map(drop)
-                .and_then(|()| app.flush_pixels());
+            let drawn = app.flush_pixels();
             let ended = execute!(io::stdout(), EndSynchronizedUpdate);
             drawn.and(ended)?;
         } else {
+            // Clears away replaced pictures once they've been covered long enough.
             app.flush_pixels()?;
         }
         if let Some(text) = app.copy.take() {
@@ -1353,24 +975,26 @@ fn event_loop(
 mod tests {
     use super::*;
 
-    fn frame_bytes(kind: u8, body: &[u8]) -> Vec<u8> {
+    fn message(kind: u8, body: &[u8]) -> Vec<u8> {
         let mut out = vec![kind];
         out.extend_from_slice(&(body.len() as u32).to_le_bytes());
         out.extend_from_slice(body);
         out
     }
 
-    #[test]
-    fn frames_and_events_are_read_in_order_and_the_stream_ends_cleanly() {
+    fn frame(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
         let mut body = Vec::new();
-        body.extend_from_slice(&2u32.to_le_bytes());
-        body.extend_from_slice(&1u32.to_le_bytes());
-        body.extend_from_slice(&[1, 2, 3, 255, 4, 5, 6, 255]);
-        let mut stream = frame_bytes(b'F', &body);
-        stream.extend(frame_bytes(
-            b'J',
-            br#"{"event":"state","url":"https://example.com/","title":"Example","loading":false,"progress":1,"back":true,"forward":false,"zoom":1}"#,
-        ));
+        body.extend_from_slice(&width.to_le_bytes());
+        body.extend_from_slice(&height.to_le_bytes());
+        body.extend_from_slice(pixels);
+        message(b'F', &body)
+    }
+
+    #[test]
+    fn frames_events_and_requests_are_read_in_order_and_the_stream_ends_cleanly() {
+        let mut stream = frame(2, 1, &[1, 2, 3, 255, 4, 5, 6, 255]);
+        stream.extend(message(b'J', br#"{"title":{"title":"Example"}}"#));
+        stream.extend(message(b'J', br#"{"agent":{}}"#));
         let mut reader = stream.as_slice();
         assert_eq!(
             Message::read(&mut reader).unwrap(),
@@ -1382,41 +1006,36 @@ mod tests {
         );
         assert_eq!(
             Message::read(&mut reader).unwrap(),
-            Some(Message::Event(Event::State(PageState {
-                url: "https://example.com/".into(),
-                title: "Example".into(),
-                loading: false,
-                progress: 1.0,
-                back: true,
-                forward: false,
-            })))
+            Some(Message::Event(Event::Title {
+                title: "Example".into()
+            }))
+        );
+        assert_eq!(
+            Message::read(&mut reader).unwrap(),
+            Some(Message::Request(r#"{"agent":{}}"#.into()))
         );
         assert_eq!(Message::read(&mut reader).unwrap(), None);
     }
 
     #[test]
     fn a_frame_whose_pixels_dont_match_its_size_is_refused() {
-        let mut body = Vec::new();
-        body.extend_from_slice(&4u32.to_le_bytes());
-        body.extend_from_slice(&4u32.to_le_bytes());
-        body.extend_from_slice(&[0; 12]);
-        let stream = frame_bytes(b'F', &body);
+        let stream = frame(4, 4, &[0; 12]);
         assert!(Message::read(&mut stream.as_slice()).is_err());
     }
 
     #[test]
-    fn an_event_from_a_newer_helper_is_skipped_not_fatal() {
-        let stream = frame_bytes(b'J', br#"{"event":"something_new","x":1}"#);
+    fn an_event_from_a_newer_helper_is_skipped_and_the_next_one_read() {
+        let mut stream = message(b'J', br#"{"something_new":{"x":1}}"#);
+        stream.extend(message(b'J', br#"{"closed":{}}"#));
         assert_eq!(
             Message::read(&mut stream.as_slice()).unwrap(),
-            Some(Message::Unknown)
+            Some(Message::Event(Event::Closed {}))
         );
     }
 
     #[test]
-    fn commands_are_one_tagged_json_object_each() {
+    fn input_is_one_tagged_json_object_each() {
         let json = |command: &Command| serde_json::to_string(command).unwrap();
-        assert_eq!(json(&Command::Back), r#"{"op":"back"}"#);
         assert_eq!(
             json(&Command::Mouse {
                 action: MouseAction::Down,
@@ -1428,20 +1047,20 @@ mod tests {
             r#"{"op":"mouse","action":"down","button":"left","x":10,"y":20,"mods":["shift"]}"#
         );
         assert_eq!(
-            json(&Command::Choose { index: None }),
-            r#"{"op":"choose","index":null}"#
+            json(&Command::Text { text: "hi".into() }),
+            r#"{"op":"text","text":"hi"}"#
         );
     }
 
     #[test]
-    fn typed_characters_reach_the_page_as_text_and_named_keys_by_name() {
+    fn typed_keys_reach_the_browser_with_cmd_for_super() {
         let key = |code, mods| KeyEvent::new(code, mods);
         assert_eq!(
-            page_key(&key(KeyCode::Char('A'), KeyModifiers::SHIFT)),
+            page_key(&key(KeyCode::Char('a'), KeyModifiers::SUPER)),
             Some(Command::Key {
                 key: String::new(),
-                text: "A".into(),
-                mods: vec!["shift"],
+                text: "a".into(),
+                mods: vec!["cmd"],
             })
         );
         assert_eq!(
@@ -1452,70 +1071,139 @@ mod tests {
                 mods: vec!["shift"],
             })
         );
-        assert_eq!(
-            page_key(&key(KeyCode::F(5), KeyModifiers::CONTROL)),
-            Some(Command::Key {
-                key: "f5".into(),
-                text: String::new(),
-                mods: vec!["ctrl"],
-            })
-        );
         assert_eq!(page_key(&key(KeyCode::F(13), KeyModifiers::NONE)), None);
     }
 
     #[test]
-    fn the_bar_has_four_buttons_then_the_address() {
-        assert_eq!(bar_hit(0), BarHit::Back);
-        assert_eq!(bar_hit(4), BarHit::Forward);
-        assert_eq!(bar_hit(8), BarHit::Reload);
-        assert_eq!(bar_hit(11), BarHit::Point);
-        assert_eq!(bar_hit(12), BarHit::Address);
-        assert_eq!(bar_hit(400), BarHit::Address);
-    }
-
-    #[test]
-    fn addresses_drop_the_scheme_and_a_bare_trailing_slash() {
-        assert_eq!(short_address("https://example.com/"), "example.com");
+    fn keys_a_terminal_keeps_stand_in_for_the_browsers_cmd_shortcuts() {
         assert_eq!(
-            short_address("http://localhost:3000/a/"),
-            "localhost:3000/a/"
+            shortcut(BrowserAction::SelectAll),
+            Some(Command::Key {
+                key: String::new(),
+                text: "a".into(),
+                mods: vec!["cmd"],
+            })
         );
-        assert_eq!(short_address("file:///tmp/a.html"), "file:///tmp/a.html");
+        assert_eq!(
+            shortcut(BrowserAction::Point),
+            Some(Command::Key {
+                key: String::new(),
+                text: "c".into(),
+                mods: vec!["shift", "cmd"],
+            })
+        );
+        assert_eq!(shortcut(BrowserAction::Quit), None);
+    }
+
+    fn filled(grid: Grid, fill: u8) -> Frame {
+        let (width, height) = grid.pixels();
+        Frame {
+            width,
+            height,
+            pixels: vec![fill; (width * height * 4) as usize],
+        }
+    }
+
+    /// Sets row `row` of `frame` to `value`.
+    fn paint(frame: &mut Frame, grid: Grid, row: usize, value: u8) {
+        let size = frame.width as usize * 4 * usize::from(grid.cell.1);
+        frame.pixels[row * size..(row + 1) * size].fill(value);
+    }
+
+    fn rows_of(update: Update) -> (Vec<RowKey>, HashMap<RowKey, Encoded>) {
+        match update {
+            Update::Rows { rows, pictures } => (rows, pictures),
+            Update::Whole(_) => panic!("expected rows"),
+        }
     }
 
     #[test]
-    fn typing_in_the_bar_edits_at_the_cursor_and_keeps_one_line() {
-        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
-        let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
-        let mut line = LineEdit::new("exmple.com");
-        line.cursor = 2;
-        assert!(line.key(&key(KeyCode::Char('a'))));
-        assert_eq!(line.text, "example.com");
-        assert!(line.key(&ctrl('e')));
-        assert!(line.key(&key(KeyCode::Backspace)));
-        assert_eq!(line.text, "example.co");
-        line.insert("m/a\nb");
-        assert_eq!(line.text, "example.com/a b");
-        assert!(line.key(&ctrl('w')));
-        assert_eq!(line.text, "example.com/a ");
-        assert!(line.key(&ctrl('u')));
-        assert_eq!((line.text.as_str(), line.cursor), ("", 0));
-        assert!(!line.key(&key(KeyCode::Up)));
+    fn a_scroll_sends_only_the_rows_that_come_into_view() {
+        let grid = Grid {
+            cols: 4,
+            rows: 5,
+            cell: (2, 3),
+        };
+        let mut frame = filled(grid, 0);
+        for row in 0..5 {
+            paint(&mut frame, grid, row, row as u8 + 1);
+        }
+        let mut cut = Rows::default();
+        let (first, pictures) = rows_of(cut.update(grid, &frame).unwrap());
+        assert_eq!(pictures.len(), 5);
+        // Scrolled one row: rows 2 to 5 move up, a new row 6 comes in.
+        let mut scrolled = filled(grid, 0);
+        for row in 0..5 {
+            paint(&mut scrolled, grid, row, row as u8 + 2);
+        }
+        let (rows, pictures) = rows_of(cut.update(grid, &scrolled).unwrap());
+        assert_eq!(&rows[..4], &first[1..]);
+        assert_eq!(pictures.keys().copied().collect::<Vec<_>>(), vec![rows[4]]);
+        // Nothing changed: nothing to send.
+        let (_, pictures) = rows_of(cut.update(grid, &scrolled).unwrap());
+        assert!(pictures.is_empty());
     }
 
     #[test]
-    fn a_long_line_scrolls_to_keep_the_cursor_in_view() {
-        let line = LineEdit::new("abcdefghij");
-        assert_eq!(line.view(4), ("hij".into(), 3));
-        let mut start = line.clone();
-        start.cursor = 0;
-        assert_eq!(start.view(4), ("abcd".into(), 0));
+    fn rows_that_look_alike_share_one_picture() {
+        let grid = Grid {
+            cols: 3,
+            rows: 4,
+            cell: (1, 2),
+        };
+        let mut cut = Rows::default();
+        let (rows, pictures) = rows_of(cut.update(grid, &filled(grid, 9)).unwrap());
+        assert_eq!(rows.len(), 4);
+        assert_eq!(pictures.len(), 1);
     }
 
     #[test]
-    fn the_list_scrolls_only_when_the_cursor_leaves_it() {
-        assert_eq!(keep_in_view(3, 0, 10), 0);
-        assert_eq!(keep_in_view(12, 0, 10), 3);
-        assert_eq!(keep_in_view(1, 5, 10), 1);
+    fn a_frame_for_another_size_is_shown_whole_and_the_next_one_starts_over() {
+        let grid = Grid {
+            cols: 4,
+            rows: 2,
+            cell: (1, 1),
+        };
+        let mut cut = Rows::default();
+        cut.update(grid, &filled(grid, 1));
+        let odd = Frame {
+            width: 3,
+            height: 3,
+            pixels: vec![0; 36],
+        };
+        assert!(matches!(cut.update(grid, &odd), Some(Update::Whole(_))));
+        let (_, pictures) = rows_of(cut.update(grid, &filled(grid, 1)).unwrap());
+        assert_eq!(pictures.len(), 1);
+    }
+
+    #[test]
+    fn a_newer_update_keeps_the_pictures_an_unshown_one_brought() {
+        let picture = || Encoded::bgra(1, 1, &[0, 0, 0, 255]).unwrap();
+        let mut waiting = Update::Rows {
+            rows: vec![1, 2],
+            pictures: HashMap::from([(1, picture()), (2, picture())]),
+        };
+        waiting.merge(Update::Rows {
+            rows: vec![2, 3],
+            pictures: HashMap::from([(3, picture())]),
+        });
+        let (rows, pictures) = rows_of(waiting);
+        assert_eq!(rows, vec![2, 3]);
+        assert!(pictures.contains_key(&2) && pictures.contains_key(&3));
+        let mut whole = Update::Whole(picture());
+        whole.merge(Update::Rows {
+            rows: vec![5],
+            pictures: HashMap::from([(5, picture())]),
+        });
+        assert!(matches!(whole, Update::Rows { .. }));
+    }
+
+    #[test]
+    fn pixel_mouse_counts_as_supported_only_when_the_terminal_knows_the_mode() {
+        assert!(decrpm_supported(b"\x1b[?1016;2$y", b"1016"));
+        assert!(decrpm_supported(b"\x1b[?1016;1$y", b"1016"));
+        assert!(!decrpm_supported(b"\x1b[?1016;0$y", b"1016"));
+        assert!(!decrpm_supported(b"\x1b[?1016;4$y", b"1016"));
+        assert!(!decrpm_supported(b"", b"1016"));
     }
 }

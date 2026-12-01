@@ -58,7 +58,7 @@ enum Request {
 /// A line written back to the helper.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Reply {
+pub(crate) enum Reply {
     Sent {
         agent: String,
     },
@@ -194,7 +194,7 @@ fn pane_address(address: &str) -> String {
 }
 
 /// Handles a line from the helper. Address updates need no reply.
-fn answer(line: &str, mut show_address: impl FnMut(String)) -> Option<Reply> {
+pub(crate) fn answer(line: &str, mut show_address: impl FnMut(String)) -> Option<Reply> {
     let ask = match serde_json::from_str::<Request>(line) {
         Ok(Request::Ask(ask)) => ask,
         Ok(Request::Agent {}) => {

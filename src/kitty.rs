@@ -75,16 +75,17 @@ impl Encoded {
         Encoded::new(width, height, 32, pixels.as_raw())
     }
 
-    /// Opaque RGBA pixels sent as RGB, a quarter fewer bytes to compress.
-    pub fn opaque(width: u32, height: u32, rgba: &[u8]) -> Option<Encoded> {
-        if rgba.len() != width as usize * height as usize * 4 {
+    /// Opaque BGRA pixels, as macOS keeps them, sent as RGB: a quarter
+    /// fewer bytes to compress.
+    pub fn bgra(width: u32, height: u32, bgra: &[u8]) -> Option<Encoded> {
+        if bgra.len() != width as usize * height as usize * 4 {
             return None;
         }
-        let rgb: Vec<u8> = rgba
+        let rgb: Vec<u8> = bgra
             .as_chunks::<4>()
             .0
             .iter()
-            .flat_map(|&[r, g, b, _]| [r, g, b])
+            .flat_map(|&[b, g, r, _]| [r, g, b])
             .collect();
         Encoded::new(width, height, 24, &rgb)
     }
