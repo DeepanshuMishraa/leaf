@@ -329,41 +329,72 @@ pub fn delimiter(text: &str) -> char {
 
 /// RFC 4180 CSV: quoted fields may hold the delimiter, newlines and doubled
 /// quotes. A byte order mark is skipped.
+///
+/// Fields are copied out of the text as slices, so the scan works on bytes;
+/// every byte it looks for is ASCII and never splits a character.
 fn parse_csv(text: &str, delimiter: char) -> Vec<Vec<String>> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let delim = delimiter as u8;
+    let bytes = text.as_bytes();
+    let n = bytes.len();
     let mut rows = Vec::new();
     let mut row = Vec::new();
-    let mut field = String::new();
-    let mut quoted = false;
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if quoted {
-            match c {
-                '"' if chars.peek() == Some(&'"') => {
-                    chars.next();
-                    field.push('"');
+    let mut i = 0;
+    loop {
+        let field = if i < n && bytes[i] == b'"' {
+            i += 1;
+            let mut field = String::new();
+            loop {
+                let start = i;
+                while i < n && bytes[i] != b'"' {
+                    i += 1;
                 }
-                '"' => quoted = false,
-                c => field.push(c),
+                field.push_str(&text[start..i]);
+                if i == n {
+                    break;
+                }
+                i += 1;
+                if i < n && bytes[i] == b'"' {
+                    field.push('"');
+                    i += 1;
+                } else {
+                    break;
+                }
             }
+            let start = i;
+            while i < n && bytes[i] != delim && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                i += 1;
+            }
+            field.push_str(&text[start..i]);
+            field
+        } else {
+            let start = i;
+            while i < n && bytes[i] != delim && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                i += 1;
+            }
+            text[start..i].to_owned()
+        };
+        if i < n && bytes[i] == delim {
+            row.push(field);
+            i += 1;
             continue;
         }
-        match c {
-            '"' if field.is_empty() => quoted = true,
-            c if c == delimiter => row.push(std::mem::take(&mut field)),
-            '\r' if chars.peek() == Some(&'\n') => {}
-            '\n' | '\r' => {
-                row.push(std::mem::take(&mut field));
-                rows.push(std::mem::take(&mut row));
-            }
-            c => field.push(c),
+        if i < n {
+            row.push(field);
+            rows.push(std::mem::take(&mut row));
+            i += if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+                2
+            } else {
+                1
+            };
+            continue;
         }
+        if !field.is_empty() || !row.is_empty() {
+            row.push(field);
+            rows.push(row);
+        }
+        return rows;
     }
-    if !field.is_empty() || !row.is_empty() {
-        row.push(field);
-        rows.push(row);
-    }
-    rows
 }
 
 /// Drops empty rows and columns from the sheet's edges, moving its origin.
@@ -402,17 +433,44 @@ fn trim(mut sheet: Sheet) -> Sheet {
 /// Cell text that reads as written inside a table.
 fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    for c in text.trim().chars() {
-        match c {
-            '\n' | '\r' | '\t' => out.push(' '),
-            c if "\\`*_[]<>|~&$#".contains(c) => {
-                out.push('\\');
-                out.push(c);
-            }
-            c => out.push(c),
-        }
-    }
+    escape_into(&mut out, text);
     out
+}
+
+/// Appends cell text to `out`, trimmed and escaped for a table.
+fn escape_into(out: &mut String, text: &str) {
+    let text = text.trim();
+    let mut start = 0;
+    for (i, b) in text.bytes().enumerate() {
+        let replacement = match b {
+            b'\n' | b'\r' | b'\t' => Some(' '),
+            b'\\' | b'`' | b'*' | b'_' | b'[' | b']' | b'<' | b'>' | b'|' | b'~' | b'&' | b'$'
+            | b'#' => None,
+            _ => continue,
+        };
+        out.push_str(&text[start..i]);
+        match replacement {
+            Some(c) => out.push(c),
+            None => {
+                out.push('\\');
+                out.push(char::from(b));
+            }
+        }
+        start = i + 1;
+    }
+    out.push_str(&text[start..]);
+}
+
+/// One row of a page's table, with its newline.
+fn push_row(table: &mut String, row: &[String], columns: &[usize]) {
+    table.push_str("| ");
+    for (n, &c) in columns.iter().enumerate() {
+        if n > 0 {
+            table.push_str(" | ");
+        }
+        escape_into(table, row.get(c).map_or("", String::as_str));
+    }
+    table.push_str(" |\n");
 }
 
 pub fn thousands(n: usize) -> String {
@@ -516,13 +574,6 @@ fn sheet_parts(sheet: &Sheet, named: bool) -> Vec<Page> {
                 .into_iter()
                 .chain(col_start..col_end)
                 .collect();
-            let line = |row: &[String]| {
-                let cells: Vec<String> = columns
-                    .iter()
-                    .map(|&c| escape(row.get(c).map_or("", String::as_str)))
-                    .collect();
-                format!("| {} |", cells.join(" | "))
-            };
             let mut intro = heading.clone();
             if paged {
                 let first_row = sheet.origin.0 + 2;
@@ -540,12 +591,11 @@ fn sheet_parts(sheet: &Sheet, named: bool) -> Vec<Page> {
                     col(width.max(1) - 1),
                 ));
             }
-            let mut table = line(head);
-            table.push('\n');
+            let mut table = String::new();
+            push_row(&mut table, head, &columns);
             table.push_str(&format!("|{}\n", " --- |".repeat(columns.len())));
             for row in &body[row_start..row_end] {
-                table.push_str(&line(row));
-                table.push('\n');
+                push_row(&mut table, row, &columns);
             }
             pages.push(Page {
                 sheet: 0,
@@ -579,6 +629,25 @@ mod tests {
                 vec!["last"],
             ]
         );
+    }
+
+    #[test]
+    fn csv_fields_keep_empty_edges_and_line_endings() {
+        let rows = |text: &str| parse_csv(text, ',');
+        assert_eq!(rows("a,"), vec![vec!["a", ""]]);
+        assert_eq!(rows(",a"), vec![vec!["", "a"]]);
+        assert_eq!(rows("a,,b"), vec![vec!["a", "", "b"]]);
+        assert_eq!(rows("a\r\nb"), vec![vec!["a"], vec!["b"]]);
+        assert_eq!(rows("a\rb"), vec![vec!["a"], vec!["b"]]);
+        assert_eq!(rows("\n"), vec![vec![""]]);
+        assert_eq!(rows(""), Vec::<Vec<String>>::new());
+        assert_eq!(rows("a\n"), vec![vec!["a"]]);
+        // A quote opens a field only at its start; elsewhere it is as written.
+        assert_eq!(rows("a\"b"), vec![vec!["a\"b"]]);
+        assert_eq!(rows("\"a\" b"), vec![vec!["a b"]]);
+        assert_eq!(rows("\"a\r\nb\""), vec![vec!["a\r\nb"]]);
+        // An unclosed quote runs to the end of the text.
+        assert_eq!(rows("\"unclosed"), vec![vec!["unclosed"]]);
     }
 
     #[test]
