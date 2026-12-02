@@ -1,5 +1,5 @@
-//! Diffs from GitHub, GitLab and Forgejo. The diff reviewer uses the same
-//! patch format for each forge; posting line comments is GitHub-only.
+//! Fetches remote diffs in the patch format used by the reviewer.
+//! Posting line comments is GitHub-only.
 
 use std::fmt::Write as _;
 use std::process::{Command, Stdio};

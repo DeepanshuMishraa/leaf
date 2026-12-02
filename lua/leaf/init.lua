@@ -514,11 +514,10 @@ function M.setup(opts)
   rex.action{
     name = "leaf_pr",
     title = "Leaf: Pull Requests & Issues",
-    description = "Browse your GitHub queue or the current Forgejo repository's pull requests"
-      .. " and issues. Pick one to read its summary and timeline, or open its diff."
-      .. " GitHub also supports comments, approvals and merges.",
+    description = "Browse pull requests and issues in this pane. Pick one to read its summary"
+      .. " and timeline. Pull requests also show a diff.",
     category = "Leaf",
-    keywords = "leaf pr pull request issue issues github forgejo codeberg review merge squash rebase checks timeline branch",
+    keywords = "leaf pr pull request issue issues github review merge squash rebase checks timeline branch",
     args = { target = "string?" },
     run = function(ctx, args)
       local target = args.target

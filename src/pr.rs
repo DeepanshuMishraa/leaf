@@ -1,4 +1,4 @@
-//! The PR and issue viewer's model, GitHub CLI backend, and dispatch to Forgejo.
+//! Pull request and issue data, and the operations the viewer can perform.
 
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
@@ -61,7 +61,7 @@ pub enum Checkout {
     Forgejo(Instance, String),
 }
 
-/// A number in a repository. GitHub references always use github.com.
+/// A pull request or issue identified by its repository and number.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PrRef {
     pub repo: String,
@@ -1974,7 +1974,7 @@ fn open_url(url: String) -> Result<(), PrFailed> {
     })
 }
 
-/// Seconds since 1970 for an RFC 3339 time. Forgejo can use the server's local offset.
+/// Seconds since 1970 for an RFC 3339 time, including any UTC offset.
 pub fn seconds(iso: &str) -> Option<i64> {
     let bytes = iso.as_bytes();
     if bytes.len() < 19 {

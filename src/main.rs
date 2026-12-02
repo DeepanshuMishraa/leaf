@@ -124,7 +124,7 @@ macro_rules! usage {
         concat!("Usage: leaf [open] [file.pdf | file.epub | file.md | file.html | office file | picture | url]   (nothing named: pick one)
        leaf [open] --type <md | rst | html | txt | language> <file>   read a file in a format its name doesn't show
        leaf diff [options] [path | revision | pull request or merge request url]
-       leaf pr [number | owner/repo#number | url]   browse GitHub or Forgejo pull requests and issues
+       leaf pr [number | owner/repo#number | url]   pull requests and issues that concern you, or the pull request named
        leaf browser [--overlay] [URL]   open a WebKit browser drawn in this terminal, on macOS (--overlay: a window over the Rex pane)
        leaf browser bar [minimal | full | toggle]   hide the overlay's address bar until the pointer is at the top
 ", $sim, "       leaf plan [--wait | --print] <plan.md>   review a plan block by block and send the verdict

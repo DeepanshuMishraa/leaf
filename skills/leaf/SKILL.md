@@ -41,7 +41,7 @@ After opening a screen, end your turn or carry on with other work. Don't sleep, 
 | Look at changes | `leaf diff` (`--staged`, `--branch`, `--base <ref>`, `main...HEAD`, a path, a `.patch`, a GitHub PR/commit/compare, GitLab MR or Forgejo PR link) |
 | Review your changes and send a verdict | `leaf review …` (`leaf-review` skill) |
 | Approve or revise your plan | `leaf plan plan.md` (`leaf-plan` skill) |
-| Browse PRs and issues | `leaf pr`, `leaf pr 12`, `leaf pr owner/repo#12`, or a full PR link. Forgejo also accepts issue links. Forgejo is read-only; set `FORGEJO_HOST` for a self-hosted HTTPS instance |
+| Browse, merge or comment on PRs and issues | `leaf pr`, `leaf pr 12`, `leaf pr owner/repo#12`, or a PR link |
 
 Article or browser? Use `leaf open <url>` to *read* text and keep the place. Use `leaf browser` to *use* a page: clicking, signing in, running JavaScript, checking a local server, or pointing at UI to ask about it.
 
