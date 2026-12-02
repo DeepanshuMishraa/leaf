@@ -690,6 +690,10 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     var barHideAt: Date?
     /// Last text read from the bar setting, so an unchanged file does no work.
     var barModeStamp = ""
+    /// Where the terminal last put the pointer, in the window's points, or
+    /// nil once it left. The Mac's own pointer is never over a window the
+    /// terminal draws, so `Surface` sets this from the mouse leaf sends.
+    var terminalPointer: NSPoint?
 
     // Layout tracking
     var chrome = Chrome.current()
@@ -1028,14 +1032,20 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     }
 
     func syncAddressBar(animated: Bool) {
-        let show = !minimalBar || barPinned || (shown && pointerInTopRegion())
+        let show = !minimalBar || barPinned || (onScreen && pointerInTopRegion())
         setAddressBarShown(show, animated: animated)
+    }
+
+    /// The pane is showing: the overlay is placed, or the terminal draws it.
+    var onScreen: Bool {
+        if case .terminal = host { return true }
+        return shown
     }
 
     /// Shows the bar while the pointer is in the top strip, and hides it
     /// shortly after the pointer leaves. Does nothing when the bar is always on.
     func updateAddressBarHover() {
-        guard minimalBar, shown else { return }
+        guard minimalBar, onScreen else { return }
         if barPinned || pointerInTopRegion() {
             barHideAt = nil
             if !addressBarShown { setAddressBarShown(true, animated: true) }
@@ -1051,6 +1061,12 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     /// Whether the pointer is over this pane's top strip. The page keeps the
     /// clicks there; only the position is read, so the strip isn't a view.
     func pointerInTopRegion() -> Bool {
+        let zone = addressBarShown ? Browser.barHeight : Browser.revealHeight
+        if case .terminal = host {
+            guard let pointer = terminalPointer else { return false }
+            let fromTop = root.frame.height - pointer.y
+            return fromTop >= 0 && fromTop <= zone
+        }
         guard shown else { return false }
         let mouse = NSEvent.mouseLocation
         let frame = window.frame
@@ -1058,7 +1074,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
             return false
         }
         let fromTop = frame.maxY - mouse.y
-        let zone = addressBarShown ? Browser.barHeight : Browser.revealHeight
         return fromTop >= 0 && fromTop <= zone
     }
 

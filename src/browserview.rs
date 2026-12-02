@@ -950,7 +950,8 @@ pub fn run(
         .env(
             "LEAF_AGENT",
             crate::agent::default_agent().unwrap_or_default(),
-        );
+        )
+        .env("LEAF_BROWSER_BAR", crate::browser::bar_path());
     if let Some(light) = light {
         command.env("LEAF_BROWSER_DARK", if light { "0" } else { "1" });
     }

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Leaf: Minimal Address Bar** works in `leaf browser` again. The address bar hides until the pointer is at the top of the page, and switching the setting reaches open panes, where the bar stayed on all the time (#119).
 - The Nix package builds again on current nixpkgs, where linking failed with `library not found for -lsqlite3`. `package.nix` now provides SQLite (#116).
 - Opening a large diff is faster: pairing the changed lines of a block now takes about a third of the time it did, so a patch with tens of thousands of changed lines shows sooner (#117).
 - Choose a reader font from the installed families with **Leaf: Reader Font…** in Rex or `leaf font list` and `leaf font select` in other terminals. Open readers reflow at the current reading position. `leaf font reset` brings back the default terminal font. Code blocks and tables use the reader font too, with each character kept in its column. `leaf font --pick` shows each font in open readers as you move to it, and `esc` puts the old one back (#111).

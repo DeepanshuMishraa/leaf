@@ -341,8 +341,13 @@ final class Surface: NSObject {
         // leaf going away closes stdin; this catches a leaf that was killed
         // before it could.
         let parent = getppid()
-        let watch = Timer(timeInterval: 1, repeats: true) { _ in
+        let watch = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             if getppid() != parent { exit(0) }
+            // Picks up `leaf browser bar` while the pane is open.
+            guard let self else { return }
+            let barWasShown = self.browser.addressBarShown
+            self.browser.pollBarMode(animated: true)
+            if self.browser.addressBarShown != barWasShown { self.busy() }
         }
         RunLoop.main.add(watch, forMode: .common)
     }
@@ -377,6 +382,11 @@ final class Surface: NSObject {
     }
 
     func tick() {
+        // The minimal bar follows the pointer leaf reports; its fade needs
+        // frames at the busy rate to show.
+        let barWasShown = browser.addressBarShown
+        browser.updateAddressBarHover()
+        if browser.addressBarShown != barWasShown { busy() }
         let now = Date()
         let rate = now < busyUntil || browser.web.isLoading ? Surface.busyRate : Surface.idleRate
         guard inFlight < Surface.depth, now.timeIntervalSince(lastCapture) >= rate * 0.9 else { return }
@@ -685,7 +695,10 @@ final class Surface: NSObject {
         } else if action == "up", let last = lastPress {
             clicks = last.count
         }
-        if target === window, action == "move" || action == "drag" { hover(at: point) }
+        if target === window, action == "move" || action == "drag" {
+            hover(at: point)
+            browser.terminalPointer = point
+        }
         guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: flags, timestamp: now,
                                              windowNumber: target.windowNumber, context: nil, eventNumber: 0,
                                              clickCount: action == "move" ? 0 : clicks,
