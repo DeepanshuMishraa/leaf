@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Choose a reader font from the installed families with **Leaf: Reader Font…** in Rex or `leaf font list` and `leaf font select` in other terminals. Open readers reflow at the current reading position. `leaf font reset` brings back the default terminal font (#111).
+- Finding text with `f` checks each page in under half the time it took, so a search reaches a match sooner in a long document (#112).
 
 ## 0.20.0
 
