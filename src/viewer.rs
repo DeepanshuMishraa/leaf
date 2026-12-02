@@ -4912,10 +4912,12 @@ mod tests {
             .expect("the drawn link can be reached by the mouse");
         let start = screen.app.hit(link_cell, y).unwrap();
         assert!(range.contains(&start.offset));
+        // A cell is wider than some glyphs, so in narrow fonts no cell lands
+        // exactly on the character after the link. Take the first one past it.
         let end = x
             .filter_map(|x| screen.app.hit(x, y))
-            .find(|at| at.offset == range.end)
-            .unwrap();
+            .find(|at| at.offset >= range.end)
+            .expect("a cell past the link can be hit");
         screen.app.selection = Some(Selection {
             anchor: start,
             head: end,

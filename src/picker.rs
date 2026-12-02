@@ -40,6 +40,7 @@ fn readable(path: &Path) -> bool {
         || crate::html::is_html(path)
         || crate::office::Kind::of(path).is_some()
         || crate::database::has_extension(path)
+        || crate::audio::is_audio(path)
 }
 
 pub fn is_link(text: &str) -> bool {
