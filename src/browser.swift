@@ -2710,9 +2710,11 @@ extension WKPreferences {
     /// as it is.
     func setFeature(_ key: String, enabled: Bool) {
         let setter = NSSelectorFromString("_setEnabled:forFeature:")
-        guard responds(to: setter),
+        let list = NSSelectorFromString("_features")
+        // The list came in macOS 13.3, after the setter.
+        guard responds(to: setter), (WKPreferences.self as AnyObject).responds(to: list),
               let features = (WKPreferences.self as AnyObject)
-                  .perform(NSSelectorFromString("_features"))?.takeUnretainedValue() as? [NSObject],
+                  .perform(list)?.takeUnretainedValue() as? [NSObject],
               let feature = features.first(where: { $0.value(forKey: "key") as? String == key }) else { return }
         typealias SetEnabled = @convention(c) (AnyObject, Selector, Bool, AnyObject) -> Void
         unsafeBitCast(method(for: setter), to: SetEnabled.self)(self, setter, enabled, feature)

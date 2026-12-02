@@ -180,8 +180,11 @@ final class Surface: NSObject {
             s.display = shown ? "block" : "none";
             if (!shown) return;
             s.position = style.position === "fixed" ? "fixed" : "absolute";
-            s.width = rect.width + "px";
-            s.height = rect.height + "px";
+            // The video's box in layout pixels first: measuring the canvas
+            // then tells how much the boxes around them scale it.
+            const across = video.offsetWidth || rect.width, down = video.offsetHeight || rect.height;
+            s.width = across + "px";
+            s.height = down + "px";
             s.objectFit = style.objectFit;
             s.objectPosition = style.objectPosition;
             s.opacity = style.opacity;
@@ -190,14 +193,19 @@ final class Surface: NSObject {
             // Moved by how far it is from the video, which works whatever
             // box it's placed in.
             const at = canvas.getBoundingClientRect();
-            s.left = (parseFloat(s.left) || 0) + rect.left - at.left + "px";
-            s.top = (parseFloat(s.top) || 0) + rect.top - at.top + "px";
+            const sx = at.width / across || 1, sy = at.height / down || 1;
+            s.width = rect.width / sx + "px";
+            s.height = rect.height / sy + "px";
+            s.left = (parseFloat(s.left) || 0) + (rect.left - at.left) / sx + "px";
+            s.top = (parseFloat(s.top) || 0) + (rect.top - at.top) / sy + "px";
             // No more pixels than the video has or the pane shows.
             const width = Math.min(video.videoWidth, Math.ceil(rect.width * (window.devicePixelRatio || 1)));
             const height = Math.round(width * video.videoHeight / Math.max(1, video.videoWidth));
             if (width > 0 && (canvas.width !== width || canvas.height !== height)) {
               canvas.width = width;
               canvas.height = height;
+              // Resizing clears the canvas, and a paused video sends no new frame.
+              try { mirror.context.drawImage(video, 0, 0, width, height); } catch (_) {}
             }
           };
           const draw = (video) => {
@@ -222,24 +230,37 @@ final class Surface: NSObject {
             canvas.setAttribute("aria-hidden", "true");
             canvas.style.cssText = "position:absolute;left:0;top:0;margin:0;padding:0;border:0;pointer-events:none";
             const observer = new ResizeObserver(() => place(video));
-            mirrors.set(video, { canvas, context, observer });
+            const mirror = { canvas, context, observer };
+            mirrors.set(video, mirror);
             observer.observe(video);
             const frame = () => {
-              if (!mirrors.has(video)) return;
+              // A video tracked again after it left the page has a new
+              // chain; this one stops here.
+              if (mirrors.get(video) !== mirror) return;
               draw(video);
               video.requestVideoFrameCallback(frame);
             };
             video.requestVideoFrameCallback(frame);
           };
-          // Media events don't bubble, but they pass the document on the way down.
-          for (const type of ["loadeddata", "playing", "seeked"]) {
-            document.addEventListener(type, (event) => {
-              if (!(event.target instanceof HTMLVideoElement)) return;
-              track(event.target);
-              place(event.target);
-              draw(event.target);
-            }, true);
-          }
+          // Media events don't bubble, but they pass the document on the
+          // way down. They stop at a shadow root, so each root gets them too.
+          const listen = (root) => {
+            for (const type of ["loadeddata", "playing", "seeked"]) {
+              root.addEventListener(type, (event) => {
+                if (!(event.target instanceof HTMLVideoElement)) return;
+                track(event.target);
+                place(event.target);
+                draw(event.target);
+              }, true);
+            }
+          };
+          listen(document);
+          const attachShadow = Element.prototype.attachShadow;
+          Element.prototype.attachShadow = function (init) {
+            const root = attachShadow.call(this, init);
+            listen(root);
+            return root;
+          };
           // The page can move a video without resizing it.
           setInterval(() => mirrors.forEach((_, video) => place(video)), 250);
         })();
