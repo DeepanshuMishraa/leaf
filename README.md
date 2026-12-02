@@ -167,7 +167,7 @@ leaf pr 12
 leaf pr owner/repo#12
 ```
 
-Tabs for summary, timeline, comments, code and checks. Merge, approve, comment, close and re-run jobs on GitHub with `gh` signed in.
+Tabs for summary, timeline, comments, code and checks. Merge, approve, comment, close and re-run jobs from the terminal. Needs `gh` signed in.
 
 ### Forgejo
 

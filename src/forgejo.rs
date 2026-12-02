@@ -1,5 +1,6 @@
 //! Forgejo PR and issue reads through `/api/v1`, with an optional `fj` for patches.
 
+use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -17,6 +18,14 @@ const MAX_PAGES: usize = 3;
 const MAX_JSON_BYTES: u64 = 8 * 1024 * 1024;
 pub(crate) const READ_ONLY: &str =
     "Forgejo is read-only in leaf. Press o to open this page in your browser.";
+
+static FJ: LazyLock<bool> = LazyLock::new(|| {
+    fj().arg("version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+});
 
 static CONFIGURED: LazyLock<Option<Instance>> =
     LazyLock::new(|| Instance::configured(std::env::var("FORGEJO_HOST").ok()?.trim()));
@@ -46,7 +55,7 @@ static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
 });
 
 /// An HTTPS authority, including the port when it isn't the default.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Instance(String);
 
 impl Instance {
@@ -78,13 +87,6 @@ impl Instance {
         Some(Self(
             url[Position::BeforeHost..Position::AfterPort].to_owned(),
         ))
-    }
-
-    pub(crate) fn recognized(authority: &str) -> bool {
-        authority.eq_ignore_ascii_case(CODEBERG)
-            || CONFIGURED
-                .as_ref()
-                .is_some_and(|host| host.authority() == authority)
     }
 
     fn known(url: &Url, configured: Option<&Self>) -> Option<Self> {
@@ -210,7 +212,23 @@ fn remote_on(input: &str, configured: Option<&Instance>) -> Option<(Instance, St
     ))
 }
 
-pub(crate) fn project(owner: &str, name: &str) -> Option<String> {
+pub(crate) fn parse_short(target: &str, instance: &Instance, here: &str) -> Option<PrRef> {
+    let (repo, number) =
+        if let Some((repo, number)) = target.split_once('#').filter(|(repo, _)| !repo.is_empty()) {
+            let (owner, name) = repo.split_once('/')?;
+            (project(owner, name)?, number)
+        } else {
+            (here.to_owned(), target.trim_start_matches('#'))
+        };
+    let number = number.parse().ok().filter(|&number| number > 0)?;
+    Some(PrRef {
+        repo,
+        number,
+        instance: Some(instance.clone()),
+    })
+}
+
+fn project(owner: &str, name: &str) -> Option<String> {
     let valid = |s: &str| {
         !s.is_empty()
             && !matches!(s, "." | "..")
@@ -222,6 +240,15 @@ pub(crate) fn project(owner: &str, name: &str) -> Option<String> {
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum ForgejoFailed {
+    #[error(
+        "Leaf reads Forgejo diffs but doesn't post line comments. Post them on the pull request in your browser."
+    )]
+    LineComment,
+    #[error("{api} `fj` also failed ({cli}).")]
+    DiffFallback {
+        api: Box<ForgejoFailed>,
+        cli: String,
+    },
     #[error("Forgejo at {host} returned HTTP {status} for `{path}`. {hint}")]
     Http {
         host: String,
@@ -363,7 +390,7 @@ impl Api {
     }
 }
 
-pub(crate) fn is_patch(patch: &str) -> bool {
+fn is_patch(patch: &str) -> bool {
     patch.trim().is_empty() || patch.starts_with("diff --git ")
 }
 
@@ -373,7 +400,70 @@ pub(crate) fn fetch_patch(
     number: u64,
     limit: u64,
 ) -> Result<String, ForgejoFailed> {
-    Api::new(&Instance(host.to_owned())).patch(repo, number, limit)
+    let instance = Instance(host.to_owned());
+    let cli = if *FJ {
+        match cli_patch(&instance, repo, number, limit) {
+            Ok(patch) => return Ok(patch),
+            Err(cause) => Some(cause),
+        }
+    } else {
+        None
+    };
+    Api::new(&instance)
+        .patch(repo, number, limit)
+        .map_err(|api| match cli {
+            Some(cli) => ForgejoFailed::DiffFallback {
+                api: Box::new(api),
+                cli,
+            },
+            None => api,
+        })
+}
+
+fn fj() -> Command {
+    let mut command = Command::new("fj");
+    // The API token is for leaf's requests. The CLI uses its own login.
+    command.env_remove("FORGEJO_TOKEN").stdin(Stdio::null());
+    command
+}
+
+fn fj_diff_args(instance: &Instance, repo: &str, number: u64) -> [String; 6] {
+    [
+        "-H".into(),
+        instance.origin(),
+        "pr".into(),
+        "view".into(),
+        format!("{repo}#{number}"),
+        "diff".into(),
+    ]
+}
+
+fn cli_patch(instance: &Instance, repo: &str, number: u64, limit: u64) -> Result<String, String> {
+    let output = fj()
+        .args(fj_diff_args(instance, repo, number))
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let cause = stderr.trim();
+        return Err(if cause.is_empty() {
+            format!("exited with {}", output.status)
+        } else {
+            cause.to_owned()
+        });
+    }
+    if output.stdout.len() as u64 > limit {
+        return Err(format!(
+            "the patch is larger than {} MiB",
+            limit / (1024 * 1024)
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let patch = stdout.trim();
+    if !is_patch(patch) {
+        return Err("expected a Git patch".to_owned());
+    }
+    Ok(patch.to_owned())
 }
 
 fn segment(kind: Kind) -> &'static str {
@@ -422,11 +512,11 @@ fn entry(
         (Status::Open, State::Open | State::Draft) => None,
         (Status::Done, State::Merged) => Some(Ended {
             how: Ending::Merged,
-            at: pr::text(item, "merged_at"),
+            at: date(item, "merged_at"),
         }),
         (Status::Done, State::Completed) => Some(Ended {
             how: Ending::Completed,
-            at: pr::text(item, "closed_at"),
+            at: date(item, "closed_at"),
         }),
         _ => return None,
     };
@@ -438,7 +528,7 @@ fn entry(
         },
         title: pr::text(item, "title"),
         author: pr::login(item, "user"),
-        updated: pr::text(item, "updated_at"),
+        updated: date(item, "updated_at"),
         draft: state == State::Draft,
         ended,
     })
@@ -516,7 +606,7 @@ fn detail(
     let author = pr::login(page, "user");
     let mut events = vec![Event {
         id: None,
-        at: pr::text(page, "created_at"),
+        at: date(page, "created_at"),
         actor: author.clone(),
         kind: EventKind::Opened,
     }];
@@ -531,7 +621,7 @@ fn detail(
         };
         Some(Event {
             id: item["id"].as_u64().map(|id| format!("comment-{id}")),
-            at: pr::text(item, "created_at"),
+            at: date(item, "created_at"),
             actor: pr::login(item, "user"),
             kind,
         })
@@ -542,7 +632,7 @@ fn detail(
         } else {
             ("closed_at", String::new(), EventKind::Closed)
         };
-        let at = pr::text(page, stamp);
+        let at = date(page, stamp);
         if !at.is_empty()
             && !events
                 .iter()
@@ -571,8 +661,8 @@ fn detail(
             .to_owned();
         let at = item["commit"]["committer"]["date"]
             .as_str()
-            .unwrap_or_else(|| item["created"].as_str().unwrap_or_default())
-            .to_owned();
+            .unwrap_or_else(|| item["created"].as_str().unwrap_or_default());
+        let at = utc(at);
         Some(Event {
             id: Some(sha.clone()),
             at,
@@ -601,7 +691,7 @@ fn detail(
             },
         };
         let actor = pr::login(item, "user");
-        let at = pr::text(item, "submitted_at");
+        let at = date(item, "submitted_at");
         if item["stale"] != true
             && item["dismissed"] != true
             && !matches!(verdict, Verdict::Commented | Verdict::Dismissed)
@@ -642,7 +732,7 @@ fn detail(
         assignees: names("assignees", "login"),
         title: pr::text(page, "title"),
         body: pr::text(page, "body"),
-        updated: pr::text(page, "updated_at"),
+        updated: date(page, "updated_at"),
         base: pr::text(&page["base"], "ref"),
         head: pr::text(&page["head"], "ref"),
         head_sha: pr::text(&page["head"], "sha"),
@@ -663,12 +753,72 @@ fn detail(
     }
 }
 
+fn date(value: &Value, key: &str) -> String {
+    utc(value[key].as_str().unwrap_or_default())
+}
+
+fn utc(stamp: &str) -> String {
+    // The viewer reads UTC dates. Forgejo can send the server's local offset.
+    let Some(instant) = stamp.get(19..).and_then(|zone| {
+        let zone = zone.trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
+        let [sign @ (b'+' | b'-'), _, _, b':', _, _] = zone.as_bytes() else {
+            return None;
+        };
+        let hours = zone[1..3].parse::<i64>().ok()?;
+        let minutes = zone[4..6].parse::<i64>().ok()?;
+        let offset = if *sign == b'+' {
+            hours * 3600 + minutes * 60
+        } else {
+            -(hours * 3600 + minutes * 60)
+        };
+        Some(pr::seconds(stamp)? - offset)
+    }) else {
+        return stamp.to_owned();
+    };
+    // Invert the viewer's civil date calculation after applying the offset.
+    let days = instant.div_euclid(86_400) + 719_468;
+    let era = days.div_euclid(146_097);
+    let doe = days.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    let seconds = instant.rem_euclid(86_400);
+    let (hour, minute, second) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn fj_is_passed_the_pull_requests_host_and_repo() {
+        let host = Instance::configured("forge.example.org:8443").unwrap();
+        assert_eq!(
+            fj_diff_args(&host, "a/b", 7),
+            [
+                "-H",
+                "https://forge.example.org:8443",
+                "pr",
+                "view",
+                "a/b#7",
+                "diff"
+            ]
+        );
+    }
+
+    #[test]
+    fn server_dates_are_converted_to_utc_even_when_the_day_changes() {
+        assert_eq!(utc("2026-01-01T00:38:46.25+01:00"), "2025-12-31T23:38:46Z");
+        assert_eq!(utc("2024-02-29T22:08:46-05:30"), "2024-03-01T03:38:46Z");
+        assert_eq!(utc("2026-12-02T15:38:46Z"), "2026-12-02T15:38:46Z");
+    }
 
     #[test]
     fn self_hosted_links_and_remotes_keep_the_web_port() {

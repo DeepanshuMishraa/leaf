@@ -514,8 +514,10 @@ function M.setup(opts)
   rex.action{
     name = "leaf_pr",
     title = "Leaf: Pull Requests & Issues",
-    description = "Browse pull requests and issues in this pane. Pick one to read its summary"
-      .. " and timeline. Pull requests also show a diff.",
+    description = "Your open pull requests and issues across GitHub, newest first, in this"
+      .. " pane. Pick one to read its summary and timeline; pull requests also show a diff"
+      .. " and can be merged, closed, approved or commented, and issues can be commented"
+      .. " on, replied to, closed or reopened.",
     category = "Leaf",
     keywords = "leaf pr pull request issue issues github review merge squash rebase checks timeline branch",
     args = { target = "string?" },

@@ -2801,26 +2801,7 @@ impl App {
         }
     }
 
-    fn remote_post_refused(&mut self) -> bool {
-        let Some(resource) = &self.loaded.github else {
-            return false;
-        };
-        if resource.forge == github::Forge::GitHub {
-            return false;
-        }
-        self.fail(
-            github::GithubFailed::Unsupported {
-                forge: resource.forge.title(),
-            }
-            .to_string(),
-        );
-        true
-    }
-
     fn ask_github(&mut self) {
-        if self.remote_post_refused() {
-            return;
-        }
         if self.stale {
             self.fail("The reviewed snapshot is out of date; clear its line comments and refresh before posting to GitHub");
             return;
@@ -2843,9 +2824,6 @@ impl App {
     }
 
     fn comment_to_github(&mut self, comment: &Comment, index: Option<usize>) {
-        if self.remote_post_refused() {
-            return;
-        }
         if self.stale {
             self.fail("The reviewed snapshot is out of date; clear its line comments and refresh before posting to GitHub");
             return;
@@ -4410,7 +4388,7 @@ fn draw_help(f: &mut Frame, area: Rect, ink: Option<art::Ink>, all: &KeysConfig)
         Style::default().fg(DIM),
     )));
     lines.push(Line::from(Span::styled(
-        " Ctrl+G posts (GitHub only) · Esc cancels. `leaf comments` lists them.",
+        " Ctrl+G posts to GitHub · Esc cancels. `leaf comments` lists them.",
         Style::default().fg(DIM),
     )));
     panel(f, area, ink, "keys", lines, 78);
@@ -6111,27 +6089,6 @@ diff --git a/a.rs b/a.rs
         assert_eq!(
             app.composer.as_ref().map(Composer::body).as_deref(),
             Some("post me")
-        );
-    }
-
-    #[test]
-    fn a_forgejo_diff_keeps_the_draft_when_posting_is_requested() {
-        let mut app = app();
-        app.loaded.github = github::Resource::parse_url("https://codeberg.org/o/r/pulls/7");
-        assert!(app.loaded.github.is_some());
-        press(&mut app, KeyCode::Char('C'));
-        type_text(&mut app, "keep me");
-        press_ctrl(&mut app, KeyCode::Char('g'));
-        assert!(matches!(app.dialog, Dialog::None));
-        assert!(app.job.is_none());
-        assert_eq!(
-            app.composer.as_ref().map(Composer::body).as_deref(),
-            Some("keep me")
-        );
-        assert!(
-            app.toast
-                .as_ref()
-                .is_some_and(|notice| notice.error && notice.text.contains("Forgejo"))
         );
     }
 

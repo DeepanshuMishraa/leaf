@@ -2805,20 +2805,19 @@ fn draw_list(
 
     let flip = list.status.other().label(list.kind).to_lowercase();
     let scope = list.scope.other().label().to_lowercase();
-    let scope_key = if list.has_scope_switch() {
-        keys.first(PrListAction::Scope)
-    } else {
-        String::new()
-    };
     let footer = match (list.failure(), &list.note) {
         (_, Some(note)) => Line::from(Span::styled(clip(note, w), dim)),
         (Some(e), None) if total > 0 => Line::from(Span::styled(clip(&e, w), dim)),
-        _ => keys_line(
-            &[
+        _ => {
+            let mut offers: Vec<(String, &str)> = vec![
                 ("↑↓".to_owned(), "move"),
                 ("enter".to_owned(), "open"),
                 (keys.first(PrListAction::SwitchStatus), &flip),
-                (scope_key, &scope),
+            ];
+            if list.has_scope_switch() {
+                offers.push((keys.first(PrListAction::Scope), &scope));
+            }
+            offers.extend([
                 (
                     keys.label(PrListAction::SwitchKind).replace('/', ""),
                     "pulls · issues",
@@ -2827,9 +2826,9 @@ fn draw_list(
                 (keys.first(PrListAction::CopyNumber), "copy #"),
                 (keys.first(PrListAction::Reload), "reload"),
                 ("esc".to_owned(), "quit"),
-            ],
-            w,
-        ),
+            ]);
+            keys_line(&offers, w)
+        }
     };
     if let Some(ink) = ink {
         art::chrome(f.buffer_mut(), area, x, width, 4, ink);
@@ -2932,7 +2931,7 @@ fn ending_glyph(how: Ending) -> (&'static str, Color) {
 fn keys_line(keys: &[(String, &str)], width: usize) -> Line<'static> {
     let mut spans = Vec::new();
     let mut used = 0;
-    for (key, what) in keys.iter().filter(|(key, _)| !key.is_empty()) {
+    for (key, what) in keys {
         let gap = if spans.is_empty() { 0 } else { 3 };
         let needed = gap + key.width() + 1 + what.width();
         if used + needed > width {
@@ -4998,7 +4997,11 @@ mod tests {
     #[test]
     fn a_refresh_closes_the_log_when_its_check_is_gone() {
         let mut page = Page::new(
-            PrRef::github("o/r", 1),
+            PrRef {
+                repo: "o/r".into(),
+                number: 1,
+                instance: None,
+            },
             Kind::Pull,
             Load::Ready(detail(State::Open)),
         );
@@ -5094,7 +5097,15 @@ mod tests {
                     .into(),
             ),
         });
-        let mut page = Page::new(PrRef::github("o/r", 1), Kind::Pull, Load::Loading);
+        let mut page = Page::new(
+            PrRef {
+                repo: "o/r".into(),
+                number: 1,
+                instance: None,
+            },
+            Kind::Pull,
+            Load::Loading,
+        );
         page.open_steps.insert(0);
         for job in [&job, &missing] {
             for width in [12, 16, 24, 40] {
@@ -5140,7 +5151,11 @@ mod tests {
 
     fn detail(state: State) -> Detail {
         Detail {
-            pr: PrRef::github("o/r", 7),
+            pr: PrRef {
+                repo: "o/r".into(),
+                number: 7,
+                instance: None,
+            },
             kind: Kind::Pull,
             assignees: Vec::new(),
             title: "fix: Find curly quotes and Unicode hyphens from typed ones".into(),
@@ -5551,7 +5566,15 @@ mod tests {
                 })
                 .collect::<String>()
         };
-        let mut page = Page::new(PrRef::github("o/r", 1), Kind::Pull, Load::Loading);
+        let mut page = Page::new(
+            PrRef {
+                repo: "o/r".into(),
+                number: 1,
+                instance: None,
+            },
+            Kind::Pull,
+            Load::Loading,
+        );
         page.mode = Mode::Compose {
             text: Vec::new(),
             cursor: 0,
@@ -5686,7 +5709,11 @@ mod tests {
 
     #[test]
     fn tabs_step_from_comments_to_code_to_checks_for_a_pull_request_only() {
-        let pr = PrRef::github("o/r", 1);
+        let pr = PrRef {
+            repo: "o/r".into(),
+            number: 1,
+            instance: None,
+        };
         let mut page = Page::new(pr.clone(), Kind::Pull, Load::Ready(detail(State::Open)));
         assert_eq!(page.step(1, false), Step::Tab(Tab::Timeline));
         assert_eq!(page.step(-1, false), Step::Stay);
@@ -5718,7 +5745,11 @@ mod tests {
                 body: "Second thought".into(),
             },
         });
-        let pr = PrRef::github("o/r", 1);
+        let pr = PrRef {
+            repo: "o/r".into(),
+            number: 1,
+            instance: None,
+        };
         let mut page = Page::new(pr, Kind::Pull, Load::Ready(d));
         page.show(Tab::Comments);
         page.pick(1);
@@ -5827,7 +5858,11 @@ mod tests {
     #[test]
     fn the_list_shows_each_row_once_per_tab_and_filters() {
         let entry = |number, title: &str| Entry {
-            pr: PrRef::github("o/r", number),
+            pr: PrRef {
+                repo: "o/r".into(),
+                number,
+                instance: None,
+            },
             title: title.into(),
             author: "me".into(),
             updated: format!("2026-11-12T04:0{number}:00Z"),
@@ -5929,7 +5964,11 @@ mod tests {
 
     fn live_row(number: u64) -> Entry {
         Entry {
-            pr: PrRef::github("o/r", number),
+            pr: PrRef {
+                repo: "o/r".into(),
+                number,
+                instance: None,
+            },
             title: format!("row {number}"),
             author: "me".into(),
             updated: format!("2026-11-12T04:0{number}:00Z"),
@@ -6092,7 +6131,11 @@ mod tests {
     fn done_rows_are_grouped_by_when_they_ended_with_a_sparkline() {
         let now = pr::seconds("2026-11-14T12:00:00Z").unwrap();
         let done = |number, title: &str, how, at: &str| Entry {
-            pr: PrRef::github("o/leaf", number),
+            pr: PrRef {
+                repo: "o/leaf".into(),
+                number,
+                instance: None,
+            },
             title: title.into(),
             author: "me".into(),
             updated: at.into(),
@@ -6146,7 +6189,11 @@ mod tests {
     #[test]
     fn assigned_shows_only_what_is_assigned_to_you() {
         let entry = |number: u64, title: &str| Entry {
-            pr: PrRef::github("o/r", number),
+            pr: PrRef {
+                repo: "o/r".into(),
+                number,
+                instance: None,
+            },
             title: title.into(),
             author: "someone".into(),
             updated: format!("2026-11-12T04:0{number}:00Z"),
@@ -6213,7 +6260,11 @@ mod tests {
         assert_eq!(age_group("2026-01-20T12:00:00Z", now), AgeGroup::ThisYear);
         assert_eq!(age_group("2024-01-20T12:00:00Z", now), AgeGroup::Older);
         let ended = |at: &str| Entry {
-            pr: PrRef::github("o/r", 1),
+            pr: PrRef {
+                repo: "o/r".into(),
+                number: 1,
+                instance: None,
+            },
             title: String::new(),
             author: String::new(),
             updated: at.into(),
@@ -6238,7 +6289,15 @@ mod tests {
 
     #[test]
     fn a_drag_selects_across_lines_and_copies_what_was_drawn() {
-        let mut page = Page::new(PrRef::github("o/r", 1), Kind::Pull, Load::Loading);
+        let mut page = Page::new(
+            PrRef {
+                repo: "o/r".into(),
+                number: 1,
+                instance: None,
+            },
+            Kind::Pull,
+            Load::Loading,
+        );
         page.cache = Some((
             (80, Tab::Summary, false, 0, 0, TEST_HEADING_COLOR),
             Body {
@@ -6267,7 +6326,15 @@ mod tests {
 
     #[test]
     fn the_header_is_selectable_and_a_drag_runs_on_into_the_body() {
-        let mut page = Page::new(PrRef::github("o/r", 1), Kind::Pull, Load::Loading);
+        let mut page = Page::new(
+            PrRef {
+                repo: "o/r".into(),
+                number: 1,
+                instance: None,
+            },
+            Kind::Pull,
+            Load::Loading,
+        );
         page.header = vec![
             Line::default(),
             Line::from("fix: Find curly quotes"),
