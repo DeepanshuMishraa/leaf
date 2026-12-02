@@ -89,11 +89,32 @@ fn text_size(height: u16) -> f32 {
     f32::from(height) * 0.75
 }
 
-fn shape(family: &str, text: &str, spans: &[Span], size: f32, height: u16) -> Layout<Style> {
+/// How text is set: flowing like a paragraph, or one character to a cell.
+#[derive(Clone, Copy)]
+enum Set {
+    Flow,
+    /// Ligatures are off, since one glyph for two characters would leave a
+    /// cell empty and push its neighbors out of their columns.
+    Grid,
+}
+
+fn shape(
+    family: &str,
+    text: &str,
+    spans: &[Span],
+    size: f32,
+    height: u16,
+    set: Set,
+) -> Layout<Style> {
     FONTS.with_borrow_mut(|fonts| {
         LAYOUT.with_borrow_mut(|context| {
             let mut builder = context.ranged_builder(fonts, text, 1.0, false);
             builder.push_default(StyleProperty::FontFamily(FontFamily::named(family)));
+            if let Set::Grid = set {
+                builder.push_default(StyleProperty::FontFeatures(
+                    r#""liga" 0, "clig" 0, "dlig" 0, "calt" 0"#.into(),
+                ));
+            }
             builder.push_default(StyleProperty::FontSize(size));
             builder.push_default(StyleProperty::LineHeight(LineHeight::Absolute(f32::from(
                 height,
@@ -139,7 +160,7 @@ fn glyphs(run: &parley::Run<'_, Style>, glyphs: Vec<Glyph>) -> Glyphs {
 /// grid doesn't run into its neighbors. Never larger than body text.
 pub fn grid_size(family: &str, (cell_w, height): (u16, u16)) -> f32 {
     let size = text_size(height);
-    let mut layout = shape(family, "m", &[], size, height);
+    let mut layout = shape(family, "m", &[], size, height, Set::Grid);
     layout.break_all_lines(None);
     let advance = layout.width();
     if advance <= 0.0 {
@@ -161,7 +182,7 @@ pub fn grid(
     (cell_w, height): (u16, u16),
     size: f32,
 ) -> Line {
-    let mut layout = shape(family, text, spans, size, height);
+    let mut layout = shape(family, text, spans, size, height, Set::Grid);
     layout.break_all_lines(None);
     layout.align(Alignment::Left, AlignmentOptions::default());
     let cell_w = f32::from(cell_w);
@@ -216,6 +237,7 @@ pub fn grid(
             }
         }
     }
+    output.sort_clusters();
     output
 }
 
@@ -228,7 +250,7 @@ pub fn layout(
     height: u16,
     centered: bool,
 ) -> Vec<Line> {
-    let mut layout = shape(family, text, spans, text_size(height), height);
+    let mut layout = shape(family, text, spans, text_size(height), height, Set::Flow);
     layout.break_all_lines(Some(column.end - column.start));
     if centered {
         layout.align(Alignment::Center, AlignmentOptions::default());
@@ -295,6 +317,26 @@ pub fn layout(
 }
 
 impl Line {
+    /// Puts clusters in left-to-right order, as hit testing expects. A grid
+    /// row places each cluster in its character's column, so a right-to-left
+    /// run's visual order runs backwards across the cells.
+    fn sort_clusters(&mut self) {
+        let mut order: Vec<usize> = (0..self.clusters.len()).collect();
+        order.sort_by(|&a, &b| self.clusters[a].left.total_cmp(&self.clusters[b].left));
+        let mut moved_to = vec![0; order.len()];
+        for (new, &old) in order.iter().enumerate() {
+            moved_to[old] = new;
+        }
+        let mut clusters: Vec<Option<Cluster>> = self.clusters.drain(..).map(Some).collect();
+        self.clusters = order
+            .iter()
+            .filter_map(|&old| clusters[old].take())
+            .collect();
+        for glyph in self.runs.iter_mut().flat_map(|run| &mut run.glyphs) {
+            glyph.cluster = moved_to[glyph.cluster];
+        }
+    }
+
     pub fn offset_at(&self, x: f32, nearest: bool) -> Option<usize> {
         let mut last = None;
         for cluster in &self.clusters {
@@ -637,6 +679,50 @@ mod tests {
             }
         });
         assert!(drawn > bare * 11 / 10, "drawn {drawn} vs bare {bare}");
+    }
+
+    fn grid_row(family: &str, text: &str) -> Line {
+        let slots: Vec<_> = text
+            .char_indices()
+            .enumerate()
+            .map(|(n, (byte, _))| Slot {
+                byte,
+                col: 2 + n as u16,
+                cells: 1,
+                source: Some(n),
+            })
+            .collect();
+        grid(family, text, &[], &slots, 2, (8, 16), 10.0)
+    }
+
+    fn serif() -> Option<&'static str> {
+        ["Georgia", "DejaVu Serif", "Liberation Serif"]
+            .into_iter()
+            .find(|family| crate::readerfont::available(family))
+    }
+
+    #[test]
+    fn a_right_to_left_grid_row_hits_the_character_under_the_pointer() {
+        let Some(family) = serif() else { return };
+        let line = grid_row(family, "אבג");
+        let lefts: Vec<f32> = line.clusters.iter().map(|c| c.left).collect();
+        assert_eq!(lefts, [16.0, 24.0, 32.0]);
+        assert_eq!(line.offset_at(20.0, true), Some(0));
+        assert_eq!(line.offset_at(36.0, true), Some(2));
+        for glyph in line.runs.iter().flat_map(|run| &run.glyphs) {
+            let cluster = &line.clusters[glyph.cluster];
+            assert!(cluster.left <= glyph.x && glyph.x < cluster.right);
+        }
+    }
+
+    #[test]
+    fn a_grid_row_draws_each_character_of_a_ligature_pair_in_its_own_cell() {
+        let Some(family) = serif() else { return };
+        let line = grid_row(family, "fi");
+        let glyphs: Vec<_> = line.runs.iter().flat_map(|run| &run.glyphs).collect();
+        assert_eq!(glyphs.len(), 2);
+        assert_eq!(glyphs[0].cluster, 0);
+        assert_eq!(glyphs[1].cluster, 1);
     }
 
     #[test]

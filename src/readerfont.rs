@@ -276,16 +276,26 @@ fn pick_command() -> ExitCode {
             if let Err(error) = store.save_reader_font(family(item).as_deref()) {
                 failed.get_or_insert(error);
             }
-        })?;
-        if let Some(error) = failed {
-            return Err(error.into());
+        });
+        let outcome: Result<(), Box<dyn std::error::Error>> = match (picked, failed) {
+            (Ok(Some(item)), None) => {
+                return store
+                    .save_reader_font(family(item).as_deref())
+                    .map_err(Into::into);
+            }
+            (Ok(None), None) => Ok(()),
+            (Err(error), _) => Err(error.into()),
+            (Ok(_), Some(error)) => Err(error.into()),
+        };
+        // Cancelled or failed: a preview must not outlive the picker.
+        if previewed && let Err(error) = store.save_reader_font(saved.as_deref()) {
+            let kept = saved.as_deref().unwrap_or("terminal");
+            return Err(format!(
+                "{error}. Open readers may still show a previewed font. Run `leaf font select {kept}` to restore it."
+            )
+            .into());
         }
-        match picked {
-            Some(item) => store.save_reader_font(family(item).as_deref())?,
-            None if previewed => store.save_reader_font(saved.as_deref())?,
-            None => {}
-        }
-        Ok::<_, Box<dyn std::error::Error>>(())
+        outcome
     })();
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
