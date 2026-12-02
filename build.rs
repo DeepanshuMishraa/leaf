@@ -1,9 +1,10 @@
 //! Compiles Leaf's native pane helpers on macOS so they can be embedded in
 //! the leaf binary: the WebKit browser (src/browser.swift and its entry
-//! point, src/browser/main.swift) and the iOS Simulator (src/simulator.swift
-//! with the pane code in src/pane.swift). Elsewhere, or without Apple's Swift
-//! toolchain, an empty helper is embedded and `leaf browser` or `leaf sim
-//! open` says so.
+//! point, src/browser/main.swift), the iOS Simulator (src/simulator.swift
+//! with the pane code in src/pane.swift) and the audio player's captions
+//! (src/captions.swift). Elsewhere, or without Apple's Swift toolchain, an
+//! empty helper is embedded and `leaf browser`, `leaf sim open` or the
+//! player says so.
 
 use std::env;
 use std::fs;
@@ -21,7 +22,7 @@ struct Helper {
     what: &'static str,
 }
 
-const HELPERS: [Helper; 2] = [
+const HELPERS: [Helper; 3] = [
     Helper {
         name: "leaf-webkit-host",
         sources: &[
@@ -41,6 +42,12 @@ const HELPERS: [Helper; 2] = [
         ],
         library: true,
         what: "the iOS Simulator helper",
+    },
+    Helper {
+        name: "leaf-captions",
+        sources: &["src/captions.swift"],
+        library: true,
+        what: "the audio captions helper",
     },
 ];
 

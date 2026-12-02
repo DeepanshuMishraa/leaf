@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Play audio files with `leaf open song.mp3`: MP3, AAC and ALAC, FLAC, WAV, AIFF, CAF and Ogg Vorbis. A live spectrum moves with the sound, and the track's waveform is the seek bar, which a click or drag jumps along. `space` plays or pauses, `←/→` seek 5 seconds and `H`/`L` 30, `]` goes round 1×, 1.5× and 2×, `[` and `>` step down to 0.5× or up to 4×, all without changing the pitch, and `↑/↓` set the volume. On macOS 26 and later, captions show what's being said, with the spoken word marked, transcribed on the device by macOS's own speech recognition. Rebind the keys under `[keys.audio]`.
+
 ## 0.20.1
 
 - Bold text in a reader font keeps every letter's shape. In some fonts, such as Paper Mono, a bold `i` thinned to a hairline or lost its shape.

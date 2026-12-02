@@ -3,6 +3,9 @@ mod agentpick;
 mod aloud;
 mod art;
 mod article;
+mod audio;
+mod audiokeys;
+mod audioview;
 mod board;
 mod boardkeys;
 mod boardsvg;
@@ -10,6 +13,7 @@ mod boardview;
 mod browser;
 mod browserkeys;
 mod browserview;
+mod captions;
 mod chart;
 mod comment;
 mod config;
@@ -60,6 +64,7 @@ mod place;
 mod planblocks;
 mod plankeys;
 mod planview;
+mod player;
 mod plugin;
 mod popover;
 mod pr;
@@ -91,6 +96,7 @@ mod simsnap;
 mod simulator;
 mod skills;
 mod slides;
+mod spectrum;
 mod spinner;
 mod sponsors;
 mod sqlcomplete;
@@ -105,6 +111,7 @@ mod usage;
 mod video;
 mod viewer;
 mod voicepick;
+mod waveform;
 mod word;
 
 use std::cell::RefCell;
@@ -120,7 +127,7 @@ use viewer::ViewerOptions;
 /// The usage text, with `leaf sim` only on macOS, where simulators run.
 macro_rules! usage {
     ($sim:expr) => {
-        concat!("Usage: leaf [open] [file.pdf | file.epub | file.md | file.html | office file | picture | url]   (nothing named: pick one)
+        concat!("Usage: leaf [open] [file.pdf | file.epub | file.md | file.html | office file | picture | audio | url]   (nothing named: pick one)
        leaf [open] --type <md | rst | html | txt | language> <file>   read a file in a format its name doesn't show
        leaf diff [options] [path | revision | pull request or merge request url]
        leaf pr [number | owner/repo#number | url]   pull requests and issues that concern you, or the pull request named
@@ -169,6 +176,8 @@ Comments: leaf comments lists every saved review comment with its diff key.
   --json prints them for tools and agents.
 
 Reader keys: ←/→ page, j/k scroll, ctrl+d/u half, space/b screen, g/G ends, : go to page, t outline beside the text (T over it), m bookmark, ' bookmarks, f find (n/N next/previous), i painted images, drag select + copy, @ or ctrl+enter send the selection, with the lines around it, to an agent, y highlight, 1-6 color, d pen, e eraser, v move ink, ! guide, ? keys, q quit
+
+Audio keys: space play/pause, ←/→ seek 5s, H/L seek 30s, g start, ] 1×/1.5×/2×, [ > slower/faster, = normal speed, ↑/↓ volume, c captions (macOS), click the waveform to seek, ? keys, q quit
 
 Database connections: leaf open postgres://user@host/database or leaf open --database-url
 Database keys: t show or hide sidebar, tab focus sidebar, [ ] switch, i columns, x SQL, ctrl+r run SQL, - + change row batch, r refresh, ? keys, q quit
@@ -1070,6 +1079,20 @@ fn open(first: &str, format: Option<format::Format>) -> ExitCode {
                 config.keys.db,
                 config.keys.db_input,
             );
+        }
+        // Audio plays in its own player.
+        if pending.is_none()
+            && format.is_none()
+            && !is_url(&target)
+            && audio::is_audio(&source_path)
+        {
+            return match audioview::run(&source_path, config.keys.audio.clone()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("leaf: {e}");
+                    ExitCode::from(1)
+                }
+            };
         }
         // Spreadsheets open in their own grid, where cells can be picked.
         if pending.is_none()

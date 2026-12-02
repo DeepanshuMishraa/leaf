@@ -45,7 +45,7 @@ leaf --type md NOTES       # read a file in a format its name doesn't show
 leaf                       # pick a recent or nearby document
 ```
 
-Supports PDF, EPUB, Markdown (GitHub extensions, wikilinks, Mermaid, LaTeX math), reStructuredText, saved HTML, pictures, Word, PowerPoint, Excel/ODS and CSV/TSV. Any other text file (source code, scripts, config, logs) opens as code, colored by its language. `--type` reads a file in a format its name doesn't show: `leaf --type md NOTES` reads a markdown file called `NOTES`, and `--type py` colors a script as Python. It takes `md`, `rst`, `html`, `txt` or a language name, and the file keeps the format when it reloads. Links to PDFs, arXiv papers and raw Markdown open as such; other pages go through Readability.
+Supports PDF, EPUB, Markdown (GitHub extensions, wikilinks, Mermaid, LaTeX math), reStructuredText, saved HTML, pictures, Word, PowerPoint, Excel/ODS and CSV/TSV, and plays audio files. Any other text file (source code, scripts, config, logs) opens as code, colored by its language. `--type` reads a file in a format its name doesn't show: `leaf --type md NOTES` reads a markdown file called `NOTES`, and `--type py` colors a script as Python. It takes `md`, `rst`, `html`, `txt` or a language name, and the file keeps the format when it reloads. Links to PDFs, arXiv papers and raw Markdown open as such; other pages go through Readability.
 
 Leaf renders TeX math offline in Markdown. Use `$…$`, `\(…\)`, or GitHub's `` $`…`$ `` for inline math. Use `$$…$$`, `\[…\]`, or a `math`, `latex`, `tex`, or `katex` fence for a display equation. Try `leaf open examples/math.md`.
 
@@ -59,6 +59,23 @@ Spreadsheets and CSV files open in a grid of cells, with column letters, row num
 CSV and TSV files can be edited. `e` (or `f2`) edits the cell and `enter` keeps it, `x` empties the selected cells, `o`/`O` add a row below or above, `D` deletes the selected rows, `I` adds a column and `X` deletes the selected columns. `u` undoes and `U` redoes. Nothing is written until `ctrl+s` saves, which keeps the file's delimiter, line endings and quoting; quitting with unsaved edits asks first. Excel and OpenDocument files are only read.
 
 Images use the Kitty, iTerm2 or Sixel protocol, falling back to half blocks. Reading place, highlights and drawings are saved in `~/.local/share/leaf/leaf.db`. Local files reload when they change.
+
+### Audio
+
+```sh
+leaf open song.mp3
+leaf open interview.m4a
+```
+
+Audio files play in the terminal: MP3, AAC and ALAC (`.m4a`, `.m4b`), FLAC, WAV, AIFF, CAF, Ogg Vorbis and Matroska audio (`.mka`). A live spectrum moves with the sound, and the whole track's waveform is the seek bar: click or drag it to jump. The title, artist and album come from the file's tags.
+
+On macOS 26 and later, captions show the phrase being spoken, with the word being said marked. They come from macOS's own speech recognition, on the device, read from the file a little ahead of playback. The first time, macOS may download the speech model for your language.
+
+- `space` plays or pauses, `←/→` seek 5 seconds, `H`/`L` seek 30, `g` goes back to the start
+- `]` goes round the speeds 1×, 1.5× and 2×; `[` and `>` step slower or faster, from 0.5× to 4×; `=` goes back to 1×. The pitch stays the same.
+- `↑/↓` or the scroll wheel change the volume, `c` shows or hides captions, `?` all keys, `q` quits
+
+Every key can be rebound under `[keys.audio]` in `config.toml`; `leaf config keys` lists them.
 
 ### SQLite databases
 
