@@ -160,13 +160,26 @@ final class Surface: NSObject {
     static let videoScript = """
         (() => {
           const mirrors = new Map();
+          // Positioned, a video paints after the canvas before it, and a
+          // background would paint over the canvas. A rule rather than the
+          // video's own style: any position the page gives the video wins
+          // over this one, and dropping the mark undoes it.
+          const sheet = "adoptedStyleSheets" in Document.prototype ? new CSSStyleSheet() : null;
+          sheet?.replaceSync(":where(video[data-leaf-mirror]){position:relative}"
+            + "video[data-leaf-mirror]{background-color:transparent!important}");
+          // The document's sheets don't reach into a shadow root, and a page
+          // can replace a root's sheets, so each placing checks.
+          const styled = (root) => {
+            if (sheet && root.adoptedStyleSheets && !root.adoptedStyleSheets.includes(sheet)) {
+              root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
+            }
+          };
           const forget = (video) => {
             const mirror = mirrors.get(video);
             if (!mirror) return;
             mirror.canvas.remove();
             mirror.observer.disconnect();
-            video.style.position = mirror.position;
-            video.style.backgroundColor = mirror.background;
+            video.removeAttribute("data-leaf-mirror");
             mirrors.delete(video);
           };
           // Placing reads the layout, so it happens when the video's size
@@ -177,6 +190,7 @@ final class Surface: NSObject {
             if (!video.isConnected) return forget(video);
             const canvas = mirror.canvas;
             if (canvas.nextSibling !== video) video.before(canvas);
+            styled(video.getRootNode());
             const style = getComputedStyle(video);
             const rect = video.getBoundingClientRect();
             const s = canvas.style;
@@ -234,13 +248,9 @@ final class Surface: NSObject {
             canvas.setAttribute("aria-hidden", "true");
             canvas.style.cssText = "position:absolute;left:0;top:0;margin:0;padding:0;border:0;pointer-events:none";
             const observer = new ResizeObserver(() => place(video));
-            const mirror = { canvas, context, observer,
-                             position: video.style.position, background: video.style.backgroundColor };
+            const mirror = { canvas, context, observer };
             mirrors.set(video, mirror);
-            // Positioned, the video paints after the canvas before it. A
-            // background would paint over the canvas.
-            if (getComputedStyle(video).position === "static") video.style.position = "relative";
-            video.style.backgroundColor = "transparent";
+            video.setAttribute("data-leaf-mirror", "");
             observer.observe(video);
             const frame = () => {
               // A video tracked again after it left the page has a new
