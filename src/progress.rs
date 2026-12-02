@@ -424,6 +424,31 @@ impl Store {
         self.save_setting("ui", ui.as_str())
     }
 
+    pub fn load_reader_font(&self) -> Result<Option<String>, StoreFailed> {
+        Ok(self
+            .setting("reader_font")?
+            .filter(|value| !value.is_empty()))
+    }
+
+    pub fn load_reader_font_rev(&self) -> Result<u64, StoreFailed> {
+        Ok(self
+            .setting("reader_font_rev")?
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0))
+    }
+
+    pub fn save_reader_font(&self, family: Option<&str>) -> Result<(), StoreFailed> {
+        self.save_setting("reader_font", family.unwrap_or_default())?;
+        self.db
+            .execute(
+                "INSERT INTO settings (key, value) VALUES ('reader_font_rev', '1')
+                 ON CONFLICT(key) DO UPDATE SET value = CAST(COALESCE(CAST(settings.value AS INTEGER), 0) + 1 AS TEXT)",
+                [],
+            )
+            .map(drop)
+            .map_err(self.failed(Operation::Save))
+    }
+
     /// The diff layout `i` last switched to; `None` until it's been used.
     pub fn load_diff_layout(&self) -> Result<Option<Layout>, StoreFailed> {
         Ok(self
@@ -901,6 +926,24 @@ mod tests {
         assert_eq!(Ui::Classic.toggled(), Ui::Dither);
         assert_eq!(Ui::parse("off"), Some(Ui::Classic));
         assert_eq!(Ui::parse("nope"), None);
+    }
+
+    #[test]
+    fn the_reader_font_defaults_to_terminal_and_can_be_reset() {
+        let store = memory();
+        assert_eq!(store.load_reader_font().unwrap(), None);
+        assert_eq!(store.load_reader_font_rev().unwrap(), 0);
+        store.save_reader_font(Some("IBM Plex Serif")).unwrap();
+        assert_eq!(
+            store.load_reader_font().unwrap().as_deref(),
+            Some("IBM Plex Serif")
+        );
+        assert_eq!(store.load_reader_font_rev().unwrap(), 1);
+        store.save_reader_font(Some("IBM Plex Serif")).unwrap();
+        assert_eq!(store.load_reader_font_rev().unwrap(), 2);
+        store.save_reader_font(None).unwrap();
+        assert_eq!(store.load_reader_font().unwrap(), None);
+        assert_eq!(store.load_reader_font_rev().unwrap(), 3);
     }
 
     #[test]

@@ -69,7 +69,9 @@ mod prkeys;
 mod prmedia;
 mod progress;
 mod prview;
+mod readerfont;
 mod readerkeys;
+mod readertext;
 mod remote;
 mod render;
 mod review;
@@ -133,6 +135,10 @@ macro_rules! usage {
        leaf rex install | uninstall   add leaf to Rex's command palette
        leaf voice [name]        show or set the voice that reads aloud
        leaf voices              pick a voice from every voice there is
+       leaf font list           list installed reader fonts
+       leaf font select <font>  use an installed font by name or ID
+       leaf font reset          use the terminal font
+       leaf font --pick         pick a font, shown in open readers as you move
        leaf agents              pick the installed agent questions go to
        leaf ui [dither | classic | toggle]   show or switch the dithered look (classic: as before)
        leaf config [path | check | keys]   where settings live, whether they read, every key and its action
@@ -567,6 +573,7 @@ fn main() -> ExitCode {
             }
         },
         "browser" => browser::run(rest),
+        "font" => readerfont::command(rest),
         #[cfg(target_os = "macos")]
         "sim" | "simulator" => simulator::run(rest),
         "voices" => match rest {

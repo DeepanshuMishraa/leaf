@@ -14,6 +14,8 @@ pub struct Look {
     ui: Ui,
     /// Where the UI setting is read again from; `None` keeps the one read first.
     store: Option<Store>,
+    reader_font: Option<Option<String>>,
+    reader_font_rev: u64,
     checked: Instant,
 }
 
@@ -32,8 +34,31 @@ impl Look {
             colors,
             ui,
             store,
+            reader_font: None,
+            reader_font_rev: 0,
             checked: Instant::now(),
         }
+    }
+
+    pub fn watch_reader_font(&mut self) {
+        self.reader_font = Some(
+            self.store
+                .as_ref()
+                .and_then(|s| s.load_reader_font().ok().flatten()),
+        );
+        self.reader_font_rev = self
+            .store
+            .as_ref()
+            .and_then(|s| s.load_reader_font_rev().ok())
+            .unwrap_or(0);
+    }
+
+    pub fn reader_font(&self) -> Option<&str> {
+        self.reader_font.as_ref()?.as_deref()
+    }
+
+    pub fn reader_font_rev(&self) -> u64 {
+        self.reader_font_rev
     }
 
     pub fn colors(&self) -> Colors {
@@ -43,6 +68,11 @@ impl Look {
     #[cfg(test)]
     pub(crate) fn set_test_colors(&mut self, colors: Colors) {
         self.colors = colors;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_store(&mut self, store: Store) {
+        self.store = Some(store);
     }
 
     /// The dither's tints, or `None` when the classic UI is on.
@@ -69,19 +99,38 @@ impl Look {
             changed |= colors != self.colors;
             self.colors = colors;
         }
-        if self.checked.elapsed() >= scheme::EVERY {
+        if self.checked.elapsed() >= self.every() {
             self.checked = Instant::now();
             if let Some(ui) = self.store.as_ref().and_then(|s| s.load_ui().ok()) {
                 changed |= ui != self.ui;
                 self.ui = ui;
             }
+            if let Some(current) = &mut self.reader_font
+                && let Some(store) = &self.store
+                && let Ok(font) = store.load_reader_font()
+            {
+                let rev = store.load_reader_font_rev().unwrap_or(self.reader_font_rev);
+                changed |= *current != font || rev != self.reader_font_rev;
+                *current = font;
+                self.reader_font_rev = rev;
+            }
         }
         changed
     }
 
+    /// How often the settings are read again. A reader follows its font
+    /// closely, so `leaf font --pick` previews a font while it's highlighted.
+    fn every(&self) -> Duration {
+        if self.reader_font.is_some() {
+            scheme::REX_EVERY
+        } else {
+            scheme::EVERY
+        }
+    }
+
     /// How long an event loop may sleep before something here is due again.
     pub fn due(&self) -> Duration {
-        let setting = scheme::EVERY.saturating_sub(self.checked.elapsed());
+        let setting = self.every().saturating_sub(self.checked.elapsed());
         self.scheme
             .due()
             .map_or(setting, |theme| theme.min(setting))
@@ -112,5 +161,32 @@ mod tests {
         look.ui = Ui::Classic;
         assert!(look.due() <= scheme::EVERY);
         assert!(!look.refresh(true), "nothing changed");
+    }
+
+    #[test]
+    fn reselecting_the_same_font_triggers_a_refresh() {
+        let path =
+            std::env::temp_dir().join(format!("leaf-look-font-reselect-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let writer = Store::open(&path).unwrap();
+        writer.save_reader_font(Some("Missing Font")).unwrap();
+
+        let mut look = Look::detect();
+        look.set_test_store(Store::open(&path).unwrap());
+        look.watch_reader_font();
+        assert_eq!(look.reader_font(), Some("Missing Font"));
+        let first_rev = look.reader_font_rev();
+
+        look.checked = Instant::now() - scheme::EVERY;
+        assert!(!look.refresh(true));
+
+        writer.save_reader_font(Some("Missing Font")).unwrap();
+        look.checked = Instant::now() - scheme::EVERY;
+        assert!(look.refresh(true));
+        assert_eq!(look.reader_font(), Some("Missing Font"));
+        assert_eq!(look.reader_font_rev(), first_rev + 1);
+        drop(look);
+        drop(writer);
+        let _ = std::fs::remove_file(&path);
     }
 }

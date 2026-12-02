@@ -27,6 +27,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 libc = "0.2"
 mupdf = { version = "0.8", default-features = false, features = ["base14-fonts", "system-fonts", "epub", "svg"] }
 mupdf-sys = { version = "0.8.0", default-features = false, features = ["epub", "svg"] }
+parley = { version = "0.12.0", default-features = false, features = ["system", "complex-scripts"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 ratatui = "0.30"
 ratatui-image = { version = "12.0.0-rc.2", default-features = false, features = ["crossterm"] }
@@ -45,6 +46,7 @@ serde_json = { version = "1.0.154", features = ["preserve_order"] }
 sha2 = "0.11.1"
 similar = { version = "3.2.1", default-features = false, features = ["std"] }
 skrifa = { version = "0.44", default-features = false, features = ["std"] }
+swash = { version = "0.2.10", default-features = false, features = ["render", "std"] }
 symphonia = { version = "0.6.1", default-features = false, features = ["mp3"] }
 thiserror = "2"
 tokio = { version = "1", default-features = false, features = ["rt", "time"] }
@@ -62,7 +64,8 @@ zip = { version = "9.7", default-features = false, features = ["deflate"] }
 
 # Load fontconfig at run time instead of linking it, so building on Linux
 # doesn't need its development package (libfontconfig1-dev). mupdf's
-# system-fonts feature pulls it in through font-kit; this turns on font-kit's
-# dlopen mode, which also sets yeslogic-fontconfig-sys/dlopen.
+# system-fonts feature pulls it in through font-kit, and parley pulls it in
+# through fontique; enable dlopen mode on both.
 [target.'cfg(not(any(target_family = "windows", target_os = "macos", target_os = "ios", target_arch = "wasm32", target_env = "ohos")))'.dependencies]
 font-kit = { version = "0.14", default-features = false, features = ["source-fontconfig-dlopen"] }
+fontique = { version = "0.12.0", default-features = false, features = ["fontconfig-dlopen"] }

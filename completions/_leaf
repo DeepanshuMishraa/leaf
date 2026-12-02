@@ -36,6 +36,7 @@ _leaf() {
     'rex:Add or remove the Rex command palette actions'
     'voice:Show or set the voice that reads aloud'
     'voices:Pick a voice from every voice there is'
+    'font:Choose a reader font'
     'agents:Pick the installed agent questions go to'
     'version:Print the installed version'
     'upgrade:Install the newest release'
@@ -53,6 +54,9 @@ _leaf() {
   (( CURRENT-- ))
 
   case $subcommand in
+    font)
+      _arguments '1:action:(list select reset --pick)' '2:font family or ID:'
+      ;;
     open)
       # Any text file opens too, so every file is offered.
       _arguments \
