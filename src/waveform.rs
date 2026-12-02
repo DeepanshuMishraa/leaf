@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::audio::Track;
+use crate::audio::{Chunk, Track};
 
 /// Seconds each loudness covers.
 const STEP: f64 = 0.05;
@@ -26,33 +26,22 @@ impl Waveform {
             let Ok(mut track) = Track::open(&path) else {
                 return;
             };
-            let per = ((f64::from(track.info().rate) * STEP) as usize).max(1);
-            let (mut power, mut counted) = (0.0f32, 0);
-            let mut batch = Vec::new();
+            let mut loudness = Loudness::new(track.info().rate);
             while let Some(chunk) = track.next_chunk() {
                 if stopped.load(Ordering::Relaxed) {
                     return;
                 }
-                for frame in chunk.samples.as_chunks::<{ crate::audio::CHANNELS }>().0 {
-                    power += (frame[0] * frame[0] + frame[1] * frame[1]) * 0.5;
-                    counted += 1;
-                    if counted == per {
-                        batch.push((power / counted as f32).sqrt());
-                        (power, counted) = (0.0, 0);
-                    }
-                }
+                loudness.take(&chunk);
                 // Handed over in batches, so drawing rarely waits on the lock.
-                if batch.len() >= 64
+                if loudness.found.len() >= 64
                     && let Ok(mut peaks) = into.lock()
                 {
-                    peaks.append(&mut batch);
+                    peaks.append(&mut loudness.found);
                 }
             }
-            if counted > 0 {
-                batch.push((power / counted as f32).sqrt());
-            }
+            loudness.finish();
             if let Ok(mut peaks) = into.lock() {
-                peaks.append(&mut batch);
+                peaks.append(&mut loudness.found);
             }
         });
         Waveform { peaks, stop }
@@ -65,6 +54,54 @@ impl Waveform {
             return vec![None; columns];
         };
         shape(&peaks, columns, duration)
+    }
+}
+
+/// Turns decoded chunks into one RMS loudness per `STEP`, kept in time.
+struct Loudness {
+    per: usize,
+    power: f32,
+    counted: usize,
+    /// The frame the next chunk should start at.
+    at: u64,
+    found: Vec<f32>,
+}
+
+impl Loudness {
+    fn new(rate: u32) -> Loudness {
+        Loudness {
+            per: ((f64::from(rate) * STEP) as usize).max(1),
+            power: 0.0,
+            counted: 0,
+            at: 0,
+            found: Vec::new(),
+        }
+    }
+
+    fn take(&mut self, chunk: &Chunk) {
+        let frames = chunk.samples.as_chunks::<{ crate::audio::CHANNELS }>().0;
+        // Damaged packets the decoder skipped count as silence, so later
+        // sound stays at its time.
+        let gap = chunk.start.saturating_sub(self.at) as usize;
+        self.at = self.at.max(chunk.start + frames.len() as u64);
+        let powers = frames
+            .iter()
+            .map(|frame| (frame[0] * frame[0] + frame[1] * frame[1]) * 0.5);
+        for power in std::iter::repeat_n(0.0, gap).chain(powers) {
+            self.power += power;
+            self.counted += 1;
+            if self.counted == self.per {
+                self.finish();
+            }
+        }
+    }
+
+    /// Keeps the loudness of the frames counted since the last one.
+    fn finish(&mut self) {
+        if self.counted > 0 {
+            self.found.push((self.power / self.counted as f32).sqrt());
+            (self.power, self.counted) = (0.0, 0);
+        }
     }
 }
 
@@ -96,6 +133,20 @@ fn shape(peaks: &[f32], columns: usize, duration: f64) -> Vec<Option<f32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sound_after_skipped_packets_stays_at_its_time() {
+        // 20 frames a step at 400 Hz; a step of sound, a skipped step, a step of sound.
+        let mut loudness = Loudness::new(400);
+        let loud = |start| Chunk {
+            start,
+            samples: vec![1.0; 20 * crate::audio::CHANNELS],
+        };
+        loudness.take(&loud(0));
+        loudness.take(&loud(40));
+        loudness.finish();
+        assert_eq!(loudness.found, [1.0, 0.0, 1.0]);
+    }
 
     #[test]
     fn the_shape_is_scaled_to_the_loudest_and_unread_columns_are_blank() {

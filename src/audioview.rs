@@ -133,8 +133,7 @@ pub fn run(source: Source, keys: Keymap<AudioAction>) -> Result<(), PlayerFailed
             quit: false,
             seek_bar: None,
         };
-        event_loop(&mut app, &mut terminal)
-            .map_err(|e| PlayerFailed::NoOutput(format!("the terminal failed: {e}")))
+        event_loop(&mut app, &mut terminal).map_err(PlayerFailed::Terminal)
     })();
     let _ = execute!(io::stdout(), DisableMouseCapture);
     ratatui::restore();
@@ -157,8 +156,6 @@ fn find(
     let label = request.label();
     let _ = execute!(io::stdout(), SetTitle(format!("♪ {label}")));
     let started = Instant::now();
-    let terminal_failed =
-        |e: io::Error| PlayerFailed::NoOutput(format!("the terminal failed: {e}"));
     loop {
         match rx.try_recv() {
             Ok(found) => return Ok(Some(found?)),
@@ -169,13 +166,52 @@ fn find(
         let t = started.elapsed().as_secs_f32();
         terminal
             .draw(|f| draw_finding(f.area(), f.buffer_mut(), &palette, &label, t, keys))
-            .map_err(terminal_failed)?;
-        if event::poll(FRAME).map_err(terminal_failed)?
-            && let Event::Key(key) = event::read().map_err(terminal_failed)?
+            .map_err(PlayerFailed::Terminal)?;
+        if event::poll(FRAME).map_err(PlayerFailed::Terminal)?
+            && let Event::Key(key) = event::read().map_err(PlayerFailed::Terminal)?
             && key.kind != KeyEventKind::Release
             && keys.actions(&key).first() == Some(&AudioAction::Quit)
         {
             return Ok(None);
+        }
+    }
+}
+
+/// Where the player's rows go in a pane. From the top: title, spectrum and
+/// its reflection, caption, seek bar, times and controls, with the hint on
+/// the last row. A short pane leaves out the spectrum and caption.
+#[derive(Debug, PartialEq)]
+struct Rows {
+    top: u16,
+    /// Bar and reflection heights, when there's room for them.
+    spectrum: Option<(u16, u16)>,
+}
+
+impl Rows {
+    /// Title 3, caption 4, seek bar 2, times 2, controls 1, the gap under
+    /// the spectrum 1, and the hint with a row above it.
+    const FULL: u16 = 15;
+    /// Title 3, seek bar 2, times 2, controls 1 and the hint.
+    const COMPACT: u16 = 9;
+
+    /// `None` when the pane is too short for even the compact rows.
+    fn fit(height: u16) -> Option<Rows> {
+        let room = height.saturating_sub(Rows::FULL + 2);
+        let bars = (room * 3 / 4).clamp(2, 16);
+        let reflection = (bars / 3).clamp(1, 4);
+        let used = Rows::FULL + bars + reflection;
+        if height >= used {
+            Some(Rows {
+                top: (height - used) / 2,
+                spectrum: Some((bars, reflection)),
+            })
+        } else if height >= Rows::COMPACT {
+            Some(Rows {
+                top: (height - Rows::COMPACT) / 2,
+                spectrum: None,
+            })
+        } else {
+            None
         }
     }
 }
@@ -430,25 +466,20 @@ impl App {
 
         let width = area.width.saturating_sub(8).min(WIDEST);
         let x = area.x + (area.width - width) / 2;
-        if width < 20 || area.height < 8 {
+        let Some(rows) = Rows::fit(area.height).filter(|_| width >= 20) else {
             buf.set_string(area.x, area.y, "♪ make the pane bigger", palette.dim());
             return;
-        }
-        // Rows from the top: title block, spectrum and reflection, caption,
-        // seek bar, times, controls, hint. The spectrum takes what's left.
-        let fixed = 2 + 1 + 4 + 1 + 2 + 1 + 2 + 1 + 1;
-        let room = area.height.saturating_sub(fixed + 2);
-        let bars = (room * 3 / 4).clamp(2, 16);
-        let reflection = (bars / 3).clamp(1, 4);
-        let used = fixed + bars + reflection;
-        let mut y = area.y + area.height.saturating_sub(used) / 2;
+        };
+        let mut y = area.y + rows.top;
 
         self.draw_title(x, y, width, buf, &palette);
         y += 3;
-        self.draw_spectrum(Rect::new(x, y, width, bars), reflection, buf, &palette);
-        y += bars + reflection + 1;
-        self.draw_caption(Rect::new(x, y, width, 3), buf, &palette);
-        y += 4;
+        if let Some((bars, reflection)) = rows.spectrum {
+            self.draw_spectrum(Rect::new(x, y, width, bars), reflection, buf, &palette);
+            y += bars + reflection + 1;
+            self.draw_caption(Rect::new(x, y, width, 3), buf, &palette);
+            y += 4;
+        }
         self.draw_seek_bar(Rect::new(x, y, width, 2), buf, &palette);
         y += 2;
         self.draw_times(x, y, width, buf, &palette);
@@ -835,6 +866,24 @@ mod tests {
                 text: w.into(),
             })
             .collect()
+    }
+
+    #[test]
+    fn every_row_fits_above_the_hint_at_any_height() {
+        assert_eq!(Rows::fit(8), None);
+        for height in 0..80 {
+            let Some(rows) = Rows::fit(height) else {
+                assert!(height < Rows::COMPACT, "{height}");
+                continue;
+            };
+            let middle = rows
+                .spectrum
+                .map_or(0, |(bars, reflection)| bars + reflection + 1 + 4);
+            // Title, spectrum and caption, seek bar, times, controls.
+            let bottom = rows.top + 3 + middle + 2 + 2 + 1;
+            assert!(bottom < height, "{height}: {rows:?} ends at {bottom}");
+        }
+        assert!(Rows::fit(18).is_some_and(|rows| rows.spectrum.is_some()));
     }
 
     #[test]

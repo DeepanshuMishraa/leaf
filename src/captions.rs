@@ -101,8 +101,8 @@ impl Heard {
             .words
             .iter()
             .rposition(|w| w.start <= seconds)
-            // Past the last word, nothing is being said.
-            .filter(|&i| i + 1 < phrase.words.len() || seconds <= phrase.end() + 0.15);
+            // In a pause, or past the last word, nothing is being said.
+            .filter(|&i| seconds <= phrase.words[i].end + 0.15);
         Some(Now {
             phrase: phrase.clone(),
             word,
@@ -249,6 +249,16 @@ mod tests {
         let now = heard.at(1.4).unwrap();
         assert_eq!(now.phrase.words[0].text, "This");
         assert_eq!(now.word, Some(1));
+    }
+
+    #[test]
+    fn no_word_is_marked_in_a_pause_inside_a_phrase() {
+        let mut heard = Heard::default();
+        heard.take(r#"{"words":[{"text":"Wait","start":0,"end":0.2},{"text":"now.","start":2.0,"end":2.3}]}"#);
+        let pause = heard.at(1.0).unwrap();
+        assert_eq!(pause.phrase.words[0].text, "Wait");
+        assert_eq!(pause.word, None);
+        assert_eq!(heard.at(2.1).unwrap().word, Some(1));
     }
 
     #[test]

@@ -33,6 +33,10 @@ pub enum PlayerFailed {
         "no sound output could be opened ({0}). Check that a speaker or headphones are connected, then open the file again."
     )]
     NoOutput(String),
+    #[error(
+        "the terminal failed while playing ({0}), so playback stopped. Nothing was changed; run the command again."
+    )]
+    Terminal(std::io::Error),
 }
 
 /// What the player and the audio thread share.
@@ -330,6 +334,11 @@ impl Output {
         let paused = self.shared.paused.load(Ordering::Relaxed);
         let (speed, volume) = (self.shared.speed(), self.shared.volume());
         let mut heard = 0;
+        if self.stretch.is_none() && self.input_ended {
+            // The decoder ended before sending any sound: the track is over.
+            self.shared.ended.store(true, Ordering::Relaxed);
+            self.shared.paused.store(true, Ordering::Relaxed);
+        }
         if let Some(stretch) = self.stretch.as_mut().filter(|_| !paused) {
             let frames = self.buffer.len() / CHANNELS;
             for frame in 0..BLOCK {
@@ -459,6 +468,22 @@ mod tests {
         let heard = shared.position.load(Ordering::Relaxed);
         assert!(heard.abs_diff(8_000) < 600, "{heard}");
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_track_that_ends_before_any_sound_arrives_is_marked_ended() {
+        let shared = shared();
+        let (deliveries, arrivals) = mpsc::sync_channel(QUEUED);
+        deliveries
+            .send(Delivery {
+                generation: 0,
+                chunk: None,
+            })
+            .unwrap();
+        let mut output = Output::new(shared.clone(), arrivals, 8_000);
+        pull_until(&mut output, |o| o.shared.ended.load(Ordering::Relaxed));
+        assert!(shared.ended.load(Ordering::Relaxed));
+        assert!(shared.paused.load(Ordering::Relaxed));
     }
 
     #[test]
