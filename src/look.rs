@@ -99,7 +99,7 @@ impl Look {
             changed |= colors != self.colors;
             self.colors = colors;
         }
-        if self.checked.elapsed() >= scheme::EVERY {
+        if self.checked.elapsed() >= self.every() {
             self.checked = Instant::now();
             if let Some(ui) = self.store.as_ref().and_then(|s| s.load_ui().ok()) {
                 changed |= ui != self.ui;
@@ -118,9 +118,19 @@ impl Look {
         changed
     }
 
+    /// How often the settings are read again. A reader follows its font
+    /// closely, so `leaf font --pick` previews a font while it's highlighted.
+    fn every(&self) -> Duration {
+        if self.reader_font.is_some() {
+            scheme::REX_EVERY
+        } else {
+            scheme::EVERY
+        }
+    }
+
     /// How long an event loop may sleep before something here is due again.
     pub fn due(&self) -> Duration {
-        let setting = scheme::EVERY.saturating_sub(self.checked.elapsed());
+        let setting = self.every().saturating_sub(self.checked.elapsed());
         self.scheme
             .due()
             .map_or(setting, |theme| theme.min(setting))

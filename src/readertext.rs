@@ -72,20 +72,28 @@ struct Glyph {
     cluster: usize,
 }
 
-pub fn layout(
-    family: &str,
-    text: &str,
-    spans: &[Span],
-    sources: &[(usize, Option<usize>)],
-    column: Range<f32>,
-    height: u16,
-    centered: bool,
-) -> Vec<Line> {
-    let mut layout: Layout<Style> = FONTS.with_borrow_mut(|fonts| {
+/// A character set on the terminal grid: where it starts in the shaped text,
+/// its column and width in cells, and its offset in the page text.
+pub struct Slot {
+    pub byte: usize,
+    pub col: u16,
+    pub cells: u16,
+    pub source: Option<usize>,
+}
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+/// The type size for text in the reader font at the regular size.
+fn text_size(height: u16) -> f32 {
+    f32::from(height) * 0.75
+}
+
+fn shape(family: &str, text: &str, spans: &[Span], size: f32, height: u16) -> Layout<Style> {
+    FONTS.with_borrow_mut(|fonts| {
         LAYOUT.with_borrow_mut(|context| {
             let mut builder = context.ranged_builder(fonts, text, 1.0, false);
             builder.push_default(StyleProperty::FontFamily(FontFamily::named(family)));
-            builder.push_default(StyleProperty::FontSize(f32::from(height) * 0.75));
+            builder.push_default(StyleProperty::FontSize(size));
             builder.push_default(StyleProperty::LineHeight(LineHeight::Absolute(f32::from(
                 height,
             ))));
@@ -107,14 +115,125 @@ pub fn layout(
             }
             builder.build(text)
         })
-    });
+    })
+}
+
+fn glyphs(run: &parley::Run<'_, Style>, glyphs: Vec<Glyph>) -> Glyphs {
+    let synthesis = run.synthesis();
+    Glyphs {
+        font: run.font().clone(),
+        size: run.font_size(),
+        coords: run
+            .normalized_coords()
+            .iter()
+            .map(|value| value.to_bits())
+            .collect(),
+        skew: synthesis.skew(),
+        bold: synthesis.embolden(),
+        glyphs,
+    }
+}
+
+/// The size that fits the reader font's `m` in one cell, so text set on the
+/// grid doesn't run into its neighbors. Never larger than body text.
+pub fn grid_size(family: &str, (cell_w, height): (u16, u16)) -> f32 {
+    let size = text_size(height);
+    let mut layout = shape(family, "m", &[], size, height);
+    layout.break_all_lines(None);
+    let advance = layout.width();
+    if advance <= 0.0 {
+        return size;
+    }
+    size * (f32::from(cell_w) / advance).min(1.0)
+}
+
+/// Shapes one row of grid text, such as a line of code or a table row, and
+/// centers each cluster in the cells its characters take in the terminal
+/// layout, so columns line up as they do in the terminal font. `left` is the
+/// row's first column; the terminal still draws anything added left of it.
+pub fn grid(
+    family: &str,
+    text: &str,
+    spans: &[Span],
+    slots: &[Slot],
+    left: u16,
+    (cell_w, height): (u16, u16),
+    size: f32,
+) -> Line {
+    let mut layout = shape(family, text, spans, size, height);
+    layout.break_all_lines(None);
+    layout.align(Alignment::Left, AlignmentOptions::default());
+    let cell_w = f32::from(cell_w);
+    let mut output = Line {
+        id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+        bytes: 0..text.len(),
+        clusters: Vec::new(),
+        left: f32::from(left) * cell_w,
+        runs: Vec::new(),
+        height,
+    };
+    for line in layout.lines() {
+        let metrics = line.metrics();
+        let baseline = metrics.baseline - metrics.block_min_coord;
+        for run in line.runs() {
+            let mut placed = Vec::new();
+            for cluster in run.visual_clusters() {
+                let bytes = cluster.text_range();
+                let start = slots.partition_point(|slot| slot.byte < bytes.start);
+                let end = slots.partition_point(|slot| slot.byte < bytes.end);
+                let Some(first) = slots[start..end].first() else {
+                    continue;
+                };
+                let cells: u16 = slots[start..end].iter().map(|slot| slot.cells).sum();
+                let cluster_left = f32::from(first.col) * cell_w;
+                let width = f32::from(cells) * cell_w;
+                let advance: f32 = cluster.glyphs().map(|glyph| glyph.advance).sum();
+                let mut glyph_x = cluster_left + (width - advance) / 2.0;
+                let slot = output.clusters.len();
+                for glyph in cluster.glyphs() {
+                    placed.push(Glyph {
+                        id: glyph.id as u16,
+                        x: glyph_x + glyph.x,
+                        y: baseline + glyph.y,
+                        cluster: slot,
+                    });
+                    glyph_x += glyph.advance;
+                }
+                let mut sources = slots[start..end].iter().filter_map(|slot| slot.source);
+                output.clusters.push(Cluster {
+                    source: sources
+                        .next()
+                        .map(|first| first..sources.next_back().unwrap_or(first) + 1),
+                    style: cluster.style().brush,
+                    left: cluster_left,
+                    right: cluster_left + width,
+                    rtl: false,
+                });
+            }
+            if !placed.is_empty() {
+                output.runs.push(glyphs(&run, placed));
+            }
+        }
+    }
+    output
+}
+
+pub fn layout(
+    family: &str,
+    text: &str,
+    spans: &[Span],
+    sources: &[(usize, Option<usize>)],
+    column: Range<f32>,
+    height: u16,
+    centered: bool,
+) -> Vec<Line> {
+    let mut layout = shape(family, text, spans, text_size(height), height);
     layout.break_all_lines(Some(column.end - column.start));
     if centered {
         layout.align(Alignment::Center, AlignmentOptions::default());
     } else {
         layout.align(Alignment::Left, AlignmentOptions::default());
     }
-    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
     layout
         .lines()
         .map(|line| {
@@ -130,7 +249,7 @@ pub fn layout(
             };
             let mut left = column.start + metrics.offset;
             for run in line.runs() {
-                let mut glyphs = Vec::new();
+                let mut placed = Vec::new();
                 for cluster in run.visual_clusters() {
                     let bytes = cluster.text_range();
                     let start = sources.partition_point(|&(byte, _)| byte < bytes.start);
@@ -148,7 +267,7 @@ pub fn layout(
                         left
                     };
                     for glyph in cluster.glyphs() {
-                        glyphs.push(Glyph {
+                        placed.push(Glyph {
                             id: glyph.id as u16,
                             x: glyph_x + glyph.x,
                             y: baseline + glyph.y,
@@ -165,20 +284,8 @@ pub fn layout(
                     });
                     left = right;
                 }
-                if !glyphs.is_empty() {
-                    let synthesis = run.synthesis();
-                    output.runs.push(Glyphs {
-                        font: run.font().clone(),
-                        size: run.font_size(),
-                        coords: run
-                            .normalized_coords()
-                            .iter()
-                            .map(|value| value.to_bits())
-                            .collect(),
-                        skew: synthesis.skew(),
-                        bold: synthesis.embolden(),
-                        glyphs,
-                    });
+                if !placed.is_empty() {
+                    output.runs.push(glyphs(&run, placed));
                 }
             }
             output

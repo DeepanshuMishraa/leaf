@@ -138,6 +138,7 @@ macro_rules! usage {
        leaf font list           list installed reader fonts
        leaf font select <font>  use an installed font by name or ID
        leaf font reset          use the terminal font
+       leaf font --pick         pick a font, shown in open readers as you move
        leaf agents              pick the installed agent questions go to
        leaf ui [dither | classic | toggle]   show or switch the dithered look (classic: as before)
        leaf config [path | check | keys]   where settings live, whether they read, every key and its action

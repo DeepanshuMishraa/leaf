@@ -88,13 +88,16 @@ leaf font list
 leaf font select "IBM Plex Serif"
 leaf font select ibm-plex-serif
 leaf font reset
+leaf font --pick
 ```
 
-The list marks your current choice, and it is saved for documents you open later on the same machine. Open readers check for changes about once a second. Custom
+The list marks your current choice, and it is saved for documents you open later on the same machine. `leaf font --pick` searches the fonts in the terminal and shows each one in open readers as you move to it. `enter` keeps it and `esc` puts the old one back. Open readers check for changes four times a second. Custom
 fonts work in the reflowable reader when the terminal supports direct Kitty
 graphics, including Rex and Ghostty. If the graphics or selected font are
-unavailable, Leaf uses the terminal font. Code blocks, tables, paragraphs with
-inline equations, and original-layout pages keep their own layout.
+unavailable, Leaf uses the terminal font. Code blocks and tables use the reader
+font with each character in its terminal column, so their columns still line
+up. Paragraphs with inline equations and original-layout pages keep their own
+layout.
 
 ### Configuration
 

@@ -55,7 +55,7 @@ _leaf() {
 
   case $subcommand in
     font)
-      _arguments '1:action:(list select reset)' '2:font family or ID:'
+      _arguments '1:action:(list select reset --pick)' '2:font family or ID:'
       ;;
     open)
       # Any text file opens too, so every file is offered.

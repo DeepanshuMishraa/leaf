@@ -4,6 +4,7 @@
 //! and each drawn segment records where its characters sit in it. Selection
 //! and highlights work in those offsets, so they survive a change of width.
 
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use pulldown_cmark::{
@@ -886,6 +887,8 @@ struct Ctx<'a> {
     cell: (u16, u16),
     family: Option<&'a str>,
     quote_depth: usize,
+    /// The reader font's size on the grid, measured on first use.
+    grid_size: Option<f32>,
 }
 
 /// A unit that can wrap as text or as one indivisible equation.
@@ -1046,26 +1049,13 @@ impl Ctx<'_> {
         let mut sources = Vec::with_capacity(cells.len());
         let mut spans: Vec<crate::readertext::Span> = Vec::new();
         for cell in cells {
-            let Cell::Text(character, mut style, offset) = *cell else {
+            let Cell::Text(character, style, offset) = *cell else {
                 unreachable!("text flow")
             };
-            if self.quote_depth != 0 {
-                if self.colors.link.is_none_or(|color| style.fg != Some(color)) {
-                    style = style.fg(DIM);
-                }
-                style = style.add_modifier(Modifier::ITALIC);
-            }
             let start = text.len();
             text.push(character);
             sources.push((start, offset));
-            if let Some(span) = spans.last_mut().filter(|span| span.style == style) {
-                span.bytes.end = text.len();
-            } else {
-                spans.push(crate::readertext::Span {
-                    bytes: start..text.len(),
-                    style,
-                });
-            }
+            push_span(&mut spans, start..text.len(), self.quoted(style));
         }
         let px = |cols: u16| f32::from(cols) * f32::from(self.cell.0);
         let lines = crate::readertext::layout(
@@ -1083,6 +1073,60 @@ impl Ctx<'_> {
             let segs = segs(&cells[start..end], x);
             self.laid.font_rows.insert(self.laid.rows.len(), line);
             self.laid.rows.push(Row { segs });
+        }
+    }
+
+    /// How a quote restyles its text. `quote` restyles the rows' segments once
+    /// its children are laid out, which is too late for text already shaped
+    /// in the reader font.
+    fn quoted(&self, mut style: Style) -> Style {
+        if self.quote_depth != 0 {
+            if self.colors.link.is_none_or(|color| style.fg != Some(color)) {
+                style = style.fg(DIM);
+            }
+            style = style.add_modifier(Modifier::ITALIC);
+        }
+        style
+    }
+
+    /// Sets rows `from..` in the reader font with each character in its own
+    /// cell, so code and tables keep their columns.
+    fn grid_rows(&mut self, from: usize) {
+        let Some(family) = self.family else { return };
+        let size = *self
+            .grid_size
+            .get_or_insert_with(|| crate::readertext::grid_size(family, self.cell));
+        for index in from..self.laid.rows.len() {
+            let row = &self.laid.rows[index];
+            let Some(left) = row.segs.iter().map(|seg| seg.x).min() else {
+                continue;
+            };
+            let mut text = String::new();
+            let mut slots = Vec::new();
+            let mut spans = Vec::new();
+            for seg in &row.segs {
+                let style = self.quoted(seg.style);
+                let mut col = seg.x;
+                for (i, c) in seg.text.chars().enumerate() {
+                    let start = text.len();
+                    text.push(c);
+                    let cells = char_width(c);
+                    slots.push(crate::readertext::Slot {
+                        byte: start,
+                        col,
+                        cells,
+                        source: seg.offset.map(|offset| offset + i),
+                    });
+                    col += cells;
+                    push_span(&mut spans, start..text.len(), style);
+                }
+            }
+            if text.trim().is_empty() {
+                continue;
+            }
+            let line =
+                crate::readertext::grid(family, &text, &spans, &slots, left, self.cell, size);
+            self.laid.font_rows.insert(index, line);
         }
     }
 
@@ -1291,6 +1335,7 @@ impl Ctx<'_> {
 
     fn code(&mut self, code: &str, lang: Option<&str>, x: u16, width: u16) {
         // Code as set, beside a heavy dim rule. Long lines wrap rather than vanish.
+        let first_row = self.laid.rows.len();
         let start = self.record(code);
         let kinds = syntax::kinds(code, lang);
         let mut line_start = 0usize;
@@ -1321,6 +1366,7 @@ impl Ctx<'_> {
                 self.laid.rows.push(Row { segs: row_segs });
             }
         }
+        self.grid_rows(first_row);
     }
 
     /// A whole file's code: dim line numbers in a gutter, then the code, with
@@ -1336,6 +1382,7 @@ impl Ctx<'_> {
         if gutter >= width {
             return self.code(code, lang, x, width);
         }
+        let first_row = self.laid.rows.len();
         let start = self.record(code);
         let kinds = syntax::kinds(code, lang);
         let mut line_start = 0usize;
@@ -1369,6 +1416,7 @@ impl Ctx<'_> {
                 self.laid.rows.push(Row { segs: row_segs });
             }
         }
+        self.grid_rows(first_row);
     }
 
     fn list(&mut self, start: Option<u64>, items: &[Vec<Node>], tight: bool, x: u16, width: u16) {
@@ -1532,6 +1580,14 @@ impl Ctx<'_> {
                 }],
             }
         };
+        let first_row = self.laid.rows.len();
+        // Math in a cell is an image beside the text; such tables stay in the
+        // terminal font.
+        let gridded = cells
+            .iter()
+            .flatten()
+            .flatten()
+            .all(|cell| matches!(cell, Cell::Text(..)));
         self.laid.rows.push(rule("┌", "┬", "┐"));
         for (r, row) in cells.iter().enumerate() {
             if r > 0 {
@@ -1582,6 +1638,9 @@ impl Ctx<'_> {
             }
         }
         self.laid.rows.push(rule("└", "┴", "┘"));
+        if gridded {
+            self.grid_rows(first_row);
+        }
     }
 
     fn block(&mut self, node: &Node, x: u16, width: u16) {
@@ -1813,6 +1872,14 @@ fn wrap_cells<'a, 'b>(cells: &'b [Cell<'a>], width: u16, wrap: Wrap) -> Vec<&'b 
 /// Groups a line's cells into same-styled segments starting at column `x`.
 /// A segment runs while the style holds and the page-text offsets stay
 /// consecutive (or absent).
+/// Adds `bytes` to the last span when the style matches, or starts a new one.
+fn push_span(spans: &mut Vec<crate::readertext::Span>, bytes: Range<usize>, style: Style) {
+    match spans.last_mut() {
+        Some(span) if span.style == style => span.bytes.end = bytes.end,
+        _ => spans.push(crate::readertext::Span { bytes, style }),
+    }
+}
+
 fn segs(line: &[Cell<'_>], x: u16) -> Vec<Seg> {
     let mut out: Vec<Seg> = Vec::new();
     let mut col = x;
@@ -1909,6 +1976,7 @@ pub fn layout_reader(
         cell,
         family,
         quote_depth: 0,
+        grid_size: None,
     };
     for node in parse(markdown, true) {
         if spaced_above(&node) {
@@ -2654,5 +2722,37 @@ mod tests {
             .position(|row| row.segs.iter().any(|seg| seg.text.contains("Plain")))
             .expect("plain paragraph row");
         assert!(laid.font_rows.contains_key(&plain_row));
+    }
+
+    #[test]
+    fn code_and_tables_use_the_reader_font_in_their_terminal_columns() {
+        let md = "```\nleaf open notes.md   # read\nleaf                 # pick\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |";
+        let reader = |family| {
+            layout_reader(
+                md,
+                60,
+                (8, 16),
+                &no_images,
+                MarkdownColors::uniform(Color::Blue),
+                LinkUrls::Show,
+                family,
+            )
+        };
+        let terminal = reader(None);
+        let font = reader(Some("Georgia"));
+        assert_eq!(font.text, terminal.text);
+        let text: String = font.text.iter().collect();
+        for (n, _) in text.match_indices('#').chain(text.match_indices('2')) {
+            let (row, col) = terminal.locate(n);
+            assert_eq!(font.locate(n), (row, col), "offset {n} stays in its column");
+            assert!(
+                font.font_rows.contains_key(&row),
+                "row {row} uses the reader font"
+            );
+        }
+        // The code's rule stays out of the text but is drawn with it.
+        let first = &font.font_rows[&0];
+        assert_eq!(first.left, 0.0);
+        assert!(first.clusters.first().is_some_and(|c| c.source.is_none()));
     }
 }

@@ -14,7 +14,7 @@ use crate::progress::{self, Store};
 
 const TERMINAL: &str = "terminal";
 const TERMINAL_LABEL: &str = "Use terminal font";
-const USAGE: &str = "Usage: leaf font list | select <family or ID> | reset";
+const USAGE: &str = "Usage: leaf font list | select <family or ID> | reset | --pick";
 
 thread_local! {
     pub(crate) static FONTS: RefCell<FontContext> = RefCell::new(FontContext::new());
@@ -136,19 +136,27 @@ fn list(current: Option<&str>, json: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn pick(items: &[Item]) -> io::Result<Option<&Item>> {
+/// The items whose name or ID contains what's typed, ignoring case.
+fn matching<'a>(items: &'a [Item], typed: &str) -> Vec<&'a Item> {
+    let query = typed.trim().to_lowercase();
+    items
+        .iter()
+        .filter(|item| item.title.to_lowercase().contains(&query) || item.id.contains(&query))
+        .collect()
+}
+
+/// Asks for a font. `highlighted` hears each item the highlight moves to, so
+/// open readers can show it before it's chosen.
+fn pick(items: &[Item], mut highlighted: impl FnMut(&Item)) -> io::Result<Option<&Item>> {
     let mut terminal = ratatui::init();
     let mut typed = String::new();
     let mut selected = items
         .iter()
         .position(|item| !item.detail.is_empty())
         .unwrap_or(0);
+    let mut shown = items.get(selected).map(|item| item.id.as_str());
     let result = (|| loop {
-        let query = typed.trim().to_lowercase();
-        let matches: Vec<_> = items
-            .iter()
-            .filter(|item| item.title.to_lowercase().contains(&query) || item.id.contains(&query))
-            .collect();
+        let matches = matching(items, &typed);
         selected = selected.min(matches.len().saturating_sub(1));
         let section = Section {
             title: String::new(),
@@ -172,7 +180,7 @@ fn pick(items: &[Item]) -> io::Result<Option<&Item>> {
                     sections: &[section],
                     selected,
                     empty: "No installed font matches.",
-                    footer: "enter use this font · esc close",
+                    footer: "enter use this font · esc keep the old one",
                 },
             )
         })?;
@@ -192,6 +200,15 @@ fn pick(items: &[Item]) -> io::Result<Option<&Item>> {
             Edit::Quit => return Ok(None),
             Edit::Choose if !matches.is_empty() => return Ok(matches.get(selected).copied()),
             _ => {}
+        }
+        // The filter changed with the key, so match again before reading the highlight.
+        let matches = matching(items, &typed);
+        let now = matches.get(selected.min(matches.len().saturating_sub(1)));
+        if let Some(item) = now
+            && shown != Some(item.id.as_str())
+        {
+            shown = Some(item.id.as_str());
+            highlighted(item);
         }
     })();
     ratatui::restore();
@@ -248,9 +265,25 @@ pub fn command(args: &[String]) -> ExitCode {
 fn pick_command() -> ExitCode {
     let outcome = (|| {
         let store = Store::open(&progress::default_path())?;
-        let items = items(store.load_reader_font()?.as_deref());
-        if let Some(item) = pick(&items)? {
-            store.save_reader_font((item.id != TERMINAL).then_some(item.title.as_str()))?;
+        let saved = store.load_reader_font()?;
+        let items = items(saved.as_deref());
+        let family = |item: &Item| (item.id != TERMINAL).then(|| item.title.clone());
+        // Open readers follow the setting, so saving the highlighted font previews it.
+        let mut previewed = false;
+        let mut failed = None;
+        let picked = pick(&items, |item| {
+            previewed = true;
+            if let Err(error) = store.save_reader_font(family(item).as_deref()) {
+                failed.get_or_insert(error);
+            }
+        })?;
+        if let Some(error) = failed {
+            return Err(error.into());
+        }
+        match picked {
+            Some(item) => store.save_reader_font(family(item).as_deref())?,
+            None if previewed => store.save_reader_font(saved.as_deref())?,
+            None => {}
         }
         Ok::<_, Box<dyn std::error::Error>>(())
     })();
