@@ -807,32 +807,54 @@ impl App {
 
     fn draw_hint(&self, x: u16, y: u16, width: u16, buf: &mut Buffer, palette: &Palette) {
         let k = |a| self.keys.first(a);
+        let dim = palette.dim();
+        // Captions in the accent while they're on, so the hint shows which.
+        let captions = if self.show_captions {
+            Style::default().fg(Palette::rgb(palette.accent))
+        } else {
+            dim
+        };
         // As many as fit, most used first.
         let parts = [
-            format!("{} play", k(AudioAction::PlayPause)),
-            format!(
-                "{} seek",
-                self.keys.pair(AudioAction::Back, AudioAction::Forward)
+            (format!("{} play", k(AudioAction::PlayPause)), dim),
+            (
+                format!(
+                    "{} seek",
+                    self.keys.pair(AudioAction::Back, AudioAction::Forward)
+                ),
+                dim,
             ),
-            format!("{} library", k(AudioAction::Library)),
-            format!("{} speed", k(AudioAction::Speed)),
-            format!(
-                "{} volume",
-                self.keys.pair(AudioAction::Louder, AudioAction::Quieter)
+            (format!("{} library", k(AudioAction::Library)), dim),
+            (format!("{} speed", k(AudioAction::Speed)), dim),
+            (
+                format!(
+                    "{} volume",
+                    self.keys.pair(AudioAction::Louder, AudioAction::Quieter)
+                ),
+                dim,
             ),
-            format!("{} captions", k(AudioAction::Captions)),
+            (format!("{} captions", k(AudioAction::Captions)), captions),
         ];
-        let tail = format!("{} keys", k(AudioAction::Help));
-        let mut shown: Vec<&str> = Vec::new();
+        let tail = (format!("{} keys", k(AudioAction::Help)), dim);
+        const GAP: usize = 3;
+        let line_width = |parts: &[&(String, Style)]| {
+            parts.iter().map(|(text, _)| text.width()).sum::<usize>()
+                + GAP * parts.len().saturating_sub(1)
+        };
+        let mut shown: Vec<&(String, Style)> = Vec::new();
         for part in &parts {
-            let line = [shown.as_slice(), &[part.as_str(), tail.as_str()]].concat();
-            if line.join("   ").width() as u16 > width {
+            let line = [shown.as_slice(), &[part, &tail]].concat();
+            if line_width(&line) as u16 > width {
                 break;
             }
             shown.push(part);
         }
         shown.push(&tail);
-        centered(buf, x, y, width, &shown.join("   "), palette.dim());
+        let mut col = x + width.saturating_sub(line_width(&shown) as u16) / 2;
+        for (text, style) in shown {
+            buf.set_string(col, y, text, *style);
+            col += (text.width() + GAP) as u16;
+        }
     }
 
     fn draw_help(&self, area: Rect, buf: &mut Buffer) {
