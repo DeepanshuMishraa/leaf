@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.20.1
 
 - **Leaf: Minimal Address Bar** works in `leaf browser` again. The address bar hides until the pointer is at the top of the page, and switching the setting reaches open panes, where the bar stayed on all the time (#119).
 - The Nix package builds again on current nixpkgs, where linking failed with `library not found for -lsqlite3`. `package.nix` now provides SQLite (#116).
