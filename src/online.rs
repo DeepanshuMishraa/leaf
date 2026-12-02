@@ -140,6 +140,53 @@ pub struct Meta {
     pub duration: Option<f64>,
 }
 
+/// A track saved in the cache, as the player's library lists it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Kept {
+    pub path: PathBuf,
+    pub meta: Meta,
+}
+
+/// The details saved with `path`, when it's a track in the cache.
+pub fn kept_meta(path: &Path) -> Option<Meta> {
+    let dir = cache_dir()?;
+    let in_cache = path
+        .parent()
+        .is_some_and(|parent| parent.canonicalize().ok() == dir.canonicalize().ok());
+    if !in_cache {
+        return None;
+    }
+    serde_json::from_str(&std::fs::read_to_string(path.with_extension("json")).ok()?).ok()
+}
+
+/// Every saved track, the most recently saved first.
+pub fn library() -> Vec<Kept> {
+    cache_dir().map(|dir| library_in(&dir)).unwrap_or_default()
+}
+
+fn library_in(dir: &Path) -> Vec<Kept> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut kept: Vec<(std::time::SystemTime, Kept)> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .filter_map(|json| {
+            // found.json and half-written entries don't parse as a track.
+            let meta: Meta = serde_json::from_str(&std::fs::read_to_string(&json).ok()?).ok()?;
+            let path = json.with_extension("m4a");
+            let saved = std::fs::metadata(&path).ok()?.modified().ok()?;
+            Some((saved, Kept { path, meta }))
+        })
+        .collect();
+    kept.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.meta.title.cmp(&b.1.meta.title))
+    });
+    kept.into_iter().map(|(_, kept)| kept).collect()
+}
+
 /// A track found, ready to play.
 pub enum Found {
     /// Saved before: it plays from the file.
@@ -696,6 +743,37 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(error.contains("is a playlist"), "{error}");
+    }
+
+    #[test]
+    fn the_library_lists_saved_tracks_newest_first() {
+        let dir = std::env::temp_dir().join(format!("leaf-library-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let save = |id: &str, title: &str, age: u64| {
+            let meta = Meta {
+                id: id.into(),
+                title: title.into(),
+                artist: None,
+                duration: Some(60.0),
+            };
+            std::fs::write(
+                dir.join(format!("{id}.json")),
+                serde_json::to_string(&meta).unwrap(),
+            )
+            .unwrap();
+            let track = std::fs::File::create(dir.join(format!("{id}.m4a"))).unwrap();
+            let when = std::time::SystemTime::now() - Duration::from_secs(age);
+            track.set_modified(when).unwrap();
+        };
+        save("old", "Older", 600);
+        save("new", "Newer", 10);
+        // Details whose track is gone, and the searches file, aren't tracks.
+        std::fs::write(dir.join("gone.json"), r#"{"id":"gone","title":"Gone"}"#).unwrap();
+        std::fs::write(dir.join(FOUND), r#"{"a":"new"}"#).unwrap();
+        let titles: Vec<String> = library_in(&dir).into_iter().map(|k| k.meta.title).collect();
+        assert_eq!(titles, ["Newer", "Older"]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

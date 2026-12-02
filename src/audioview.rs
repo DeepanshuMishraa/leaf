@@ -1,7 +1,8 @@
-//! The audio player: an audio file open in the terminal (`leaf open
+//! The audio player: a track playing in the terminal (`leaf play
 //! song.mp3`). From the top, the title, a live spectrum with its reflection,
 //! the caption being spoken with its word marked (macOS), the whole track's
-//! waveform as the seek bar, and the controls. It draws in the terminal
+//! waveform as the seek bar, and the controls. The library of saved tracks
+//! (`audiolibrary`) opens in a sidebar beside it. It draws in the terminal
 //! theme's accent colors and follows the theme as it changes.
 
 use std::io;
@@ -22,12 +23,13 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::aloud::SPEEDS;
 use crate::audio::{Info, clock};
-use crate::audiokeys::AudioAction;
+use crate::audiokeys::{AudioAction, AudioLibraryAction};
+use crate::audiolibrary::{Ink, Library};
 use crate::captions::{Captions, Now, Status};
 use crate::keymap::{Action, Keymap};
 use crate::look::Look;
 use crate::mono::Rgb;
-use crate::online::{self, Found, Request, Saving};
+use crate::online::{self, Found, Kept, Request, Saving};
 use crate::player::{Player, PlayerFailed};
 use crate::scheme::Colors;
 use crate::spectrum::{self, Spectrum};
@@ -51,7 +53,11 @@ pub enum Source {
 }
 
 /// Plays `source` until the person quits.
-pub fn run(source: Source, keys: Keymap<AudioAction>) -> Result<(), PlayerFailed> {
+pub fn run(
+    source: Source,
+    keys: Keymap<AudioAction>,
+    library_keys: Keymap<AudioLibraryAction>,
+) -> Result<(), PlayerFailed> {
     // A file opens before the screen does, so one that won't play says so
     // plainly on the command line.
     let opened = match &source {
@@ -72,16 +78,22 @@ pub fn run(source: Source, keys: Keymap<AudioAction>) -> Result<(), PlayerFailed
     let result = (|| {
         let (player, title, artist, file, saving) = match (source, opened) {
             (Source::File(path), Some(player)) => {
-                let title = player.info().title.clone().unwrap_or_else(|| {
-                    path.file_stem()
-                        .map_or_else(|| "audio".into(), |s| s.to_string_lossy().into_owned())
-                });
-                let artist = [player.info().artist.clone(), player.info().album.clone()]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join("  ·  ");
-                (player, title, artist, Some(path), None)
+                // A track saved from the web has no tags, but its details are kept.
+                if let Some(meta) = online::kept_meta(&path) {
+                    let artist = meta.artist.unwrap_or_default();
+                    (player, meta.title, artist, Some(path), None)
+                } else {
+                    let title = player.info().title.clone().unwrap_or_else(|| {
+                        path.file_stem()
+                            .map_or_else(|| "audio".into(), |s| s.to_string_lossy().into_owned())
+                    });
+                    let artist = [player.info().artist.clone(), player.info().album.clone()]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join("  ·  ");
+                    (player, title, artist, Some(path), None)
+                }
             }
             (Source::Web(request), _) => {
                 let Some(found) = find(&request, &keys, &mut look, &mut terminal)? else {
@@ -121,9 +133,12 @@ pub fn run(source: Source, keys: Keymap<AudioAction>) -> Result<(), PlayerFailed
             subtitle: artist,
             waveform: file.as_deref().map(Waveform::scan),
             captions: file.as_deref().map(Captions::start),
+            playing: file,
             saving,
             player,
             keys,
+            library_keys,
+            library: None,
             look,
             spectrum: Spectrum::default(),
             bands: 0,
@@ -323,7 +338,12 @@ struct App {
     captions: Option<Captions>,
     /// A track from the web being saved; dropping it stops the download.
     saving: Option<Saving>,
+    /// The file playing; `None` while a track from the web isn't saved yet.
+    playing: Option<PathBuf>,
     keys: Keymap<AudioAction>,
+    library_keys: Keymap<AudioLibraryAction>,
+    /// The sidebar of saved tracks, while it's open.
+    library: Option<Library>,
     look: Look,
     spectrum: Spectrum,
     /// Bands drawn last time, which the next update measures.
@@ -403,6 +423,24 @@ impl App {
             self.help = false;
             return;
         }
+        // The library hears its keys first; the rest still reach the player.
+        if let Some(library) = &mut self.library
+            && let Some(action) = self.library_keys.actions(&key).first().copied()
+        {
+            match action {
+                AudioLibraryAction::Close => self.library = None,
+                AudioLibraryAction::Down => library.move_by(1),
+                AudioLibraryAction::Up => library.move_by(-1),
+                AudioLibraryAction::First => library.first(),
+                AudioLibraryAction::Last => library.last(),
+                AudioLibraryAction::Play => {
+                    if let Some(kept) = library.selected().cloned() {
+                        self.switch(kept);
+                    }
+                }
+            }
+            return;
+        }
         let Some(action) = self.keys.actions(&key).first().copied() else {
             return;
         };
@@ -422,11 +460,73 @@ impl App {
             AudioAction::Louder => self.player.set_volume(self.player.volume() + 0.1),
             AudioAction::Quieter => self.player.set_volume(self.player.volume() - 0.1),
             AudioAction::Captions => self.show_captions = !self.show_captions,
+            AudioAction::Library => {
+                self.library = match self.library {
+                    Some(_) => None,
+                    None => Some(Library::open(self.playing.as_deref())),
+                }
+            }
             AudioAction::Help => self.help = true,
         }
     }
 
+    /// Plays `kept` in place of the track playing, at the same speed and
+    /// volume. A track from the web still downloading stops saving.
+    fn switch(&mut self, kept: Kept) {
+        if self.playing.as_deref() == Some(kept.path.as_path()) {
+            return;
+        }
+        // Paused first, so two tracks never sound at once.
+        let was_playing = !self.player.paused();
+        if was_playing {
+            self.player.toggle();
+        }
+        let player = match Player::open_file(&kept.path) {
+            Ok(player) => player,
+            Err(e) => {
+                if was_playing {
+                    self.player.toggle();
+                }
+                self.subtitle = format!("couldn't play {}: {e}", kept.meta.title);
+                return;
+            }
+        };
+        player.set_speed(self.player.speed());
+        player.set_volume(self.player.volume());
+        self.player = player;
+        let _ = execute!(io::stdout(), SetTitle(format!("♪ {}", kept.meta.title)));
+        self.title = kept.meta.title;
+        self.subtitle = kept.meta.artist.unwrap_or_default();
+        self.waveform = Some(Waveform::scan(&kept.path));
+        self.captions = Some(Captions::start(&kept.path));
+        self.saving = None;
+        self.spectrum = Spectrum::default();
+        self.playing = Some(kept.path);
+    }
+
     fn mouse(&mut self, mouse: MouseEvent) {
+        if let Some(library) = &mut self.library {
+            match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if let Some(kept) = library.select_at(mouse.column, mouse.row).cloned() {
+                        self.switch(kept);
+                        return;
+                    }
+                }
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+                    if library.contains(mouse.column, mouse.row) =>
+                {
+                    let by = if mouse.kind == MouseEventKind::ScrollUp {
+                        -1
+                    } else {
+                        1
+                    };
+                    library.move_by(by);
+                    return;
+                }
+                _ => {}
+            }
+        }
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Drag(MouseButton::Left) => {
                 if let Some((x, width, top, bottom)) = self.seek_bar
@@ -452,8 +552,38 @@ impl App {
         {
             self.waveform = Some(Waveform::scan(path));
             self.captions = Some(Captions::start(path));
+            self.playing = Some(path.clone());
         }
         let palette = Palette::of(self.look.colors());
+        let full = area;
+        let area = match self.library.as_mut() {
+            Some(library) => {
+                // Beside the player when both fit, else over it.
+                let side = (area.width * 2 / 5).clamp(26, 40);
+                let side = if area.width < side + 44 {
+                    area.width
+                } else {
+                    side
+                };
+                let ink = Ink {
+                    text: Style::default().fg(palette.text),
+                    dim: palette.dim(),
+                    accent: Style::default().fg(Palette::rgb(palette.accent)),
+                    selected: Style::default()
+                        .fg(palette.text)
+                        .add_modifier(Modifier::BOLD),
+                };
+                let footer = format!(
+                    "{} play   {} close",
+                    self.library_keys.first(AudioLibraryAction::Play),
+                    self.library_keys.first(AudioLibraryAction::Close)
+                );
+                let sidebar = Rect::new(area.x, area.y, side, area.height);
+                library.draw(sidebar, buf, &ink, self.playing.as_deref(), &footer);
+                Rect::new(area.x + side, area.y, area.width - side, area.height)
+            }
+            None => area,
+        };
         let elapsed = self.last.elapsed().as_secs_f32().min(0.25);
         self.last = Instant::now();
         let samples = self.player.recent(spectrum::SIZE);
@@ -466,6 +596,13 @@ impl App {
 
         let width = area.width.saturating_sub(8).min(WIDEST);
         let x = area.x + (area.width - width) / 2;
+        if area.width == 0 {
+            // The library covers the whole pane.
+            if self.help {
+                self.draw_help(full, buf);
+            }
+            return;
+        }
         let Some(rows) = Rows::fit(area.height).filter(|_| width >= 20) else {
             buf.set_string(area.x, area.y, "♪ make the pane bigger", palette.dim());
             return;
@@ -488,7 +625,7 @@ impl App {
         let hint_y = area.y + area.height - 1;
         self.draw_hint(area.x, hint_y, area.width, buf, &palette);
         if self.help {
-            self.draw_help(area, buf);
+            self.draw_help(full, buf);
         }
     }
 
@@ -677,6 +814,7 @@ impl App {
                 "{} seek",
                 self.keys.pair(AudioAction::Back, AudioAction::Forward)
             ),
+            format!("{} library", k(AudioAction::Library)),
             format!("{} speed", k(AudioAction::Speed)),
             format!(
                 "{} volume",
@@ -698,11 +836,20 @@ impl App {
     }
 
     fn draw_help(&self, area: Rect, buf: &mut Buffer) {
-        let lines: Vec<(String, &str)> = AudioAction::TABLE
+        let player = AudioAction::TABLE
             .iter()
             .zip(AudioAction::ABOUT)
-            .map(|((_, action, _), about)| (self.keys.label(*action), *about))
-            .collect();
+            .map(|((_, action, _), about)| (self.keys.label(*action), (*about).to_owned()));
+        let library = AudioLibraryAction::TABLE
+            .iter()
+            .zip(AudioLibraryAction::ABOUT)
+            .map(|((_, action, _), about)| {
+                (
+                    self.library_keys.label(*action),
+                    format!("library: {about}"),
+                )
+            });
+        let lines: Vec<(String, String)> = player.chain(library).collect();
         let key_width = lines.iter().map(|(k, _)| k.width()).max().unwrap_or(0);
         let width = area.width.saturating_sub(4).min(60);
         let height = (lines.len() as u16 + 4).min(area.height.saturating_sub(2));
@@ -838,7 +985,7 @@ fn centered(buf: &mut Buffer, x: u16, y: u16, width: u16, text: &str, style: Sty
 }
 
 /// `text` cut to `width` cells, with an ellipsis when cut.
-fn fit(text: &str, width: usize) -> String {
+pub(crate) fn fit(text: &str, width: usize) -> String {
     if text.width() <= width {
         return text.to_owned();
     }

@@ -5,6 +5,7 @@ mod art;
 mod article;
 mod audio;
 mod audiokeys;
+mod audiolibrary;
 mod audioview;
 mod board;
 mod boardkeys;
@@ -728,17 +729,17 @@ fn play_command(rest: &[String]) -> ExitCode {
         _ => audioview::Source::Web(request),
     };
     let keys = match config::load() {
-        Ok(config) => config.keys.audio,
+        Ok(config) => config.keys,
         Err(error) => {
             eprintln!("leaf: {error}");
             return ExitCode::FAILURE;
         }
     };
-    play(source, keys)
+    play(source, &keys)
 }
 
-fn play(source: audioview::Source, keys: keymap::Keymap<audiokeys::AudioAction>) -> ExitCode {
-    match audioview::run(source, keys) {
+fn play(source: audioview::Source, keys: &config::KeysConfig) -> ExitCode {
+    match audioview::run(source, keys.audio.clone(), keys.audio_library.clone()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("leaf: {e}");
@@ -1126,10 +1127,7 @@ fn open(first: &str, format: Option<format::Format>) -> ExitCode {
             && !is_url(&target)
             && audio::is_audio(&source_path)
         {
-            return play(
-                audioview::Source::File(source_path.clone()),
-                config.keys.audio.clone(),
-            );
+            return play(audioview::Source::File(source_path.clone()), &config.keys);
         }
         // Spreadsheets open in their own grid, where cells can be picked.
         if pending.is_none()

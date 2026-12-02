@@ -1,10 +1,11 @@
-//! What the audio player (`audioview`) does from a key, and the keys it does
-//! it from until `[keys.audio]` in `config.toml` says otherwise.
+//! What the audio player (`audioview`) and its library of saved tracks
+//! (`audiolibrary`) do from a key, and the keys they do it from until
+//! `[keys.audio]` and `[keys.audio_library]` in `config.toml` say otherwise.
 
 use crate::keymap::actions;
 
 actions! {
-    pub enum AudioAction in "audio", "An audio file playing (leaf open song.mp3)" {
+    pub enum AudioAction in "audio", "A track playing (leaf play song.mp3)" {
         Quit = "quit" ["q", "esc", "ctrl+c"] "stop and quit",
         PlayPause = "play_pause" ["space", "p", "k"] "play or pause",
         Back = "back" ["left", "h"] "back 5 seconds",
@@ -19,6 +20,20 @@ actions! {
         Louder = "louder" ["up", "+"] "louder",
         Quieter = "quieter" ["down", "-"] "quieter",
         Captions = "captions" ["c"] "show or hide captions (macOS)",
+        Library = "library" ["t"] "show or hide the library of saved tracks",
         Help = "help" ["?"] "show these keys",
+    }
+}
+
+actions! {
+    /// Keys not listed here still reach the player, so `space` pauses
+    /// while the library is open.
+    pub enum AudioLibraryAction in "audio_library", "The player's library of saved tracks (t)" {
+        Close = "close" ["esc", "t"] "close the library",
+        Down = "down" ["j", "down"] "next track",
+        Up = "up" ["k", "up"] "previous track",
+        First = "first" ["g", "home"] "first track",
+        Last = "last" ["G", "end"] "last track",
+        Play = "play" ["enter"] "play the track",
     }
 }

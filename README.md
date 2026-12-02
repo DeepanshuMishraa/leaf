@@ -72,15 +72,16 @@ leaf play https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT
 
 Audio files play in the terminal: MP3, AAC and ALAC (`.m4a`, `.m4b`), FLAC, WAV, AIFF, CAF, Ogg Vorbis and Matroska audio (`.mka`). A live spectrum moves with the sound, and the whole track's waveform is the seek bar: click or drag it to jump. The title, artist and album come from the file's tags.
 
-`leaf play` plays from the web: a YouTube, YouTube Music, SoundCloud or Bandcamp link, or words to search YouTube Music for. It needs [yt-dlp](https://github.com/yt-dlp/yt-dlp) and ffmpeg (`brew install yt-dlp ffmpeg`). Sound starts as soon as yt-dlp finds the track, while the track is saved in leaf's cache. Once it's saved, the waveform and captions show, seeking is instant, and playing the same link or search again opens the saved copy without going online. The 60 most recent tracks are kept. Spotify's audio only plays in Spotify's apps, so a Spotify song link plays the same song from YouTube Music, found by its title and artist.
+`leaf play` plays from the web: a YouTube, YouTube Music, SoundCloud or Bandcamp link, or words to search YouTube Music for. It needs [yt-dlp](https://github.com/yt-dlp/yt-dlp) and ffmpeg (`brew install yt-dlp ffmpeg`). Sound starts as soon as yt-dlp finds the track, while the track is saved in leaf's cache. Once it's saved, the waveform and captions show, seeking is instant, and playing the same link or search again opens the saved copy without going online. Tracks are saved in `~/Library/Caches/leaf/audio` on macOS, or `~/.cache/leaf/audio` (`$XDG_CACHE_HOME`) on Linux, and the 60 most recent are kept. Spotify's audio only plays in Spotify's apps, so a Spotify song link plays the same song from YouTube Music, found by its title and artist.
 
 On macOS 26 and later, captions show the phrase being spoken, with the word being said marked. They come from macOS's own speech recognition, on the device, read from the file a little ahead of playback. The first time, macOS may download the speech model for your language.
 
 - `space` plays or pauses, `←/→` seek 5 seconds, `H`/`L` seek 30, `g` goes back to the start
 - `]` goes round the speeds 1×, 1.5× and 2×; `[` and `>` step slower or faster, from 0.5× to 4×; `=` goes back to 1×. The pitch stays the same.
 - `↑/↓` or the scroll wheel change the volume, `c` shows or hides captions, `?` all keys, `q` quits
+- `t` opens the library beside the player: every saved track, newest first. `j/k` or `↑/↓` move, `enter` or a click plays the track, and `t` or `esc` closes it. Other keys still reach the player.
 
-Every key can be rebound under `[keys.audio]` in `config.toml`; `leaf config keys` lists them.
+Every key can be rebound under `[keys.audio]` and `[keys.audio_library]` in `config.toml`; `leaf config keys` lists them.
 
 ### SQLite databases
 
