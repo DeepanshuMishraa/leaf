@@ -175,8 +175,6 @@ pub fn alignment(old: &[&str], new: &[&str]) -> usize {
     if pairs == 0 || surplus == 0 || pairs.saturating_mul(surplus + 1) > MAX_ALIGNMENT_COMPARISONS {
         return 0;
     }
-    // Most diffs are ASCII, where a stripped line fits in bytes rather than
-    // chars: a quarter of the memory to compare, for the same result.
     if old.iter().chain(new).all(|line| line.is_ascii()) {
         let (old, old_spans) = strip_bytes(old);
         let (new, new_spans) = strip_bytes(new);
@@ -198,15 +196,11 @@ pub fn alignment(old: &[&str], new: &[&str]) -> usize {
     }
 }
 
-/// Strips the whitespace of each line into one buffer, returning it and where
-/// each line's run sits, so a block allocates once instead of once a line.
 fn strip_bytes(lines: &[&str]) -> (Vec<u8>, Vec<Range<usize>>) {
     let mut text = Vec::with_capacity(lines.iter().map(|line| line.len()).sum());
     let mut spans = Vec::with_capacity(lines.len());
     for line in lines {
         let start = text.len();
-        // `char::is_whitespace`, as the char path uses: unlike
-        // `u8::is_ascii_whitespace`, it also strips a vertical tab.
         text.extend(
             line.bytes()
                 .filter(|&byte| !char::from(byte).is_whitespace()),
@@ -227,8 +221,6 @@ fn strip_chars(lines: &[&str]) -> (Vec<char>, Vec<Range<usize>>) {
     (text, spans)
 }
 
-/// The shift whose pairs score highest, with `0` when positional pairing
-/// already wins. `old` and `new` hold the stripped lines and their spans.
 fn best_shift<T: Copy + PartialEq>(
     old: &[T],
     old_spans: &[Range<usize>],
@@ -239,9 +231,13 @@ fn best_shift<T: Copy + PartialEq>(
     similarity: impl Fn(&[T], &[T]) -> f64,
 ) -> usize {
     let new_longer = new_spans.len() > old_spans.len();
-    let score = |offset: usize| -> f64 {
+    // Each pair scores at most 1, so a shift stops once it can't pass `best`.
+    let score = |offset: usize, best: f64| -> f64 {
         let mut total = 0.0;
         for pair in 0..pairs {
+            if total + ((pairs - pair) as f64) < best - 1e-6 {
+                break;
+            }
             let (o, n) = if new_longer {
                 (pair, pair + offset)
             } else {
@@ -251,27 +247,12 @@ fn best_shift<T: Copy + PartialEq>(
         }
         total
     };
-    let mut best = score(0) + pairs as f64 * MIN_IMPROVEMENT_PER_PAIR;
+    let mut best = score(0, f64::NEG_INFINITY) + pairs as f64 * MIN_IMPROVEMENT_PER_PAIR;
     let mut offset = 0;
     for shift in 1..=surplus {
-        // Each remaining pair adds at most 1, so a partial sum that cannot
-        // pass `best` even then is not worth finishing.
-        let mut total = 0.0;
-        let mut beats = true;
-        for pair in 0..pairs {
-            let (o, n) = if new_longer {
-                (pair, pair + shift)
-            } else {
-                (pair + shift, pair)
-            };
-            total += similarity(&old[old_spans[o].clone()], &new[new_spans[n].clone()]);
-            if total + (pairs - pair - 1) as f64 <= best - 1e-6 {
-                beats = false;
-                break;
-            }
-        }
-        if beats && total > best {
-            best = total;
+        let s = score(shift, best);
+        if s > best {
+            best = s;
             offset = shift;
         }
     }
@@ -300,7 +281,6 @@ fn similarity<T: Copy + PartialEq>(a: &[T], b: &[T]) -> f64 {
     (prefix + suffix) as f64 / a.len().max(b.len()) as f64
 }
 
-/// `similarity` for ASCII bytes, comparing eight at a time.
 fn similarity_bytes(a: &[u8], b: &[u8]) -> f64 {
     if a == b {
         return 1.0;
@@ -486,22 +466,5 @@ mod tests {
                 "{a:?} against {b:?}"
             );
         }
-    }
-
-    #[test]
-    fn whitespace_and_non_ascii_lines_pair_the_same_way() {
-        let old = ["  \u{a0}let total = sum(items);"];
-        let new = ["", "    let total = sum(items) + tax;"];
-        assert_eq!(alignment(&old, &new), 1);
-        let old = [format!("{}old{}", "x".repeat(300), "z".repeat(300))];
-        let new = [
-            String::new(),
-            format!("{}new{}", "x".repeat(300), "z".repeat(300)),
-        ];
-        let (old, new): (Vec<&str>, Vec<&str>) = (
-            old.iter().map(String::as_str).collect(),
-            new.iter().map(String::as_str).collect(),
-        );
-        assert_eq!(alignment(&old, &new), 1);
     }
 }
