@@ -782,6 +782,9 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         configuration.websiteDataStore = .default()
         configuration.applicationNameForUserAgent = Browser.userAgentSuffix()
         configuration.preferences.isElementFullscreenEnabled = true
+        // WebKit keeps pages near 60 frames a second even on a 120Hz
+        // display. Pages here follow the display, as the terminal's frames do.
+        configuration.preferences.setFeature("PreferPageRenderingUpdatesNear60FPSEnabled", enabled: false)
         web = PageView(frame: .zero, configuration: configuration)
         window = PaneWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
                             styleMask: [.borderless], backing: .buffered, defer: false)
@@ -2698,5 +2701,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             item("Open Location…", #selector(Browser.focusAddress), "l", target: b),
         ])
         return main
+    }
+}
+
+extension WKPreferences {
+    /// Turns one of WebKit's feature flags on or off, by its key. The flags
+    /// are private API, looked up by name; a WebKit without the flag is left
+    /// as it is.
+    func setFeature(_ key: String, enabled: Bool) {
+        let setter = NSSelectorFromString("_setEnabled:forFeature:")
+        let list = NSSelectorFromString("_features")
+        // The list came in macOS 13.3, after the setter.
+        guard responds(to: setter), (WKPreferences.self as AnyObject).responds(to: list),
+              let features = (WKPreferences.self as AnyObject)
+                  .perform(list)?.takeUnretainedValue() as? [NSObject],
+              let feature = features.first(where: { $0.value(forKey: "key") as? String == key }) else { return }
+        typealias SetEnabled = @convention(c) (AnyObject, Selector, Bool, AnyObject) -> Void
+        unsafeBitCast(method(for: setter), to: SetEnabled.self)(self, setter, enabled, feature)
     }
 }
