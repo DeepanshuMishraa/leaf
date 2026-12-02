@@ -53,6 +53,7 @@ mod mermaid;
 mod mono;
 mod news;
 mod office;
+mod online;
 mod ooxml;
 mod outline;
 mod palette;
@@ -100,6 +101,7 @@ mod spectrum;
 mod spinner;
 mod sponsors;
 mod sqlcomplete;
+mod stream;
 mod stroke;
 mod syntax;
 mod tempo;
@@ -131,6 +133,7 @@ macro_rules! usage {
        leaf [open] --type <md | rst | html | txt | language> <file>   read a file in a format its name doesn't show
        leaf diff [options] [path | revision | pull request or merge request url]
        leaf pr [number | owner/repo#number | url]   pull requests and issues that concern you, or the pull request named
+       leaf play <link | words>   play a song from YouTube, YouTube Music, SoundCloud, Bandcamp or a Spotify link, or the best match for the words
        leaf browser [--overlay] [URL]   open a WebKit browser drawn in this terminal, on macOS (--overlay: a window over the Rex pane)
        leaf browser bar [minimal | full | toggle]   hide the overlay's address bar until the pointer is at the top
 ", $sim, "       leaf plan [--wait | --print] <plan.md>   review a plan block by block and send the verdict
@@ -691,6 +694,7 @@ fn main() -> ExitCode {
             }
         }
         "voice" => voice_command(rest),
+        "play" => play_command(rest),
         "sponsor" => sponsor_command(rest),
         "sponsors" => sponsors_command(rest),
         "-h" | "--help" | "help" => {
@@ -704,6 +708,41 @@ fn main() -> ExitCode {
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)
+        }
+    }
+}
+
+/// `leaf play <link | words>`: a song or talk from the web, or found by name.
+fn play_command(rest: &[String]) -> ExitCode {
+    let Some(request) = online::Request::parse(rest) else {
+        eprintln!(
+            "Usage: leaf play <link | words to search for>\n  leaf play https://youtu.be/…   a YouTube, YouTube Music, SoundCloud, Bandcamp or Spotify song link\n  leaf play daft punk one more time   the best match on YouTube Music"
+        );
+        return ExitCode::from(2);
+    };
+    // A local audio file works too.
+    let source = match &request {
+        online::Request::Search(words) if Path::new(words).is_file() => {
+            audioview::Source::File(PathBuf::from(words))
+        }
+        _ => audioview::Source::Web(request),
+    };
+    let keys = match config::load() {
+        Ok(config) => config.keys.audio,
+        Err(error) => {
+            eprintln!("leaf: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    play(source, keys)
+}
+
+fn play(source: audioview::Source, keys: keymap::Keymap<audiokeys::AudioAction>) -> ExitCode {
+    match audioview::run(source, keys) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("leaf: {e}");
+            ExitCode::from(1)
         }
     }
 }
@@ -1080,19 +1119,17 @@ fn open(first: &str, format: Option<format::Format>) -> ExitCode {
                 config.keys.db_input,
             );
         }
-        // Audio plays in its own player.
-        if pending.is_none()
-            && format.is_none()
-            && !is_url(&target)
-            && audio::is_audio(&source_path)
-        {
-            return match audioview::run(&source_path, config.keys.audio.clone()) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(e) => {
-                    eprintln!("leaf: {e}");
-                    ExitCode::from(1)
-                }
+        // Audio plays in its own player: files, and music and video links.
+        if pending.is_none() && format.is_none() {
+            let source = if is_url(&target) {
+                online::recognizes(&target)
+                    .then(|| audioview::Source::Web(online::Request::Link(target.clone())))
+            } else {
+                audio::is_audio(&source_path).then(|| audioview::Source::File(source_path.clone()))
             };
+            if let Some(source) = source {
+                return play(source, config.keys.audio.clone());
+            }
         }
         // Spreadsheets open in their own grid, where cells can be picked.
         if pending.is_none()

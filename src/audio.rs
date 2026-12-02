@@ -73,6 +73,9 @@ pub struct Track {
     /// Where the next chunk starts when packets carry no usable time.
     next_frame: u64,
     scratch: Vec<f32>,
+    path: PathBuf,
+    /// Read to the end.
+    ended: bool,
 }
 
 impl Track {
@@ -138,9 +141,37 @@ impl Track {
             info,
             next_frame: 0,
             scratch: Vec::new(),
+            path: path.to_owned(),
+            ended: false,
         })
     }
+}
 
+/// Where the player's sound comes from: a file (`Track`) or a stream from
+/// the web (`stream.rs`). Both hand out stereo chunks and seek by time.
+pub trait Decoder: Send {
+    fn info(&self) -> &Info;
+    /// The next chunk, or `None` at the end.
+    fn next_chunk(&mut self) -> Option<Chunk>;
+    /// Moves to `seconds` in; false when it couldn't.
+    fn seek(&mut self, seconds: f64) -> bool;
+}
+
+impl Decoder for Track {
+    fn info(&self) -> &Info {
+        Track::info(self)
+    }
+
+    fn next_chunk(&mut self) -> Option<Chunk> {
+        Track::next_chunk(self)
+    }
+
+    fn seek(&mut self, seconds: f64) -> bool {
+        Track::seek(self, seconds)
+    }
+}
+
+impl Track {
     pub fn info(&self) -> &Info {
         &self.info
     }
@@ -151,7 +182,10 @@ impl Track {
         loop {
             let packet = match self.format.next_packet() {
                 Ok(Some(packet)) => packet,
-                Ok(None) | Err(_) => return None,
+                Ok(None) | Err(_) => {
+                    self.ended = true;
+                    return None;
+                }
             };
             if packet.track_id != self.id {
                 continue;
@@ -182,6 +216,14 @@ impl Track {
 
     /// Moves to `seconds` in; the next chunk starts at or before it.
     pub fn seek(&mut self, seconds: f64) -> bool {
+        // Some readers (MP4) can't seek once they've read to the end, so a
+        // track played through is opened again first.
+        if self.ended {
+            match Track::open(&self.path) {
+                Ok(fresh) => *self = fresh,
+                Err(_) => return false,
+            }
+        }
         let Some(time) = Time::try_from_secs_f64(seconds.max(0.0)) else {
             return false;
         };

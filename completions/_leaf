@@ -23,6 +23,7 @@ _leaf() {
   local -a commands
   commands=(
     'open:Read a PDF, markdown file, HTML page or web page'
+    'play:Play a song from a link or found by name'
     'diff:Review a diff'
     'pr:Pull requests and issues that concern you'
     'plan:Review a plan block by block and send a verdict'
@@ -56,6 +57,9 @@ _leaf() {
   case $subcommand in
     font)
       _arguments '1:action:(list select reset --pick)' '2:font family or ID:'
+      ;;
+    play)
+      _arguments '*:link, words or audio file:_files'
       ;;
     open)
       # Any text file opens too, so every file is offered.

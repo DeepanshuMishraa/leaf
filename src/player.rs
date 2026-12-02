@@ -6,13 +6,12 @@
 //! spectrum to draw.
 
 use std::collections::VecDeque;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::audio::{AudioFailed, CHANNELS, Chunk, Info, Track};
+use crate::audio::{AudioFailed, CHANNELS, Chunk, Decoder, Info, Track};
 use crate::tempo::Stretch;
 
 /// Frames worked out at a time on the audio thread.
@@ -28,6 +27,8 @@ const RECENT: usize = 4096;
 pub enum PlayerFailed {
     #[error(transparent)]
     Audio(#[from] AudioFailed),
+    #[error(transparent)]
+    Online(#[from] crate::online::OnlineFailed),
     #[error(
         "no sound output could be opened ({0}). Check that a speaker or headphones are connected, then open the file again."
     )]
@@ -82,9 +83,13 @@ pub struct Player {
 }
 
 impl Player {
-    /// Opens `path` and starts playing it from the beginning.
-    pub fn open(path: &Path) -> Result<Player, PlayerFailed> {
-        let track = Track::open(path)?;
+    /// Opens the file at `path` and starts playing it from the beginning.
+    pub fn open_file(path: &std::path::Path) -> Result<Player, PlayerFailed> {
+        Player::open(Box::new(Track::open(path)?))
+    }
+
+    /// Starts playing `track` from the beginning.
+    pub fn open(track: Box<dyn Decoder>) -> Result<Player, PlayerFailed> {
         let info = track.info().clone();
         let shared = Arc::new(Shared {
             paused: AtomicBool::new(false),
@@ -198,7 +203,7 @@ impl Player {
 
 /// The decoding thread: reads ahead until the queue is full, and follows
 /// seeks. Ends when the player is dropped.
-fn decode(mut track: Track, seeks: Receiver<Seek>, deliveries: SyncSender<Delivery>) {
+fn decode(mut track: Box<dyn Decoder>, seeks: Receiver<Seek>, deliveries: SyncSender<Delivery>) {
     let mut generation = 0;
     let mut waiting: Option<Delivery> = None;
     let mut done = false;
@@ -418,7 +423,7 @@ mod tests {
     /// An output fed by a decoding thread over the test tone, as `open` wires it.
     fn wired(seconds: f32) -> (Arc<Shared>, Output, Sender<Seek>, std::path::PathBuf) {
         let path = temp_wav(&format!("player-{seconds}"), seconds);
-        let track = Track::open(&path).unwrap();
+        let track: Box<dyn Decoder> = Box::new(Track::open(&path).unwrap());
         let rate = track.info().rate;
         let shared = shared();
         let (deliveries, arrivals) = mpsc::sync_channel(QUEUED);

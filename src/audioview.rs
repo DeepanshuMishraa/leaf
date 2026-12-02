@@ -5,7 +5,8 @@
 //! theme's accent colors and follows the theme as it changes.
 
 use std::io;
-use std::path::Path;
+use std::path::PathBuf;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{
@@ -20,15 +21,17 @@ use ratatui::style::{Color, Modifier, Style};
 use unicode_width::UnicodeWidthStr;
 
 use crate::aloud::SPEEDS;
-use crate::audio::clock;
+use crate::audio::{Info, clock};
 use crate::audiokeys::AudioAction;
 use crate::captions::{Captions, Now, Status};
 use crate::keymap::{Action, Keymap};
 use crate::look::Look;
 use crate::mono::Rgb;
+use crate::online::{self, Found, Request, Saving};
 use crate::player::{Player, PlayerFailed};
 use crate::scheme::Colors;
 use crate::spectrum::{self, Spectrum};
+use crate::stream::Stream;
 use crate::theme::mix;
 use crate::waveform::Waveform;
 
@@ -41,49 +44,205 @@ const FRAME: Duration = Duration::from_millis(33);
 const STEP: f64 = 5.0;
 const FAR: f64 = 30.0;
 
-/// Plays `path` until the person quits.
-pub fn run(path: &Path, keys: Keymap<AudioAction>) -> Result<(), PlayerFailed> {
-    let player = Player::open(path)?;
-    let title = player.info().title.clone().unwrap_or_else(|| {
-        path.file_stem()
-            .map_or_else(|| "audio".into(), |s| s.to_string_lossy().into_owned())
-    });
+/// What to play.
+pub enum Source {
+    File(PathBuf),
+    Web(Request),
+}
+
+/// Plays `source` until the person quits.
+pub fn run(source: Source, keys: Keymap<AudioAction>) -> Result<(), PlayerFailed> {
+    // A file opens before the screen does, so one that won't play says so
+    // plainly on the command line.
+    let opened = match &source {
+        Source::File(path) => Some(Player::open_file(path)?),
+        Source::Web(_) => None,
+    };
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = execute!(io::stdout(), DisableMouseCapture);
         previous(info);
     }));
     let mut terminal = ratatui::init();
-    let look = Look::detect();
-    let mut app = App {
-        title: title.clone(),
-        subtitle: [player.info().artist.clone(), player.info().album.clone()]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join("  ·  "),
-        waveform: Waveform::scan(path),
-        captions: Captions::start(path),
-        player,
-        keys,
-        look,
-        spectrum: Spectrum::default(),
-        bands: 0,
-        last: Instant::now(),
-        show_captions: true,
-        help: false,
-        quit: false,
-        seek_bar: None,
-    };
-    let result = execute!(
-        io::stdout(),
-        EnableMouseCapture,
-        SetTitle(format!("♪ {title}"))
-    )
-    .and_then(|()| event_loop(&mut app, &mut terminal));
+    let mut look = Look::detect();
+    let _ = execute!(io::stdout(), EnableMouseCapture);
+    let result = (|| {
+        let (player, title, artist, file, saving) = match (source, opened) {
+            (Source::File(path), Some(player)) => {
+                let title = player.info().title.clone().unwrap_or_else(|| {
+                    path.file_stem()
+                        .map_or_else(|| "audio".into(), |s| s.to_string_lossy().into_owned())
+                });
+                let artist = [player.info().artist.clone(), player.info().album.clone()]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join("  ·  ");
+                (player, title, artist, Some(path), None)
+            }
+            (Source::Web(request), _) => {
+                let Some(found) = find(&request, &keys, &mut look, &mut terminal)? else {
+                    return Ok(());
+                };
+                match found {
+                    Found::Saved { path, meta } => {
+                        let player = Player::open_file(&path)?;
+                        let artist = meta.artist.unwrap_or_default();
+                        (player, meta.title, artist, Some(path), None)
+                    }
+                    Found::Streaming {
+                        meta,
+                        url,
+                        rate,
+                        saving,
+                    } => {
+                        let info = Info {
+                            rate,
+                            duration: meta.duration,
+                            title: Some(meta.title.clone()),
+                            artist: meta.artist.clone(),
+                            album: None,
+                        };
+                        let stream = Stream::new(url, info, saving.saved.clone());
+                        let player = Player::open(Box::new(stream))?;
+                        let artist = meta.artist.unwrap_or_default();
+                        (player, meta.title, artist, None, Some(saving))
+                    }
+                }
+            }
+            (Source::File(_), None) => return Ok(()),
+        };
+        let _ = execute!(io::stdout(), SetTitle(format!("♪ {title}")));
+        let mut app = App {
+            title,
+            subtitle: artist,
+            waveform: file.as_deref().map(Waveform::scan),
+            captions: file.as_deref().map(Captions::start),
+            saving,
+            player,
+            keys,
+            look,
+            spectrum: Spectrum::default(),
+            bands: 0,
+            last: Instant::now(),
+            show_captions: true,
+            help: false,
+            quit: false,
+            seek_bar: None,
+        };
+        event_loop(&mut app, &mut terminal)
+            .map_err(|e| PlayerFailed::NoOutput(format!("the terminal failed: {e}")))
+    })();
     let _ = execute!(io::stdout(), DisableMouseCapture);
     ratatui::restore();
-    result.map_err(|e| PlayerFailed::NoOutput(format!("the terminal failed: {e}")))
+    result
+}
+
+/// Looks for `request` while showing that it's looking; `None` when the
+/// person quits first.
+fn find(
+    request: &Request,
+    keys: &Keymap<AudioAction>,
+    look: &mut Look,
+    terminal: &mut ratatui::DefaultTerminal,
+) -> Result<Option<Found>, PlayerFailed> {
+    let (tx, rx) = mpsc::channel();
+    let asked = request.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(online::find(&asked));
+    });
+    let label = request.label();
+    let _ = execute!(io::stdout(), SetTitle(format!("♪ {label}")));
+    let started = Instant::now();
+    let terminal_failed =
+        |e: io::Error| PlayerFailed::NoOutput(format!("the terminal failed: {e}"));
+    loop {
+        match rx.try_recv() {
+            Ok(found) => return Ok(Some(found?)),
+            Err(mpsc::TryRecvError::Disconnected) => return Ok(None),
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        let palette = Palette::of(look.colors());
+        let t = started.elapsed().as_secs_f32();
+        terminal
+            .draw(|f| draw_finding(f.area(), f.buffer_mut(), &palette, &label, t, keys))
+            .map_err(terminal_failed)?;
+        if event::poll(FRAME).map_err(terminal_failed)?
+            && let Event::Key(key) = event::read().map_err(terminal_failed)?
+            && key.kind != KeyEventKind::Release
+            && keys.actions(&key).first() == Some(&AudioAction::Quit)
+        {
+            return Ok(None);
+        }
+    }
+}
+
+/// The screen while a track is being found: what was asked for, over a
+/// slow wave in the spectrum's colors.
+fn draw_finding(
+    area: Rect,
+    buf: &mut Buffer,
+    palette: &Palette,
+    label: &str,
+    t: f32,
+    keys: &Keymap<AudioAction>,
+) {
+    let width = area.width.saturating_sub(8).min(WIDEST);
+    if width < 20 || area.height < 8 {
+        buf.set_string(area.x, area.y, "♪ finding…", palette.dim());
+        return;
+    }
+    let x = area.x + (area.width - width) / 2;
+    let rows: u16 = 3;
+    let y = area.y + area.height.saturating_sub(rows + 5) / 2;
+    let dots = ".".repeat((t * 2.0) as usize % 4);
+    centered(
+        buf,
+        x,
+        y,
+        width,
+        &format!("Finding{dots:<3}"),
+        Style::default().add_modifier(Modifier::BOLD),
+    );
+    centered(
+        buf,
+        x,
+        y + 1,
+        width,
+        &fit(label, usize::from(width)),
+        palette.dim(),
+    );
+    let bands = usize::from(width / 2);
+    let offset = x + (width - bands as u16 * 2) / 2 + 1;
+    let top = y + 3;
+    for band in 0..bands {
+        let phase = band as f32 * 0.32 - t * 3.0;
+        let level = 0.25 + 0.2 * phase.sin() + 0.1 * (phase * 0.37 + t).sin();
+        let eighths = (level.clamp(0.0, 1.0) * f32::from(rows) * 8.0).round() as u16;
+        let hue = mix(palette.low, palette.high, band as f32 / bands.max(2) as f32);
+        for row in 0..rows {
+            let filled = eighths.saturating_sub(row * 8).min(8);
+            if filled > 0 {
+                let style = Style::default().fg(palette.faded(hue, 0.25));
+                set(
+                    buf,
+                    offset + band as u16 * 2,
+                    top + rows - 1 - row,
+                    EIGHTHS[usize::from(filled)],
+                    style,
+                );
+            }
+        }
+    }
+    let hint = format!("{} cancel", keys.first(AudioAction::Quit));
+    centered(
+        buf,
+        area.x,
+        area.y + area.height - 1,
+        area.width,
+        &hint,
+        palette.dim(),
+    );
 }
 
 fn event_loop(app: &mut App, terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
@@ -119,8 +278,12 @@ struct App {
     title: String,
     subtitle: String,
     player: Player,
-    waveform: Waveform,
-    captions: Captions,
+    /// Both start once there's a file: at once for a file, and for a track
+    /// from the web, when it's saved.
+    waveform: Option<Waveform>,
+    captions: Option<Captions>,
+    /// A track from the web being saved; dropping it stops the download.
+    saving: Option<Saving>,
     keys: Keymap<AudioAction>,
     look: Look,
     spectrum: Spectrum,
@@ -244,6 +407,13 @@ impl App {
     }
 
     fn draw(&mut self, area: Rect, buf: &mut Buffer) {
+        // A track from the web gets its waveform and captions once saved.
+        if self.waveform.is_none()
+            && let Some(path) = self.saving.as_ref().and_then(|s| s.saved.get())
+        {
+            self.waveform = Some(Waveform::scan(path));
+            self.captions = Some(Captions::start(path));
+        }
         let palette = Palette::of(self.look.colors());
         let elapsed = self.last.elapsed().as_secs_f32().min(0.25);
         self.last = Instant::now();
@@ -366,11 +536,17 @@ impl App {
             let text = fit(text, usize::from(area.width));
             centered(buf, area.x, area.y + 1, area.width, &text, palette.dim());
         };
-        match self.captions.at(at) {
+        let Some(captions) = &self.captions else {
+            if cfg!(target_os = "macos") {
+                note(buf, "captions start once the track is saved…");
+            }
+            return;
+        };
+        match captions.at(at) {
             Some(now) => draw_words(&now, area, buf, palette),
-            None => match self.captions.status() {
+            None => match captions.status() {
                 Status::Preparing(what) => note(buf, &format!("captions: {what}…")),
-                Status::Listening if !self.captions.any() => note(buf, "listening…"),
+                Status::Listening if !captions.any() => note(buf, "listening…"),
                 Status::Off(why) => note(buf, &format!("no captions: {why}")),
                 Status::Listening | Status::Done => {}
             },
@@ -388,7 +564,10 @@ impl App {
             buf.set_string(area.x, area.y + 1, line, palette.dim());
             return;
         };
-        let shape = self.waveform.columns(columns, duration);
+        let shape = match &self.waveform {
+            Some(waveform) => waveform.columns(columns, duration),
+            None => vec![None; columns],
+        };
         let played = ((self.player.position() / duration) * columns as f64) as usize;
         for (i, level) in shape.iter().enumerate() {
             let col = area.x + i as u16;
