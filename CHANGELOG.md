@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Finding text with `f` checks each page in under half the time it took, so a search reaches a match sooner in a long document (#112).
+
 ## 0.20.0
 
 - Open a SQLite database with `leaf data.db`. Browse tables and views in the spreadsheet grid, inspect columns with `i`, or press `x` to run read-only SQL. The active view refreshes when another process changes the database. The sidebar groups tables and views, and `t` hides it. Rebind viewer and text controls under `[keys.db]` and `[keys.db_input]`.

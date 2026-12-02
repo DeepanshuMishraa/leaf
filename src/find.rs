@@ -68,19 +68,40 @@ impl Query {
 
     /// Every place the query occurs in `text`, as character ranges, first to last, not overlapping.
     pub fn matches(&self, text: &[char]) -> Vec<(usize, usize)> {
+        // Rule out most starts 64 at a time, without folding: ASCII folds
+        // only to its own lowercase.
+        let first = self.folded[0];
+        let (lower, upper) = (first as u32, first.to_ascii_uppercase() as u32);
         let mut found = Vec::new();
         let mut start = 0;
-        while start < text.len() {
-            match self.match_at(text, start) {
-                Some(end) => {
-                    found.push((start, end));
+        for (index, block) in text.chunks(64).enumerate() {
+            let mut starts = block.iter().enumerate().fold(0u64, |starts, (i, &c)| {
+                let c = c as u32;
+                starts | u64::from(c > 0x7f || c == lower || c == upper) << i
+            });
+            while starts != 0 {
+                let at = index * 64 + starts.trailing_zeros() as usize;
+                starts &= starts - 1;
+                if at >= start
+                    && (text[at].is_ascii() || folds_to_ascii(text[at]) == first.is_ascii())
+                    && let Some(end) = self.match_at(text, at)
+                {
+                    found.push((at, end));
                     start = end;
                 }
-                None => start += 1,
             }
         }
         found
     }
+}
+
+/// The characters outside ASCII that `fold` turns into ASCII.
+fn folds_to_ascii(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0130}' | '\u{02BC}' | '\u{2010}'..='\u{2013}' | '\u{2018}'..='\u{201F}'
+            | '\u{2032}'..='\u{2033}' | '\u{212A}' | '\u{2212}'
+    )
 }
 
 #[cfg(test)]
@@ -173,6 +194,19 @@ mod tests {
             vec![(0, 16)]
         );
         assert_eq!(found("pages 3-9", "pages 3\u{2013}9"), vec![(0, 9)]);
+    }
+
+    #[test]
+    fn folds_to_ascii_lists_every_character_outside_ascii_that_folds_into_it() {
+        for c in (0x80..=0x10FFFF).filter_map(char::from_u32) {
+            assert_eq!(folds_to_ascii(c), fold(c).is_ascii(), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn matches_are_found_across_and_after_64_character_blocks() {
+        let text = format!("{}Raft raft", "x".repeat(62));
+        assert_eq!(found("raft", &text), vec![(62, 66), (67, 71)]);
     }
 
     #[test]
