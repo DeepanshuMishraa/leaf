@@ -240,18 +240,17 @@
   /* What's new: the release's headline feature, first thing in the hero. */
   .news {
     display: inline-flex; align-items: center; gap: 10px;
-    max-width: 100%; padding: 5px 12px 5px 5px;
-    border-radius: 999px;
-    font-size: 14px; font-weight: 500; letter-spacing: -.01em; color: var(--ink);
-    background: linear-gradient(180deg, var(--surface), var(--surface-2)); box-shadow: var(--raise);
-    transition: transform .25s var(--ease), box-shadow .25s var(--ease);
+    max-width: 100%; padding: 4px 10px 4px 4px;
+    border-radius: 8px;
+    font-size: 13.5px; font-weight: 500; letter-spacing: -.01em; color: var(--muted);
+    background: var(--surface); box-shadow: inset 0 0 0 1px rgba(var(--tint), .08);
+    transition: color .2s var(--ease), box-shadow .2s var(--ease);
   }
-  .news:hover { transform: translateY(-1px); box-shadow: var(--raise-hi); }
-  .news-tag { padding: 4px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--docs); background: color-mix(in oklab, var(--docs) 12%, transparent); white-space: nowrap; }
-  .news .tile { width: 20px; height: 20px; border-radius: 6px; font-size: 20px; }
-  .news-go { width: 14px; height: 14px; flex: none; fill: none; stroke: var(--faint); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: transform .25s var(--ease), stroke .25s var(--ease); }
+  .news:hover { color: var(--ink); box-shadow: inset 0 0 0 1px rgba(var(--tint), .16); }
+  .news-tag { padding: 3px 7px; border-radius: 5px; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink); background: var(--well); white-space: nowrap; }
+  .news-go { width: 13px; height: 13px; flex: none; fill: none; stroke: var(--faint); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: transform .25s var(--ease), stroke .25s var(--ease); }
   .news:hover .news-go { transform: translateX(2px); stroke: var(--ink); }
-  @media (max-width: 520px) { .news .tile { display: none; } .news { font-size: 13px; } }
+  @media (max-width: 520px) { .news { font-size: 13px; } }
   .pill { display: inline-block; padding: 6px 14px; border-radius: 999px; font-size: 13px; font-weight: 500; color: var(--muted); background: var(--surface); box-shadow: var(--raise); }
   h1 {
     margin: 28px 0 0;
@@ -388,6 +387,9 @@
   .kinds p { margin: 0; color: var(--muted); font-size: 16px; }
   .kinds code { font-size: 13px; color: var(--muted); padding: 6px 10px; border-radius: 8px; background: rgba(var(--tint), .04); box-shadow: inset 0 1px 1px rgba(17, 17, 26, .05); white-space: nowrap; }
   .kinds code::before { content: "$ "; color: var(--faint); }
+  /* A key rather than a command, and keys named inside the text. */
+  .kinds code.key::before, .kinds p code::before { content: none; }
+  .kinds p code { padding: 1px 5px; border-radius: 5px; font-size: .85em; color: var(--ink); }
 
   /* A plan under review, drawn as leaf draws it: blocks on a rail, notes in
      the margin's colors, the verdict at the bottom. */
@@ -513,39 +515,6 @@
   nav .opt.heart svg { width: 13px; height: 13px; fill: var(--paper); transition: transform .3s var(--ease); }
   nav .opt.heart:hover svg { transform: scale(1.18); }
 
-  .backers {
-    display: inline-flex; align-items: center; gap: 4px;
-    max-width: 100%; margin-top: 22px; padding: 6px;
-    border-radius: 999px;
-    background: var(--surface); box-shadow: var(--raise);
-  }
-  .backers-cta {
-    display: inline-flex; align-items: center; gap: 12px;
-    padding: 0 10px 0 0; border: 0; border-radius: 999px; background: none;
-    font: 500 13px var(--sans); letter-spacing: -.01em; color: var(--muted);
-    transition: color .2s var(--ease);
-  }
-  .backers-cta:hover { color: var(--ink); }
-  .stack { display: flex; }
-  .stack > * { width: 28px; height: 28px; margin-left: -8px; border-radius: 50%; box-shadow: 0 0 0 2px var(--surface); }
-  .stack > :first-child { margin-left: 0; }
-  .seat-dot { display: grid; place-items: center; background: var(--well); color: var(--faint); transition: color .2s var(--ease), transform .35s var(--ease); }
-  .seat-dot svg { width: 12px; height: 12px; }
-  .backers-cta:hover .seat-dot:last-child { color: var(--paper); transform: rotate(90deg); }
-  .backers b { font-weight: 500; color: var(--ink); }
-
-  /* Sponsor faces: overlapping avatars that lift apart on hover, each with its name above. */
-  .faces { display: flex; margin: 0 6px 0 0; padding: 0; list-style: none; }
-  .faces[hidden] { display: none; }
-  .faces li { margin-left: -8px; transition: margin .3s var(--ease); }
-  .faces li:first-child { margin-left: 0; }
-  .faces:hover li { margin-left: 2px; }
-  .faces:hover li:first-child { margin-left: 0; }
-  .faces li > * { position: relative; display: block; border-radius: 50%; transition: transform .25s var(--ease); }
-  .faces li > :hover, .faces a:focus-visible { transform: translateY(-3px); z-index: 1; }
-  .faces img, .faces .initial { width: 30px; height: 30px; border-radius: 50%; font-size: 13px; box-shadow: 0 0 0 2px var(--surface); }
-  .faces img { display: block; background: var(--well); }
-  .faces .more { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; font: 500 11px var(--sans); font-variant-numeric: tabular-nums; color: var(--muted); background: var(--well); box-shadow: 0 0 0 2px var(--surface); }
   /* The sponsor's name floats above their face on hover. */
   [data-name]::after {
     content: attr(data-name);
@@ -561,6 +530,40 @@
 
   .plus { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
   .initial { width: 52px; height: 52px; display: grid; place-items: center; border-radius: 50%; font-style: normal; font-weight: 600; color: #fff; background: linear-gradient(180deg, color-mix(in oklab, var(--c, var(--paper)) 72%, white), var(--c, var(--paper))); }
+
+  /* Company sponsors: one $29 price. Each shows in the hero line and as a tile in
+     #companies, linked to its site. Its initial stands in when the site has no icon. */
+  .co-icon { width: 28px; height: 28px; border-radius: 7px; flex: none; object-fit: contain; font-size: 13px; }
+  .co-hero {
+    display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px 18px;
+    max-width: 640px; margin: 26px 0 0;
+    font-size: 13px; color: var(--faint);
+  }
+  .co-hero a { position: relative; display: inline-flex; align-items: center; gap: 7px; font-weight: 500; color: var(--muted); transition: color .2s var(--ease); }
+  .co-hero a:hover { color: var(--ink); }
+  .co-hero .co-icon { width: 20px; height: 20px; border-radius: 5px; font-size: 11px; }
+  .co-hero .co-join { gap: 5px; color: var(--faint); }
+  .co-hero .co-join svg { width: 12px; height: 12px; transition: transform .35s var(--ease); }
+  .co-hero .co-join:hover svg { color: var(--paper); transform: rotate(90deg); }
+
+  .co-grid { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; width: 100%; max-width: 760px; margin: 44px 0 0; padding: 0; list-style: none; }
+  .co-grid li { width: 172px; }
+  .co-grid li > * {
+    position: relative; display: grid; place-items: center; align-content: center; gap: 10px;
+    height: 112px; padding: 0 14px; border-radius: 18px;
+    font-size: 14px; font-weight: 500; letter-spacing: -.01em; text-align: center;
+    background: var(--surface); box-shadow: inset 0 0 0 1px rgba(var(--tint), .07);
+    transition: transform .25s var(--ease), box-shadow .25s var(--ease), color .2s var(--ease);
+  }
+  .co-grid a:hover { transform: translateY(-2px); box-shadow: inset 0 0 0 1px rgba(var(--tint), .07), var(--raise); }
+  .co-grid .name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .co-grid .ghost > * { color: var(--faint); background: none; box-shadow: inset 0 0 0 1.5px rgba(var(--tint), .12); }
+  .co-grid .ghost > :hover { color: var(--ink); box-shadow: inset 0 0 0 1.5px rgba(var(--tint), .24); }
+  .co-grid .ghost svg { width: 14px; height: 14px; transition: transform .35s var(--ease); }
+  .co-grid .ghost > :hover svg { color: var(--paper); transform: rotate(90deg); }
+  @media (max-width: 420px) { .co-grid li { width: calc(50% - 5px); } }
+  #companies .fine a { color: var(--muted); transition: color .2s var(--ease); }
+  #companies .fine a:hover { color: var(--ink); }
 
   /* Sponsor orbs: every sponsor's face drifts in the hero's margins, biggest backers biggest,
      leaning away from the cursor. Laid out by script; hidden when the margins are too narrow. */
@@ -639,14 +642,14 @@
   .btn:active { transform: scale(.98); }
   .btn:disabled { opacity: .6; cursor: progress; transform: none; }
   .btn svg { width: 15px; height: 15px; fill: #ff6b81; }
-  #sponsors .btn { margin-top: 36px; }
-  #sponsors .role {
+  #sponsors .btn, #companies .btn { margin-top: 36px; }
+  #sponsors .role, #companies .role {
     padding: 0 4px; border-radius: 5px;
     font-weight: 600; letter-spacing: -.02em; color: #d63384;
     background: color-mix(in oklab, #eb459e 16%, transparent);
   }
   @media (prefers-color-scheme: dark) {
-    #sponsors .role { color: #ff8dc7; background: color-mix(in oklab, #eb459e 28%, transparent); }
+    #sponsors .role, #companies .role { color: #ff8dc7; background: color-mix(in oklab, #eb459e 28%, transparent); }
   }
   .fine { margin: 14px 0 0; font-size: 13px; color: var(--faint); }
   /* A thank-you note after checkout. */
@@ -698,6 +701,8 @@
   <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20.5s-7.5-4.6-9.3-9.4C1.5 7.9 3.6 4.5 7 4.5c2 0 3.5 1.1 5 3 1.5-1.9 3-3 5-3 3.4 0 5.5 3.4 4.3 6.6-1.8 4.8-9.3 9.4-9.3 9.4Z"/></symbol>
   <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2.5" width="12" height="19" rx="3"/><path d="M10.5 5.5h3"/></symbol>
   <symbol id="i-board" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/></symbol>
+  <symbol id="i-db" viewBox="0 0 24 24"><ellipse cx="12" cy="5.5" rx="7.5" ry="3"/><path d="M4.5 5.5v13c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3v-13M4.5 12c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9.5h18M3 15h18M9 4v16"/></symbol>
   <symbol id="i-arrow" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5"/></symbol>
   <symbol id="i-plus" viewBox="0 0 16 16"><path class="plus" d="M8 3v10M3 8h10"/></symbol>
   <symbol id="i-pr"viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5v7M18 15.5V10a3 3 0 0 0-3-3h-4M13 4.5 10.5 7 13 9.5"/></symbol>
@@ -714,7 +719,9 @@
       <a href="#prs" style="--c: var(--pr)"><i class="tile"><svg><use href="#i-pr"/></svg></i><span><b>Pull requests</b>Your GitHub review queue</span></a>
       <a href="#board" style="--c: var(--gold)"><i class="tile"><svg><use href="#i-board"/></svg></i><span><b>Whiteboard</b>Sketch with your agent</span></a>
       <a href="#browser" style="--c: var(--web)"><i class="tile"><svg><use href="#i-web"/></svg></i><span><b>Browser</b>Point at a page, ask</span></a>
-      <a href="#simulator" style="--c: var(--docs)"><i class="tile"><svg><use href="#i-phone"/></svg></i><span><b>Simulator <em>New</em></b>iPhone apps beside your agent</span></a>
+      <a href="#simulator" style="--c: var(--docs)"><i class="tile"><svg><use href="#i-phone"/></svg></i><span><b>Simulator</b>iPhone apps beside your agent</span></a>
+      <a href="#data" style="--c: var(--diff)"><i class="tile"><svg><use href="#i-db"/></svg></i><span><b>Databases <em>New</em></b>SQLite and Postgres tables</span></a>
+      <a href="#sheets" style="--c: var(--gold)"><i class="tile"><svg><use href="#i-grid"/></svg></i><span><b>Spreadsheets</b>CSV and Excel in a grid</span></a>
       <a href="#rex" class="wide"><img src="rex.png" width="26" height="26" alt=""><span><b>Rex</b>Every action in the command palette</span></a>
     </div>
     <a class="opt heart" href="/sponsor" aria-label="Sponsor"><svg aria-hidden="true"><use href="#i-heart"/></svg><span>Sponsor</span></a>
@@ -730,7 +737,7 @@
   <header class="hero">
     <div class="hero-top" id="hero-top">
     <div class="orbit" id="orbit" aria-hidden="true"></div>
-    <a class="news ver" href="#simulator"><span class="news-tag">New in v0.19</span><i class="tile" style="--c: var(--docs)"><svg><use href="#i-phone"/></svg></i>Run iPhone simulators beside your agent<svg class="news-go" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+    <a class="news ver" href="#data"><span class="news-tag">v0.20</span>Browse SQLite and Postgres in the terminal<svg class="news-go" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-arrow"/></svg></a>
     <h1>
       <span class="line">Read <span class="chip" style="--c: var(--paper); --r: -2deg"><i class="tile"><svg><use href="#i-paper"/></svg></i>papers</span> <span class="chip" style="--c: var(--book); --r: 1.5deg"><i class="tile"><svg><use href="#i-book"/></svg></i>books</span> and <span class="chip" style="--c: var(--docs); --r: -1deg"><i class="tile"><svg><use href="#i-docs"/></svg></i>docs</span></span>
       <span class="line">Review <span class="chip" style="--c: var(--diff); --r: 1.5deg"><i class="tile"><svg><use href="#i-diff"/></svg></i>diffs</span> and <span class="chip" style="--c: var(--pr); --r: -1.5deg"><i class="tile"><svg><use href="#i-pr"/></svg></i>pull requests</span></span>
@@ -751,13 +758,7 @@
     </div>
     <p class="note">macOS and Linux · <code>leaf upgrade</code> keeps it current</p>
     <a class="rexlink" href="#rex"><img src="rex.png" width="20" height="20" alt="">Ships as a native Rex plugin →</a>
-    <div class="backers">
-      <ul class="faces" id="faces" aria-label="Sponsors" hidden></ul>
-      <a class="backers-cta" href="/sponsor">
-        <span class="stack" id="backer-stack" aria-hidden="true"><i class="seat-dot"><svg><use href="#i-plus"/></svg></i><i class="seat-dot"><svg><use href="#i-plus"/></svg></i><i class="seat-dot"><svg><use href="#i-plus"/></svg></i></span>
-        <span id="backer-text">These seats are open. <b>Be leaf's first sponsor</b></span>
-      </a>
-    </div>
+    <p class="co-hero" id="co-hero"><a class="co-join" href="/sponsor?as=company"><svg aria-hidden="true"><use href="#i-plus"/></svg>Your company here</a></p>
     </div>
 
     <div class="tilt" id="tilt">
@@ -862,7 +863,7 @@
   </section>
 
   <section id="simulator">
-    <span class="pill">Simulator · New</span>
+    <span class="pill">Simulator</span>
     <h2>Your iPhone app, <span class="hl" style="--hl: var(--hl-blue)">one pane from your agent</span>.</h2>
     <p class="sub">An iOS Simulator on a 3D iPhone in the Rex pane beside you. Tap, drag and type on it yourself, or let your agent drive it with <code>leaf sim</code>. Mark part of the screen and press <code>shift+cmd+a</code> to ask about it.</p>
     <code class="run">leaf sim install</code>
@@ -878,6 +879,42 @@
       </ul>
     </div>
     <p class="note">macOS 13 or later with Xcode. <code>leaf agent setup</code> teaches your agent the rest.</p>
+  </section>
+
+  <section id="data">
+    <span class="pill">Databases · New</span>
+    <h2>Your tables, <span class="hl" style="--hl: var(--hl-green)">without leaving the terminal</span>.</h2>
+    <p class="sub">Open a SQLite file or a PostgreSQL URL. Browse tables and views in a grid, check a table's columns, and run read-only SQL with suggestions as you type. The view refreshes when another process writes.</p>
+    <code class="run">leaf data.db</code>
+    <div class="stage">
+      <span class="scribble" style="top: 16px; right: 7%; --r: 3deg">read-only, so nothing breaks</span>
+      <img src="shots/db.webp" width="1600" height="1051" loading="lazy" alt="leaf showing bookshop.db: tables and views in a sidebar, and the results of a SQL query that ranks books by copies sold, with the query in a drawer below.">
+    </div>
+    <div class="kinds card">
+      <ul>
+        <li><span class="chip" style="--c: var(--diff)"><i class="tile"><svg><use href="#i-db"/></svg></i>SQLite</span><p>Tables and views in a grid. Press <code>i</code> for a table's columns.</p><code>leaf data.db</code></li>
+        <li><span class="chip" style="--c: var(--web)"><i class="tile"><svg><use href="#i-db"/></svg></i>Postgres</span><p>The same viewer over a URL, with TLS verified by default.</p><code>leaf postgres://…</code></li>
+        <li><span class="chip" style="--c: var(--pr)"><i class="tile"><svg><use href="#i-docs"/></svg></i>SQL</span><p>Press <code>x</code> to query. Tables and columns are suggested as you type.</p><code class="key">ctrl+r</code></li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="sheets">
+    <span class="pill">Spreadsheets</span>
+    <h2>CSV and Excel, <span class="hl" style="--hl: var(--hl-yellow)">in a real grid</span>.</h2>
+    <p class="sub">Spreadsheets open in cells, with the header row pinned and numbers lined up. Select a range to see its count, sum and average. Edit CSV and TSV files in place and save them with their delimiter kept.</p>
+    <code class="run">leaf sales.csv</code>
+    <div class="stage">
+      <span class="scribble" style="top: 16px; left: 7%; --r: -3deg">select a range, get the sum</span>
+      <img src="shots/sheet.webp" width="1600" height="1051" loading="lazy" alt="leaf showing sales.csv in a grid with column letters and row numbers. Twelve cells in the Total column are selected, and the bottom line shows their count, sum and average.">
+    </div>
+    <div class="kinds card">
+      <ul>
+        <li><span class="chip" style="--c: var(--gold)"><i class="tile"><svg><use href="#i-grid"/></svg></i>Browse</span><p>Find with <code>/</code>, sort with <code>s</code>, filter with <code>F</code>, go to a cell with <code>:</code>.</p><code>leaf budget.xlsx</code></li>
+        <li><span class="chip" style="--c: var(--diff)"><i class="tile"><svg><use href="#i-board"/></svg></i>Edit</span><p>CSV and TSV cells, rows and columns, with undo. <code>ctrl+s</code> saves.</p><code class="key">e</code></li>
+        <li><span class="chip" style="--c: var(--paper)"><i class="tile"><svg><use href="#i-skill"/></svg></i>Ask</span><p>Send the selected cells and the header row to your agent with a question.</p><code class="key">@</code></li>
+      </ul>
+    </div>
   </section>
 
   <section id="rex">
@@ -928,6 +965,16 @@
         <h3>Stays local</h3><p>One file on your machine. No account, no sync.</p>
       </div>
     </div>
+  </section>
+
+  <section id="companies">
+    <span class="pill">Companies</span>
+    <h2>Companies that <span class="hl" style="--hl: var(--hl-blue)">back leaf</span>.</h2>
+    <p class="sub">Your company's icon and name go at the top of this page and here, linked to your site. You also get the <span class="role">@sponsor</span> role in the leaf Discord.</p>
+    <ul class="co-grid" id="co-grid">
+      <li class="ghost"><a href="/sponsor?as=company"><svg aria-hidden="true"><use href="#i-plus"/></svg>Your company</a></li>
+    </ul>
+    <p class="fine">One-time. $29.</p>
   </section>
 
   <section id="sponsors">
@@ -1173,10 +1220,12 @@
     }, 1600);
   }
 
-  // Sponsors: the hero orbs, the hero pill and the wall all fill from
-  // /api/sponsors ([{ name, github? }], biggest total first). Giving happens on /sponsor.
+  // Sponsors: the company line and #companies, the hero orbs and the wall all
+  // fill from /api/sponsors ({ people: [{ name, github? }], companies:
+  // [{ name, domain }] }). Giving happens on /sponsor.
   {
     const LOGIN = /^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38}$/i;
+    const DOMAIN = /^(?=.{1,253}$)(?:[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?\.)+[a-z]{2,63}$/;
     const PENDING = "leaf-sponsor-pending";
     const avatarOf = (login, size) => `https://avatars.githubusercontent.com/${encodeURIComponent(login)}?s=${size}`;
     const HUES = ["--paper", "--book", "--docs", "--diff", "--pr", "--web"];
@@ -1191,6 +1240,56 @@
       i.style.setProperty("--c", `var(${hue})`);
       return i;
     };
+    // A company's icon, served by /api/favicon; its initial when the site has none.
+    const iconOf = (c, px) => {
+      const img = el("img", { src: `/api/favicon?domain=${encodeURIComponent(c.domain)}`, alt: "", width: px, height: px, loading: "lazy", className: "co-icon" });
+      img.addEventListener("error", () => {
+        const i = face({ name: c.name }, px);
+        i.classList.add("co-icon");
+        img.replaceWith(i);
+      }, { once: true });
+      return img;
+    };
+    const companyLink = (c) => el("a", { href: `https://${c.domain}`, rel: "sponsored noopener", ariaLabel: `${c.name}, ${c.domain}` });
+
+    // Companies show twice: a line under the install command (the first few, then
+    // a count) and a tile each in #companies. Both end with an open spot.
+    const HERO_SHOWN = 6;
+    const joinLink = (text) => {
+      const a = el("a", { className: "co-join", href: "/sponsor?as=company" });
+      a.innerHTML = '<svg aria-hidden="true"><use href="#i-plus"/></svg>';
+      a.append(text);
+      return a;
+    };
+    const renderCompanies = (companies) => {
+      const shown = companies.slice(0, HERO_SHOWN).map((c) => {
+        const a = companyLink(c);
+        a.dataset.name = `${c.domain} ↗`;
+        a.append(iconOf(c, 20), c.name);
+        return a;
+      });
+      const rest = companies.length - shown.length;
+      const more = rest > 0 ? [el("a", { href: "#companies", textContent: `+${rest} more` })] : [];
+      $("co-hero").replaceChildren(
+        ...(shown.length ? ["Sponsored by", ...shown, ...more, joinLink("You?")] : [joinLink("Your company here")]),
+      );
+
+      const tiles = companies.map((c) => {
+        const a = companyLink(c);
+        a.dataset.name = `${c.domain} ↗`;
+        a.append(iconOf(c, 28), el("span", { className: "name", textContent: c.name }));
+        const li = el("li");
+        li.append(a);
+        return li;
+      });
+      const ghost = el("li", { className: "ghost" });
+      const join = el("a", { href: "/sponsor?as=company" });
+      join.innerHTML = '<svg aria-hidden="true"><use href="#i-plus"/></svg>';
+      join.append("Your company");
+      ghost.append(join);
+      $("co-grid").replaceChildren(...tiles, ghost);
+    };
+
     // A sponsor links to their GitHub; one without a login is just a name.
     const holder = (s) =>
       s.github
@@ -1288,8 +1387,9 @@
       }, { passive: true });
     }
 
-    // Fill the orbs, the hero pill and the wall from the sponsor list. Safe to call again.
-    const render = (sponsors) => {
+    // Fill the companies, the orbs and the wall. Safe to call again.
+    const render = ({ people: sponsors, companies }) => {
+      renderCompanies(companies);
       sponsorsNow = sponsors;
       ready = true;
       relayout();
@@ -1307,35 +1407,20 @@
       join.append(plus(), "You?");
       open.append(join);
       $("wall").replaceChildren(...wall, open);
-
-      // The pill always keeps a short row of faces, wide screens included.
-      const SHOWN = 6;
-      const faces = sponsors.slice(0, SHOWN).map((s) => {
-        const inner = holder(s);
-        inner.dataset.name = s.name;
-        inner.append(face(s, 30));
-        const li = el("li");
-        li.append(inner);
-        return li;
-      });
-      if (sponsors.length > SHOWN) {
-        const li = el("li");
-        const a = el("a", { href: "#sponsors", className: "more", textContent: `+${sponsors.length - SHOWN}` });
-        a.dataset.name = "See everyone";
-        li.append(a);
-        faces.push(li);
-      }
-      const row = $("faces"), stack = $("backer-stack");
-      row.replaceChildren(...faces);
-      row.hidden = false;
-      stack.replaceChildren(stack.lastElementChild);
-      const n = sponsors.length;
-      $("backer-text").innerHTML = `Backed by ${n} ${n === 1 ? "person" : "people"}. <b>Join them</b>`;
     };
     const load = (init) =>
       fetch("/api/sponsors", init)
         .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`/api/sponsors ${res.status}`))))
-        .then((list) => (Array.isArray(list) ? list.filter((s) => typeof s?.name === "string" && (!s.github || LOGIN.test(s.github))) : []));
+        .then((wall) => {
+          // Before companies, the list was a bare array of people.
+          const people = Array.isArray(wall) ? wall : Array.isArray(wall?.people) ? wall.people : [];
+          const companies = Array.isArray(wall?.companies) ? wall.companies : [];
+          return {
+            people: people.filter((s) => typeof s?.name === "string" && (!s.github || LOGIN.test(s.github))),
+            companies: companies.filter(validCompany),
+          };
+        });
+    const validCompany = (c) => typeof c?.name === "string" && DOMAIN.test(c.domain ?? "");
     const same = (a, b) => (a.github && b.github ? a.github.toLowerCase() === b.github.toLowerCase() : !a.github && !b.github && a.name === b.name);
 
     // Back from checkout: say thanks (or say it didn't go through), then tidy the URL.
@@ -1345,25 +1430,34 @@
     if (params.has("sponsor") && status === "succeeded") {
       try { pending = JSON.parse(sessionStorage.getItem(PENDING) ?? "null"); } catch {}
     }
-    if (pending && (typeof pending.name !== "string" || (pending.github && !LOGIN.test(pending.github)))) pending = null;
+    // A pending company is { kind: "company", name, domain }; a person is { name, github? }.
+    const pendingCompany = pending?.kind === "company";
+    if (pendingCompany ? !validCompany(pending) : pending && (typeof pending.name !== "string" || (pending.github && !LOGIN.test(pending.github)))) pending = null;
 
+    const empty = { people: [], companies: [] };
     if (!pending) {
-      load().then(render).catch((e) => { console.warn("Sponsor list unavailable; the open spots still show.", e); render([]); });
+      load().then(render).catch((e) => { console.warn("Sponsor list unavailable; the open spots still show.", e); render(empty); });
     } else {
       // The webhook usually lands after they do, so show them straight away, then
       // keep checking until the server has them too.
-      const withPending = (list) => (list.some((s) => same(s, pending)) ? list : [pending, ...list]);
+      const listed = (wall) => (pendingCompany ? wall.companies.some((c) => c.domain === pending.domain) : wall.people.some((s) => same(s, pending)));
+      const withPending = (wall) => {
+        if (listed(wall)) return wall;
+        if (!pendingCompany) return { ...wall, people: [pending, ...wall.people] };
+        const { name, domain } = pending;
+        return { ...wall, companies: [...wall.companies, { name, domain }] };
+      };
       let tries = 0;
       const check = () =>
         load({ cache: "no-store" })
-          .then((list) => {
-            render(withPending(list));
-            if (list.some((s) => same(s, pending))) {
+          .then((wall) => {
+            render(withPending(wall));
+            if (listed(wall)) {
               try { sessionStorage.removeItem(PENDING); } catch {}
             } else if (++tries < 20) setTimeout(check, 4000);
           })
           .catch((e) => { console.warn("Sponsor list unavailable; retrying.", e); if (++tries < 20) setTimeout(check, 4000); });
-      render([pending]);
+      render(withPending(empty));
       check();
     }
 

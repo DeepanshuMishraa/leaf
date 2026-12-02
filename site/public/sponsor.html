@@ -226,6 +226,16 @@
   .amounts:has([value="50"]:checked) .thumb { --i: 3; }
   .amounts:has([value="100"]:checked) .thumb { --i: 4; }
   .amounts:not(:has(:checked)) .thumb { opacity: 0; scale: .9; }
+  /* Individual or company: the same switcher with two spots. */
+  .who { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 26px; }
+  .who .thumb { --i: 0; width: calc((100% - 12px) / 2); }
+  .who:has([value="company"]:checked) .thumb { --i: 1; }
+  /* Each view shows only its own parts. */
+  main:has(#who-company:checked) [data-for="person"],
+  main:not(:has(#who-company:checked)) [data-for="company"] { display: none; }
+
+  .field-in img.icon { border-radius: 6px; background: none; }
+
   .btn .label { display: inline-block; }
   .custom { margin-top: 6px; }
 
@@ -275,15 +285,21 @@
 <main>
   <h1>Sponsor leaf</h1>
   <p class="backed" id="backed" hidden></p>
-  <p class="sub">A one-time sponsor membership. You choose the amount. leaf stays free, and the membership is what you are buying.</p>
+  <p class="sub">A one-time sponsor membership. <span data-for="person">You choose the amount.</span><span data-for="company">Companies pay $29.</span> leaf stays free, and the membership is what you are buying.</p>
+  <div class="amounts who" role="radiogroup" aria-label="Sponsor as">
+    <i class="thumb" aria-hidden="true"></i>
+    <label><input type="radio" name="who" value="person" id="who-person" checked><span>Individual</span></label>
+    <label><input type="radio" name="who" value="company" id="who-company"><span>Company</span></label>
+  </div>
   <ul class="gets">
     <li><b>Discord</b> You'll get an invite to <span class="discord-mark" data-name="Discord" tabindex="0" role="img" aria-label="Discord"><svg viewBox="0 0 256 199" aria-hidden="true"><path fill="#5865F2" d="M216.856 16.597A208.502 208.502 0 0 0 164.042 0c-2.275 4.113-4.933 9.645-6.766 14.046-19.692-2.961-39.203-2.961-58.533 0-1.832-4.4-4.55-9.933-6.846-14.046a207.809 207.809 0 0 0-52.855 16.638C5.618 67.147-3.443 116.4 1.087 164.956c22.169 16.555 43.653 26.612 64.775 33.193A161.094 161.094 0 0 0 79.735 175.3a136.413 136.413 0 0 1-21.846-10.632 108.636 108.636 0 0 0 5.356-4.237c42.122 19.702 87.89 19.702 129.51 0a131.66 131.66 0 0 0 5.355 4.237 136.07 136.07 0 0 1-21.886 10.653c4.006 8.02 8.638 15.67 13.873 22.848 21.142-6.58 42.646-16.637 64.815-33.213 5.316-56.288-9.08-105.09-38.056-148.36ZM85.474 135.095c-12.645 0-23.015-11.805-23.015-26.18s10.149-26.2 23.015-26.2c12.867 0 23.236 11.804 23.015 26.2.02 14.375-10.148 26.18-23.015 26.18Zm85.051 0c-12.645 0-23.014-11.805-23.014-26.18s10.148-26.2 23.014-26.2c12.867 0 23.236 11.804 23.015 26.2 0 14.375-10.148 26.18-23.015 26.18Z"/></svg></span> and the <span class="role">@sponsor</span> role, which only sponsors have.</li>
     <li><b>Early looks.</b> In that server you see previews of the next leaf release, and of other work, before they are public. You can send feature requests there.</li>
-    <li><b>Your name.</b> It goes on the homepage, with your GitHub avatar if you add one.</li>
+    <li data-for="person"><b>Your name.</b> It goes on the homepage, with your GitHub avatar if you add one.</li>
+    <li data-for="company"><b>Your company.</b> Its icon and name go at the top of the homepage and in its Companies section, linked to your site.</li>
   </ul>
 
   <form id="sp-form" novalidate>
-    <fieldset>
+    <fieldset data-for="person">
       <legend>Amount</legend>
       <div class="amounts">
         <i class="thumb" aria-hidden="true"></i>
@@ -296,14 +312,18 @@
       <span class="field-in custom"><span class="pre">$</span><input name="custom" inputmode="decimal" placeholder="Other amount" aria-label="Other amount in US dollars"></span>
     </fieldset>
     <label>
-      <span class="lab">Name</span>
+      <span class="lab"><span data-for="person">Name</span><span data-for="company">Company</span></span>
       <span class="field-in"><input name="name" autocomplete="name" maxlength="80" placeholder="Ada Lovelace" required></span>
+    </label>
+    <label data-for="company">
+      <span class="lab">Website</span>
+      <span class="field-in"><input name="website" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false" maxlength="253" placeholder="acme.com"><img class="icon" id="sp-icon" alt="" width="24" height="24"></span>
     </label>
     <label>
       <span class="lab">Email <em>· for your invite</em></span>
       <span class="field-in"><input name="email" type="email" autocomplete="email" maxlength="254" placeholder="ada@example.com" required></span>
     </label>
-    <label>
+    <label data-for="person">
       <span class="lab">GitHub <em>· optional, for your avatar</em></span>
       <span class="field-in"><span class="pre">@</span><input name="github" autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="39" placeholder="username"><img id="sp-avatar" alt="" width="24" height="24"></span>
     </label>
@@ -334,16 +354,20 @@
   // homepage (/?sponsor=done), which thanks them and shows their face.
   {
     const $ = (id) => document.getElementById(id);
-    const form = $("sp-form"), err = $("sp-err"), go = $("sp-go"), avatar = $("sp-avatar"), backed = $("backed");
-    // Unique sponsors from the wall. Hidden until the count is real.
+    const form = $("sp-form"), err = $("sp-err"), go = $("sp-go"), avatar = $("sp-avatar"), icon = $("sp-icon"), backed = $("backed");
+    const asCompany = $("who-company");
+    // Unique sponsors from the wall, people and companies. Hidden until the count is real.
     fetch("/api/sponsors")
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error(String(res.status)))))
-      .then((list) => {
-        if (!Array.isArray(list) || !list.length) return;
-        const n = list.length;
+      .then((wall) => {
+        // Before companies, the list was a bare array of people.
+        const people = Array.isArray(wall) ? wall : Array.isArray(wall?.people) ? wall.people : [];
+        const companies = Array.isArray(wall?.companies) ? wall.companies : [];
+        const n = people.length + companies.length;
+        if (!n) return;
         const count = document.createElement("span");
         count.className = "count";
-        count.textContent = `${n} ${n === 1 ? "person" : "folks"}`;
+        count.textContent = `${n} ${n === 1 ? "sponsor" : "sponsors"}`;
         backed.replaceChildren("Backed by ", count);
         backed.hidden = false;
       })
@@ -352,8 +376,23 @@
     const PENDING = "leaf-sponsor-pending";
     const nameInput = form.elements.namedItem("name");
 
-    // The amount in cents: a preset, or a custom one (up to two decimals) that clears the presets.
+    // The same rules as company.js: "Acme.com/about" and "https://www.acme.com" give "acme.com".
+    const DOMAIN = /^(?=.{1,253}$)(?:[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?\.)+[a-z]{2,63}$/;
+    // The same price as COMPANY_CENTS in company.js; the server sets it either way.
+    const COMPANY_CENTS = 2900;
+    const domainOf = (website) => {
+      const raw = website.trim();
+      let url;
+      try { url = new URL(/^[a-z][a-z\d+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`); } catch { return null; }
+      if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+      const host = url.hostname.toLowerCase().replace(/^www\./, "");
+      return DOMAIN.test(host) ? host : null;
+    };
+
+    // The amount in cents. A company pays the one company price. A person picks a
+    // preset, or a custom amount (up to two decimals) that clears the presets.
     const amount = () => {
+      if (asCompany.checked) return COMPANY_CENTS;
       const custom = form.custom.value.trim();
       const dollars = custom !== "" ? custom : form.querySelector("[name=preset]:checked")?.value;
       if (!dollars || !/^\d+(\.\d{1,2})?$/.test(dollars)) return NaN;
@@ -388,6 +427,34 @@
       r.addEventListener("change", () => { form.custom.value = ""; relabel(); });
     }
 
+    // Individual or company. /sponsor?as=company opens on the company view.
+    const switchWho = () => {
+      const company = asCompany.checked;
+      nameInput.placeholder = company ? "Acme" : "Ada Lovelace";
+      nameInput.autocomplete = company ? "organization" : "name";
+      err.hidden = true;
+      relabel();
+    };
+    for (const r of document.querySelectorAll("[name=who]")) r.addEventListener("change", switchWho);
+    if (new URLSearchParams(location.search).get("as") === "company") {
+      asCompany.checked = true;
+      switchWho();
+    }
+
+    // The site's icon shows up beside the field once the address is real.
+    let iconLookup;
+    form.website.addEventListener("input", () => {
+      clearTimeout(iconLookup);
+      icon.classList.remove("on");
+      const domain = domainOf(form.website.value);
+      if (!domain) return;
+      iconLookup = setTimeout(() => {
+        icon.onload = () => icon.classList.add("on");
+        icon.onerror = () => icon.classList.remove("on");
+        icon.src = `/api/favicon?domain=${encodeURIComponent(domain)}`;
+      }, 450);
+    });
+
     // The GitHub avatar shows up beside the field once the login is real.
     let lookup;
     form.github.addEventListener("input", () => {
@@ -405,14 +472,23 @@
     const showError = (message) => { err.textContent = message; err.hidden = false; };
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
+      const company = asCompany.checked;
       const name = nameInput.value.trim();
       const email = form.email.value.trim();
       const github = form.github.value.trim().replace(/^@/, "");
+      const domain = domainOf(form.website.value);
       const cents = amount();
       if (!Number.isSafeInteger(cents) || cents < 100) { showError("Enter an amount of $1 or more."); form.custom.focus(); return; }
-      if (!name) { showError("Add the name you'd like shown."); nameInput.focus(); return; }
+      if (!name) { showError(company ? "Add your company's name." : "Add the name you'd like shown."); nameInput.focus(); return; }
+      if (company && !domain) { showError("Enter your company's website, such as acme.com."); form.website.focus(); return; }
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { showError("Enter a valid email so the invite reaches you."); form.email.focus(); return; }
-      if (github && !LOGIN.test(github)) { showError("That GitHub username doesn't look right. Fix it or leave it empty."); form.github.focus(); return; }
+      if (!company && github && !LOGIN.test(github)) { showError("That GitHub username doesn't look right. Fix it or leave it empty."); form.github.focus(); return; }
+      const payload = company
+        ? { kind: "company", name, email, website: domain }
+        : { name, email, github, cents };
+      const pending = company
+        ? { kind: "company", name, domain }
+        : github ? { name, github } : { name };
 
       err.hidden = true;
       go.disabled = true;
@@ -421,12 +497,12 @@
         const res = await fetch("/api/sponsor", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ name, email, github, cents }),
+          body: JSON.stringify(payload),
         });
         const data = await res.json().catch(() => null);
         if (res.ok && typeof data?.url === "string") {
           // Remembered so the homepage can show them the moment they return.
-          try { sessionStorage.setItem(PENDING, JSON.stringify(github ? { name, github } : { name })); } catch {}
+          try { sessionStorage.setItem(PENDING, JSON.stringify(pending)); } catch {}
           location.href = data.url;
           return;
         }

@@ -2,6 +2,7 @@
 // `curl -fsSL https://leaf.dipxsy.app | sh`, plus the sponsor API. Every other
 // path is a static file.
 
+import { favicon } from "./favicon.js";
 import { sponsor } from "./sponsor.js";
 import { list, webhook } from "./sponsors.js";
 
@@ -13,9 +14,10 @@ const UNFURL =
   /discordbot|twitterbot|facebookexternalhit|facebot|slackbot|linkedinbot|telegrambot|whatsapp|embedly|pinterest|redditbot|applebot|bingpreview|skypeuripreview|quora link preview|vkshare|imessagebot/i;
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname === "/api/sponsor") return sponsor(request, env);
+    if (url.pathname === "/api/favicon") return favicon(request, ctx);
     if (url.pathname === "/api/sponsors") return list(env);
     if (url.pathname === "/api/dodo-webhook") return webhook(request, env);
     if (url.pathname === "/discord" || url.pathname === "/discord/") {
