@@ -110,6 +110,7 @@ impl Ink {
             blue: toward,
             accent: toward,
             magenta: toward,
+            ansi: [None; 16],
         })
     }
 
@@ -428,6 +429,7 @@ mod tests {
             blue: [0, 0, 250],
             accent: [0, 0, 250],
             magenta: [200, 0, 200],
+            ansi: [None; 16],
         });
         assert!(
             dark.surface.b > dark.surface.r,
@@ -569,6 +571,7 @@ mod tests {
             blue: [138, 160, 180],
             accent: [224, 93, 58],
             magenta: [177, 147, 168],
+            ansi: [None; 16],
         };
         let ink = Ink::of(charcoal);
         let spread = |c: Rgba| c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b);
@@ -586,6 +589,7 @@ mod tests {
             blue: [9, 105, 218],
             accent: [9, 105, 218],
             magenta: [130, 80, 223],
+            ansi: [None; 16],
         };
         let ink = Ink::of(merino);
         assert!(

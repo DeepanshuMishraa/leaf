@@ -267,6 +267,7 @@ fn catalog_theme(entry: &Value, id: &str) -> Option<Theme> {
             .and_then(hex)
             .unwrap_or(blue),
         magenta: ansi(5).unwrap_or(blue),
+        ansi: std::array::from_fn(ansi),
     })
 }
 
@@ -293,6 +294,7 @@ fn custom_theme(themes: &Value, id: &str) -> Option<Theme> {
         blue,
         accent: palette.get("cursor").and_then(stored).unwrap_or(blue),
         magenta: ansi(5).unwrap_or(blue),
+        ansi: std::array::from_fn(ansi),
     })
 }
 
@@ -368,6 +370,17 @@ mod tests {
                 blue: [0x8a, 0xa0, 0xb4],
                 accent: [0x8a, 0xa0, 0xb4],
                 magenta: [0x8a, 0xa0, 0xb4],
+                ansi: std::array::from_fn(|index| {
+                    [
+                        [0x22, 0x22, 0x22],
+                        [0xd9, 0x6a, 0x4d],
+                        [0x9a, 0xab, 0x84],
+                        [0xcf, 0xae, 0x7a],
+                        [0x8a, 0xa0, 0xb4],
+                    ]
+                    .get(index)
+                    .copied()
+                }),
             })
         );
     }
@@ -392,6 +405,11 @@ mod tests {
                 blue: [204, 204, 204],
                 accent: [204, 204, 204],
                 magenta: [204, 204, 204],
+                ansi: std::array::from_fn(|index| {
+                    [[0; 3], [51; 3], [0, 255, 0], [153; 3], [204; 3]]
+                        .get(index)
+                        .copied()
+                }),
             })
         );
     }

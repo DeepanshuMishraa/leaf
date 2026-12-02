@@ -76,6 +76,7 @@ pub(crate) const HEADING_COLOR_CASES: [(Colors, Color); 2] = [
                 green: [35, 146, 77],
                 accent: [100, 70, 140],
                 magenta: [100, 70, 140],
+                ansi: [None; 16],
             }),
             light: false,
         },

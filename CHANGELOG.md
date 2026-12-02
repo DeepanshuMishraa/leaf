@@ -2,6 +2,10 @@
 
 ## 0.20.1
 
+- Bold text in a reader font keeps every letter's shape. In some fonts, such as Paper Mono, a bold `i` thinned to a hairline or lost its shape.
+- Text in a reader font is sharp on Retina displays. Terminals that report their cells in points, such as Rex, had it drawn at half the pixels and scaled up.
+- Colored text in a reader font, such as inline code, uses the terminal theme's own ANSI colors. Yellow and cyan came from a fixed palette and glared on light themes.
+- Code blocks and tables stay in the terminal font when the reader font is proportional, where each letter sat alone in its cell and the rows read as letter-spaced. Monospaced reader fonts still set them.
 - **Leaf: Minimal Address Bar** works in `leaf browser` again. The address bar hides until the pointer is at the top of the page, and switching the setting reaches open panes, where the bar stayed on all the time (#119).
 - The Nix package builds again on current nixpkgs, where linking failed with `library not found for -lsqlite3`. `package.nix` now provides SQLite (#116).
 - Opening a large diff is faster: pairing the changed lines of a block now takes about a third of the time it did, so a patch with tens of thousands of changed lines shows sooner (#117).

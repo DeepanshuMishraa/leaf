@@ -5188,6 +5188,7 @@ mod tests {
             blue: [0x8a, 0xa0, 0xb4],
             accent: [0xe0, 0x5d, 0x3a],
             magenta: [0xb1, 0x93, 0xa8],
+            ansi: [None; 16],
         };
         let palette = Palette::of_terminal(Some(theme), true);
         assert_eq!(palette, Palette::from_theme(theme));

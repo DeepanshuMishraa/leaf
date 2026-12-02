@@ -14,6 +14,9 @@ pub struct Theme {
     pub accent: Rgb,
     /// ANSI 5, or the blue when the theme gives none.
     pub magenta: Rgb,
+    /// ANSI 0 to 15, each `None` where the theme doesn't say. Text drawn in
+    /// the reader font takes these so it matches the terminal's own text.
+    pub ansi: [Option<Rgb>; 16],
 }
 
 impl Theme {
@@ -31,6 +34,7 @@ impl Theme {
             // Not every terminal answers for its cursor (OSC 12).
             accent: query_color(12).unwrap_or(blue),
             magenta: query_palette(5).unwrap_or(blue),
+            ansi: std::array::from_fn(|index| query_palette(index as u8)),
         })
     }
 

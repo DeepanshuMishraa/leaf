@@ -730,7 +730,7 @@ impl App {
             picker,
             reader_font: None,
             font_notice: None,
-            font_cell: (font.width.max(1), font.height.max(1)),
+            font_cell: readertext::raster_cell((font.width, font.height)),
             font_images: HashMap::new(),
             width: 0,
             laid: HashMap::new(),
@@ -1969,12 +1969,12 @@ impl App {
         if let Ok(window) = crossterm::terminal::window_size()
             && let Some(w) = window.width.checked_div(window.columns).filter(|&n| n > 0)
             && let Some(h) = window.height.checked_div(window.rows).filter(|&n| n > 0)
-            && self.font_cell != (w, h)
+            && self.font_cell != readertext::raster_cell((w, h))
         {
             if self.reader_font.is_some() {
                 self.reflow_reader_font();
             }
-            self.font_cell = (w, h);
+            self.font_cell = readertext::raster_cell((w, h));
         }
         if let Some(kitty) = &mut self.kitty {
             kitty.reset();

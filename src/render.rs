@@ -887,8 +887,9 @@ struct Ctx<'a> {
     cell: (u16, u16),
     family: Option<&'a str>,
     quote_depth: usize,
-    /// The reader font's size on the grid, measured on first use.
-    grid_size: Option<f32>,
+    /// The reader font's size on the grid, measured on first use. `None`
+    /// inside means the font is proportional and the terminal draws the grid.
+    grid_size: Option<Option<f32>>,
 }
 
 /// A unit that can wrap as text or as one indivisible equation.
@@ -1090,12 +1091,17 @@ impl Ctx<'_> {
     }
 
     /// Sets rows `from..` in the reader font with each character in its own
-    /// cell, so code and tables keep their columns.
+    /// cell, so code and tables keep their columns. A proportional font,
+    /// spread one letter to a cell, reads as letter-spaced, so those rows
+    /// stay in the terminal font.
     fn grid_rows(&mut self, from: usize) {
         let Some(family) = self.family else { return };
-        let size = *self
+        let Some(size) = *self
             .grid_size
-            .get_or_insert_with(|| crate::readertext::grid_size(family, self.cell));
+            .get_or_insert_with(|| crate::readertext::grid_size(family, self.cell))
+        else {
+            return;
+        };
         for index in from..self.laid.rows.len() {
             let row = &self.laid.rows[index];
             let Some(left) = row.segs.iter().map(|seg| seg.x).min() else {
@@ -2114,6 +2120,7 @@ mod tests {
                 green: [35, 146, 77],
                 accent: [100, 70, 140],
                 magenta: [100, 70, 140],
+                ansi: [None; 16],
             };
             for (theme, expected) in [(Some(theme), accent), (None, fallback)] {
                 let colors = Colors { theme, light };
@@ -2152,6 +2159,7 @@ mod tests {
             green: [35, 146, 77],
             accent: [100, 70, 140],
             magenta: [120, 40, 140],
+            ansi: [None; 16],
         };
         for (colors, expected) in [
             (
@@ -2725,7 +2733,13 @@ mod tests {
     }
 
     #[test]
-    fn code_and_tables_use_the_reader_font_in_their_terminal_columns() {
+    fn code_and_tables_use_a_monospaced_reader_font_in_their_terminal_columns() {
+        let Some(mono) = ["Menlo", "DejaVu Sans Mono", "Liberation Mono"]
+            .into_iter()
+            .find(|family| crate::readerfont::available(family))
+        else {
+            return;
+        };
         let md = "```\nleaf open notes.md   # read\nleaf                 # pick\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |";
         let reader = |family| {
             layout_reader(
@@ -2739,7 +2753,7 @@ mod tests {
             )
         };
         let terminal = reader(None);
-        let font = reader(Some("Georgia"));
+        let font = reader(Some(mono));
         assert_eq!(font.text, terminal.text);
         let text: String = font.text.iter().collect();
         for (n, _) in text.match_indices('#').chain(text.match_indices('2')) {
@@ -2754,5 +2768,30 @@ mod tests {
         let first = &font.font_rows[&0];
         assert_eq!(first.left, 0.0);
         assert!(first.clusters.first().is_some_and(|c| c.source.is_none()));
+    }
+
+    #[test]
+    fn code_and_tables_stay_in_the_terminal_font_when_the_reader_font_is_proportional() {
+        let Some(serif) = ["Georgia", "DejaVu Serif", "Liberation Serif"]
+            .into_iter()
+            .find(|family| crate::readerfont::available(family))
+        else {
+            return;
+        };
+        let md = "Some prose.\n\n```\nleaf open notes.md\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |";
+        let laid = layout_reader(
+            md,
+            60,
+            (8, 16),
+            &no_images,
+            MarkdownColors::uniform(Color::Blue),
+            LinkUrls::Show,
+            Some(serif),
+        );
+        let text: String = laid.text.iter().collect();
+        let row_of = |needle: &str| laid.locate(text.find(needle).expect("in the text")).0;
+        assert!(laid.font_rows.contains_key(&row_of("prose")));
+        assert!(!laid.font_rows.contains_key(&row_of("notes.md")));
+        assert!(!laid.font_rows.contains_key(&row_of("2")));
     }
 }
