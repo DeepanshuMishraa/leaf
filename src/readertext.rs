@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::ops::Range;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use image::{Pixel, Rgba, RgbaImage};
@@ -385,9 +386,11 @@ impl Line {
                         Angle::ZERO,
                     )));
                 }
-                if run.bold {
-                    render.embolden(run.size * 0.035);
-                }
+                // Terminals thicken their own text (Core Text's font smoothing,
+                // Ghostty's `font-thicken`); without the same, the reader font
+                // looks a weight lighter beside it.
+                let synthetic = if run.bold { run.size * 0.035 } else { 0.0 };
+                render.embolden(synthetic + THICKEN);
                 for glyph in &run.glyphs {
                     render.offset((glyph.x.fract(), -glyph.y.fract()).into());
                     // The rasterizer can leave untouched pixels in a reused mask.
@@ -413,6 +416,20 @@ impl Line {
     }
 }
 
+/// How far each glyph's outline is pushed out, in pixels.
+const THICKEN: f32 = 0.2;
+
+/// Raises a glyph's partial coverage, as terminals do, so the soft pixels on
+/// a stem's edges read as part of it rather than as a pale fringe.
+/// Full and empty coverage stay as they are.
+static COVERAGE: LazyLock<[u8; 256]> = LazyLock::new(|| {
+    const GAMMA: f32 = 1.6;
+    std::array::from_fn(|alpha| {
+        let alpha = alpha as f32 / 255.0;
+        (alpha.powf(1.0 / GAMMA) * 255.0).round() as u8
+    })
+});
+
 fn fill(pixels: &mut RgbaImage, left: f32, right: f32, rows: Range<u16>, [r, g, b]: Rgb) {
     for y in rows {
         for x in left.round().max(0.0) as u32..(right.round() as u32).min(pixels.width()) {
@@ -434,7 +451,7 @@ fn blit(pixels: &mut RgbaImage, image: &swash::scale::image::Image, glyph: &Glyp
             };
             let index = (y * placement.width + x) as usize;
             let rgba = match image.content {
-                Content::Mask => Rgba([r, g, b, image.data[index]]),
+                Content::Mask => Rgba([r, g, b, COVERAGE[usize::from(image.data[index])]]),
                 Content::Color => {
                     let rgba = &image.data[index * 4..index * 4 + 4];
                     Rgba([rgba[0], rgba[1], rgba[2], rgba[3]])
@@ -571,6 +588,55 @@ mod tests {
             image::imageops::crop_imm(&both, 50, 0, 50, 32).to_image(),
             alone
         );
+    }
+
+    #[test]
+    fn partial_coverage_is_raised_and_full_and_empty_stay() {
+        assert_eq!(COVERAGE[0], 0);
+        assert_eq!(COVERAGE[255], 255);
+        assert!(COVERAGE.windows(2).all(|pair| pair[0] <= pair[1]));
+        assert!(COVERAGE[64] > 64 && COVERAGE[128] > 128);
+    }
+
+    #[test]
+    fn regular_text_carries_more_ink_than_its_bare_outline() {
+        let Some(family) = ["Georgia", "DejaVu Serif", "Liberation Serif"]
+            .into_iter()
+            .find(|family| crate::readerfont::available(family))
+        else {
+            return;
+        };
+        let lines = layout(
+            family,
+            "lll",
+            &[],
+            &[(0, Some(0)), (1, Some(1)), (2, Some(2))],
+            0.0..100.0,
+            20,
+            false,
+        );
+        let line = &lines[0];
+        let run = &line.runs[0];
+        let ink = |image: &RgbaImage| image.pixels().map(|p| u32::from(p.0[3])).sum::<u32>();
+        let paint = Paint::new(Style::default(), Colors::DARK, [255; 3]);
+        let drawn = ink(&line.pixels(100, &[paint; 3]));
+        // The same glyphs straight from the rasterizer, with nothing added.
+        let mut bare = 0;
+        SCALE.with_borrow_mut(|context| {
+            let font = swash::FontRef::from_index(run.font.data.as_ref(), run.font.index as usize)
+                .unwrap();
+            let mut scaler = context.builder(font).size(run.size).build();
+            let mut image = swash::scale::image::Image::new();
+            for glyph in &run.glyphs {
+                image.clear();
+                let mut render = Render::new(SOURCES);
+                render.format(Format::Alpha);
+                render.offset((glyph.x.fract(), -glyph.y.fract()).into());
+                assert!(render.render_into(&mut scaler, glyph.id, &mut image));
+                bare += image.data.iter().map(|&a| u32::from(a)).sum::<u32>();
+            }
+        });
+        assert!(drawn > bare * 11 / 10, "drawn {drawn} vs bare {bare}");
     }
 
     #[test]
