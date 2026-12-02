@@ -168,6 +168,9 @@ impl Message {
                     format!("a message of {length} bytes, more than a frame can be"),
                 ));
             }
+            if header[0] == b'F' {
+                return Message::read_frame(from, length).map(Some);
+            }
             let mut body = vec![0; length];
             from.read_exact(&mut body)?;
             // An event from a newer helper is skipped, not fatal.
@@ -175,6 +178,34 @@ impl Message {
                 return Ok(Some(message));
             }
         }
+    }
+
+    /// Reads a frame's body of `length` bytes: its size, then the pixels,
+    /// straight into their own buffer. A frame can be tens of megabytes, and
+    /// cutting the size off the front afterwards would move all of it.
+    fn read_frame(from: &mut impl Read, length: usize) -> io::Result<Message> {
+        let invalid = |why: String| io::Error::new(io::ErrorKind::InvalidData, why);
+        if length < 8 {
+            return Err(invalid(format!("a frame of {length} bytes")));
+        }
+        let mut size = [0u8; 8];
+        from.read_exact(&mut size)?;
+        let width = u32::from_le_bytes([size[0], size[1], size[2], size[3]]);
+        let height = u32::from_le_bytes([size[4], size[5], size[6], size[7]]);
+        let expected = width as usize * height as usize * 4;
+        if length - 8 != expected {
+            return Err(invalid(format!(
+                "a {width}×{height} frame with {} bytes of pixels, not {expected}",
+                length - 8
+            )));
+        }
+        let mut pixels = vec![0; expected];
+        from.read_exact(&mut pixels)?;
+        Ok(Message::Frame {
+            width,
+            height,
+            pixels,
+        })
     }
 
     fn decode(kind: u8, body: Vec<u8>) -> io::Result<Option<Message>> {
@@ -190,27 +221,6 @@ impl Message {
                     return Ok(Some(Message::Request(value.to_string())));
                 }
                 Ok(serde_json::from_value(value).ok().map(Message::Event))
-            }
-            b'F' => {
-                if body.len() < 8 {
-                    return Err(invalid(format!("a frame of {} bytes", body.len())));
-                }
-                let width = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
-                let height = u32::from_le_bytes([body[4], body[5], body[6], body[7]]);
-                let expected = width as usize * height as usize * 4;
-                if body.len() - 8 != expected {
-                    return Err(invalid(format!(
-                        "a {width}×{height} frame with {} bytes of pixels, not {expected}",
-                        body.len() - 8
-                    )));
-                }
-                let mut pixels = body;
-                pixels.drain(..8);
-                Ok(Some(Message::Frame {
-                    width,
-                    height,
-                    pixels,
-                }))
             }
             other => Err(invalid(format!("a message of unknown kind {other}"))),
         }
@@ -326,11 +336,10 @@ impl Rows {
             self.grid = Some(grid);
         }
         let size = frame.width as usize * 4 * usize::from(grid.cell.1);
-        let mut rows = Vec::with_capacity(usize::from(grid.rows));
+        let cut: Vec<&[u8]> = frame.pixels.chunks_exact(size).collect();
+        let rows = keys_of(&cut);
         let mut fresh: Vec<(RowKey, &[u8])> = Vec::new();
-        for pixels in frame.pixels.chunks_exact(size) {
-            let key = row_key(pixels);
-            rows.push(key);
+        for (&key, &pixels) in rows.iter().zip(&cut) {
             if !self.known.contains(&key) && !fresh.iter().any(|(seen, _)| *seen == key) {
                 fresh.push((key, pixels));
             }
@@ -340,6 +349,30 @@ impl Rows {
         self.known = rows.iter().copied().collect();
         Some(Update::Rows { rows, pictures })
     }
+}
+
+/// Names rows by their content on every core: one core takes about 5ms
+/// for a Retina pane, more than half of a frame at 120 a second.
+fn keys_of(rows: &[&[u8]]) -> Vec<RowKey> {
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    let workers = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(rows.len());
+    let per = rows.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        let keys = |chunk: &[&[u8]]| chunk.iter().map(|row| row_key(row)).collect::<Vec<_>>();
+        let jobs: Vec<_> = rows
+            .chunks(per)
+            .map(|chunk| (chunk, scope.spawn(move || keys(chunk))))
+            .collect();
+        // Every row needs its key, in order, so a failed worker's rows are
+        // named here instead.
+        jobs.into_iter()
+            .flat_map(|(chunk, job)| job.join().unwrap_or_else(|_| keys(chunk)))
+            .collect()
+    })
 }
 
 /// Compresses rows on every core: a page's first frame brings them all.
@@ -1258,6 +1291,20 @@ mod tests {
         // Nothing changed: nothing to send.
         let (_, pictures) = rows_of(cut.update(grid, &scrolled).unwrap());
         assert!(pictures.is_empty());
+    }
+
+    #[test]
+    fn rows_named_on_every_core_get_the_keys_one_core_gives_in_order() {
+        let pixels: Vec<u8> = (0..37 * 16).map(|i| (i * 31 % 251) as u8).collect();
+        let rows: Vec<&[u8]> = pixels
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .map(|row| row.as_slice())
+            .collect();
+        let one: Vec<RowKey> = rows.iter().map(|row| row_key(row)).collect();
+        assert_eq!(keys_of(&rows), one);
+        assert!(keys_of(&[]).is_empty());
     }
 
     #[test]

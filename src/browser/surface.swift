@@ -73,9 +73,12 @@ final class Surface: NSObject {
     var pixels = CGSize(width: 1280, height: 800)
     var scale: CGFloat = 2
     var size = NSSize(width: 640, height: 400)
-    /// While a frame is on its way out, the next one waits.
-    var capturing = false
-    /// The last frame sent, read and written only on `output.queue`.
+    /// Frames taken and not yet written out. A few at once keep each stage
+    /// busy: while one frame's pixels are read, the one before is written.
+    var inFlight = 0
+    /// Reads the window server's pictures into frames, in the order taken.
+    let packing = DispatchQueue(label: "leaf.surface.packing", qos: .userInteractive)
+    /// The last frame sent, read and written only on `packing`.
     var lastFrame: Data?
     /// The page's last snapshot, for frames taken while it can't answer.
     var lastPage: CGImage?
@@ -92,10 +95,13 @@ final class Surface: NSObject {
     /// The toolbar button under the pointer, drawn lit.
     var hovered: ToolButton?
 
-    static let busyRate: TimeInterval = 1.0 / 60
+    static let busyRate: TimeInterval = 1.0 / 120
     static let idleRate: TimeInterval = 1.0 / 4
     /// How long after input or a changed frame the busy rate holds.
     static let busyFor: TimeInterval = 1.2
+    /// How many frames may be on their way at once. Two lets reading one
+    /// overlap writing the other; more would only add latency.
+    static let depth = 2
 
     init(output: LeafOutput) {
         self.output = output
@@ -128,6 +134,8 @@ final class Surface: NSObject {
         }
         browser.web.configuration.userContentController.addUserScript(
             WKUserScript(source: Chooser.selectScript, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        browser.web.configuration.userContentController.addUserScript(
+            WKUserScript(source: Surface.videoScript, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         browser.web.onMenu = { [weak self] menu, event in self?.showMenu(menu, for: event) ?? false }
         if let dark = ProcessInfo.processInfo.environment["LEAF_BROWSER_DARK"] {
             NSApp.appearance = NSAppearance(named: dark == "1" ? .darkAqua : .aqua)
@@ -140,6 +148,102 @@ final class Surface: NSObject {
                 (note.object as? NSMenu)?.cancelTrackingWithoutAnimation()
             }
     }
+
+    /// Copies each playing video onto a canvas laid over it. The window
+    /// server leaves video layers out of its picture of a window, so a
+    /// video showed as a black or empty box; a canvas is in the picture.
+    /// The canvas sits right after the video, so the player's controls
+    /// still draw over it, and lets clicks through. A video with media keys
+    /// (DRM) can't be copied and is left alone.
+    static let videoScript = """
+        (() => {
+          const mirrors = new Map();
+          const forget = (video) => {
+            const mirror = mirrors.get(video);
+            if (!mirror) return;
+            mirror.canvas.remove();
+            mirror.observer.disconnect();
+            mirrors.delete(video);
+          };
+          // Placing reads the layout, so it happens when the video's size
+          // changes and now and then, not on every frame.
+          const place = (video) => {
+            const mirror = mirrors.get(video);
+            if (!mirror) return;
+            if (!video.isConnected) return forget(video);
+            const canvas = mirror.canvas;
+            if (canvas.previousSibling !== video) video.after(canvas);
+            const style = getComputedStyle(video);
+            const rect = video.getBoundingClientRect();
+            const s = canvas.style;
+            const shown = rect.width > 0 && rect.height > 0 && style.visibility !== "hidden";
+            s.display = shown ? "block" : "none";
+            if (!shown) return;
+            s.position = style.position === "fixed" ? "fixed" : "absolute";
+            s.width = rect.width + "px";
+            s.height = rect.height + "px";
+            s.objectFit = style.objectFit;
+            s.objectPosition = style.objectPosition;
+            s.opacity = style.opacity;
+            s.zIndex = style.zIndex;
+            s.borderRadius = style.borderRadius;
+            // Moved by how far it is from the video, which works whatever
+            // box it's placed in.
+            const at = canvas.getBoundingClientRect();
+            s.left = (parseFloat(s.left) || 0) + rect.left - at.left + "px";
+            s.top = (parseFloat(s.top) || 0) + rect.top - at.top + "px";
+            // No more pixels than the video has or the pane shows.
+            const width = Math.min(video.videoWidth, Math.ceil(rect.width * (window.devicePixelRatio || 1)));
+            const height = Math.round(width * video.videoHeight / Math.max(1, video.videoWidth));
+            if (width > 0 && (canvas.width !== width || canvas.height !== height)) {
+              canvas.width = width;
+              canvas.height = height;
+            }
+          };
+          const draw = (video) => {
+            const mirror = mirrors.get(video);
+            if (!mirror) return;
+            // Keys can come after the first frame.
+            if (video.mediaKeys) return forget(video);
+            if (mirror.canvas.width === 0) place(video);
+            if (mirror.canvas.width === 0) return;
+            try {
+              mirror.context.drawImage(video, 0, 0, mirror.canvas.width, mirror.canvas.height);
+            } catch (_) {}
+          };
+          const track = (video) => {
+            if (mirrors.has(video) || video.mediaKeys || !video.requestVideoFrameCallback) return;
+            const canvas = document.createElement("canvas");
+            const context = canvas.getContext("2d");
+            if (!context) return;
+            // Sized by `place` once the video knows its own size.
+            canvas.width = 0;
+            canvas.height = 0;
+            canvas.setAttribute("aria-hidden", "true");
+            canvas.style.cssText = "position:absolute;left:0;top:0;margin:0;padding:0;border:0;pointer-events:none";
+            const observer = new ResizeObserver(() => place(video));
+            mirrors.set(video, { canvas, context, observer });
+            observer.observe(video);
+            const frame = () => {
+              if (!mirrors.has(video)) return;
+              draw(video);
+              video.requestVideoFrameCallback(frame);
+            };
+            video.requestVideoFrameCallback(frame);
+          };
+          // Media events don't bubble, but they pass the document on the way down.
+          for (const type of ["loadeddata", "playing", "seeked"]) {
+            document.addEventListener(type, (event) => {
+              if (!(event.target instanceof HTMLVideoElement)) return;
+              track(event.target);
+              place(event.target);
+              draw(event.target);
+            }, true);
+          }
+          // The page can move a video without resizing it.
+          setInterval(() => mirrors.forEach((_, video) => place(video)), 250);
+        })();
+        """
 
     /// Puts the window just past the outer edge of the leftmost display,
     /// with one clear point of it inside. The window server keeps a picture
@@ -221,27 +325,28 @@ final class Surface: NSObject {
     func tick() {
         let now = Date()
         let rate = now < busyUntil || browser.web.isLoading ? Surface.busyRate : Surface.idleRate
-        guard !capturing, now.timeIntervalSince(lastCapture) >= rate * 0.9 else { return }
+        guard inFlight < Surface.depth, now.timeIntervalSince(lastCapture) >= rate * 0.9 else { return }
         capture()
     }
 
     func capture() {
-        capturing = true
+        inFlight += 1
         lastCapture = Date()
         window.displayIfNeeded()
         // The size goes with the picture: a resize can land before it's sent.
         let (size, pixels) = (browser.root.frame.size, self.pixels)
         // Only asking for the picture happens here. Reading its pixels makes
         // the window server's copy real, which takes several milliseconds
-        // at Retina sizes, so that waits for the output queue, where it
-        // can't hold up the page or the input.
+        // at Retina sizes (about 15 for a 6 megapixel pane), so that waits
+        // for the packing queue, where it can't hold up the page or the
+        // input, and runs while the frame before is still being written.
         guard window.frame.width > 1,
               let image = CGWindowListCreateImage(.null, .optionIncludingWindow, CGWindowID(window.windowNumber),
                                                   [.bestResolution, .boundsIgnoreFraming]) else {
             return snapshot()
         }
         let content = size.width / window.frame.width
-        output.queue.async {
+        packing.async {
             switch Surface.packed(image, content: content, width: Int(pixels.width), height: Int(pixels.height)) {
             case .frame(let body):
                 self.send(body: body)
@@ -267,7 +372,7 @@ final class Surface: NSObject {
             if let page { self.lastPage = page }
             let layers = self.composed(page: self.lastPage)
             let (size, pixels) = (self.browser.root.frame.size, self.pixels)
-            self.output.queue.async { self.send(layers: layers, size: size, pixels: pixels) }
+            self.packing.async { self.send(layers: layers, size: size, pixels: pixels) }
         }
         browser.web.takeSnapshot(with: configuration) { page, _ in
             finish(page?.cgImage(forProposedRect: nil, context: nil, hints: nil))
@@ -334,7 +439,7 @@ final class Surface: NSObject {
         return .frame(body)
     }
 
-    /// Turns layers into a frame and sends it. Runs on `output.queue`.
+    /// Turns layers into a frame and sends it. Runs on `packing`.
     func send(layers: [(image: CGImage, rect: CGRect)], size: CGSize, pixels: CGSize) {
         let (width, height) = (Int(pixels.width), Int(pixels.height))
         guard let frame = Surface.bgra(layers, in: size, width: width, height: height) else { return done() }
@@ -347,19 +452,18 @@ final class Surface: NSObject {
     }
 
     /// Sends a frame's body, unless it's the one sent last. Runs on
-    /// `output.queue`. leaf decides how sharp to show it.
+    /// `packing`. leaf decides how sharp to show it.
     func send(body: Data) {
         guard body != lastFrame else { return done() }
         lastFrame = body
-        output.send(kind: UInt8(ascii: "F"), body) {
-            DispatchQueue.main.async {
-                self.capturing = false
-            }
-        }
+        // A changed frame keeps the busy rate, so an animation or a video
+        // plays at full speed without input to wake it.
+        DispatchQueue.main.async { self.busy() }
+        output.send(kind: UInt8(ascii: "F"), body) { self.done() }
     }
 
     func done() {
-        DispatchQueue.main.async { self.capturing = false }
+        DispatchQueue.main.async { self.inFlight -= 1 }
     }
 
     /// Layers in the window's points, origin at the bottom left, drawn at
@@ -469,7 +573,7 @@ final class Surface: NSObject {
         pixels = CGSize(width: width.rounded(), height: height.rounded())
         size = NSSize(width: (width / self.scale).rounded(), height: (height / self.scale).rounded())
         place()
-        output.queue.async { self.lastFrame = nil }
+        packing.async { self.lastFrame = nil }
         busy()
     }
 
