@@ -68,16 +68,40 @@ impl Query {
 
     /// Every place the query occurs in `text`, as character ranges, first to last, not overlapping.
     pub fn matches(&self, text: &[char]) -> Vec<(usize, usize)> {
+        let Some(last_start) = text.len().checked_sub(self.folded.len()) else {
+            return Vec::new();
+        };
+        let first_word = self.folded.split(|&c| c == ' ').next().unwrap_or(&[]);
+        let Some((&last_q, head)) = first_word.split_last() else {
+            return Vec::new();
+        };
+
+        // Boyer-Moore-Horspool over the first word skips positions that cannot match.
+        let mut shift = [first_word.len(); 128];
+        for (i, &q) in head.iter().enumerate() {
+            if let Some(slot) = shift.get_mut(q as usize) {
+                *slot = head.len() - i;
+            }
+        }
+
         let mut found = Vec::new();
         let mut start = 0;
-        while start < text.len() {
-            match self.match_at(text, start) {
-                Some(end) => {
-                    found.push((start, end));
-                    start = end;
-                }
-                None => start += 1,
+        while start <= last_start {
+            let fc = fold(text[start + head.len()]);
+            if fc == last_q
+                && let Some(end) = self.match_at(text, start)
+            {
+                found.push((start, end));
+                start = end;
+                continue;
             }
+            start += if let Some(&step) = shift.get(fc as usize) {
+                step
+            } else {
+                head.iter()
+                    .rposition(|&q| q == fc)
+                    .map_or(first_word.len(), |i| head.len() - i)
+            };
         }
         found
     }
@@ -178,5 +202,22 @@ mod tests {
     #[test]
     fn an_em_dash_is_not_a_hyphen() {
         assert_eq!(found("well-known", "well\u{2014}known"), vec![]);
+    }
+
+    #[test]
+    fn single_character_and_repeated_prefix_queries_find_every_match() {
+        assert_eq!(found("a", "AbA"), vec![(0, 1), (2, 3)]);
+        assert_eq!(found("a b", "a   b and A\nB"), vec![(0, 5), (10, 13)]);
+        assert_eq!(found("abab x", "abababab  x"), vec![(4, 11)]);
+    }
+
+    #[test]
+    fn non_ascii_folding_never_skips_past_a_match() {
+        // Curly apostrophe, uppercase accented letter, and Kelvin sign at shift boundaries.
+        assert_eq!(found("don't", "xxxdon\u{2019}t"), vec![(3, 8)]);
+        assert_eq!(found("cafébar", "xxCAF\u{00C9}BAR"), vec![(2, 9)]);
+        assert_eq!(found("cafébar", "caf\u{00C9}caf\u{00E9}bar"), vec![(4, 11)]);
+        assert_eq!(found("okx", "o\u{212A}x"), vec![(0, 3)]);
+        assert_eq!(found("okx", "oo\u{212A}x"), vec![(1, 4)]);
     }
 }
