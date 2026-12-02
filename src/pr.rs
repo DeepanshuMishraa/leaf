@@ -1240,10 +1240,23 @@ const SEARCH: &str = "query($q: String!, $after: String) { search(query: $q, typ
 /// How many pages of 100 a done search reads. Open searches read one.
 const DONE_PAGES: usize = 3;
 
+pub struct SearchResults {
+    pub entries: Vec<Entry>,
+    pub truncated: bool,
+}
+
+impl SearchResults {
+    pub fn complete(entries: Vec<Entry>) -> Self {
+        Self {
+            entries,
+            truncated: false,
+        }
+    }
+}
+
 /// The pull requests or issues one search finds, newest first: open ones, or
-/// merged and closed ones. The answer is cached, so the list shows at once
-/// next time while it's asked again.
-pub fn search(source: &Source, status: Status) -> Result<Vec<Entry>, PrFailed> {
+/// merged and closed ones. GitHub answers are cached for the next start.
+pub fn search(source: &Source, status: Status) -> Result<SearchResults, PrFailed> {
     if let Source::ForgejoRepo {
         instance,
         repo,
@@ -1296,7 +1309,7 @@ pub fn search(source: &Source, status: Status) -> Result<Vec<Entry>, PrFailed> {
     };
     let nodes = Value::Array(nodes);
     store(&source.cache_key(status), &nodes.to_string());
-    Ok(parse_search(&nodes))
+    Ok(SearchResults::complete(parse_search(&nodes)))
 }
 
 /// A done search cut off, by most recently updated, keeps only the rows that

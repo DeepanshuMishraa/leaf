@@ -47,7 +47,7 @@ use crate::news::News;
 use crate::popover::{self, Edit};
 use crate::pr::{
     self, Action, CheckStatus, Checkout, CloseReason, Detail, Ended, Ending, Entry, EventKind,
-    Kind, Mergeability, PrRef, Relation, Source, State, Status, Verdict,
+    Kind, Mergeability, PrRef, Relation, SearchResults, Source, State, Status, Verdict,
 };
 use crate::prkeys::{PrAction, PrListAction};
 use crate::prmedia::{self, Gallery, Shown};
@@ -216,7 +216,7 @@ enum Load<T> {
 }
 
 enum Msg {
-    Searched(usize, Result<Vec<Entry>, String>),
+    Searched(usize, Result<SearchResults, String>),
     /// Your GitHub login, which colors the list's rows.
     Me(String),
     Viewed(PrRef, Box<Result<Detail, String>>),
@@ -293,6 +293,7 @@ enum Fetch {
     Idle,
     Loading,
     Done,
+    Truncated,
     Failed(String),
 }
 
@@ -500,13 +501,17 @@ impl List {
         self.reload(true)
     }
 
-    fn searched(&mut self, index: usize, result: Result<Vec<Entry>, String>) {
+    fn searched(&mut self, index: usize, result: Result<SearchResults, String>) {
         let Some(slot) = self.slots.get_mut(index) else {
             return;
         };
         match result {
-            Ok(entries) => {
-                slot.fetch = Fetch::Done;
+            Ok(SearchResults { entries, truncated }) => {
+                slot.fetch = if truncated {
+                    Fetch::Truncated
+                } else {
+                    Fetch::Done
+                };
                 self.pending.retain(|(at, _)| *at != index);
                 if self.dragging
                     || self.selection.is_some()
@@ -539,6 +544,11 @@ impl List {
             .and_then(|pr| entries.iter().position(|entry| entry.pr == pr))
             .unwrap_or(self.selected)
             .min(entries.len().saturating_sub(1));
+    }
+
+    fn truncated(&self) -> bool {
+        self.slots_of(self.kind)
+            .any(|s| matches!(s.fetch, Fetch::Truncated))
     }
 
     fn failure(&self) -> Option<String> {
@@ -2059,10 +2069,25 @@ impl App {
         }
 
         let half = terminal.size().map(|s| s.height as usize / 2).unwrap_or(10);
+        let read_only = page.pr.read_only();
+        let mut refused = false;
         for action in self.keys.pr.actions(&key) {
+            use PrAction as A;
+            if read_only
+                && matches!(
+                    action,
+                    A::Comment | A::Reply | A::Merge | A::Close | A::Ready | A::Approve | A::Rerun
+                )
+            {
+                refused = true;
+                continue;
+            }
             if let Some(stay) = self.page_action(action, half, terminal)? {
                 return Ok(stay);
             }
+        }
+        if refused && let Some(page) = &mut self.page {
+            page.toast = Some(crate::forgejo::READ_ONLY.to_owned());
         }
         Ok(true)
     }
@@ -2096,15 +2121,6 @@ impl App {
             page.follow = true;
         };
         use PrAction as A;
-        if page.pr.read_only()
-            && matches!(
-                action,
-                A::Comment | A::Reply | A::Merge | A::Close | A::Ready | A::Approve | A::Rerun
-            )
-        {
-            page.toast = Some(crate::forgejo::READ_ONLY.to_owned());
-            return Ok(Some(true));
-        }
         match action {
             A::QuitNow => return Ok(Some(false)),
             // Escape lets go of a selection before it closes the log, and
@@ -2213,6 +2229,10 @@ impl App {
                     Kind::Issue => pr::open_issue(&page.pr),
                 };
                 page.toast = Some(match opened {
+                    Ok(()) if page.pr.read_only() => {
+                        "Asked your browser to open this page. If it doesn't open, copy the link."
+                            .to_owned()
+                    }
                     Ok(()) => format!("Opened {} in the browser", page.pr.label()),
                     Err(e) => e.to_string(),
                 });
@@ -2602,8 +2622,10 @@ fn draw_list(
 
     // Beside the filter: what the colors mean for open rows; for done ones,
     // a sparkline of the last twelve weeks.
+    let truncated = list.truncated();
     let mut aside = Vec::new();
     match list.status {
+        _ if truncated => aside.push(Span::styled("Partial list", dim)),
         Status::Open if list.me.is_some() => {
             for relation in Relation::ALL {
                 if entries.iter().any(|e| list.relation(e) == relation) {
@@ -2659,7 +2681,7 @@ fn draw_list(
         ]
     };
     let used: usize = field.iter().chain(&aside).map(|s| s.content.width()).sum();
-    if used + 2 >= w {
+    if used + 2 >= w && !truncated {
         aside.clear();
     }
     f.render_widget(
@@ -2681,6 +2703,8 @@ fn draw_list(
             format!("{}  Loading {your}{state} {what}", spinner())
         } else if let Some(e) = list.failure().filter(|_| list.typed.is_empty()) {
             e
+        } else if truncated {
+            format!("No {state} {what} match in the pages leaf read. The repository may have more.")
         } else if list.typed.is_empty() && list.scope == Scope::Assigned {
             format!("No {state} {what} are assigned to you.")
         } else if list.typed.is_empty() {
@@ -4012,7 +4036,7 @@ fn checks_tab(
         return (
             vec![Line::from(Span::styled(
                 if detail.pr.read_only() {
-                    "Leaf doesn't load Forgejo checks yet. Press o to open this PR in your browser."
+                    "Leaf doesn't load Forgejo checks yet. Open this PR in your browser to see them."
                 } else {
                     "No checks ran on this pull request."
                 },
@@ -5245,6 +5269,41 @@ mod tests {
     }
 
     #[test]
+    fn a_disabled_forgejo_action_does_not_consume_an_available_binding() {
+        let mut detail = detail(State::Open);
+        detail.pr = crate::forgejo::parse_link("https://codeberg.org/o/r/pulls/7")
+            .unwrap()
+            .0;
+        let mut app = app_with_page(detail);
+        app.keys = toml::from_str::<crate::config::Config>("[keys.pr]\nreply = \"ctrl+?\"")
+            .unwrap()
+            .keys;
+        let backend = ratatui::backend::CrosstermBackend::new(io::stdout());
+        let options = ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Fixed(Rect::new(0, 0, 90, 30)),
+        };
+        let mut terminal = ratatui::Terminal::with_options(backend, options).unwrap();
+        let key = KeyEvent::new(KeyCode::Char('?'), KeyModifiers::CONTROL);
+        assert_eq!(app.keys.pr.actions(&key), [PrAction::Reply, PrAction::Help]);
+        assert!(app.page_key(key, &mut terminal).unwrap());
+        let page = app.page.as_ref().unwrap();
+        assert!(matches!(page.mode, Mode::Help));
+        assert!(page.toast.is_none());
+
+        app.page.as_mut().unwrap().mode = Mode::Normal;
+        assert!(
+            app.page_key(
+                KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE),
+                &mut terminal
+            )
+            .unwrap()
+        );
+        let page = app.page.as_ref().unwrap();
+        assert!(matches!(page.mode, Mode::Normal));
+        assert_eq!(page.toast.as_deref(), Some(crate::forgejo::READ_ONLY));
+    }
+
+    #[test]
     fn forgejo_help_offers_the_browser_instead_of_write_actions() {
         let keys = KeysConfig::default();
         for kind in [Kind::Pull, Kind::Issue] {
@@ -5978,6 +6037,48 @@ mod tests {
     }
 
     #[test]
+    fn a_partial_merged_list_does_not_claim_the_repository_has_no_merges() {
+        let instance = crate::forgejo::parse_link("https://codeberg.org/o/r/pulls/7")
+            .unwrap()
+            .0
+            .instance
+            .unwrap();
+        let mut list = list_of(vec![Slot {
+            source: Source::ForgejoRepo {
+                instance,
+                repo: "o/r".into(),
+                kind: Kind::Pull,
+            },
+            status: Status::Done,
+            entries: None,
+            fetch: Fetch::Loading,
+            background: false,
+        }]);
+        list.status = Status::Done;
+        list.searched(
+            0,
+            Ok(SearchResults {
+                entries: Vec::new(),
+                truncated: true,
+            }),
+        );
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 20)).unwrap();
+        terminal
+            .draw(|f| draw_list(f, &mut list, 0, None, &Keymap::default()))
+            .unwrap();
+        let drawn: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(drawn.contains("Partial list"), "{drawn}");
+        assert!(drawn.contains("The repository may have more."), "{drawn}");
+    }
+
+    #[test]
     fn live_refresh_polls_only_shown_list_searches_and_throttles_failures() {
         for kind in [Kind::Pull, Kind::Issue] {
             for status in [Status::Open, Status::Done] {
@@ -6063,7 +6164,14 @@ mod tests {
         list.polled -= POLL;
         assert_eq!(list.poll().len(), 1);
         list.typed = "row".into();
-        list.searched(0, Ok(vec![live_row(1), live_row(2), live_row(3)]));
+        list.searched(
+            0,
+            Ok(SearchResults::complete(vec![
+                live_row(1),
+                live_row(2),
+                live_row(3),
+            ])),
+        );
         assert_eq!(list.count(), 2);
         assert!(list.poll().is_empty());
         assert_eq!(list.count(), 2);
@@ -6072,7 +6180,10 @@ mod tests {
         assert_eq!(list.count(), 3);
         list.typed = "row".into();
         list.reload(false);
-        list.searched(0, Ok(vec![live_row(1), live_row(2)]));
+        list.searched(
+            0,
+            Ok(SearchResults::complete(vec![live_row(1), live_row(2)])),
+        );
         assert_eq!(
             list.count(),
             2,
@@ -6090,7 +6201,14 @@ mod tests {
             head: (0, 2),
         });
         list.slots[0].fetch = Fetch::Loading;
-        list.searched(0, Ok(vec![live_row(1), live_row(2), live_row(3)]));
+        list.searched(
+            0,
+            Ok(SearchResults::complete(vec![
+                live_row(1),
+                live_row(2),
+                live_row(3),
+            ])),
+        );
         assert!(
             !list.loading(),
             "arrival clears inflight state even while deferred"
@@ -6106,7 +6224,10 @@ mod tests {
         assert_eq!(list.picked(), picked);
         assert_eq!(list.selected, 1);
         assert!(list.pending.is_empty());
-        list.searched(0, Ok(vec![live_row(1), live_row(2)]));
+        list.searched(
+            0,
+            Ok(SearchResults::complete(vec![live_row(1), live_row(2)])),
+        );
         assert_eq!(list.selected, 0);
         assert_eq!(list.picked(), picked);
     }

@@ -1,30 +1,32 @@
 //! Forgejo PR and issue reads through `/api/v1`, with an optional `fj` for patches.
 
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use serde_json::Value;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use url::{Position, Url};
 
 use crate::pr::{
     self, Detail, Ended, Ending, Entry, Event, EventKind, Kind, Mergeability, PrRef, Reviewer,
-    State, Status, Verdict,
+    SearchResults, State, Status, Verdict,
 };
 
 const CODEBERG: &str = "codeberg.org";
 const PAGE_LIMIT: usize = 50;
 const MAX_PAGES: usize = 3;
 const MAX_JSON_BYTES: u64 = 8 * 1024 * 1024;
+const FJ_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+const FJ_DIFF_TIMEOUT: Duration = Duration::from_secs(12);
+const FJ_DIAGNOSTIC_BYTES: u64 = 64 * 1024;
 pub(crate) const READ_ONLY: &str =
-    "Forgejo is read-only in leaf. Press o to open this page in your browser.";
+    "Forgejo is read-only in leaf. Open this page in your browser to make changes.";
 
 static FJ: LazyLock<bool> = LazyLock::new(|| {
-    fj().arg("version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+    let mut command = fj();
+    command.arg("version");
+    run_cli(command, FJ_PROBE_TIMEOUT, FJ_DIAGNOSTIC_BYTES).is_ok_and(|out| out.status.success())
 });
 
 static CONFIGURED: LazyLock<Option<Instance>> =
@@ -279,6 +281,24 @@ struct Api {
     token: Option<String>,
 }
 
+struct PageHeaders {
+    linked: bool,
+    next: bool,
+    total: Option<usize>,
+}
+
+#[derive(PartialEq, Eq)]
+enum Pagination {
+    Links,
+    Timeline,
+    Reviews,
+}
+
+struct Pages {
+    items: Vec<Value>,
+    truncated: bool,
+}
+
 impl Api {
     fn new(instance: &Instance) -> Self {
         Self {
@@ -295,7 +315,12 @@ impl Api {
         }
     }
 
-    fn get(&self, path: &str, accept: &str, limit: u64) -> Result<(String, bool), ForgejoFailed> {
+    fn get(
+        &self,
+        path: &str,
+        accept: &str,
+        limit: u64,
+    ) -> Result<(String, PageHeaders), ForgejoFailed> {
         let read = |cause: ureq::Error| ForgejoFailed::Read {
             host: self.base.clone(),
             path: path.to_owned(),
@@ -330,8 +355,8 @@ impl Api {
             });
         }
         // Use the pagination relation, never a URL supplied by the server.
-        let more = response
-            .headers()
+        let headers = response.headers();
+        let next = headers
             .get_all("link")
             .iter()
             .filter_map(|v| v.to_str().ok())
@@ -342,6 +367,13 @@ impl Api {
                         .any(|param| param.trim() == "rel=\"next\"")
                 })
             });
+        let page = PageHeaders {
+            linked: headers.contains_key("link"),
+            next,
+            total: headers
+                .get("x-total-count")
+                .and_then(|v| v.to_str().ok()?.parse().ok()),
+        };
         let bytes = response
             .body_mut()
             .with_config()
@@ -349,13 +381,13 @@ impl Api {
             .read_to_vec()
             .map_err(read)?;
         let body = String::from_utf8_lossy(&bytes).into_owned();
-        Ok((body, more))
+        Ok((body, page))
     }
 
-    fn json(&self, path: &str) -> Result<(Value, bool), ForgejoFailed> {
-        let (body, more) = self.get(path, "application/json", MAX_JSON_BYTES)?;
+    fn json(&self, path: &str) -> Result<(Value, PageHeaders), ForgejoFailed> {
+        let (body, page) = self.get(path, "application/json", MAX_JSON_BYTES)?;
         let json = serde_json::from_str(&body).map_err(|e| self.invalid(path, e))?;
-        Ok((json, more))
+        Ok((json, page))
     }
 
     fn pages(
@@ -363,20 +395,41 @@ impl Api {
         path: &str,
         query: &str,
         max_pages: usize,
-    ) -> Result<Vec<Value>, ForgejoFailed> {
-        let mut out = Vec::new();
+        pagination: Pagination,
+    ) -> Result<Pages, ForgejoFailed> {
+        let mut items = Vec::new();
+        let mut more = false;
         for page in 1..=max_pages {
             let request = format!("{path}?{query}limit={PAGE_LIMIT}&page={page}");
-            let (json, more) = self.json(&request)?;
-            let Value::Array(mut items) = json else {
-                return Err(self.invalid(path, "expected a list"));
+            let (json, headers) = self.json(&request)?;
+            let batch = match json {
+                Value::Array(batch) => batch,
+                Value::Null if pagination == Pagination::Timeline => Vec::new(),
+                _ => return Err(self.invalid(path, "expected a list")),
             };
-            out.append(&mut items);
+            let empty = batch.is_empty();
+            items.extend(batch);
+            more = if headers.linked {
+                headers.next
+            } else {
+                match pagination {
+                    Pagination::Links => false,
+                    // Forgejo can filter timeline rows after paging, including
+                    // every row on a page. Older servers count only that page.
+                    Pagination::Timeline => true,
+                    Pagination::Reviews => {
+                        !empty && headers.total.is_none_or(|total| items.len() < total)
+                    }
+                }
+            };
             if !more {
                 break;
             }
         }
-        Ok(out)
+        Ok(Pages {
+            items,
+            truncated: more,
+        })
     }
 
     fn patch(&self, repo: &str, number: u64, limit: u64) -> Result<String, ForgejoFailed> {
@@ -438,11 +491,72 @@ fn fj_diff_args(instance: &Instance, repo: &str, number: u64) -> [String; 6] {
     ]
 }
 
-fn cli_patch(instance: &Instance, repo: &str, number: u64, limit: u64) -> Result<String, String> {
-    let output = fj()
-        .args(fj_diff_args(instance, repo, number))
-        .output()
+fn run_cli(command: Command, timeout: Duration, limit: u64) -> Result<Output, String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
         .map_err(|e| e.to_string())?;
+    runtime.block_on(async {
+        use futures_util::future::try_join;
+        let mut child = tokio::process::Command::from(command)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        // Drain both pipes while waiting. Dropping the timed-out future also
+        // drops its pipes, even if a wrapper left them open in a subprocess.
+        let done = async {
+            let read = try_join(
+                read_cli(stdout, limit, "stdout"),
+                read_cli(stderr, FJ_DIAGNOSTIC_BYTES, "stderr"),
+            );
+            let wait = async { child.wait().await.map_err(|e| e.to_string()) };
+            let ((stdout, stderr), status) = try_join(read, wait).await?;
+            Ok(Output {
+                status,
+                stdout,
+                stderr,
+            })
+        };
+        let failure = match tokio::time::timeout(timeout, done).await {
+            Ok(Ok(output)) => return Ok(output),
+            Ok(Err(cause)) => cause,
+            Err(_) => format!("timed out after {} seconds", timeout.as_secs_f64()),
+        };
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+        Err(failure)
+    })
+}
+
+async fn read_cli(
+    pipe: Option<impl AsyncRead + Unpin>,
+    limit: u64,
+    name: &str,
+) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    let pipe = pipe.ok_or_else(|| format!("could not capture {name}"))?;
+    pipe.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > limit {
+        return Err(format!("{name} exceeded the {limit}-byte limit"));
+    }
+    Ok(bytes)
+}
+
+fn cli_patch(instance: &Instance, repo: &str, number: u64, limit: u64) -> Result<String, String> {
+    let mut command = fj();
+    command.args(fj_diff_args(instance, repo, number));
+    let output = run_cli(command, FJ_DIFF_TIMEOUT, limit)?;
+    decode_patch(output)
+}
+
+fn decode_patch(output: Output) -> Result<String, String> {
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let cause = stderr.trim();
@@ -452,18 +566,12 @@ fn cli_patch(instance: &Instance, repo: &str, number: u64, limit: u64) -> Result
             cause.to_owned()
         });
     }
-    if output.stdout.len() as u64 > limit {
-        return Err(format!(
-            "the patch is larger than {} MiB",
-            limit / (1024 * 1024)
-        ));
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let patch = stdout.trim();
-    if !is_patch(patch) {
+    let patch = String::from_utf8(output.stdout)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    if !is_patch(&patch) {
         return Err("expected a Git patch".to_owned());
     }
-    Ok(patch.to_owned())
+    Ok(patch)
 }
 
 fn segment(kind: Kind) -> &'static str {
@@ -478,7 +586,17 @@ pub(crate) fn search(
     repo: &str,
     kind: Kind,
     status: Status,
-) -> Result<Vec<Entry>, ForgejoFailed> {
+) -> Result<SearchResults, ForgejoFailed> {
+    search_at(&Api::new(instance), instance, repo, kind, status)
+}
+
+fn search_at(
+    api: &Api,
+    instance: &Instance,
+    repo: &str,
+    kind: Kind,
+    status: Status,
+) -> Result<SearchResults, ForgejoFailed> {
     let path = format!("repos/{repo}/{}", segment(kind));
     let query = match (kind, status) {
         (Kind::Pull, Status::Open) => "state=open&sort=recentupdate&",
@@ -489,11 +607,16 @@ pub(crate) fn search(
     // The open lists poll while visible. Ask only for the first page;
     // the merged list needs more room because it filters out unmerged PRs.
     let pages = if status == Status::Open { 1 } else { MAX_PAGES };
-    let items = Api::new(instance).pages(&path, query, pages)?;
-    Ok(items
+    let scanned = api.pages(&path, query, pages, Pagination::Links)?;
+    let entries = scanned
+        .items
         .iter()
         .filter_map(|item| entry(instance, repo, kind, status, item))
-        .collect())
+        .collect();
+    Ok(SearchResults {
+        entries,
+        truncated: scanned.truncated,
+    })
 }
 
 fn entry(
@@ -554,7 +677,10 @@ fn state(page: &Value, kind: Kind) -> Option<State> {
 }
 
 pub(crate) fn view(pr: &PrRef, instance: &Instance, kind: Kind) -> Result<Detail, ForgejoFailed> {
-    let api = Api::new(instance);
+    view_at(&Api::new(instance), pr, kind)
+}
+
+fn view_at(api: &Api, pr: &PrRef, kind: Kind) -> Result<Detail, ForgejoFailed> {
     let path = format!("repos/{}/{}/{}", pr.repo, segment(kind), pr.number);
     let (page, _) = api.json(&path)?;
     let state = state(&page, kind)
@@ -570,6 +696,7 @@ pub(crate) fn view(pr: &PrRef, instance: &Instance, kind: Kind) -> Result<Detail
         &format!("repos/{}/issues/{}/timeline", pr.repo, pr.number),
         "",
         MAX_PAGES,
+        Pagination::Timeline,
     )?;
     let (commits, reviews) = if kind == Kind::Pull {
         (
@@ -577,8 +704,16 @@ pub(crate) fn view(pr: &PrRef, instance: &Instance, kind: Kind) -> Result<Detail
                 &format!("{path}/commits"),
                 "files=false&verification=false&",
                 MAX_PAGES,
-            )?,
-            api.pages(&format!("{path}/reviews"), "", MAX_PAGES)?,
+                Pagination::Links,
+            )?
+            .items,
+            api.pages(
+                &format!("{path}/reviews"),
+                "",
+                MAX_PAGES,
+                Pagination::Reviews,
+            )?
+            .items,
         )
     } else {
         (Vec::new(), Vec::new())
@@ -588,7 +723,7 @@ pub(crate) fn view(pr: &PrRef, instance: &Instance, kind: Kind) -> Result<Detail
         kind,
         state,
         &page,
-        &timeline,
+        &timeline.items,
         &commits,
         &reviews,
     ))
@@ -1003,13 +1138,190 @@ mod tests {
             token: Some("fixture-token".to_owned()),
         };
         assert_eq!(
-            api.pages("repos/a/b/issues", "type=issues&", 3).unwrap(),
+            api.pages("repos/a/b/issues", "type=issues&", 3, Pagination::Links)
+                .unwrap()
+                .items,
             vec![json!(1), json!(2)]
         );
         assert!(thread.join().unwrap().iter().all(|req| {
             req.to_ascii_lowercase()
                 .contains("authorization: token fixture-token\r\n")
         }));
+    }
+
+    #[test]
+    fn an_issue_can_open_with_no_timeline_activity() {
+        let (base, thread) = mock(&[
+            (
+                "GET /api/v1/repos/a/b/issues/4 HTTP/1.1",
+                "200 OK",
+                "",
+                r#"{"number":4,"state":"open","title":"Still visible"}"#,
+            ),
+            (
+                "GET /api/v1/repos/a/b/issues/4/timeline?limit=50&page=1 HTTP/1.1",
+                "200 OK",
+                "X-Total-Count: 0\r\n",
+                "null",
+            ),
+            (
+                "GET /api/v1/repos/a/b/issues/4/timeline?limit=50&page=2 HTTP/1.1",
+                "200 OK",
+                "",
+                "null",
+            ),
+            (
+                "GET /api/v1/repos/a/b/issues/4/timeline?limit=50&page=3 HTTP/1.1",
+                "200 OK",
+                "",
+                "null",
+            ),
+        ]);
+        let (issue, kind) = link("https://codeberg.org/a/b/issues/4", None).unwrap();
+        let detail = view_at(&Api { base, token: None }, &issue, kind).unwrap();
+        assert_eq!(detail.title, "Still visible");
+        assert_eq!(detail.timeline.len(), 1);
+        assert_eq!(detail.timeline[0].kind, EventKind::Opened);
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn a_filtered_timeline_page_does_not_hide_later_comments() {
+        let (base, thread) = mock(&[
+            (
+                "GET /api/v1/timeline?limit=50&page=1 HTTP/1.1",
+                "200 OK",
+                "X-Total-Count: 1\r\n",
+                "[1]",
+            ),
+            (
+                "GET /api/v1/timeline?limit=50&page=2 HTTP/1.1",
+                "200 OK",
+                "X-Total-Count: 0\r\n",
+                "null",
+            ),
+            (
+                "GET /api/v1/timeline?limit=50&page=3 HTTP/1.1",
+                "200 OK",
+                "X-Total-Count: 1\r\n",
+                "[3]",
+            ),
+        ]);
+        let pages = Api { base, token: None }
+            .pages("timeline", "", MAX_PAGES, Pagination::Timeline)
+            .unwrap();
+        assert_eq!(pages.items, [json!(1), json!(3)]);
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn pull_reviews_use_the_total_when_there_is_no_link() {
+        let (base, thread) = mock(&[
+            (
+                "GET /api/v1/reviews?limit=50&page=1 HTTP/1.1",
+                "200 OK",
+                "X-Total-Count: 2\r\n",
+                "[1]",
+            ),
+            (
+                "GET /api/v1/reviews?limit=50&page=2 HTTP/1.1",
+                "200 OK",
+                "X-Total-Count: 2\r\n",
+                "[2]",
+            ),
+        ]);
+        let pages = Api { base, token: None }
+            .pages("reviews", "", MAX_PAGES, Pagination::Reviews)
+            .unwrap();
+        assert_eq!(pages.items, [json!(1), json!(2)]);
+        assert!(!pages.truncated);
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn regular_lists_still_reject_null() {
+        let (base, thread) = mock(&[(
+            "GET /api/v1/repos/a/b/pulls?limit=50&page=1 HTTP/1.1",
+            "200 OK",
+            "",
+            "null",
+        )]);
+        let api = Api { base, token: None };
+        assert!(matches!(
+            api.pages("repos/a/b/pulls", "", 1, Pagination::Links),
+            Err(ForgejoFailed::Invalid { .. })
+        ));
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn the_merged_list_reports_a_cap_even_if_every_scanned_pr_was_closed_unmerged() {
+        let link = "Link: <https://elsewhere.invalid/next>; rel=\"next\"\r\n";
+        let (base, thread) = mock(&[
+            (
+                "GET /api/v1/repos/a/b/pulls?state=closed&sort=recentclose&limit=50&page=1 HTTP/1.1",
+                "200 OK",
+                link,
+                r#"[{"number":4,"state":"closed"}]"#,
+            ),
+            (
+                "GET /api/v1/repos/a/b/pulls?state=closed&sort=recentclose&limit=50&page=2 HTTP/1.1",
+                "200 OK",
+                link,
+                r#"[{"number":3,"state":"closed"}]"#,
+            ),
+            (
+                "GET /api/v1/repos/a/b/pulls?state=closed&sort=recentclose&limit=50&page=3 HTTP/1.1",
+                "200 OK",
+                link,
+                r#"[{"number":2,"state":"closed"}]"#,
+            ),
+        ]);
+        let instance = Instance::configured(CODEBERG).unwrap();
+        let results = search_at(
+            &Api { base, token: None },
+            &instance,
+            "a/b",
+            Kind::Pull,
+            Status::Done,
+        )
+        .unwrap();
+        assert!(results.entries.is_empty());
+        assert!(results.truncated);
+        thread.join().unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_cli_deadline_stops_a_stalled_process() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "exec sleep 30"]);
+        let err = run_cli(command, Duration::from_millis(50), 100).unwrap_err();
+        assert!(err.contains("timed out"), "{err}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_cli_stops_when_either_pipe_exceeds_its_limit() {
+        for (script, stream) in [
+            ("while :; do printf '1234567890'; done", "stdout"),
+            ("while :; do printf '1234567890' >&2; done", "stderr"),
+        ] {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            let err = run_cli(command, Duration::from_secs(5), 64).unwrap_err();
+            assert!(err.starts_with(stream), "{err}");
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_cli_diff_keeps_the_last_context_line_and_trailing_spaces() {
+        let patch = "diff --git a/demo.txt b/demo.txt\n@@ -1,2 +1,2 @@\n-old\n+new  \n \n";
+        let mut command = Command::new("printf");
+        command.args(["%s", patch]);
+        let output = run_cli(command, Duration::from_secs(2), 1024).unwrap();
+        assert_eq!(decode_patch(output).unwrap(), patch);
     }
 
     #[test]
