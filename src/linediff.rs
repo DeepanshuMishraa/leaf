@@ -205,7 +205,12 @@ fn strip_bytes(lines: &[&str]) -> (Vec<u8>, Vec<Range<usize>>) {
     let mut spans = Vec::with_capacity(lines.len());
     for line in lines {
         let start = text.len();
-        text.extend(line.bytes().filter(|byte| !byte.is_ascii_whitespace()));
+        // `char::is_whitespace`, as the char path uses: unlike
+        // `u8::is_ascii_whitespace`, it also strips a vertical tab.
+        text.extend(
+            line.bytes()
+                .filter(|&byte| !char::from(byte).is_whitespace()),
+        );
         spans.push(start..text.len());
     }
     (text, spans)
@@ -451,6 +456,11 @@ mod tests {
         assert_eq!(alignment(&[], &["c", "d"]), 0);
         // A blank line pairs with the blank line it matches.
         assert_eq!(alignment(&["", "x();"], &["", "y();", "x();"]), 0);
+    }
+
+    #[test]
+    fn a_vertical_tab_is_whitespace_in_ascii_blocks_too() {
+        assert_eq!(alignment(&["a"], &["\x0b\x0ba", "a"]), 0);
     }
 
     #[test]
