@@ -1,6 +1,5 @@
-//! Diffs of GitHub pull requests and GitLab merge requests, plus commits and
-//! comparisons. Either forge's diff is read the same way; commenting and every
-//! other write are still GitHub's alone.
+//! Diffs from GitHub, GitLab and Forgejo. The diff reviewer uses the same
+//! patch format for each forge; posting line comments is GitHub-only.
 
 use std::fmt::Write as _;
 use std::process::{Command, Stdio};
@@ -8,32 +7,36 @@ use std::sync::LazyLock;
 
 use crate::comment::{Anchor, Side};
 use crate::diff::Repo;
+use crate::forgejo;
 
 /// A diff larger than this is refused rather than held in memory.
 const MAX_BYTES: u64 = 96 * 1024 * 1024;
 
-/// Whether a command answers `--version`, asked once per run.
-fn installed(command: &str) -> bool {
+/// Whether a command answers its version probe, asked once per run.
+fn installed(command: &str, version: &str) -> bool {
     Command::new(command)
-        .arg("--version")
+        .arg(version)
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|status| status.success())
 }
 
-static GH: LazyLock<bool> = LazyLock::new(|| installed("gh"));
+static GH: LazyLock<bool> = LazyLock::new(|| installed("gh", "--version"));
 
 /// The GitLab CLI, asked first for a merge request's patch. It carries the
 /// credentials it was signed in with, so a private project needs no token in
 /// leaf's own environment; without it the page answers instead.
-static GLAB: LazyLock<bool> = LazyLock::new(|| installed("glab"));
+static GLAB: LazyLock<bool> = LazyLock::new(|| installed("glab", "--version"));
+static FJ: LazyLock<bool> = LazyLock::new(|| installed("fj", "version"));
 
 /// Which forge serves a page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Forge {
     GitHub,
     GitLab,
+    Forgejo,
 }
 
 impl Forge {
@@ -42,6 +45,7 @@ impl Forge {
         match self {
             Forge::GitHub => "github",
             Forge::GitLab => "gitlab",
+            Forge::Forgejo => "forgejo",
         }
     }
 
@@ -50,6 +54,7 @@ impl Forge {
         match self {
             Forge::GitHub => "GitHub",
             Forge::GitLab => "GitLab",
+            Forge::Forgejo => "Forgejo",
         }
     }
 
@@ -58,6 +63,7 @@ impl Forge {
         match self {
             Forge::GitHub => "pull",
             Forge::GitLab => "merge_requests",
+            Forge::Forgejo => "pulls",
         }
     }
 
@@ -84,6 +90,10 @@ pub fn forge_of(host: &str) -> Option<Forge> {
 }
 
 fn forge_of_hosts(host: &str, configured: &[String]) -> Option<Forge> {
+    // Forgejo needs an exact authority, not GitLab's hostname-only match.
+    if forgejo::Instance::recognized(host) {
+        return Some(Forge::Forgejo);
+    }
     Forge::of_host(host).or_else(|| is_gitlab_host(host, configured).then_some(Forge::GitLab))
 }
 
@@ -139,17 +149,22 @@ pub fn host_and_path(url: &str) -> Option<(String, String)> {
 /// host that names itself GitHub never is, however `GITLAB_HOST` is written,
 /// so a typo there can't send a GitLab token to GitHub.
 fn is_gitlab_host(host: &str, configured: &[String]) -> bool {
+    if forgejo::Instance::recognized(host) {
+        return false;
+    }
     match Forge::of_host(host) {
         Some(Forge::GitLab) => true,
-        Some(Forge::GitHub) => false,
+        Some(_) => false,
         None => bare_host(host).is_some_and(|host| configured.contains(&host)),
     }
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum GithubFailed {
+    #[error(transparent)]
+    Forgejo(#[from] forgejo::ForgejoFailed),
     #[error(
-        "That link isn't a pull request, merge request, commit or comparison: {url}. Use a link like https://github.com/owner/repo/pull/12 or https://gitlab.com/group/project/-/merge_requests/12."
+        "That link isn't a supported pull request, merge request, commit or comparison: {url}. For self-hosted Forgejo, set FORGEJO_HOST to its HTTPS origin, then retry `leaf diff {url}`."
     )]
     NotForge { url: String },
     #[error(
@@ -168,7 +183,7 @@ pub enum GithubFailed {
     )]
     NotDiff { forge: &'static str, url: String },
     #[error(
-        "Leaf opens {forge} diffs to read, and posting a comment to {forge} isn't supported yet. Post it on the merge request in your browser."
+        "Leaf opens {forge} diffs to read, and posting a comment to {forge} isn't supported yet. Post it on the request in your browser."
     )]
     Unsupported { forge: &'static str },
     #[error(
@@ -241,6 +256,9 @@ impl Resource {
 
     pub fn parse_url(url: &str) -> Option<Self> {
         let url = url.trim();
+        if let Some((pr, kind)) = forgejo::parse_link(url) {
+            return (kind == crate::pr::Kind::Pull).then(|| pr.resource());
+        }
         let rest = url
             .strip_prefix("https://")
             .or_else(|| url.strip_prefix("http://"))
@@ -268,6 +286,7 @@ impl Resource {
                 page_of(Forge::GitHub, project, tail)?
             }
             Some(Forge::GitLab) => gitlab_page(rest)?,
+            Some(Forge::Forgejo) => return None,
             None => {
                 // Nothing says which forge this is, so `/-/` does: it is the
                 // separator GitLab alone has, and a page to read is all that
@@ -299,7 +318,7 @@ impl Resource {
             Page::Pull { number, .. } => {
                 // Each forge writes a pull request's number its own way.
                 let sign = match self.forge {
-                    Forge::GitHub => '#',
+                    Forge::GitHub | Forge::Forgejo => '#',
                     Forge::GitLab => '!',
                 };
                 format!("{project}{sign}{number}")
@@ -324,6 +343,7 @@ impl Resource {
             // Two GitLab hosts can serve one project, so the host is part of
             // the key.
             Forge::GitLab => format!("{}/{project}/-/{page}", self.host),
+            Forge::Forgejo => format!("forgejo/{}/{project}/{page}", self.host),
         }
     }
 
@@ -339,7 +359,7 @@ impl Resource {
         }
     }
 
-    fn web_url(&self) -> String {
+    pub(crate) fn web_url(&self) -> String {
         let project = self.project();
         let page = match &self.page {
             Page::Pull { number, .. } => {
@@ -349,7 +369,7 @@ impl Resource {
             Page::Compare { base, head, .. } => format!("compare/{base}...{head}"),
         };
         match self.forge {
-            Forge::GitHub => format!("https://{}/{project}/{page}", self.host),
+            Forge::GitHub | Forge::Forgejo => format!("https://{}/{project}/{page}", self.host),
             Forge::GitLab => format!("https://{}/{project}/-/{page}", self.host),
         }
     }
@@ -413,6 +433,7 @@ fn page_of(forge: Forge, project: String, tail: &str) -> Option<Page> {
     let pull = match forge {
         Forge::GitHub => kind == "pull" || kind == "pulls",
         Forge::GitLab => kind == "merge_requests" || kind == "merge_request",
+        Forge::Forgejo => kind == "pulls",
     };
     if pull {
         return Some(Page::Pull {
@@ -473,8 +494,54 @@ pub fn fetch(url: &str) -> Result<Fetched, GithubFailed> {
     let patch = match resource.forge {
         Forge::GitHub => github_diff(&resource)?,
         Forge::GitLab => gitlab_diff(&resource)?,
+        Forge::Forgejo => forgejo_diff(&resource)?,
     };
     Ok(Fetched { patch, resource })
+}
+
+/// With a host and repository on the command line, `fj` uses its own login
+/// rather than the remote or default host of the shell running leaf.
+fn fj_command(resource: &Resource, installed: bool) -> Option<Vec<String>> {
+    let Page::Pull { project, number } = &resource.page else {
+        return None;
+    };
+    (installed && resource.forge == Forge::Forgejo).then(|| {
+        vec![
+            "-H".to_owned(),
+            format!("https://{}", resource.host),
+            "pr".to_owned(),
+            "view".to_owned(),
+            format!("{project}#{number}"),
+            "diff".to_owned(),
+        ]
+    })
+}
+
+fn forgejo_diff(resource: &Resource) -> Result<String, GithubFailed> {
+    let Page::Pull { project, number } = &resource.page else {
+        return Err(GithubFailed::NotForge {
+            url: resource.web_url(),
+        });
+    };
+    let fj_error = if let Some(args) = fj_command(resource, *FJ) {
+        let refs: Vec<_> = args.iter().map(String::as_str).collect();
+        match tool_in("fj", None, &refs) {
+            Ok(patch) if patch.len() as u64 > MAX_BYTES => {
+                Some("`fj` returned a patch larger than 96 MiB".to_owned())
+            }
+            Ok(patch) if forgejo::is_patch(&patch) => return Ok(patch),
+            Ok(_) => Some("`fj` returned something that isn't a Git patch".to_owned()),
+            Err(e) => Some(e.to_string()),
+        }
+    } else {
+        None
+    };
+    forgejo::fetch_patch(&resource.host, project, *number, MAX_BYTES).map_err(|e| match fj_error {
+        Some(cause) => GithubFailed::Folded {
+            cause: format!("{e} {cause}"),
+        },
+        None => e.into(),
+    })
 }
 
 /// A GitHub diff, asked for through `gh` first and then the API, so that a
@@ -1110,6 +1177,7 @@ fn http_get_forge(
                 request = request.header("private-token", &token);
             }
         }
+        Forge::Forgejo => unreachable!("Forgejo uses its own API client"),
     }
     let response = request
         .call()
@@ -1195,6 +1263,7 @@ fn tool_in(
 ) -> Result<String, GithubFailed> {
     let mut command = Command::new(tool);
     command
+        .env_remove("FORGEJO_TOKEN")
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1240,6 +1309,7 @@ fn http_failure(error: ureq::Error, what: &str, forge: Forge) -> GithubFailed {
 fn hint(status: u16, forge: Forge) -> String {
     let auth = match forge {
         Forge::GitHub => "Run `gh auth login`, or set GH_TOKEN",
+        Forge::Forgejo => "Set FORGEJO_HOST and FORGEJO_TOKEN",
         Forge::GitLab => {
             "Set GITLAB_TOKEN to a personal access token with `read_api` -- and GITLAB_HOST to a self-hosted instance's name -- or check the one that's set"
         }
@@ -1964,6 +2034,21 @@ mod tests {
         // An error page is not a list of changes, however it arrived.
         assert!(changes_of("<html>Not Found</html>").is_none());
         assert!(changes_of(r#"{"message":"404 Ref Not Found"}"#).is_none());
+    }
+
+    #[test]
+    fn fj_is_passed_the_pull_requests_host_and_repo() {
+        let url = "https://codeberg.org/o/r/pulls/7/files";
+        let pull = Resource::parse_url(url).unwrap();
+        assert_eq!(pull.forge, Forge::Forgejo);
+        assert_eq!(pull.key(), "forgejo/codeberg.org/o/r/pulls/7");
+        assert_eq!(
+            fj_command(&pull, true).unwrap(),
+            ["-H", "https://codeberg.org", "pr", "view", "o/r#7", "diff"]
+        );
+        assert!(fj_command(&pull, false).is_none());
+        assert!(Resource::parse_url("https://codeberg.org/o/r/issues/7").is_none());
+        assert!(Resource::parse_url("https://somewhere.test/o/r/pulls/7").is_none());
     }
 
     #[test]

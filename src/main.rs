@@ -26,6 +26,7 @@ mod edge;
 mod find;
 mod follow;
 mod font;
+mod forgejo;
 mod format;
 mod gec;
 mod github;
@@ -123,7 +124,7 @@ macro_rules! usage {
         concat!("Usage: leaf [open] [file.pdf | file.epub | file.md | file.html | office file | picture | url]   (nothing named: pick one)
        leaf [open] --type <md | rst | html | txt | language> <file>   read a file in a format its name doesn't show
        leaf diff [options] [path | revision | pull request or merge request url]
-       leaf pr [number | owner/repo#number | url]   pull requests and issues that concern you, or the pull request named
+       leaf pr [number | owner/repo#number | url]   browse GitHub or Forgejo pull requests and issues
        leaf browser [--overlay] [URL]   open a WebKit browser drawn in this terminal, on macOS (--overlay: a window over the Rex pane)
        leaf browser bar [minimal | full | toggle]   hide the overlay's address bar until the pointer is at the top
 ", $sim, "       leaf plan [--wait | --print] <plan.md>   review a plan block by block and send the verdict
@@ -159,7 +160,7 @@ Diff options:
 Diff keys: j/k move, V visual, c comment, m comments, f files, t/T outline, y copy, o other
 side, i split/inline, W wrap, r reload, ? keys, q quit
 
-Pull request keys: tab summary/timeline, 3 code, m merge, x close/reopen, r ready/draft,
+Pull request keys: tab switch tabs, 4 code, m merge, x close/reopen, r ready/draft,
 a approve, c comment, ] [ pick a comment, enter reply, o browser, y copy, R reload,
 ? keys, q back
 Issue keys: tab summary/timeline, x close as completed/not planned or reopen, c comment,
@@ -1225,39 +1226,23 @@ fn diff_command(args: &[String]) -> ExitCode {
     }
 }
 
-/// `leaf pr`: lists the pull requests and issues that concern you, or opens the pull request named.
+/// `leaf pr`: lists pull requests and issues, or opens the one named.
 fn pr_command(args: &[String]) -> ExitCode {
-    // A GitLab checkout has merge requests, which this list doesn't read yet.
-    // A link to a pull request still opens: it names its own repository, so the
-    // folder it's run in doesn't matter.
-    let forge_repo = pr::current_forge_repo();
-    let here = match &forge_repo {
-        Some((github::Forge::GitHub, project)) => Some(project.clone()),
-        Some((github::Forge::GitLab, _)) | None => None,
-    };
-    let gitlab_here = || match &forge_repo {
-        Some((github::Forge::GitLab, project)) => Some(pr::PrFailed::GitLabRepo {
-            project: project.clone(),
-        }),
-        _ => None,
-    };
+    let here = pr::current_forge_repo();
     let start = match args {
-        [] => match gitlab_here() {
-            Some(e) => {
+        [] => {
+            if let Some(pr::Checkout::GitLab(project)) = &here {
+                let e = pr::PrFailed::GitLabRepo {
+                    project: project.clone(),
+                };
                 eprintln!("leaf: {e}");
                 return ExitCode::from(2);
             }
-            None => prview::Start::List,
-        },
-        [target] => match pr::PrRef::parse(target, here.as_deref()) {
-            Ok(pr) => prview::Start::Pr(pr),
+            prview::Start::List
+        }
+        [target] => match pr::PrRef::parse(target, here.as_ref()) {
+            Ok((pr, kind)) => prview::Start::Item(pr, kind),
             Err(e) => {
-                // A bare number is the folder's own pull request, which a
-                // GitLab checkout can't name.
-                let e = match (&e, gitlab_here()) {
-                    (pr::PrFailed::NoRepo { .. }, Some(gitlab)) => gitlab,
-                    _ => e,
-                };
                 eprintln!("leaf: {e}");
                 return ExitCode::from(2);
             }
@@ -1278,7 +1263,7 @@ fn pr_command(args: &[String]) -> ExitCode {
     match prview::run(start, here, pr::current_branch(), keys) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("leaf: the terminal failed ({e}). Nothing was changed on GitHub after that.");
+            eprintln!("leaf: the terminal failed ({e}). No changes were sent after that.");
             ExitCode::from(1)
         }
     }
@@ -1589,7 +1574,7 @@ fn set_origin(
 ) -> Result<(), String> {
     if slot.is_some() {
         return Err(format!(
-            "{what} can't be combined with another diff source. Use one of a path, a range, a patch file or a GitHub link."
+            "{what} can't be combined with another diff source. Use one of a path, a range, a patch file or a forge link."
         ));
     }
     *slot = Some(origin);
@@ -1692,7 +1677,7 @@ fn diff_request(args: &[String]) -> Result<(diff::Request, Option<diffview::Layo
             }
             Some(_) => {
                 return Err(format!(
-                    "--base {base} compares a branch with a base, so it can't be combined with a staged, ranged, patch or GitHub diff."
+                    "--base {base} compares a branch with a base, so it can't be combined with a staged, ranged, patch or remote diff."
                 ));
             }
         }
@@ -1744,7 +1729,7 @@ fn diff_request(args: &[String]) -> Result<(diff::Request, Option<diffview::Layo
             continue;
         }
         return Err(format!(
-            "{path} is not a file, a directory, a revision in this repository, or a GitHub link. Check the path, or pass a revision with `--range {path}`."
+            "{path} is not a file, a directory, a revision in this repository, or a forge link. Check the path, or pass a revision with `--range {path}`."
         ));
     }
 

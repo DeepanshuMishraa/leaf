@@ -16,7 +16,7 @@ _leaf_diff() {
     '--base=[compare against a base]:ref:_leaf_refs' \
     '(-r --range)'{-r,--range=}'[revision or revision range]:range:' \
     '--patch=[diff or patch file]:patch file:_files -g "(#i)*.(diff|patch)"' \
-    '*:path, revision or GitHub url:_files'
+    '*:path, revision or forge URL:_files'
 }
 
 _leaf() {
@@ -24,7 +24,7 @@ _leaf() {
   commands=(
     'open:Read a PDF, markdown file, HTML page or web page'
     'diff:Review a diff'
-    'pr:Pull requests and issues that concern you'
+    'pr:Browse GitHub or Forgejo pull requests and issues'
     'plan:Review a plan block by block and send a verdict'
     'review:Review changes file by file and send a verdict'
     'agent:Set up agents, skills and plan review hooks'
@@ -88,7 +88,7 @@ _leaf() {
         '--base=[compare against a base]:ref:_leaf_refs' \
         '(-r --range)'{-r,--range=}'[revision or revision range]:range:' \
         '--patch=[diff or patch file]:patch file:_files -g "(#i)*.(diff|patch)"' \
-        '*:path, revision or GitHub url:_files'
+        '*:path, revision or forge URL:_files'
       ;;
     agent)
       if (( CURRENT == 2 )); then

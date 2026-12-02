@@ -46,8 +46,8 @@ use crate::look::Look;
 use crate::news::News;
 use crate::popover::{self, Edit};
 use crate::pr::{
-    self, Action, CheckStatus, CloseReason, Detail, Ended, Ending, Entry, EventKind, Kind,
-    Mergeability, PrRef, Relation, Source, State, Status, Verdict,
+    self, Action, CheckStatus, Checkout, CloseReason, Detail, Ended, Ending, Entry, EventKind,
+    Kind, Mergeability, PrRef, Relation, Source, State, Status, Verdict,
 };
 use crate::prkeys::{PrAction, PrListAction};
 use crate::prmedia::{self, Gallery, Shown};
@@ -106,6 +106,15 @@ impl Footers<'_> {
             self.0.arrow(PrAction::Up),
             self.0.arrow(PrAction::Down)
         )
+    }
+
+    fn read_only(&self) -> Vec<Offer> {
+        vec![
+            (self.tabs(), "tabs"),
+            (self.of(PrAction::Open), "browser"),
+            (self.of(PrAction::Help), "keys"),
+            (self.of(PrAction::Quit), "back"),
+        ]
     }
 
     fn issue(&self) -> Vec<Offer> {
@@ -197,7 +206,7 @@ fn spinner() -> char {
 /// Where `leaf pr` starts.
 pub enum Start {
     List,
-    Pr(PrRef),
+    Item(PrRef, Kind),
 }
 
 enum Load<T> {
@@ -425,9 +434,16 @@ impl List {
         }
     }
 
+    fn has_scope_switch(&self) -> bool {
+        !self
+            .slots
+            .iter()
+            .any(|slot| matches!(slot.source, Source::ForgejoRepo { .. }))
+    }
+
     /// Switches between everything and what's assigned to you.
     fn show_scope(&mut self, scope: Scope) {
-        if self.scope != scope {
+        if self.has_scope_switch() && self.scope != scope {
             self.scope = scope;
             self.reset_pick();
         }
@@ -783,7 +799,12 @@ impl Page {
             self.reveal = true;
             self.cache = None;
         } else {
-            self.toast = Some("No comments to reply to yet".to_owned());
+            let note = if self.pr.read_only() {
+                "No comments yet"
+            } else {
+                "No comments to reply to yet"
+            };
+            self.toast = Some(note.to_owned());
         }
     }
 
@@ -969,7 +990,7 @@ struct App {
     /// Time spent here, for the home screen's heat map.
     clock: usage::Clock,
     rx: Receiver<Msg>,
-    here: Option<String>,
+    here: Option<Checkout>,
     branch: Option<String>,
     /// `None` when leaf was started on one pull request; leaving it quits.
     list: Option<List>,
@@ -993,7 +1014,7 @@ struct App {
 /// Runs the pull request viewer until it's closed.
 pub fn run(
     start: Start,
-    here: Option<String>,
+    here: Option<Checkout>,
     branch: Option<String>,
     keys: KeysConfig,
 ) -> io::Result<()> {
@@ -1029,7 +1050,7 @@ pub fn run(
     };
     match start {
         Start::List => app.open_list(),
-        Start::Pr(pr) => app.open_page(pr, Kind::Pull),
+        Start::Item(pr, kind) => app.open_page(pr, kind),
     }
     let result = setup.and_then(|_| app.event_loop(&mut terminal));
     let _ = app.gallery.clear();
@@ -1042,15 +1063,37 @@ impl App {
     /// Shows the list from the last run's answers and asks the open searches
     /// again, all at once.
     fn open_list(&mut self) {
-        let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            if let Ok(me) = pr::viewer() {
-                let _ = tx.send(Msg::Me(me));
+        let (sources, me) = match &self.here {
+            Some(Checkout::Forgejo(instance, repo)) => (
+                [Kind::Pull, Kind::Issue]
+                    .into_iter()
+                    .map(|kind| Source::ForgejoRepo {
+                        instance: instance.clone(),
+                        repo: repo.clone(),
+                        kind,
+                    })
+                    .collect(),
+                None,
+            ),
+            here => {
+                let repo = match here {
+                    Some(Checkout::GitHub(repo)) => Some(repo.as_str()),
+                    _ => None,
+                };
+                let tx = self.tx.clone();
+                std::thread::spawn(move || {
+                    if let Ok(me) = pr::viewer() {
+                        let _ = tx.send(Msg::Me(me));
+                    }
+                });
+                (
+                    pr::sources(repo, self.branch.as_deref()),
+                    pr::cached_viewer(),
+                )
             }
-        });
+        };
         // Every search twice over: open rows asked now, done ones shown from
         // last time and asked only once they're looked at.
-        let sources = pr::sources(self.here.as_deref(), self.branch.as_deref());
         let slots: Vec<Slot> = [Status::Open, Status::Done]
             .into_iter()
             .flat_map(|status| {
@@ -1068,7 +1111,7 @@ impl App {
             status: Status::Open,
             scope: Scope::All,
             slots,
-            me: pr::cached_viewer(),
+            me,
             tab_hits: Vec::new(),
             typed: String::new(),
             selected: 0,
@@ -2053,6 +2096,15 @@ impl App {
             page.follow = true;
         };
         use PrAction as A;
+        if page.pr.read_only()
+            && matches!(
+                action,
+                A::Comment | A::Reply | A::Merge | A::Close | A::Ready | A::Approve | A::Rerun
+            )
+        {
+            page.toast = Some(crate::forgejo::READ_ONLY.to_owned());
+            return Ok(Some(true));
+        }
         match action {
             A::QuitNow => return Ok(Some(false)),
             // Escape lets go of a selection before it closes the log, and
@@ -2165,7 +2217,7 @@ impl App {
                     Err(e) => e.to_string(),
                 });
             }
-            A::Copy if page.kind == Kind::Pull => {
+            A::Copy if page.kind == Kind::Pull && !page.pr.read_only() => {
                 copy(&page.pr.checkout());
                 page.toast = Some(format!("Copied {}", page.pr.checkout()));
             }
@@ -2492,7 +2544,10 @@ fn draw_list(
     // flips either.
     let mut switch = Vec::new();
     let mut labels = Vec::new();
-    for scope in [Scope::All, Scope::Assigned] {
+    for scope in [Scope::All, Scope::Assigned]
+        .into_iter()
+        .filter(|_| list.has_scope_switch())
+    {
         if !switch.is_empty() {
             switch.push(Span::styled("  ·  ", dim));
         }
@@ -2508,7 +2563,9 @@ fn draw_list(
         ));
         switch.push(Span::styled(scope.label(), style));
     }
-    switch.push(Span::raw("     "));
+    if !switch.is_empty() {
+        switch.push(Span::raw("     "));
+    }
     for status in [Status::Open, Status::Done] {
         let label = status.label(list.kind);
         let on = status == list.status;
@@ -2620,13 +2677,18 @@ fn draw_list(
         let what = list.kind.title().to_lowercase();
         let state = list.status.label(list.kind).to_lowercase();
         let text = if list.loading() {
-            format!("{}  Loading your {state} {what}", spinner())
+            let your = if list.has_scope_switch() { "your " } else { "" };
+            format!("{}  Loading {your}{state} {what}", spinner())
         } else if let Some(e) = list.failure().filter(|_| list.typed.is_empty()) {
             e
         } else if list.typed.is_empty() && list.scope == Scope::Assigned {
             format!("No {state} {what} are assigned to you.")
         } else if list.typed.is_empty() {
-            format!("No {state} {what} concern you.")
+            if list.has_scope_switch() {
+                format!("No {state} {what} concern you.")
+            } else {
+                format!("No {state} {what} in this repository.")
+            }
         } else {
             format!("Nothing matches “{}”.", list.typed)
         };
@@ -2743,6 +2805,11 @@ fn draw_list(
 
     let flip = list.status.other().label(list.kind).to_lowercase();
     let scope = list.scope.other().label().to_lowercase();
+    let scope_key = if list.has_scope_switch() {
+        keys.first(PrListAction::Scope)
+    } else {
+        String::new()
+    };
     let footer = match (list.failure(), &list.note) {
         (_, Some(note)) => Line::from(Span::styled(clip(note, w), dim)),
         (Some(e), None) if total > 0 => Line::from(Span::styled(clip(&e, w), dim)),
@@ -2751,7 +2818,7 @@ fn draw_list(
                 ("↑↓".to_owned(), "move"),
                 ("enter".to_owned(), "open"),
                 (keys.first(PrListAction::SwitchStatus), &flip),
-                (keys.first(PrListAction::Scope), &scope),
+                (scope_key, &scope),
                 (
                     keys.label(PrListAction::SwitchKind).replace('/', ""),
                     "pulls · issues",
@@ -2865,7 +2932,7 @@ fn ending_glyph(how: Ending) -> (&'static str, Color) {
 fn keys_line(keys: &[(String, &str)], width: usize) -> Line<'static> {
     let mut spans = Vec::new();
     let mut used = 0;
-    for (key, what) in keys {
+    for (key, what) in keys.iter().filter(|(key, _)| !key.is_empty()) {
         let gap = if spans.is_empty() { 0 } else { 3 };
         let needed = gap + key.width() + 1 + what.width();
         if used + needed > width {
@@ -3388,7 +3455,7 @@ fn draw_page(
     }
     footer(f, page, area, x, width, keys);
     if let Mode::Help = page.mode {
-        draw_help(f, area, page.kind, ink, keys);
+        draw_help(f, area, page.kind, page.pr.read_only(), ink, keys);
     }
 }
 
@@ -3519,6 +3586,7 @@ fn footer(f: &mut Frame, page: &Page, area: Rect, x: u16, width: u16, keys: &Key
                 format!("{} Loading the diff…", spinner()),
                 dim,
             )),
+            _ if page.pr.read_only() => keys_line(&offers.read_only(), width as usize),
             _ if page.tab == Tab::Comments => keys_line(&offers.comments(), width as usize),
             _ if page.tab == Tab::Checks && page.log.is_some() => {
                 keys_line(&offers.log(page.expanded), width as usize)
@@ -3535,7 +3603,7 @@ fn footer(f: &mut Frame, page: &Page, area: Rect, x: u16, width: u16, keys: &Key
 }
 
 /// The keys as `[keys.pr]` binds them, so a rebound key shows here too.
-fn help_rows(kind: Kind, keys: &Keymap<PrAction>) -> Vec<(String, &'static str)> {
+fn help_rows(kind: Kind, read_only: bool, keys: &Keymap<PrAction>) -> Vec<(String, &'static str)> {
     use PrAction as A;
     let first = |action| keys.first(action);
     let join = |actions: &[PrAction]| {
@@ -3570,8 +3638,27 @@ fn help_rows(kind: Kind, keys: &Keymap<PrAction>) -> Vec<(String, &'static str)>
     );
     let on_comments = format!("{} on Comments", keys.pair(A::Down, A::Up));
     let quit = join(&[A::Quit, A::Escape]);
-    let rows = match kind {
-        Kind::Pull => vec![
+    let rows = match (kind, read_only) {
+        (kind, true) => vec![
+            (
+                tabs,
+                if kind == Kind::Pull {
+                    "Summary, Timeline, Comments, Code, Checks"
+                } else {
+                    "Summary, Timeline, Comments"
+                },
+            ),
+            (scroll, "scroll a line, half a screen"),
+            (screens, "a screen, top and bottom"),
+            ("drag".to_owned(), "select text; it's copied"),
+            (first(A::Expand), "expand long comments and quotes"),
+            (on_comments, "pick the next or previous comment"),
+            (first(A::Open), "open on Forgejo"),
+            (join(&[A::Copy, A::CopyNumber]), "copy the link, number"),
+            (first(A::Reload), "reload"),
+            (quit, "back to the list, or quit"),
+        ],
+        (Kind::Pull, false) => vec![
             (tabs, "Summary, Timeline, Comments, Code, Checks"),
             (
                 join(&[A::Summary, A::Timeline, A::Comments, A::Code, A::Checks]),
@@ -3616,7 +3703,7 @@ fn help_rows(kind: Kind, keys: &Keymap<PrAction>) -> Vec<(String, &'static str)>
             (first(A::Reload), "reload"),
             (quit, "back to the list, or quit"),
         ],
-        Kind::Issue => vec![
+        (Kind::Issue, false) => vec![
             (tabs, "Summary, Timeline, Comments"),
             (
                 join(&[A::Summary, A::Timeline, A::Comments]),
@@ -3651,10 +3738,11 @@ fn draw_help(
     f: &mut Frame,
     area: Rect,
     kind: Kind,
+    read_only: bool,
     ink: Option<art::Ink>,
     keymap: &Keymap<PrAction>,
 ) {
-    let keys = help_rows(kind, keymap);
+    let keys = help_rows(kind, read_only, keymap);
     let column = keys
         .iter()
         .map(|(key, _)| key.width())
@@ -3774,11 +3862,17 @@ fn summary(detail: &Detail, width: usize, gallery: &mut Gallery, heading_color: 
             ("Closed without merging".to_owned(), RED)
         }
         (State::Draft, _) => ("Draft".to_owned(), DIM),
+        (_, Mergeability::Ready) if detail.pr.read_only() => {
+            ("No merge conflicts reported".to_owned(), GREEN)
+        }
         (_, Mergeability::Ready) => ("Ready to merge".to_owned(), GREEN),
         (_, Mergeability::Conflicts) => (format!("Conflicts with {}", detail.base), RED),
         (_, Mergeability::Blocked) => ("Blocked by required reviews or checks".to_owned(), YELLOW),
         (_, Mergeability::Behind) => (format!("Behind {}", detail.base), YELLOW),
         (_, Mergeability::Unstable) => ("Mergeable, some checks fail".to_owned(), YELLOW),
+        (_, Mergeability::Unknown) if detail.pr.read_only() => {
+            ("Mergeability not reported".to_owned(), DIM)
+        }
         (_, Mergeability::Unknown) => ("Checking mergeability…".to_owned(), DIM),
     };
     lines.push(field(
@@ -3918,7 +4012,11 @@ fn checks_tab(
     if detail.checks.is_empty() {
         return (
             vec![Line::from(Span::styled(
-                "No checks ran on this pull request.",
+                if detail.pr.read_only() {
+                    "Leaf doesn't load Forgejo checks yet. Press o to open this PR in your browser."
+                } else {
+                    "No checks ran on this pull request."
+                },
                 dim,
             ))],
             Vec::new(),
@@ -4656,7 +4754,11 @@ fn comments(
         Kind::Issue => "issue",
     };
     let empty = vec![Line::from(Span::styled(
-        format!("No comments on this {subject} yet. c writes the first one."),
+        if detail.pr.read_only() {
+            format!("No comments on this {subject} yet.")
+        } else {
+            format!("No comments on this {subject} yet. c writes the first one.")
+        },
         Style::default().fg(DIM),
     ))];
     Listed {
@@ -4783,7 +4885,7 @@ fn events(
                 .chain(std::iter::once(&when))
                 .map(|s| s.content.width())
                 .sum();
-            let right = if needed < width {
+            let right = if !detail.pr.read_only() && needed < width {
                 hint.into_iter().chain(std::iter::once(when)).collect()
             } else {
                 vec![when]
@@ -4896,10 +4998,7 @@ mod tests {
     #[test]
     fn a_refresh_closes_the_log_when_its_check_is_gone() {
         let mut page = Page::new(
-            PrRef {
-                repo: "o/r".into(),
-                number: 1,
-            },
+            PrRef::github("o/r", 1),
             Kind::Pull,
             Load::Ready(detail(State::Open)),
         );
@@ -4995,14 +5094,7 @@ mod tests {
                     .into(),
             ),
         });
-        let mut page = Page::new(
-            PrRef {
-                repo: "o/r".into(),
-                number: 1,
-            },
-            Kind::Pull,
-            Load::Loading,
-        );
+        let mut page = Page::new(PrRef::github("o/r", 1), Kind::Pull, Load::Loading);
         page.open_steps.insert(0);
         for job in [&job, &missing] {
             for width in [12, 16, 24, 40] {
@@ -5048,10 +5140,7 @@ mod tests {
 
     fn detail(state: State) -> Detail {
         Detail {
-            pr: PrRef {
-                repo: "o/r".into(),
-                number: 7,
-            },
+            pr: PrRef::github("o/r", 7),
             kind: Kind::Pull,
             assignees: Vec::new(),
             title: "fix: Find curly quotes and Unicode hyphens from typed ones".into(),
@@ -5137,6 +5226,18 @@ mod tests {
             gallery: Gallery::plain(),
             now: 0,
             keys: KeysConfig::default(),
+        }
+    }
+
+    #[test]
+    fn forgejo_help_offers_the_browser_instead_of_write_actions() {
+        let keys = KeysConfig::default();
+        for kind in [Kind::Pull, Kind::Issue] {
+            let help = help_rows(kind, true, &keys.pr);
+            assert!(help.iter().any(|(_, text)| *text == "open on Forgejo"));
+            assert!(!help.iter().any(|(_, text)| text.contains("reply")
+                || text.contains("approve")
+                || text.contains("merge")));
         }
     }
 
@@ -5450,14 +5551,7 @@ mod tests {
                 })
                 .collect::<String>()
         };
-        let mut page = Page::new(
-            PrRef {
-                repo: "o/r".into(),
-                number: 1,
-            },
-            Kind::Pull,
-            Load::Loading,
-        );
+        let mut page = Page::new(PrRef::github("o/r", 1), Kind::Pull, Load::Loading);
         page.mode = Mode::Compose {
             text: Vec::new(),
             cursor: 0,
@@ -5592,10 +5686,7 @@ mod tests {
 
     #[test]
     fn tabs_step_from_comments_to_code_to_checks_for_a_pull_request_only() {
-        let pr = PrRef {
-            repo: "o/r".into(),
-            number: 1,
-        };
+        let pr = PrRef::github("o/r", 1);
         let mut page = Page::new(pr.clone(), Kind::Pull, Load::Ready(detail(State::Open)));
         assert_eq!(page.step(1, false), Step::Tab(Tab::Timeline));
         assert_eq!(page.step(-1, false), Step::Stay);
@@ -5627,10 +5718,7 @@ mod tests {
                 body: "Second thought".into(),
             },
         });
-        let pr = PrRef {
-            repo: "o/r".into(),
-            number: 1,
-        };
+        let pr = PrRef::github("o/r", 1);
         let mut page = Page::new(pr, Kind::Pull, Load::Ready(d));
         page.show(Tab::Comments);
         page.pick(1);
@@ -5739,10 +5827,7 @@ mod tests {
     #[test]
     fn the_list_shows_each_row_once_per_tab_and_filters() {
         let entry = |number, title: &str| Entry {
-            pr: PrRef {
-                repo: "o/r".into(),
-                number,
-            },
+            pr: PrRef::github("o/r", number),
             title: title.into(),
             author: "me".into(),
             updated: format!("2026-11-12T04:0{number}:00Z"),
@@ -5844,10 +5929,7 @@ mod tests {
 
     fn live_row(number: u64) -> Entry {
         Entry {
-            pr: PrRef {
-                repo: "o/r".into(),
-                number,
-            },
+            pr: PrRef::github("o/r", number),
             title: format!("row {number}"),
             author: "me".into(),
             updated: format!("2026-11-12T04:0{number}:00Z"),
@@ -6010,10 +6092,7 @@ mod tests {
     fn done_rows_are_grouped_by_when_they_ended_with_a_sparkline() {
         let now = pr::seconds("2026-11-14T12:00:00Z").unwrap();
         let done = |number, title: &str, how, at: &str| Entry {
-            pr: PrRef {
-                repo: "o/leaf".into(),
-                number,
-            },
+            pr: PrRef::github("o/leaf", number),
             title: title.into(),
             author: "me".into(),
             updated: at.into(),
@@ -6067,10 +6146,7 @@ mod tests {
     #[test]
     fn assigned_shows_only_what_is_assigned_to_you() {
         let entry = |number: u64, title: &str| Entry {
-            pr: PrRef {
-                repo: "o/r".into(),
-                number,
-            },
+            pr: PrRef::github("o/r", number),
             title: title.into(),
             author: "someone".into(),
             updated: format!("2026-11-12T04:0{number}:00Z"),
@@ -6137,10 +6213,7 @@ mod tests {
         assert_eq!(age_group("2026-01-20T12:00:00Z", now), AgeGroup::ThisYear);
         assert_eq!(age_group("2024-01-20T12:00:00Z", now), AgeGroup::Older);
         let ended = |at: &str| Entry {
-            pr: PrRef {
-                repo: "o/r".into(),
-                number: 1,
-            },
+            pr: PrRef::github("o/r", 1),
             title: String::new(),
             author: String::new(),
             updated: at.into(),
@@ -6165,14 +6238,7 @@ mod tests {
 
     #[test]
     fn a_drag_selects_across_lines_and_copies_what_was_drawn() {
-        let mut page = Page::new(
-            PrRef {
-                repo: "o/r".into(),
-                number: 1,
-            },
-            Kind::Pull,
-            Load::Loading,
-        );
+        let mut page = Page::new(PrRef::github("o/r", 1), Kind::Pull, Load::Loading);
         page.cache = Some((
             (80, Tab::Summary, false, 0, 0, TEST_HEADING_COLOR),
             Body {
@@ -6201,14 +6267,7 @@ mod tests {
 
     #[test]
     fn the_header_is_selectable_and_a_drag_runs_on_into_the_body() {
-        let mut page = Page::new(
-            PrRef {
-                repo: "o/r".into(),
-                number: 1,
-            },
-            Kind::Pull,
-            Load::Loading,
-        );
+        let mut page = Page::new(PrRef::github("o/r", 1), Kind::Pull, Load::Loading);
         page.header = vec![
             Line::default(),
             Line::from("fix: Find curly quotes"),

@@ -153,7 +153,7 @@ leaf diff changes.patch
 leaf diff https://github.com/owner/repo/pull/12
 ```
 
-Side-by-side by default; `i` switches to one column. `c` comments on a line or range, `ctrl+enter` sends it to your agent, `ctrl+g` posts it to GitHub. GitLab merge requests work too (via `glab` or `GITLAB_TOKEN`). `leaf comments --json` exports saved comments.
+Side-by-side by default; `i` switches to one column. `c` comments on a line or range, `ctrl+enter` sends it to your agent, `ctrl+g` posts it to GitHub. GitLab merge requests work too (via `glab` or `GITLAB_TOKEN`). Forgejo pull request diffs try `fj` first, then the Forgejo API. Posting line comments is GitHub-only. `leaf comments --json` exports saved comments.
 
 `W` toggles code line wrapping in both layouts, including in a pull request's Code tab. With wrapping off, `H` and `L` scroll sideways.
 
@@ -167,7 +167,20 @@ leaf pr 12
 leaf pr owner/repo#12
 ```
 
-Tabs for summary, timeline, comments, code and checks. Merge, approve, comment, close and re-run jobs from the terminal. Needs `gh` signed in.
+On GitHub, `leaf pr` shows your queue and lets you merge, approve, comment, close and re-run jobs. It needs `gh` signed in.
+
+On Forgejo, `leaf pr` in a checkout lists that repository's pull requests and issues. `leaf pr 12` opens a pull request; a full `/pulls/12` or `/issues/12` link works from any folder. Browse the summary, timeline, comments and diff. Forgejo is read-only in Leaf, and its checks are not loaded yet. Press `o` to open the item in your browser.
+
+Leaf recognizes `codeberg.org` without setup. For a self-hosted Forgejo, set `FORGEJO_HOST` to its HTTPS origin, including the port if needed. Installations under a URL subpath are not supported. HTTPS uses your system's trusted certificates. `FORGEJO_TOKEN` is optional for public repositories. For private repositories, set it to a token with `read:repository` and `read:issue` access. Leaf sends it only to the exact configured origin (or `https://codeberg.org` if `FORGEJO_HOST` is unset).
+
+```sh
+export FORGEJO_HOST=https://forge.example.org
+leaf pr https://forge.example.org/owner/repo/pulls/12
+leaf pr https://forge.example.org/owner/repo/issues/7
+leaf diff https://forge.example.org/owner/repo/pulls/12
+```
+
+`fj` is optional. It can use its own login to fetch a diff, but the PR and issue pages use the API and don't read `fj`'s login.
 
 ## Whiteboard
 

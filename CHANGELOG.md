@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Browse pull requests and issues on Codeberg or your Forgejo server with `leaf pr`. Open a link from any folder, or run `leaf pr` in a Forgejo checkout to list its items. `leaf diff` and the Code tab try `fj` first, then the Forgejo API. Set `FORGEJO_HOST` for a self-hosted instance and `FORGEJO_TOKEN` for private repository browsing. Forgejo support is read-only.
+
 ## 0.20.1
 
 - Bold text in a reader font keeps every letter's shape. In some fonts, such as Paper Mono, a bold `i` thinned to a hairline or lost its shape.
