@@ -5,6 +5,7 @@
   installShellFiles,
   pkg-config,
   fontconfig,
+  sqlite,
   alsa-lib,
   ...
 }:
@@ -29,6 +30,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
 
   buildInputs = [
     fontconfig
+    sqlite
   ]
   ++ lib.optionals stdenv.hostPlatform.isLinux [ alsa-lib ];
 
