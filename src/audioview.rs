@@ -56,7 +56,10 @@ pub fn run(source: Source, keys: Keymap<AudioAction>) -> Result<(), PlayerFailed
     // plainly on the command line.
     let opened = match &source {
         Source::File(path) => Some(Player::open_file(path)?),
-        Source::Web(_) => None,
+        Source::Web(request) => {
+            online::ready(request)?;
+            None
+        }
     };
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {

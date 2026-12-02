@@ -25,14 +25,8 @@ const PRINT: &str = "%(.{id,title,uploader,artist,track,duration,url,asr,ext})j"
 
 #[derive(Debug, thiserror::Error)]
 pub enum OnlineFailed {
-    #[error(
-        "playing from the web needs yt-dlp, which isn't installed. Install it with `brew install yt-dlp` (or `pipx install yt-dlp`), then run the command again."
-    )]
-    NoYtDlp,
-    #[error(
-        "playing from the web needs ffmpeg, which isn't installed. Install it with `brew install ffmpeg`, then run the command again."
-    )]
-    NoFfmpeg,
+    #[error("{}", .0.message())]
+    Missing(Missing),
     #[error(
         "couldn't read the Spotify page {url} ({cause}). Check the link, or search by name: `leaf play \"artist song\"`."
     )]
@@ -47,6 +41,60 @@ pub enum OnlineFailed {
     NotFound { what: String, cause: String },
 }
 
+/// The tools playing from the web needs that aren't installed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Missing {
+    YtDlp,
+    Ffmpeg,
+    Both,
+}
+
+impl Missing {
+    /// What's missing from PATH now, if anything.
+    fn now() -> Option<Missing> {
+        Missing::of(on_path("yt-dlp"), on_path("ffmpeg"))
+    }
+
+    fn of(yt_dlp: bool, ffmpeg: bool) -> Option<Missing> {
+        match (yt_dlp, ffmpeg) {
+            (true, true) => None,
+            (false, true) => Some(Missing::YtDlp),
+            (true, false) => Some(Missing::Ffmpeg),
+            (false, false) => Some(Missing::Both),
+        }
+    }
+
+    fn message(self) -> String {
+        let what = match self {
+            Missing::YtDlp => "yt-dlp, which finds and downloads the music. It isn't installed",
+            Missing::Ffmpeg => {
+                "ffmpeg, which streams the music while it downloads. It isn't installed"
+            }
+            Missing::Both => {
+                "yt-dlp, which finds and downloads the music, and ffmpeg, which streams it. Neither is installed"
+            }
+        };
+        let install = if cfg!(target_os = "macos") {
+            match self {
+                Missing::YtDlp => "`brew install yt-dlp`",
+                Missing::Ffmpeg => "`brew install ffmpeg`",
+                Missing::Both => "`brew install yt-dlp ffmpeg`",
+            }
+        } else {
+            match self {
+                Missing::YtDlp => "`pipx install yt-dlp`",
+                Missing::Ffmpeg => "your package manager, such as `sudo apt install ffmpeg`",
+                Missing::Both => {
+                    "`pipx install yt-dlp` and your package manager, such as `sudo apt install ffmpeg`"
+                }
+            }
+        };
+        format!(
+            "playing from the web needs {what}. Install with {install}, then run the command again. Audio files on disk play without them."
+        )
+    }
+}
+
 /// What the person asked to hear.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
@@ -55,6 +103,14 @@ pub enum Request {
 }
 
 impl Request {
+    /// The link or words, as the cache remembers them.
+    fn key(&self) -> &str {
+        match self {
+            Request::Link(url) => url,
+            Request::Search(words) => words,
+        }
+    }
+
     /// A link when the words are one web address, else words to search for.
     pub fn parse(words: &[String]) -> Option<Request> {
         let joined = words.join(" ");
@@ -139,28 +195,35 @@ impl Drop for Saving {
     }
 }
 
+/// Fails when `request` isn't saved and the tools to fetch it are missing.
+/// Quick, so the player checks it before taking over the screen.
+pub fn ready(request: &Request) -> Result<(), OnlineFailed> {
+    // A saved track plays without either tool.
+    match Missing::now() {
+        Some(missing) if cached(request).is_none() => Err(OnlineFailed::Missing(missing)),
+        _ => Ok(()),
+    }
+}
+
+/// `request` from the cache, when it was played before.
+fn cached(request: &Request) -> Option<Found> {
+    match request {
+        Request::Link(url) => youtube_id(url),
+        Request::Search(_) => None,
+    }
+    .or_else(|| remembered_in(cache_dir().as_deref()?, request.key()))
+    .and_then(|id| saved(&id))
+}
+
 /// Finds `request`: from the cache when it's a link played before, else
 /// with yt-dlp, which goes on to save it. Takes seconds; call it off the
 /// screen's thread.
 pub fn find(request: &Request) -> Result<Found, OnlineFailed> {
-    if !on_path("ffmpeg") {
-        return Err(OnlineFailed::NoFfmpeg);
-    }
-    let dir = cache_dir();
-    let key = match request {
-        Request::Link(url) => url.as_str(),
-        Request::Search(words) => words.as_str(),
-    };
-    let known = match request {
-        Request::Link(url) => youtube_id(url),
-        Request::Search(_) => None,
-    }
-    .or_else(|| remembered_in(dir.as_deref()?, key));
-    if let Some(found) = known.and_then(|id| saved(&id)) {
+    if let Some(found) = cached(request) {
         return Ok(found);
     }
-    if !on_path("yt-dlp") {
-        return Err(OnlineFailed::NoYtDlp);
+    if let Some(missing) = Missing::now() {
+        return Err(OnlineFailed::Missing(missing));
     }
     let found = match request {
         Request::Link(url) if is_spotify(url) => {
@@ -170,8 +233,8 @@ pub fn find(request: &Request) -> Result<Found, OnlineFailed> {
         Request::Link(url) => fetch(url, url),
         Request::Search(words) => search(words, words),
     }?;
-    if let (Found::Streaming { meta, .. }, Some(dir)) = (&found, &dir) {
-        remember_in(dir, key, &meta.id);
+    if let (Found::Streaming { meta, .. }, Some(dir)) = (&found, cache_dir()) {
+        remember_in(&dir, request.key(), &meta.id);
     }
     Ok(found)
 }
@@ -543,6 +606,23 @@ mod tests {
 
     fn words(text: &str) -> Vec<String> {
         text.split(' ').map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn a_missing_tool_message_names_every_missing_tool_and_how_to_install_it() {
+        assert_eq!(Missing::of(true, true), None);
+        let both = OnlineFailed::Missing(Missing::Both).to_string();
+        assert!(both.contains("yt-dlp") && both.contains("ffmpeg"), "{both}");
+        assert!(both.contains("Neither is installed"), "{both}");
+        let only = OnlineFailed::Missing(Missing::Ffmpeg).to_string();
+        assert!(!only.contains("yt-dlp"), "{only}");
+        if cfg!(target_os = "macos") {
+            assert!(both.contains("`brew install yt-dlp ffmpeg`"), "{both}");
+            assert_eq!(Missing::of(false, true), Some(Missing::YtDlp));
+            assert!(only.contains("`brew install ffmpeg`"), "{only}");
+        } else {
+            assert!(both.contains("`pipx install yt-dlp`"), "{both}");
+        }
     }
 
     #[test]
