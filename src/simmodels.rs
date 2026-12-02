@@ -415,8 +415,10 @@ mod tests {
     #[test]
     fn urls_are_versioned() {
         assert!(MODELS[0].url().ends_with("/v1/iphone-duo-open.usdz"));
-        assert!(MODELS
-            .iter()
-            .any(|model| model.url().ends_with("/v1/iphone-17-pro-max.usdz")));
+        assert!(
+            MODELS
+                .iter()
+                .any(|model| model.url().ends_with("/v1/iphone-17-pro-max.usdz"))
+        );
     }
 }

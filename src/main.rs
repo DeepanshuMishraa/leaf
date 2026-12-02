@@ -93,6 +93,7 @@ mod skills;
 mod slides;
 mod spinner;
 mod sponsors;
+mod sqlcomplete;
 mod stroke;
 mod syntax;
 mod tempo;

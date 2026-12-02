@@ -13,6 +13,7 @@ use ratatui::widgets::{Clear, Paragraph, Widget};
 use super::*;
 use crate::database::{self, SQL_BYTES, Snapshot, Stamp, Table, View};
 use crate::dbkeys::{DbAction as A, DbInputAction as Input};
+use crate::sqlcomplete::Completion;
 
 const POLL: Duration = Duration::from_millis(80);
 const SIDEBAR_BREAKPOINT: u16 = 72;
@@ -126,9 +127,22 @@ struct Editor {
     text: String,
     cursor: usize,
     open: bool,
+    completion: Option<Completion>,
 }
 
 impl Editor {
+    /// Replaces the word before the cursor with the highlighted suggestion.
+    fn complete(&mut self) {
+        let Some(completion) = self.completion.take() else {
+            return;
+        };
+        if let Some(item) = completion.current() {
+            self.text.drain(completion.start..self.cursor);
+            self.cursor = completion.start;
+            self.insert(&item.text);
+        }
+    }
+
     fn insert(&mut self, text: &str) {
         let room = SQL_BYTES.saturating_sub(self.text.len());
         let end = text.floor_char_boundary(room.min(text.len()));
@@ -174,12 +188,14 @@ impl Editor {
         }
     }
 
-    fn draw(&self, area: Rect, buf: &mut Buffer) {
+    /// Draws the draft and returns the cursor's cell.
+    fn draw(&self, area: Rect, buf: &mut Buffer) -> Option<(u16, u16)> {
         let before = &self.text[..self.cursor];
         let after = &self.text[self.cursor..];
         let row = before.bytes().filter(|&byte| byte == b'\n').count();
         let height = usize::from(area.height);
         let start = row.saturating_sub(height.saturating_sub(1));
+        let mut at = None;
         for (i, text) in self.text.split('\n').enumerate().skip(start).take(height) {
             let y = area.y + (i - start) as u16;
             let width = usize::from(area.width.saturating_sub(2));
@@ -207,6 +223,7 @@ impl Editor {
                 left = index;
             }
             let start = if clipped { "…" } else { "" };
+            at = Some((area.x + 2 + (start.width() + used) as u16, y));
             let room = width.saturating_sub(start.width() + used + 1);
             let suffix = if room > 0 {
                 fit(&display(suffix), room)
@@ -220,6 +237,7 @@ impl Editor {
                 Style::default(),
             );
         }
+        at
     }
 }
 
@@ -248,6 +266,8 @@ struct Browser {
     elapsed: Duration,
     grid: App,
     column_widths: HashMap<usize, u16>,
+    /// Column names by table key, read from each table's grid header, for SQL completion.
+    columns: HashMap<String, Vec<String>>,
     editor: Editor,
     keys: Keymap<A>,
     input: Keymap<Input>,
@@ -290,6 +310,7 @@ impl Browser {
             elapsed: Duration::ZERO,
             grid: App::new(title, Vec::new(), Keymap::default(), colors),
             column_widths: HashMap::new(),
+            columns: HashMap::new(),
             editor: Editor::default(),
             keys,
             input,
@@ -342,6 +363,13 @@ impl Browser {
                 let old = self.grid.tabs.pop();
                 self.more = false;
                 if let Some(result) = result {
+                    if let View::Rows {
+                        table: Some(table), ..
+                    } = &snapshot.view
+                        && let Some(header) = result.sheet.rows.first()
+                    {
+                        self.columns.insert(table.clone(), header.clone());
+                    }
                     self.more = result.more;
                     self.elapsed = result.elapsed;
                     let mut tab = Tab::new(result.sheet);
@@ -446,6 +474,7 @@ impl Browser {
     }
 
     fn back(&mut self) -> bool {
+        self.editor.completion = None;
         if self.editor.open {
             self.editor.open = false;
         } else if self.focus {
@@ -466,6 +495,7 @@ impl Browser {
             );
             self.editor.cursor = self.editor.text.len();
         }
+        self.editor.completion = None;
         self.editor.open = true;
         self.focus = false;
     }
@@ -509,6 +539,20 @@ impl Browser {
             return;
         }
         if self.editor.open {
+            if let Some(completion) = &mut self.editor.completion {
+                if actions.contains(&A::Back) {
+                    self.editor.completion = None;
+                    return;
+                }
+                match self.input.actions(&key).first() {
+                    Some(Input::Up) => return completion.step(false),
+                    Some(Input::Down) => return completion.step(true),
+                    Some(Input::Accept | Input::Indent) => return self.editor.complete(),
+                    _ => {}
+                }
+            }
+            // Typing and deleting refresh the suggestions. Anything else closes them.
+            let mut suggest = false;
             if let Some(action) = actions
                 .into_iter()
                 .find(|a| matches!(a, A::Back | A::Run | A::ClearSql | A::InsertColumn))
@@ -538,10 +582,22 @@ impl Browser {
                     self.grid.quit = true;
                 } else {
                     self.editor.control(action);
+                    suggest = matches!(action, Input::Backspace | Input::Delete);
                 }
             } else if let Some(c) = typed(key) {
                 self.editor.insert(c.encode_utf8(&mut [0; 4]));
+                suggest = true;
             }
+            self.editor.completion = if suggest && self.editor.open {
+                Completion::suggest(
+                    &self.editor.text,
+                    self.editor.cursor,
+                    &self.tables,
+                    &self.columns,
+                )
+            } else {
+                None
+            };
             return;
         }
         if self.grid.prompt.is_some() {
@@ -813,11 +869,78 @@ impl Browser {
             rule(buf, x, drawer.y, width, "─");
             buf.set_string(x + 2, drawer.y, " SQL ", fg_dim());
             let editor_area = Rect::new(x + 1, drawer.y + 1, width - 2, drawer_height - 1);
-            self.editor.draw(editor_area, buf);
+            if let Some(at) = self.editor.draw(editor_area, buf) {
+                let bounds = Rect::new(x, area.y + 1, width, footer.y - area.y - 1);
+                self.draw_completion(at, bounds, buf);
+            }
         }
         self.draw_footer(footer, buf);
         if self.help {
             self.draw_help(area, buf);
+        }
+    }
+
+    /// Draws the suggestion list under the word at the cursor `at`, or over it
+    /// when the drawer has no room below, inside `bounds`.
+    fn draw_completion(&self, at: (u16, u16), bounds: Rect, buf: &mut Buffer) {
+        const ROWS: usize = 8;
+        let Some(completion) = &self.editor.completion else {
+            return;
+        };
+        let kind_width = "keyword".len();
+        let label_width = completion
+            .items
+            .iter()
+            .map(|item| item.label.width())
+            .max()
+            .unwrap_or(0);
+        let width = (label_width + kind_width + 4).min(usize::from(bounds.width)) as u16;
+        let rows = completion.items.len().min(ROWS);
+        let word = self.editor.text[completion.start..self.editor.cursor].width() as u16;
+        let x =
+            at.0.saturating_sub(word + 1)
+                .clamp(bounds.x, bounds.right().saturating_sub(width));
+        let y = if at.1 + rows as u16 >= bounds.bottom() {
+            at.1.saturating_sub(rows as u16).max(bounds.y)
+        } else {
+            at.1 + 1
+        };
+        let rows = rows.min(usize::from(bounds.bottom().saturating_sub(y)));
+        if rows == 0 || width < 4 {
+            return;
+        }
+        let top = completion.selected.saturating_sub(rows - 1);
+        let popup = Rect::new(x, y, width, rows as u16);
+        Clear.render(popup, buf);
+        for (row, (index, item)) in completion
+            .items
+            .iter()
+            .enumerate()
+            .skip(top)
+            .take(rows)
+            .enumerate()
+        {
+            let line = Rect::new(x, y + row as u16, width, 1);
+            let selected = index == completion.selected;
+            // Without a theme the selection style is an underline, which reads as a link here.
+            let tint = self.grid.colors.selection;
+            let base = if selected {
+                self.grid.colors.cursor
+            } else if tint.add_modifier.contains(Modifier::UNDERLINED) {
+                Style::default()
+            } else {
+                tint
+            };
+            buf.set_style(line, base);
+            let room = usize::from(width).saturating_sub(kind_width + 3);
+            buf.set_string(x + 1, line.y, fit(&one_line(&item.label), room), base);
+            let kind = if selected { base } else { base.patch(fg_dim()) };
+            buf.set_string(
+                line.right() - kind_width as u16 - 1,
+                line.y,
+                format!("{:>kind_width$}", item.kind.label()),
+                kind,
+            );
         }
     }
 
@@ -1121,9 +1244,11 @@ fn event_loop(app: &mut Browser, terminal: &mut ratatui::DefaultTerminal) -> io:
             Event::Key(key) => app.key(key),
             Event::Mouse(mouse) if mouse.kind == MouseEventKind::Moved => continue,
             Event::Mouse(mouse) => app.mouse(mouse),
-            Event::Paste(text) if app.editor.open => app
-                .editor
-                .insert(&text.replace("\r\n", "\n").replace('\r', "\n")),
+            Event::Paste(text) if app.editor.open => {
+                app.editor.completion = None;
+                app.editor
+                    .insert(&text.replace("\r\n", "\n").replace('\r', "\n"));
+            }
             _ => {}
         }
         draw = true;
@@ -1324,6 +1449,40 @@ mod tests {
                 .iter()
                 .any(|&(_, _, col)| col == 1799)
         );
+    }
+
+    #[test]
+    fn typing_in_the_drawer_suggests_tables_and_columns_and_tab_inserts_one() {
+        let mut app = browser();
+        app.open_sql(true);
+        app.editor.text.clear();
+        app.editor.cursor = 0;
+        for c in "select * from sa".chars() {
+            app.key(KeyEvent::from(KeyCode::Char(c)));
+        }
+        let area = Rect::new(0, 0, 90, 20);
+        let mut buf = Buffer::empty(area);
+        app.draw(area, &mut buf);
+        let screen: String = buf.content.iter().map(|cell| cell.symbol()).collect();
+        assert!(screen.contains("sales") && screen.contains("table"));
+        app.key(KeyEvent::from(KeyCode::Tab));
+        assert_eq!(app.editor.text, "select * from sales");
+        assert!(app.editor.completion.is_none());
+
+        for c in " where sub".chars() {
+            app.key(KeyEvent::from(KeyCode::Char(c)));
+        }
+        app.key(KeyEvent::from(KeyCode::Enter));
+        assert_eq!(app.editor.text, "select * from sales where subtotal");
+
+        app.key(KeyEvent::from(KeyCode::Char(' ')));
+        app.key(KeyEvent::from(KeyCode::Char('l')));
+        assert!(app.editor.completion.is_some());
+        app.key(KeyEvent::from(KeyCode::Esc));
+        assert!(app.editor.completion.is_none());
+        assert!(app.editor.open);
+        app.key(KeyEvent::from(KeyCode::Enter));
+        assert!(app.editor.text.ends_with(" l\n"));
     }
 
     #[test]

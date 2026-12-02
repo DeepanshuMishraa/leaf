@@ -50,16 +50,16 @@ actions! {
 actions! {
     pub enum DbInputAction in "db_input", "Typing in the database SQL drawer or find field" {
         Quit = "quit" ["ctrl+c"] "quit while typing",
-        Accept = "accept" ["enter"] "add a SQL line or submit a search",
+        Accept = "accept" ["enter"] "add a SQL line, accept a suggestion, or submit a search",
         Backspace = "backspace" ["backspace"] "delete the previous character",
         Delete = "delete" ["delete"] "delete the next character in SQL",
         Left = "left" ["left"] "move left in SQL",
         Right = "right" ["right"] "move right in SQL",
-        Up = "up" ["up"] "move to the previous SQL line",
-        Down = "down" ["down"] "move to the next SQL line",
+        Up = "up" ["up"] "move to the previous SQL line or suggestion",
+        Down = "down" ["down"] "move to the next SQL line or suggestion",
         Home = "home" ["home"] "move to the start of the SQL line",
         End = "end" ["end"] "move to the end of the SQL line",
-        Indent = "indent" ["tab"] "indent SQL",
+        Indent = "indent" ["tab"] "indent SQL or accept a suggestion",
     }
 }
 
