@@ -139,27 +139,6 @@ impl Request {
     }
 }
 
-/// Whether `url` is a page whose sound the audio player plays: YouTube,
-/// YouTube Music, SoundCloud, Bandcamp or a Spotify song.
-pub fn recognizes(url: &str) -> bool {
-    let Ok(parsed) = url::Url::parse(url) else {
-        return false;
-    };
-    let Some(host) = parsed.host_str().map(|h| h.trim_start_matches("www.")) else {
-        return false;
-    };
-    matches!(
-        host,
-        "youtube.com"
-            | "m.youtube.com"
-            | "music.youtube.com"
-            | "youtu.be"
-            | "open.spotify.com"
-            | "soundcloud.com"
-            | "on.soundcloud.com"
-    ) || host.ends_with(".bandcamp.com")
-}
-
 /// A track's details.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Meta {
@@ -637,22 +616,6 @@ mod tests {
         );
         assert_eq!(Request::parse(&[]), None);
         assert_eq!(Request::parse(&words("  ")), None);
-    }
-
-    #[test]
-    fn music_sites_are_recognized_and_other_pages_are_not() {
-        for url in [
-            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-            "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
-            "https://youtu.be/dQw4w9WgXcQ",
-            "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT",
-            "https://soundcloud.com/artist/song",
-            "https://artist.bandcamp.com/track/song",
-        ] {
-            assert!(recognizes(url), "{url}");
-        }
-        assert!(!recognizes("https://example.com/post"));
-        assert!(!recognizes("not a url"));
     }
 
     #[test]

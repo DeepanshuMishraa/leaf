@@ -63,8 +63,8 @@ Images use the Kitty, iTerm2 or Sixel protocol, falling back to half blocks. Rea
 ### Audio
 
 ```sh
-leaf open song.mp3
-leaf open interview.m4a
+leaf play song.mp3
+leaf play interview.m4a
 leaf play daft punk one more time                   # the best match on YouTube Music
 leaf play https://youtu.be/dQw4w9WgXcQ
 leaf play https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT
@@ -72,7 +72,7 @@ leaf play https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT
 
 Audio files play in the terminal: MP3, AAC and ALAC (`.m4a`, `.m4b`), FLAC, WAV, AIFF, CAF, Ogg Vorbis and Matroska audio (`.mka`). A live spectrum moves with the sound, and the whole track's waveform is the seek bar: click or drag it to jump. The title, artist and album come from the file's tags.
 
-`leaf play` plays from the web: a YouTube, YouTube Music, SoundCloud or Bandcamp link, or words to search YouTube Music for. `leaf open` plays those links too. It needs [yt-dlp](https://github.com/yt-dlp/yt-dlp) and ffmpeg (`brew install yt-dlp ffmpeg`). Sound starts as soon as yt-dlp finds the track, while the track is saved in leaf's cache. Once it's saved, the waveform and captions show, seeking is instant, and playing the same link or search again opens the saved copy without going online. The 60 most recent tracks are kept. Spotify's audio only plays in Spotify's apps, so a Spotify song link plays the same song from YouTube Music, found by its title and artist.
+`leaf play` plays from the web: a YouTube, YouTube Music, SoundCloud or Bandcamp link, or words to search YouTube Music for. It needs [yt-dlp](https://github.com/yt-dlp/yt-dlp) and ffmpeg (`brew install yt-dlp ffmpeg`). Sound starts as soon as yt-dlp finds the track, while the track is saved in leaf's cache. Once it's saved, the waveform and captions show, seeking is instant, and playing the same link or search again opens the saved copy without going online. The 60 most recent tracks are kept. Spotify's audio only plays in Spotify's apps, so a Spotify song link plays the same song from YouTube Music, found by its title and artist.
 
 On macOS 26 and later, captions show the phrase being spoken, with the word being said marked. They come from macOS's own speech recognition, on the device, read from the file a little ahead of playback. The first time, macOS may download the speech model for your language.
 
