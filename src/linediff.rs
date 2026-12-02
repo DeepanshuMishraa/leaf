@@ -175,32 +175,98 @@ pub fn alignment(old: &[&str], new: &[&str]) -> usize {
     if pairs == 0 || surplus == 0 || pairs.saturating_mul(surplus + 1) > MAX_ALIGNMENT_COMPARISONS {
         return 0;
     }
-    let strip = |lines: &[&str]| -> Vec<Vec<char>> {
-        lines
-            .iter()
-            .map(|line| line.chars().filter(|c| !c.is_whitespace()).collect())
-            .collect()
-    };
-    let (old, new) = (strip(old), strip(new));
-    let new_longer = new.len() > old.len();
+    // Most diffs are ASCII, where a stripped line fits in bytes rather than
+    // chars: a quarter of the memory to compare, for the same result.
+    if old.iter().chain(new).all(|line| line.is_ascii()) {
+        let (old, old_spans) = strip_bytes(old);
+        let (new, new_spans) = strip_bytes(new);
+        best_shift(
+            &old,
+            &old_spans,
+            &new,
+            &new_spans,
+            pairs,
+            surplus,
+            similarity_bytes,
+        )
+    } else {
+        let (old, old_spans) = strip_chars(old);
+        let (new, new_spans) = strip_chars(new);
+        best_shift(
+            &old, &old_spans, &new, &new_spans, pairs, surplus, similarity,
+        )
+    }
+}
+
+/// Strips the whitespace of each line into one buffer, returning it and where
+/// each line's run sits, so a block allocates once instead of once a line.
+fn strip_bytes(lines: &[&str]) -> (Vec<u8>, Vec<Range<usize>>) {
+    let mut text = Vec::with_capacity(lines.iter().map(|line| line.len()).sum());
+    let mut spans = Vec::with_capacity(lines.len());
+    for line in lines {
+        let start = text.len();
+        text.extend(line.bytes().filter(|byte| !byte.is_ascii_whitespace()));
+        spans.push(start..text.len());
+    }
+    (text, spans)
+}
+
+fn strip_chars(lines: &[&str]) -> (Vec<char>, Vec<Range<usize>>) {
+    let mut text = Vec::with_capacity(lines.iter().map(|line| line.len()).sum());
+    let mut spans = Vec::with_capacity(lines.len());
+    for line in lines {
+        let start = text.len();
+        text.extend(line.chars().filter(|c| !c.is_whitespace()));
+        spans.push(start..text.len());
+    }
+    (text, spans)
+}
+
+/// The shift whose pairs score highest, with `0` when positional pairing
+/// already wins. `old` and `new` hold the stripped lines and their spans.
+fn best_shift<T: Copy + PartialEq>(
+    old: &[T],
+    old_spans: &[Range<usize>],
+    new: &[T],
+    new_spans: &[Range<usize>],
+    pairs: usize,
+    surplus: usize,
+    similarity: impl Fn(&[T], &[T]) -> f64,
+) -> usize {
+    let new_longer = new_spans.len() > old_spans.len();
     let score = |offset: usize| -> f64 {
-        (0..pairs)
-            .map(|pair| {
-                let (o, n) = if new_longer {
-                    (pair, pair + offset)
-                } else {
-                    (pair + offset, pair)
-                };
-                similarity(&old[o], &new[n])
-            })
-            .sum()
+        let mut total = 0.0;
+        for pair in 0..pairs {
+            let (o, n) = if new_longer {
+                (pair, pair + offset)
+            } else {
+                (pair + offset, pair)
+            };
+            total += similarity(&old[old_spans[o].clone()], &new[new_spans[n].clone()]);
+        }
+        total
     };
     let mut best = score(0) + pairs as f64 * MIN_IMPROVEMENT_PER_PAIR;
     let mut offset = 0;
     for shift in 1..=surplus {
-        let s = score(shift);
-        if s > best {
-            best = s;
+        // Each remaining pair adds at most 1, so a partial sum that cannot
+        // pass `best` even then is not worth finishing.
+        let mut total = 0.0;
+        let mut beats = true;
+        for pair in 0..pairs {
+            let (o, n) = if new_longer {
+                (pair, pair + shift)
+            } else {
+                (pair + shift, pair)
+            };
+            total += similarity(&old[old_spans[o].clone()], &new[new_spans[n].clone()]);
+            if total + (pairs - pair - 1) as f64 <= best - 1e-6 {
+                beats = false;
+                break;
+            }
+        }
+        if beats && total > best {
+            best = total;
             offset = shift;
         }
     }
@@ -210,7 +276,7 @@ pub fn alignment(old: &[&str], new: &[&str]) -> usize {
 /// The shared start and end of two lines over the longer length: 1 for equal
 /// lines, two blank ones included, and 0 for a blank line against one with
 /// content.
-fn similarity(a: &[char], b: &[char]) -> f64 {
+fn similarity<T: Copy + PartialEq>(a: &[T], b: &[T]) -> f64 {
     if a == b {
         return 1.0;
     }
@@ -227,6 +293,55 @@ fn similarity(a: &[char], b: &[char]) -> f64 {
         .take_while(|(x, y)| x == y)
         .count();
     (prefix + suffix) as f64 / a.len().max(b.len()) as f64
+}
+
+/// `similarity` for ASCII bytes, comparing eight at a time.
+fn similarity_bytes(a: &[u8], b: &[u8]) -> f64 {
+    if a == b {
+        return 1.0;
+    }
+    let shorter = a.len().min(b.len());
+    if shorter == 0 {
+        return 0.0;
+    }
+    let prefix = shared_prefix_bytes(a, b);
+    let suffix = shared_suffix_bytes(a, b, prefix, shorter);
+    (prefix + suffix) as f64 / a.len().max(b.len()) as f64
+}
+
+fn shared_prefix_bytes(a: &[u8], b: &[u8]) -> usize {
+    let shorter = a.len().min(b.len());
+    let mut at = 0;
+    while at + 8 <= shorter {
+        let x = u64::from_ne_bytes(a[at..at + 8].try_into().unwrap());
+        let y = u64::from_ne_bytes(b[at..at + 8].try_into().unwrap());
+        if x != y {
+            break;
+        }
+        at += 8;
+    }
+    while at < shorter && a[at] == b[at] {
+        at += 1;
+    }
+    at
+}
+
+fn shared_suffix_bytes(a: &[u8], b: &[u8], prefix: usize, shorter: usize) -> usize {
+    let limit = shorter - prefix;
+    let mut at = 0;
+    while at + 8 <= limit {
+        let (ae, be) = (a.len() - at, b.len() - at);
+        let x = u64::from_ne_bytes(a[ae - 8..ae].try_into().unwrap());
+        let y = u64::from_ne_bytes(b[be - 8..be].try_into().unwrap());
+        if x != y {
+            break;
+        }
+        at += 8;
+    }
+    while at < limit && a[a.len() - at - 1] == b[b.len() - at - 1] {
+        at += 1;
+    }
+    at
 }
 
 #[cfg(test)]
@@ -336,5 +451,47 @@ mod tests {
         assert_eq!(alignment(&[], &["c", "d"]), 0);
         // A blank line pairs with the blank line it matches.
         assert_eq!(alignment(&["", "x();"], &["", "y();", "x();"]), 0);
+    }
+
+    #[test]
+    fn the_byte_and_character_scores_agree() {
+        let cases = [
+            ("", ""),
+            ("abc", "abc"),
+            ("abcdefgh", "abcdefgi"),
+            ("abcdefghijklmnop", "abcdxxxxijklmnop"),
+            (
+                "0123456789abcdefghijklmnopqrstuvwxyz",
+                "0123456789abcXefghijklmnopqrstuvwxyz",
+            ),
+            ("prefix common suffix", "prefix other suffix"),
+            ("a", "zzzzzzzzzz"),
+            ("aaaaaaaaaaaaaaaa", "aaaaaaa"),
+        ];
+        for (a, b) in cases {
+            let chars = |text: &str| text.chars().collect::<Vec<char>>();
+            assert_eq!(
+                similarity_bytes(a.as_bytes(), b.as_bytes()),
+                similarity(&chars(a), &chars(b)),
+                "{a:?} against {b:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn whitespace_and_non_ascii_lines_pair_the_same_way() {
+        let old = ["  \u{a0}let total = sum(items);"];
+        let new = ["", "    let total = sum(items) + tax;"];
+        assert_eq!(alignment(&old, &new), 1);
+        let old = [format!("{}old{}", "x".repeat(300), "z".repeat(300))];
+        let new = [
+            String::new(),
+            format!("{}new{}", "x".repeat(300), "z".repeat(300)),
+        ];
+        let (old, new): (Vec<&str>, Vec<&str>) = (
+            old.iter().map(String::as_str).collect(),
+            new.iter().map(String::as_str).collect(),
+        );
+        assert_eq!(alignment(&old, &new), 1);
     }
 }

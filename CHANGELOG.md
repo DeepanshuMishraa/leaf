@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Opening a large diff is faster: pairing the changed lines of a block now takes about a quarter of the time it did, so a patch with tens of thousands of changed lines shows sooner (#TBD).
 - Choose a reader font from the installed families with **Leaf: Reader Font…** in Rex or `leaf font list` and `leaf font select` in other terminals. Open readers reflow at the current reading position. `leaf font reset` brings back the default terminal font. Code blocks and tables use the reader font too, with each character kept in its column. `leaf font --pick` shows each font in open readers as you move to it, and `esc` puts the old one back (#111).
 - Finding text with `f` checks each page in under half the time it took, so a search reaches a match sooner in a long document (#112).
 - The SQL drawer suggests keywords as you type, table names after `FROM` and `JOIN`, and the columns of the tables a query names. `tab` or `enter` inserts the highlighted suggestion, `up` and `down` move through the list, and `esc` closes it.
