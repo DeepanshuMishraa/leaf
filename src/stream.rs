@@ -53,7 +53,9 @@ impl Stream {
         let mut command = Command::new("ffmpeg");
         command.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
         if self.url.starts_with("http") {
-            // A dropped connection picks up where it left off.
+            // A dropped connection picks up where it left off. One that
+            // stays open but silent gives up after 20 seconds, so a read
+            // here can't block the decoder thread, and its seeks, forever.
             command.args([
                 "-reconnect",
                 "1",
@@ -61,6 +63,8 @@ impl Stream {
                 "1",
                 "-reconnect_delay_max",
                 "5",
+                "-rw_timeout",
+                "20000000",
             ]);
         }
         if seconds > 0.0 {
@@ -142,9 +146,12 @@ impl Decoder for Stream {
     }
 
     fn seek(&mut self, seconds: f64) -> bool {
+        // Only a saved file at the rate playing now: otherwise ffmpeg keeps
+        // resampling, so speed and pitch stay right.
         if self.file.is_none()
             && let Some(path) = self.saved.get()
             && let Ok(track) = Track::open(path)
+            && track.info().rate == self.info.rate
         {
             self.stop();
             self.file = Some(track);
@@ -213,6 +220,26 @@ mod tests {
         assert!(stream.ffmpeg.is_none());
         let start = stream.next_chunk().unwrap().start;
         assert!(start <= 4_000 && start + 2_000 > 4_000, "{start}");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_saved_file_at_another_rate_is_left_to_ffmpeg() {
+        if !crate::video::has_ffmpeg() {
+            return;
+        }
+        // Playing at 16 kHz, while the saved file is 8 kHz.
+        let path = crate::audio::tests::temp_wav("stream-rate", 2.0);
+        let saved = Arc::new(OnceLock::new());
+        let info = Info {
+            rate: 16_000,
+            ..info()
+        };
+        let mut stream = Stream::new(path.to_string_lossy().into_owned(), info, saved.clone());
+        saved.set(path.clone()).unwrap();
+        assert!(stream.seek(0.5));
+        assert!(stream.file.is_none(), "the 8 kHz file would play too fast");
+        assert_eq!(stream.next_chunk().map(|c| c.start), Some(8_000));
         let _ = std::fs::remove_file(path);
     }
 }

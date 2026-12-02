@@ -46,8 +46,11 @@ pub enum Status {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Now {
     pub phrase: Phrase,
-    /// The word being said; `None` in a pause before the first.
+    /// The word being said; `None` in a pause.
     pub word: Option<usize>,
+    /// The last word that has started, which a pause keeps on screen;
+    /// `None` before the first.
+    pub reached: Option<usize>,
 }
 
 /// One line the helper prints.
@@ -97,15 +100,13 @@ impl Heard {
         if seconds > shown_until {
             return None;
         }
-        let word = phrase
-            .words
-            .iter()
-            .rposition(|w| w.start <= seconds)
-            // In a pause, or past the last word, nothing is being said.
-            .filter(|&i| seconds <= phrase.words[i].end + 0.15);
+        let reached = phrase.words.iter().rposition(|w| w.start <= seconds);
+        // In a pause, or past the last word, nothing is being said.
+        let word = reached.filter(|&i| seconds <= phrase.words[i].end + 0.15);
         Some(Now {
             phrase: phrase.clone(),
             word,
+            reached,
         })
     }
 }
@@ -258,6 +259,7 @@ mod tests {
         let pause = heard.at(1.0).unwrap();
         assert_eq!(pause.phrase.words[0].text, "Wait");
         assert_eq!(pause.word, None);
+        assert_eq!(pause.reached, Some(0), "the pause keeps its place");
         assert_eq!(heard.at(2.1).unwrap().word, Some(1));
     }
 

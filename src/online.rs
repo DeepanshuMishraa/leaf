@@ -103,14 +103,6 @@ pub enum Request {
 }
 
 impl Request {
-    /// The link or words, as the cache remembers them.
-    fn key(&self) -> &str {
-        match self {
-            Request::Link(url) => url,
-            Request::Search(words) => words,
-        }
-    }
-
     /// A link when the words are one web address, else words to search for.
     pub fn parse(words: &[String]) -> Option<Request> {
         let joined = words.join(" ");
@@ -190,7 +182,7 @@ fn cached(request: &Request) -> Option<Found> {
         Request::Link(url) => youtube_id(url),
         Request::Search(_) => None,
     }
-    .or_else(|| remembered_in(cache_dir().as_deref()?, request.key()))
+    .or_else(|| remembered_in(cache_dir().as_deref()?, request))
     .and_then(|id| saved(&id))
 }
 
@@ -213,7 +205,7 @@ pub fn find(request: &Request) -> Result<Found, OnlineFailed> {
         Request::Search(words) => search(words, words),
     }?;
     if let (Found::Streaming { meta, .. }, Some(dir)) = (&found, cache_dir()) {
-        remember_in(&dir, request.key(), &meta.id);
+        remember_in(&dir, request, &meta.id);
     }
     Ok(found)
 }
@@ -221,29 +213,35 @@ pub fn find(request: &Request) -> Result<Found, OnlineFailed> {
 /// The file mapping searches and links to the tracks they found.
 const FOUND: &str = "found.json";
 
-/// How a search or link is looked up: case and spacing don't matter.
-fn found_key(key: &str) -> String {
-    key.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
+/// How a search or link is looked up: a search ignores case and spacing,
+/// and a link is kept as written, since its path and query can be
+/// case-sensitive.
+fn found_key(request: &Request) -> String {
+    match request {
+        Request::Link(url) => url.trim().to_owned(),
+        Request::Search(words) => words
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase(),
+    }
 }
 
 /// The track a search or link found before, by its ID.
-fn remembered_in(dir: &Path, key: &str) -> Option<String> {
+fn remembered_in(dir: &Path, request: &Request) -> Option<String> {
     let text = std::fs::read_to_string(dir.join(FOUND)).ok()?;
     let map: std::collections::HashMap<String, String> = serde_json::from_str(&text).ok()?;
-    map.get(&found_key(key)).cloned()
+    map.get(&found_key(request)).cloned()
 }
 
-/// Notes that `key` found track `id`; best effort, as it only saves time.
-fn remember_in(dir: &Path, key: &str, id: &str) {
+/// Notes that `request` found track `id`; best effort, as it only saves time.
+fn remember_in(dir: &Path, request: &Request, id: &str) {
     let path = dir.join(FOUND);
     let mut map: std::collections::HashMap<String, String> = std::fs::read_to_string(&path)
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default();
-    map.insert(found_key(key), id.to_owned());
+    map.insert(found_key(request), id.to_owned());
     if let Ok(json) = serde_json::to_string(&map) {
         let _ = std::fs::write(path, json);
     }
@@ -268,6 +266,15 @@ fn fetch(target: &str, what: &str) -> Result<Found, OnlineFailed> {
     let dir = cache_dir().ok_or_else(|| not_found("HOME is unset, so there's no cache".into()))?;
     std::fs::create_dir_all(&dir)
         .map_err(|e| not_found(format!("couldn't create {}: {e}", dir.display())))?;
+    // Each save downloads to a name of its own, so two players fetching the
+    // same track never remove each other's partial file.
+    let mark = format!(
+        "{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    );
     let mut child = Command::new("yt-dlp")
         .args([
             "-q",
@@ -282,7 +289,7 @@ fn fetch(target: &str, what: &str) -> Result<Found, OnlineFailed> {
         // small ranges at once come down in seconds.
         .args(["-N", "8", "--http-chunk-size", "512K"])
         .args(["--print", PRINT, "--no-simulate", "-o"])
-        .arg(dir.join("%(id)s.download.%(ext)s"))
+        .arg(dir.join(format!("%(id)s.download.{mark}.%(ext)s")))
         .arg(target)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -314,7 +321,8 @@ fn fetch(target: &str, what: &str) -> Result<Found, OnlineFailed> {
         cancel: Arc::new(AtomicBool::new(false)),
     };
     let (saved, cancel, kept) = (saving.saved.clone(), saving.cancel.clone(), meta.clone());
-    std::thread::spawn(move || finish_saving(child, &dir, &kept, &saved, &cancel));
+    let partial = format!("{}.download.{mark}.", meta.id);
+    std::thread::spawn(move || finish_saving(child, &dir, &partial, &kept, &saved, &cancel));
     Ok(Found::Streaming {
         meta,
         url,
@@ -324,9 +332,11 @@ fn fetch(target: &str, what: &str) -> Result<Found, OnlineFailed> {
 }
 
 /// Waits for yt-dlp to finish saving, then puts the track in its place.
+/// `partial` starts the names of this save's own download files.
 fn finish_saving(
     mut child: Child,
     dir: &Path,
+    partial: &str,
     meta: &Meta,
     saved: &OnceLock<PathBuf>,
     cancel: &AtomicBool,
@@ -335,7 +345,7 @@ fn finish_saving(
         if cancel.load(Ordering::Relaxed) {
             let _ = child.kill();
             let _ = child.wait();
-            remove_partial(dir, &meta.id);
+            remove_partial(dir, partial);
             return;
         }
         match child.try_wait() {
@@ -345,29 +355,36 @@ fn finish_saving(
         }
     };
     let downloaded = std::fs::read_dir(dir).ok().and_then(|entries| {
-        let prefix = format!("{}.download.", meta.id);
         entries.flatten().map(|e| e.path()).find(|p| {
             p.file_name()
-                .is_some_and(|n| n.to_string_lossy().starts_with(&prefix))
+                .is_some_and(|n| n.to_string_lossy().starts_with(partial))
         })
     });
     let (Some(downloaded), true) = (downloaded, succeeded) else {
-        remove_partial(dir, &meta.id);
+        remove_partial(dir, partial);
         return;
     };
     let target = dir.join(format!("{}.m4a", meta.id));
     let placed = if downloaded.extension().is_some_and(|e| e == "m4a") {
         std::fs::rename(&downloaded, &target).is_ok()
     } else {
-        // Opus in WebM: converted, so every reader takes it.
+        // Opus in WebM: converted, so every reader takes it. Written under
+        // this save's own name first, then moved into place whole.
+        let converting = dir.join(format!("{partial}converted.m4a"));
         let converted = Command::new("ffmpeg")
             .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
             .arg(&downloaded)
             .args(["-vn", "-c:a", "aac", "-b:a", "192k"])
-            .arg(&target)
+            .arg(&converting)
+            // The player owns the terminal. A failed conversion only means
+            // the track isn't kept; it plays on from the stream.
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .status()
-            .is_ok_and(|s| s.success());
-        let _ = std::fs::remove_file(&downloaded);
+            .is_ok_and(|s| s.success())
+            && std::fs::rename(&converting, &target).is_ok();
+        remove_partial(dir, partial);
         converted
     };
     if !placed {
@@ -380,13 +397,13 @@ fn finish_saving(
     prune(dir);
 }
 
-fn remove_partial(dir: &Path, id: &str) {
+/// Removes this save's download files, whose names start with `partial`.
+fn remove_partial(dir: &Path, partial: &str) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    let prefix = format!("{id}.download.");
     for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+        if entry.file_name().to_string_lossy().starts_with(partial) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -686,17 +703,24 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("leaf-remember-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(remembered_in(&dir, "odesza a moment apart"), None);
-        remember_in(&dir, "  ODESZA   a Moment apart ", "BwmzXTjDt7A");
-        remember_in(&dir, "https://open.spotify.com/track/x", "dQw4w9WgXcQ");
+        let search = |words: &str| Request::Search(words.into());
+        let link = |url: &str| Request::Link(url.into());
+        assert_eq!(remembered_in(&dir, &search("odesza a moment apart")), None);
+        remember_in(&dir, &search("  ODESZA   a Moment apart "), "BwmzXTjDt7A");
+        remember_in(&dir, &link("https://example.org/Audio"), "dQw4w9WgXcQ");
         assert_eq!(
-            remembered_in(&dir, "odesza a moment apart").as_deref(),
+            remembered_in(&dir, &search("odesza a moment apart")).as_deref(),
             Some("BwmzXTjDt7A"),
-            "case and spacing don't matter"
+            "a search ignores case and spacing"
         );
         assert_eq!(
-            remembered_in(&dir, "https://open.spotify.com/track/x").as_deref(),
+            remembered_in(&dir, &link("https://example.org/Audio")).as_deref(),
             Some("dQw4w9WgXcQ")
+        );
+        assert_eq!(
+            remembered_in(&dir, &link("https://example.org/audio")),
+            None,
+            "a link keeps its case"
         );
         let _ = std::fs::remove_dir_all(dir);
     }

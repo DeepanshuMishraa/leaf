@@ -735,8 +735,9 @@ impl App {
 fn draw_words(now: &Now, area: Rect, buf: &mut Buffer, palette: &Palette) {
     let room = usize::from(area.width.min(72));
     let lines = wrap(&now.phrase.words, room);
+    // Placed by the last word reached, so a pause doesn't scroll back.
     let current_line = now
-        .word
+        .reached
         .and_then(|w| lines.iter().position(|line| line.contains(&w)))
         .unwrap_or(0);
     let first = current_line.saturating_sub(usize::from(
@@ -752,11 +753,11 @@ fn draw_words(now: &Now, area: Rect, buf: &mut Buffer, palette: &Palette) {
         let y = area.y + row as u16 + u16::from(lines.len() == 1);
         for i in line.clone() {
             let word = &now.phrase.words[i].text;
-            let style = match now.word {
-                Some(current) if i == current => Style::default()
+            let style = match (now.word, now.reached) {
+                (Some(current), _) if i == current => Style::default()
                     .fg(Palette::rgb(palette.accent))
                     .add_modifier(Modifier::BOLD),
-                Some(current) if i < current => Style::default().fg(palette.text),
+                (_, Some(reached)) if i <= reached => Style::default().fg(palette.text),
                 _ => Style::default().fg(palette.faded(
                     match palette.text {
                         Color::Rgb(r, g, b) => [r, g, b],
