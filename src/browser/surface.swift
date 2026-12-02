@@ -152,9 +152,11 @@ final class Surface: NSObject {
     /// Copies each playing video onto a canvas laid over it. The window
     /// server leaves video layers out of its picture of a window, so a
     /// video showed as a black or empty box; a canvas is in the picture.
-    /// The canvas sits right after the video, so the player's controls
-    /// still draw over it, and lets clicks through. A video with media keys
-    /// (DRM) can't be copied and is left alone.
+    /// The canvas sits right before the video and paints under it: the
+    /// video's own layer is left out of the picture, so the canvas shows
+    /// through, and the native controls and captions, which are in it, stay
+    /// on top. It lets clicks through. A video with media keys (DRM) can't be
+    /// copied and is left alone.
     static let videoScript = """
         (() => {
           const mirrors = new Map();
@@ -163,6 +165,8 @@ final class Surface: NSObject {
             if (!mirror) return;
             mirror.canvas.remove();
             mirror.observer.disconnect();
+            video.style.position = mirror.position;
+            video.style.backgroundColor = mirror.background;
             mirrors.delete(video);
           };
           // Placing reads the layout, so it happens when the video's size
@@ -172,7 +176,7 @@ final class Surface: NSObject {
             if (!mirror) return;
             if (!video.isConnected) return forget(video);
             const canvas = mirror.canvas;
-            if (canvas.previousSibling !== video) video.after(canvas);
+            if (canvas.nextSibling !== video) video.before(canvas);
             const style = getComputedStyle(video);
             const rect = video.getBoundingClientRect();
             const s = canvas.style;
@@ -230,8 +234,13 @@ final class Surface: NSObject {
             canvas.setAttribute("aria-hidden", "true");
             canvas.style.cssText = "position:absolute;left:0;top:0;margin:0;padding:0;border:0;pointer-events:none";
             const observer = new ResizeObserver(() => place(video));
-            const mirror = { canvas, context, observer };
+            const mirror = { canvas, context, observer,
+                             position: video.style.position, background: video.style.backgroundColor };
             mirrors.set(video, mirror);
+            // Positioned, the video paints after the canvas before it. A
+            // background would paint over the canvas.
+            if (getComputedStyle(video).position === "static") video.style.position = "relative";
+            video.style.backgroundColor = "transparent";
             observer.observe(video);
             const frame = () => {
               // A video tracked again after it left the page has a new
@@ -242,17 +251,31 @@ final class Surface: NSObject {
             };
             video.requestVideoFrameCallback(frame);
           };
+          const show = (video) => {
+            track(video);
+            place(video);
+            draw(video);
+          };
+          // A video put on the page with a frame already loaded, or put back
+          // while paused, sends none of the events below.
+          const added = (node) => {
+            if (node instanceof HTMLVideoElement) {
+              if (node.readyState >= 2) show(node);
+            } else if (node.querySelectorAll) {
+              for (const video of node.querySelectorAll("video")) if (video.readyState >= 2) show(video);
+            }
+          };
           // Media events don't bubble, but they pass the document on the
           // way down. They stop at a shadow root, so each root gets them too.
           const listen = (root) => {
             for (const type of ["loadeddata", "playing", "seeked"]) {
               root.addEventListener(type, (event) => {
-                if (!(event.target instanceof HTMLVideoElement)) return;
-                track(event.target);
-                place(event.target);
-                draw(event.target);
+                if (event.target instanceof HTMLVideoElement) show(event.target);
               }, true);
             }
+            new MutationObserver((records) => {
+              for (const record of records) record.addedNodes.forEach(added);
+            }).observe(root, { childList: true, subtree: true });
           };
           listen(document);
           const attachShadow = Element.prototype.attachShadow;
@@ -657,6 +680,17 @@ final class Surface: NSObject {
                                              windowNumber: target.windowNumber, context: nil, eventNumber: 0,
                                              clickCount: action == "move" ? 0 : clicks,
                                              pressure: action == "down" || action == "drag" ? 1 : 0) else { return }
+        // AppKit routes a posted move by the real pointer, which is never
+        // over this window, and WKWebView's own mouseMoved ignores moves:
+        // WebKit takes them only from the owner of its tracking area.
+        if type == .mouseMoved, target === window {
+            // The owner is a private NSObject, not a responder.
+            let moved = #selector(NSResponder.mouseMoved(with:))
+            let owner = browser.web.trackingAreas.lazy.filter { $0.options.contains(.mouseMoved) }
+                .compactMap { $0.owner as AnyObject? }.first { $0.responds(to: moved) }
+            _ = owner?.perform(moved, with: event)
+            return
+        }
         // Through the app's queue rather than straight to the window: a
         // button or a text field tracks a press in a loop that reads that
         // queue, and would never see a release sent any other way.

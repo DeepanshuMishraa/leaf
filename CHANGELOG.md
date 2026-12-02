@@ -7,6 +7,7 @@
 - The SQL drawer suggests keywords as you type, table names after `FROM` and `JOIN`, and the columns of the tables a query names. `tab` or `enter` inserts the highlighted suggestion, `up` and `down` move through the list, and `esc` closes it.
 - `leaf browser` scrolls and animates at up to 60 frames a second in a full Rex window, where it showed about 20. Panes an odd number of pixels wide or tall no longer redraw every frame through a blurring rescale, the page is read off the main thread, and frames show as soon as they arrive (#114).
 - Videos in `leaf browser` play in the pane, YouTube included, where they showed as a black box. Animations and videos keep their full frame rate without input, where they dropped to 4 frames a second a moment after the last key or scroll. Frames are read and sent in overlapping steps, up to 120 a second, and a Retina pane scrolls at about 53 frames a second, up from 31. WebKit no longer holds pages near 60 frames a second on a 120Hz display (#115).
+- Hovering in `leaf browser` works: menus open, links and buttons light up, and pages see the pointer move, where only clicks and drags reached them (#115).
 
 ## 0.20.0
 
