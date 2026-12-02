@@ -45,7 +45,7 @@ leaf --type md NOTES       # read a file in a format its name doesn't show
 leaf                       # pick a recent or nearby document
 ```
 
-Supports PDF, EPUB, Markdown (GitHub extensions, wikilinks, Mermaid, LaTeX math), reStructuredText, saved HTML, pictures, Word, PowerPoint, Excel/ODS and CSV/TSV. Any other text file (source code, scripts, config, logs) opens as code, colored by its language. `--type` reads a file in a format its name doesn't show: `leaf --type md NOTES` reads a markdown file called `NOTES`, and `--type py` colors a script as Python. It takes `md`, `rst`, `html`, `txt` or a language name, and the file keeps the format when it reloads. Links to PDFs, arXiv papers and raw Markdown open as such; other pages go through Readability.
+Supports PDF, EPUB, Markdown (GitHub extensions, wikilinks, Mermaid, LaTeX math), reStructuredText, saved HTML, pictures, Word, PowerPoint, Excel/ODS and CSV/TSV, and plays audio files. Any other text file (source code, scripts, config, logs) opens as code, colored by its language. `--type` reads a file in a format its name doesn't show: `leaf --type md NOTES` reads a markdown file called `NOTES`, and `--type py` colors a script as Python. It takes `md`, `rst`, `html`, `txt` or a language name, and the file keeps the format when it reloads. Links to PDFs, arXiv papers and raw Markdown open as such; other pages go through Readability.
 
 Leaf renders TeX math offline in Markdown. Use `$…$`, `\(…\)`, or GitHub's `` $`…`$ `` for inline math. Use `$$…$$`, `\[…\]`, or a `math`, `latex`, `tex`, or `katex` fence for a display equation. Try `leaf open examples/math.md`.
 
@@ -59,6 +59,29 @@ Spreadsheets and CSV files open in a grid of cells, with column letters, row num
 CSV and TSV files can be edited. `e` (or `f2`) edits the cell and `enter` keeps it, `x` empties the selected cells, `o`/`O` add a row below or above, `D` deletes the selected rows, `I` adds a column and `X` deletes the selected columns. `u` undoes and `U` redoes. Nothing is written until `ctrl+s` saves, which keeps the file's delimiter, line endings and quoting; quitting with unsaved edits asks first. Excel and OpenDocument files are only read.
 
 Images use the Kitty, iTerm2 or Sixel protocol, falling back to half blocks. Reading place, highlights and drawings are saved in `~/.local/share/leaf/leaf.db`. Local files reload when they change.
+
+### Audio
+
+```sh
+leaf play song.mp3
+leaf play interview.m4a
+leaf play daft punk one more time                   # the best match on YouTube Music
+leaf play https://youtu.be/dQw4w9WgXcQ
+leaf play https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT
+```
+
+Audio files play in the terminal: MP3, AAC and ALAC (`.m4a`, `.m4b`), FLAC, WAV, AIFF, CAF, Ogg Vorbis and Matroska audio (`.mka`). A live spectrum moves with the sound, and the whole track's waveform is the seek bar: click or drag it to jump. The title, artist and album come from the file's tags.
+
+`leaf play` plays from the web: a YouTube, YouTube Music, SoundCloud or Bandcamp link, or words to search YouTube Music for. It needs [yt-dlp](https://github.com/yt-dlp/yt-dlp) and ffmpeg (`brew install yt-dlp ffmpeg`). Sound starts as soon as yt-dlp finds the track, while the track is saved in leaf's cache. Once it's saved, the waveform and captions show, seeking is instant, and playing the same link or search again opens the saved copy without going online. Tracks are saved in `~/Library/Caches/leaf/audio` on macOS, or `~/.cache/leaf/audio` (`$XDG_CACHE_HOME`) on Linux, and the 60 most recent are kept. Spotify's audio only plays in Spotify's apps, so a Spotify song link plays the same song from YouTube Music, found by its title and artist.
+
+On macOS 26 and later, captions show the phrase being spoken, with the word being said marked. They come from macOS's own speech recognition, on the device, read from the file a little ahead of playback. The first time, macOS may download the speech model for your language.
+
+- `space` plays or pauses, `←/→` seek 5 seconds, `H`/`L` seek 30, `g` goes back to the start
+- `]` goes round the speeds 1×, 1.5× and 2×; `[` and `>` step slower or faster, from 0.5× to 4×; `=` goes back to 1×. The pitch stays the same.
+- `↑/↓` or the scroll wheel change the volume, `c` shows or hides captions, `?` all keys, `q` quits
+- `t` opens the library beside the player: every saved track, newest first. `j/k` or `↑/↓` move, `enter` or a click plays the track, and `t` or `esc` closes it. Other keys still reach the player.
+
+Every key can be rebound under `[keys.audio]` and `[keys.audio_library]` in `config.toml`; `leaf config keys` lists them.
 
 ### SQLite databases
 

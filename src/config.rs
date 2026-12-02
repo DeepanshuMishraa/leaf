@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
+use crate::audiokeys::{AudioAction, AudioLibraryAction};
 use crate::boardkeys::BoardAction;
 use crate::browserkeys::BrowserAction;
 use crate::dbkeys::{DbAction, DbInputAction};
@@ -135,6 +136,8 @@ keys_config! {
     sheet: SheetAction,
     db: DbAction,
     db_input: DbInputAction,
+    audio: AudioAction,
+    audio_library: AudioLibraryAction,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -3,6 +3,10 @@ mod agentpick;
 mod aloud;
 mod art;
 mod article;
+mod audio;
+mod audiokeys;
+mod audiolibrary;
+mod audioview;
 mod board;
 mod boardkeys;
 mod boardsvg;
@@ -10,6 +14,7 @@ mod boardview;
 mod browser;
 mod browserkeys;
 mod browserview;
+mod captions;
 mod chart;
 mod comment;
 mod config;
@@ -49,6 +54,7 @@ mod mermaid;
 mod mono;
 mod news;
 mod office;
+mod online;
 mod ooxml;
 mod outline;
 mod palette;
@@ -60,6 +66,7 @@ mod place;
 mod planblocks;
 mod plankeys;
 mod planview;
+mod player;
 mod plugin;
 mod popover;
 mod pr;
@@ -91,9 +98,11 @@ mod simsnap;
 mod simulator;
 mod skills;
 mod slides;
+mod spectrum;
 mod spinner;
 mod sponsors;
 mod sqlcomplete;
+mod stream;
 mod stroke;
 mod syntax;
 mod tempo;
@@ -105,6 +114,7 @@ mod usage;
 mod video;
 mod viewer;
 mod voicepick;
+mod waveform;
 mod word;
 
 use std::cell::RefCell;
@@ -120,10 +130,11 @@ use viewer::ViewerOptions;
 /// The usage text, with `leaf sim` only on macOS, where simulators run.
 macro_rules! usage {
     ($sim:expr) => {
-        concat!("Usage: leaf [open] [file.pdf | file.epub | file.md | file.html | office file | picture | url]   (nothing named: pick one)
+        concat!("Usage: leaf [open] [file.pdf | file.epub | file.md | file.html | office file | picture | audio | url]   (nothing named: pick one)
        leaf [open] --type <md | rst | html | txt | language> <file>   read a file in a format its name doesn't show
        leaf diff [options] [path | revision | pull request or merge request url]
        leaf pr [number | owner/repo#number | url]   pull requests and issues that concern you, or the pull request named
+       leaf play <file | link | words>   play an audio file, a song from YouTube, YouTube Music, SoundCloud, Bandcamp or a Spotify link, or the best match for the words
        leaf browser [--overlay] [URL]   open a WebKit browser drawn in this terminal, on macOS (--overlay: a window over the Rex pane)
        leaf browser bar [minimal | full | toggle]   hide the overlay's address bar until the pointer is at the top
 ", $sim, "       leaf plan [--wait | --print] <plan.md>   review a plan block by block and send the verdict
@@ -169,6 +180,8 @@ Comments: leaf comments lists every saved review comment with its diff key.
   --json prints them for tools and agents.
 
 Reader keys: ←/→ page, j/k scroll, ctrl+d/u half, space/b screen, g/G ends, : go to page, t outline beside the text (T over it), m bookmark, ' bookmarks, f find (n/N next/previous), i painted images, drag select + copy, @ or ctrl+enter send the selection, with the lines around it, to an agent, y highlight, 1-6 color, d pen, e eraser, v move ink, ! guide, ? keys, q quit
+
+Audio keys: space play/pause, ←/→ seek 5s, H/L seek 30s, g start, ] 1×/1.5×/2×, [ > slower/faster, = normal speed, ↑/↓ volume, c captions (macOS), click the waveform to seek, ? keys, q quit
 
 Database connections: leaf open postgres://user@host/database or leaf open --database-url
 Database keys: t show or hide sidebar, tab focus sidebar, [ ] switch, i columns, x SQL, ctrl+r run SQL, - + change row batch, r refresh, ? keys, q quit
@@ -682,6 +695,7 @@ fn main() -> ExitCode {
             }
         }
         "voice" => voice_command(rest),
+        "play" => play_command(rest),
         "sponsor" => sponsor_command(rest),
         "sponsors" => sponsors_command(rest),
         "-h" | "--help" | "help" => {
@@ -695,6 +709,41 @@ fn main() -> ExitCode {
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)
+        }
+    }
+}
+
+/// `leaf play <file | link | words>`: an audio file, or a song or talk from the web, or found by name.
+fn play_command(rest: &[String]) -> ExitCode {
+    let Some(request) = online::Request::parse(rest) else {
+        eprintln!(
+            "Usage: leaf play <file | link | words to search for>\n  leaf play song.mp3   an audio file\n  leaf play https://youtu.be/…   a YouTube, YouTube Music, SoundCloud, Bandcamp or Spotify song link\n  leaf play daft punk one more time   the best match on YouTube Music"
+        );
+        return ExitCode::from(2);
+    };
+    // A local audio file works too.
+    let source = match &request {
+        online::Request::Search(words) if Path::new(words).is_file() => {
+            audioview::Source::File(PathBuf::from(words))
+        }
+        _ => audioview::Source::Web(request),
+    };
+    let keys = match config::load() {
+        Ok(config) => config.keys,
+        Err(error) => {
+            eprintln!("leaf: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    play(source, &keys)
+}
+
+fn play(source: audioview::Source, keys: &config::KeysConfig) -> ExitCode {
+    match audioview::run(source, keys.audio.clone(), keys.audio_library.clone()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("leaf: {e}");
+            ExitCode::from(1)
         }
     }
 }
@@ -1070,6 +1119,15 @@ fn open(first: &str, format: Option<format::Format>) -> ExitCode {
                 config.keys.db,
                 config.keys.db_input,
             );
+        }
+        // Audio files picked here play in the player. Music from the web
+        // plays only with `leaf play`, so a YouTube link still reads as a page.
+        if pending.is_none()
+            && format.is_none()
+            && !is_url(&target)
+            && audio::is_audio(&source_path)
+        {
+            return play(audioview::Source::File(source_path.clone()), &config.keys);
         }
         // Spreadsheets open in their own grid, where cells can be picked.
         if pending.is_none()
