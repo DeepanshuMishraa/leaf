@@ -36,7 +36,11 @@ final class LeafOutput {
         header.append(Data(bytes: &length, count: 4))
         queue.async {
             do {
-                try FileHandle.standardOutput.write(contentsOf: header + body)
+                // Keep frame-sized payloads out of a second concatenated
+                // allocation. At Retina terminal sizes that temporary can
+                // be tens of megabytes per capture.
+                try FileHandle.standardOutput.write(contentsOf: header)
+                try FileHandle.standardOutput.write(contentsOf: body)
             } catch {
                 // leaf is gone, and with it the pane.
                 exit(0)
@@ -171,7 +175,10 @@ final class Surface: NSObject {
             browser.navigate(initial)
         }
         browser.askWhichAgent()
-        let timer = Timer(timeInterval: Surface.busyRate, repeats: true) { [weak self] _ in self?.tick() }
+        // Ticks twice per frame: a frame that takes a little longer than the
+        // busy rate then waits half a frame for the next tick, not a whole
+        // one, which would halve the frame rate.
+        let timer = Timer(timeInterval: Surface.busyRate / 2, repeats: true) { [weak self] _ in self?.tick() }
         RunLoop.main.add(timer, forMode: .common)
         // leaf going away closes stdin; this catches a leaf that was killed
         // before it could.
@@ -224,16 +231,33 @@ final class Surface: NSObject {
         window.displayIfNeeded()
         // The size goes with the picture: a resize can land before it's sent.
         let (size, pixels) = (browser.root.frame.size, self.pixels)
-        if let picture = windowPicture() {
-            output.queue.async {
+        // Only asking for the picture happens here. Reading its pixels makes
+        // the window server's copy real, which takes several milliseconds
+        // at Retina sizes, so that waits for the output queue, where it
+        // can't hold up the page or the input.
+        guard window.frame.width > 1,
+              let image = CGWindowListCreateImage(.null, .optionIncludingWindow, CGWindowID(window.windowNumber),
+                                                  [.bestResolution, .boundsIgnoreFraming]) else {
+            return snapshot()
+        }
+        let content = size.width / window.frame.width
+        output.queue.async {
+            switch Surface.packed(image, content: content, width: Int(pixels.width), height: Int(pixels.height)) {
+            case .frame(let body):
+                self.send(body: body)
+            case .blank:
+                DispatchQueue.main.async { self.snapshot() }
+            case .unusual(let picture):
                 self.send(layers: [(picture, CGRect(origin: .zero, size: size))], size: size, pixels: pixels)
             }
-            return
         }
-        // No picture from the window server (the displays are asleep, say):
-        // WebKit's snapshot, with the browser's own views drawn over it. A
-        // page paused in `alert` or `confirm` can't answer, and its dialog
-        // still has to show: after a moment the last picture of it stands in.
+    }
+
+    /// No picture from the window server (the displays are asleep, say):
+    /// WebKit's snapshot, with the browser's own views drawn over it. A page
+    /// paused in `alert` or `confirm` can't answer, and its dialog still has
+    /// to show: after a moment the last picture of it stands in.
+    func snapshot() {
         let configuration = WKSnapshotConfiguration()
         configuration.afterScreenUpdates = true
         var answered = false
@@ -251,47 +275,84 @@ final class Surface: NSObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { finish(nil) }
     }
 
-    /// The window server's picture of the browser, without the clear column;
-    /// nil when it keeps none.
-    func windowPicture() -> CGImage? {
-        guard let image = CGWindowListCreateImage(.null, .optionIncludingWindow, CGWindowID(window.windowNumber),
-                                                  [.bestResolution, .boundsIgnoreFraming]),
-              window.frame.width > 1 else { return nil }
-        let content = browser.root.frame.width / window.frame.width
-        let width = Int((CGFloat(image.width) * content).rounded())
-        guard width > 0, let cropped = image.cropping(to: CGRect(x: 0, y: 0, width: width, height: image.height)),
-              !Surface.blank(cropped) else { return nil }
-        return cropped
+    /// What the window server's picture makes.
+    enum Packed {
+        /// A frame's body, ready to send.
+        case frame(Data)
+        /// Fully transparent, as the window server's picture is of a window
+        /// it isn't drawing. The browser's own background is opaque.
+        case blank
+        /// Not the size or layout a frame can be copied from, so it's drawn
+        /// instead: the browser's part of the window, without the clear column.
+        case unusual(CGImage)
     }
 
-    /// Whether a picture is fully transparent, as the window server's is for
-    /// a window it isn't drawing. The browser's own background is opaque.
-    static func blank(_ image: CGImage) -> Bool {
-        guard let data = image.dataProvider?.data as Data?, !data.isEmpty else { return true }
-        let step = max(4, data.count / 64 / 4 * 4)
-        return stride(from: 0, to: data.count, by: step).allSatisfy { data[$0] == 0 && data[min($0 + 3, data.count - 1)] == 0 }
+    /// Reads the window server's picture once, straight from its buffer:
+    /// checks it isn't blank, and copies the browser's part of each row
+    /// into a frame body (the size, then BGRA rows). One pass and one copy,
+    /// with no drawing, so no time spent converting colors.
+    static func packed(_ image: CGImage, content: CGFloat, width: Int, height: Int) -> Packed {
+        let shown = Int((CGFloat(image.width) * content).rounded())
+        guard shown > 0, let data = image.dataProvider?.data, let base = CFDataGetBytePtr(data) else { return .blank }
+        let length = CFDataGetLength(data)
+        let stride = image.bytesPerRow
+        let row = shown * 4
+        guard image.height > 0, (image.height - 1) * stride + row <= length else { return .blank }
+        // A few dozen pixels spread over the picture tell a blank one.
+        let samples = 64
+        let blank = (0..<samples).allSatisfy { n in
+            let y = n * image.height / samples, x = (n * 7919) % shown
+            let at = y * stride + x * 4
+            return base[at] == 0 && base[at + 3] == 0
+        }
+        if blank { return .blank }
+        let info = image.bitmapInfo
+        // The page is laid out in whole points, so at 2x a pane an odd
+        // number of pixels across or down comes out a pixel larger than
+        // asked. That pixel is cut off, not scaled away: scaling would blur
+        // every frame and redraw it, which is several times slower.
+        guard image.bitsPerPixel == 32, image.bitsPerComponent == 8, info.contains(.byteOrder32Little),
+              [.premultipliedFirst, .noneSkipFirst, .first].contains(image.alphaInfo),
+              (width...width + 1).contains(shown), (height...height + 1).contains(image.height) else {
+            let cropped = image.cropping(to: CGRect(x: 0, y: 0, width: shown, height: image.height))
+            return cropped.map(Packed.unusual) ?? .blank
+        }
+        let out = width * 4
+        var body = Data(count: 8 + out * height)
+        body.withUnsafeMutableBytes { buffer in
+            guard let start = buffer.baseAddress else { return }
+            start.storeBytes(of: UInt32(width).littleEndian, as: UInt32.self)
+            start.storeBytes(of: UInt32(height).littleEndian, toByteOffset: 4, as: UInt32.self)
+            if stride == out {
+                memcpy(start + 8, base, out * height)
+            } else {
+                for y in 0..<height {
+                    memcpy(start + 8 + y * out, base + y * stride, out)
+                }
+            }
+        }
+        return .frame(body)
     }
 
-    /// Turns layers into a frame and sends it, unless it's the one sent
-    /// last. Runs on `output.queue`. leaf decides how sharp to show it.
+    /// Turns layers into a frame and sends it. Runs on `output.queue`.
     func send(layers: [(image: CGImage, rect: CGRect)], size: CGSize, pixels: CGSize) {
         let (width, height) = (Int(pixels.width), Int(pixels.height))
-        let frame: Data?
-        if layers.count == 1, let only = layers.first, only.image.width == width, only.image.height == height {
-            frame = Surface.bytes(of: only.image)
-        } else {
-            frame = Surface.bgra(layers, in: size, width: width, height: height)
-        }
-        guard let frame, frame != lastFrame else { return done() }
-        lastFrame = frame
+        guard let frame = Surface.bgra(layers, in: size, width: width, height: height) else { return done() }
         var body = Data(capacity: 8 + frame.count)
         var w32 = UInt32(width).littleEndian, h32 = UInt32(height).littleEndian
         body.append(Data(bytes: &w32, count: 4))
         body.append(Data(bytes: &h32, count: 4))
         body.append(frame)
+        send(body: body)
+    }
+
+    /// Sends a frame's body, unless it's the one sent last. Runs on
+    /// `output.queue`. leaf decides how sharp to show it.
+    func send(body: Data) {
+        guard body != lastFrame else { return done() }
+        lastFrame = body
         output.send(kind: UInt8(ascii: "F"), body) {
             DispatchQueue.main.async {
-                self.busy()
                 self.capturing = false
             }
         }
@@ -299,27 +360,6 @@ final class Surface: NSObject {
 
     func done() {
         DispatchQueue.main.async { self.capturing = false }
-    }
-
-    /// The window server's pixels as they are: BGRA, rows packed. No
-    /// drawing, so no time spent converting colors on each frame.
-    static func bytes(of image: CGImage) -> Data? {
-        let info = image.bitmapInfo
-        guard image.bitsPerPixel == 32, image.bitsPerComponent == 8,
-              info.contains(.byteOrder32Little),
-              [.premultipliedFirst, .noneSkipFirst, .first].contains(image.alphaInfo),
-              let data = image.dataProvider?.data as Data? else {
-            return nil
-        }
-        let row = image.width * 4
-        if image.bytesPerRow == row { return data.count >= row * image.height ? data.prefix(row * image.height) : nil }
-        var packed = Data(capacity: row * image.height)
-        for y in 0..<image.height {
-            let start = y * image.bytesPerRow
-            guard start + row <= data.count else { return nil }
-            packed.append(data[start..<start + row])
-        }
-        return packed
     }
 
     /// Layers in the window's points, origin at the bottom left, drawn at

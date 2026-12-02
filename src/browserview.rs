@@ -22,7 +22,8 @@ use std::collections::{HashMap, HashSet};
 use std::io::{self, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{ChildStdin, Command as Process, Stdio};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -45,8 +46,8 @@ use crate::kitty::{self, Encoded, Kitty};
 
 /// The largest message the helper may send: a frame for a 6K pane.
 const MAX_MESSAGE: usize = 8 + 6144 * 3456 * 4;
-/// How often the loop looks for input and frames.
-const POLL: Duration = Duration::from_millis(8);
+/// How long the loop waits for input or a frame before it looks anyway.
+const IDLE: Duration = Duration::from_millis(100);
 
 #[derive(Debug, thiserror::Error)]
 pub enum ViewFailed {
@@ -371,10 +372,18 @@ fn encode_all(rows: &[(RowKey, &[u8])], width: u32, height: u32) -> HashMap<RowK
     })
 }
 
-/// What reaches the loop from other threads.
+/// What reaches the loop from other threads. Everything comes down one
+/// channel, so the loop sleeps until there's something to do and draws a
+/// frame the moment it's cut, rather than at the next poll.
 enum Incoming {
+    /// What the terminal reports: keys, the mouse, pastes and resizes.
+    Terminal(TermEvent),
+    /// Reading the terminal failed.
+    TerminalFailed(io::Error),
     Event(Event),
     Request(String),
+    /// An answer to a request, for the helper.
+    Reply(String),
     /// A new update is in the slot.
     Frame,
     /// The helper closed its output, with why.
@@ -427,6 +436,28 @@ fn read_helper(
             };
             let gone = matches!(incoming, Incoming::Gone(_));
             if to.send(incoming).is_err() || gone {
+                break;
+            }
+        }
+    });
+}
+
+/// Reads the terminal on a thread of its own until `stop` is set.
+fn read_terminal(to: Sender<Incoming>, stop: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        while !stop.load(Ordering::Relaxed) {
+            // A timeout, so a stopped loop is noticed: `read` alone would
+            // wait for a key that may never come.
+            let incoming = match event::poll(IDLE) {
+                Ok(false) => continue,
+                Ok(true) => match event::read() {
+                    Ok(event) => Incoming::Terminal(event),
+                    Err(error) => Incoming::TerminalFailed(error),
+                },
+                Err(error) => Incoming::TerminalFailed(error),
+            };
+            let failed = matches!(incoming, Incoming::TerminalFailed(_));
+            if to.send(incoming).is_err() || failed {
                 break;
             }
         }
@@ -557,7 +588,7 @@ struct App {
     /// Text to put on the clipboard with OSC 52.
     copy: Option<String>,
     /// Replies to requests, from the threads that answer them.
-    replies: Sender<String>,
+    replies: Sender<Incoming>,
     quit: bool,
 }
 
@@ -738,7 +769,7 @@ impl App {
             if let Some(reply) = crate::browser::answer(&line, |_| {})
                 && let Ok(text) = serde_json::to_string(&reply)
             {
-                let _ = replies.send(text);
+                let _ = replies.send(Incoming::Reply(text));
             }
         });
     }
@@ -922,8 +953,12 @@ pub fn run(
     }));
     let (sender, receiver) = mpsc::channel();
     let slot = Arc::new(Mutex::new(None));
-    read_helper(from_helper, sender, Arc::clone(&slot), Arc::clone(&grid));
-    let (replies, replied) = mpsc::channel();
+    read_helper(
+        from_helper,
+        sender.clone(),
+        Arc::clone(&slot),
+        Arc::clone(&grid),
+    );
     let mut app = App {
         helper: to_helper,
         keys,
@@ -939,7 +974,7 @@ pub fn run(
         whole: None,
         title: String::new(),
         copy: None,
-        replies,
+        replies: sender.clone(),
         quit: false,
     };
     let setup = execute!(
@@ -963,9 +998,12 @@ pub fn run(
         Ok(())
     });
     app.resize(cols, rows);
+    let stop = Arc::new(AtomicBool::new(false));
+    read_terminal(sender, Arc::clone(&stop));
     let result = setup
         .map_err(ViewFailed::from)
-        .and_then(|()| event_loop(&mut app, &receiver, &replied, &slot));
+        .and_then(|()| event_loop(&mut app, &receiver, &slot));
+    stop.store(true, Ordering::Relaxed);
     let _ = app.kitty.flush(&mut io::stdout(), &[]);
     let _ = io::stdout().write_all(b"\x1b[?1016l");
     if enhanced {
@@ -987,41 +1025,45 @@ pub fn run(
 fn event_loop(
     app: &mut App,
     receiver: &Receiver<Incoming>,
-    replied: &Receiver<String>,
     slot: &Mutex<Option<(u64, Update)>>,
 ) -> Result<(), ViewFailed> {
     while !app.quit {
-        if event::poll(POLL)? {
-            // Everything already waiting is sent before drawing.
-            loop {
-                match event::read()? {
-                    TermEvent::Key(key) => app.key(key),
-                    TermEvent::Mouse(mouse) => app.mouse(mouse),
-                    TermEvent::Paste(text) => app.send(&Command::Text { text }),
-                    TermEvent::Resize(cols, rows) => app.resize(cols, rows),
-                    TermEvent::FocusGained | TermEvent::FocusLost => {}
-                }
-                if app.quit || !event::poll(Duration::ZERO)? {
-                    break;
-                }
+        let first = match receiver.recv_timeout(IDLE) {
+            Ok(incoming) => Some(incoming),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(ViewFailed::HelperStopped("its messages stopped".into()));
             }
-        }
-        while let Ok(incoming) = receiver.try_recv() {
+        };
+        // Everything already waiting is handled before drawing.
+        for incoming in first
+            .into_iter()
+            .chain(std::iter::from_fn(|| receiver.try_recv().ok()))
+        {
             match incoming {
+                Incoming::Terminal(TermEvent::Key(key)) => app.key(key),
+                Incoming::Terminal(TermEvent::Mouse(mouse)) => app.mouse(mouse),
+                Incoming::Terminal(TermEvent::Paste(text)) => app.send(&Command::Text { text }),
+                Incoming::Terminal(TermEvent::Resize(cols, rows)) => app.resize(cols, rows),
+                Incoming::Terminal(TermEvent::FocusGained | TermEvent::FocusLost) => {}
+                Incoming::TerminalFailed(error) => return Err(ViewFailed::Terminal(error)),
                 Incoming::Event(event) => app.event(event),
                 Incoming::Request(line) => app.request(line),
+                Incoming::Reply(mut reply) => {
+                    reply.push('\n');
+                    let _ = app
+                        .helper
+                        .write_all(reply.as_bytes())
+                        .and_then(|()| app.helper.flush());
+                }
                 Incoming::Frame => {}
                 // Closing from the browser sends `Closed` first.
                 Incoming::Gone(_) if app.quit => {}
                 Incoming::Gone(why) => return Err(ViewFailed::HelperStopped(why)),
             }
-        }
-        while let Ok(mut reply) = replied.try_recv() {
-            reply.push('\n');
-            let _ = app
-                .helper
-                .write_all(reply.as_bytes())
-                .and_then(|()| app.helper.flush());
+            if app.quit {
+                break;
+            }
         }
         if app.take_update(slot) {
             // One synchronized update covers every row, so the terminal
