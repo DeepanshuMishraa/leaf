@@ -517,17 +517,6 @@ final class ToolButton: NSButton {
     }
 }
 
-/// The page. A browser the terminal draws shows the page's context menu
-/// itself (`onMenu`): a native menu is a window nobody there would see.
-final class PageView: WKWebView {
-    /// Takes the menu about to open; true when it's shown another way.
-    var onMenu: ((NSMenu, NSEvent) -> Bool)?
-
-    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
-        if onMenu?(menu, event) != true { super.willOpenMenu(menu, with: event) }
-    }
-}
-
 /// The address pill: a lock or globe, then the field.
 final class AddressField: NSTextField {
     var onFocus: (() -> Void)?
@@ -670,7 +659,9 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     let window: PaneWindow
     let root = NSView()
     let bar = Bar()
-    let web: PageView
+    let web: WKWebView
+    /// Set by the terminal surface to present WebKit's proposed menu in the pane.
+    var onContextMenu: ((NSMenu) -> Void)?
     let back: ToolButton
     let forward: ToolButton
     let reload: ToolButton
@@ -789,7 +780,7 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         // WebKit keeps pages near 60 frames a second even on a 120Hz
         // display. Pages here follow the display, as the terminal's frames do.
         configuration.preferences.setFeature("PreferPageRenderingUpdatesNear60FPSEnabled", enabled: false)
-        web = PageView(frame: .zero, configuration: configuration)
+        web = WKWebView(frame: .zero, configuration: configuration)
         window = PaneWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
                             styleMask: [.borderless], backing: .buffered, defer: false)
         back = ToolButton(symbol: "chevron.left", label: "Back", target: nil, action: #selector(Browser.goBack))
@@ -1635,6 +1626,18 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     }
 
     // MARK: WKUIDelegate
+
+    // This private WebKit delegate hook runs before AppKit starts tracking the menu.
+    @objc(_webView:getContextMenuFromProposedMenu:forElement:userInfo:completionHandler:)
+    func contextMenu(_ webView: WKWebView, proposed menu: NSMenu, element: AnyObject, userInfo: AnyObject?,
+                     completionHandler: @escaping (NSMenu?) -> Void) {
+        guard let onContextMenu else {
+            completionHandler(menu)
+            return
+        }
+        onContextMenu(menu)
+        completionHandler(nil)
+    }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {

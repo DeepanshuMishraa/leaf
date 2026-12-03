@@ -131,6 +131,8 @@ final class Surface: NSObject {
     var lastCapture = Date.distantPast
     /// The last press, to count double and triple clicks.
     var lastPress: (point: NSPoint, time: TimeInterval, count: Int)?
+    /// The press that asked WebKit for a menu, which arrives asynchronously.
+    var contextMenuPoint: NSPoint?
     /// What was on the clipboard before leaf put pasted text there, and the
     /// change count of leaf's own text, until it's put back.
     var pasteSnapshot: (items: [NSPasteboardItem], ours: Int)?
@@ -185,7 +187,7 @@ final class Surface: NSObject {
             WKUserScript(source: Chooser.selectScript, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         browser.web.configuration.userContentController.addUserScript(
             WKUserScript(source: Surface.videoScript, injectionTime: .atDocumentStart, forMainFrameOnly: false))
-        browser.web.onMenu = { [weak self] menu, event in self?.showMenu(menu, for: event) ?? false }
+        browser.onContextMenu = { [weak self] menu in self?.showMenu(menu) }
         if let dark = ProcessInfo.processInfo.environment["LEAF_BROWSER_DARK"] {
             NSApp.appearance = NSAppearance(named: dark == "1" ? .darkAqua : .aqua)
             browser.applyAppearance()
@@ -760,6 +762,15 @@ final class Surface: NSObject {
         default: type = .mouseMoved
         }
         if action == "down" {
+            if target === window {
+                let rootPoint = browser.root.convert(point, from: nil)
+                if button == "right" || (button == "left" && flags.contains(.control)) {
+                    contextMenuPoint = rootPoint
+                }
+                if let chooser = browser.root.subviews.last as? Chooser, !chooser.frame.contains(rootPoint) {
+                    chooser.finish(nil)
+                }
+            }
             if let last = lastPress, now - last.time < NSEvent.doubleClickInterval,
                abs(last.point.x - point.x) < 5, abs(last.point.y - point.y) < 5 {
                 clicks = last.count + 1
@@ -985,17 +996,17 @@ final class Surface: NSObject {
     }
 
     /// Lists a context menu's items over the page where it was asked for.
-    /// The menu itself closes; a picked item runs as if chosen from it.
-    func showMenu(_ menu: NSMenu, for event: NSEvent) -> Bool {
+    /// A picked item runs as if chosen from the native menu.
+    func showMenu(_ menu: NSMenu) {
+        let point = contextMenuPoint ?? NSPoint(x: browser.web.frame.midX, y: browser.web.frame.midY)
+        contextMenuPoint = nil
         let items = menu.items.filter { !$0.isSeparatorItem && !$0.isHidden && $0.submenu == nil && $0.action != nil }
-        guard !items.isEmpty else { return true }
+        guard !items.isEmpty else { return }
         let options = items.map { Chooser.Option(label: $0.title, disabled: !$0.isEnabled) }
-        let point = container.convert(event.locationInWindow, from: nil)
         Chooser.show(over: browser.web, in: browser.root, options: options, selected: -1, at: point) { index in
             guard let index, items.indices.contains(index), let action = items[index].action else { return }
             NSApp.sendAction(action, to: items[index].target, from: items[index])
         }
-        return true
     }
 }
 
@@ -1126,6 +1137,7 @@ final class Chooser: NSView {
             row.translatesAutoresizingMaskIntoConstraints = false
             row.heightAnchor.constraint(equalToConstant: Chooser.rowHeight).isActive = true
             list.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true
         }
         let document = FlippedView()
         document.addSubview(list)
@@ -1144,7 +1156,6 @@ final class Chooser: NSView {
         let width = scroll.contentSize.width
         list.frame = NSRect(x: 0, y: 0, width: width, height: CGFloat(options.count) * Chooser.rowHeight)
         scroll.documentView?.frame = list.frame
-        for row in list.arrangedSubviews { row.frame.size.width = width }
     }
 
     func paint() {
