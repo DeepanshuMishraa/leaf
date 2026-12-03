@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Editing and saving a CSV or TSV file keeps empty columns at the right edge.
+- Editing and saving a CSV or TSV file keeps empty columns at the right edge (#125).
 
 ## 0.20.2
 
