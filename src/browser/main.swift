@@ -13,7 +13,11 @@ if environment["LEAF_BROWSER_SURFACE"] == "terminal" {
     let menus = AppDelegate(browser: surface.browser)
     app.mainMenu = menus.menu()
     DispatchQueue.main.async { surface.start() }
-    app.run()
+    // The frame timer and stdin handler hold `surface` weakly, and the menu
+    // items target `menus` weakly. Swift may free a local after its last
+    // use, and the release compiler did: the page loaded, but no frame was
+    // sent and input was dropped (#119). Keep both until the app quits.
+    withExtendedLifetime((surface, menus)) { app.run() }
     exit(0)
 }
 

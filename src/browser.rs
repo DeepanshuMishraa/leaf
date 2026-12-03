@@ -441,9 +441,13 @@ fn in_terminal(url: Option<&str>) -> Option<ExitCode> {
             return Some(ExitCode::FAILURE);
         }
     };
-    match crate::browserview::run(&executable, url, keys) {
+    let log = crate::browserlog::BrowserLog::from_env();
+    match crate::browserview::run(&executable, url, keys, &log) {
         Ok(()) => Some(ExitCode::SUCCESS),
-        Err(crate::browserview::ViewFailed::NoGraphics) => None,
+        Err(crate::browserview::ViewFailed::NoGraphics) => {
+            log.line("no Kitty graphics here; trying the overlay instead");
+            None
+        }
         Err(error) => {
             eprintln!("leaf: {error}.");
             Some(ExitCode::FAILURE)

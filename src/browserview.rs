@@ -41,6 +41,7 @@ use ratatui_image::picker::{Picker, ProtocolType};
 use serde::{Deserialize, Serialize};
 
 use crate::browserkeys::BrowserAction;
+use crate::browserlog::{self, BrowserLog};
 use crate::keymap::Keymap;
 use crate::kitty::{self, Encoded, Kitty};
 
@@ -438,6 +439,7 @@ fn read_helper(
     to: Sender<Incoming>,
     slot: Arc<Mutex<Option<(u64, Update)>>>,
     grid: Arc<Mutex<Grid>>,
+    log: BrowserLog,
 ) {
     let latest = Arc::new(Latest::default());
     let frames = Arc::clone(&latest);
@@ -445,6 +447,7 @@ fn read_helper(
     std::thread::spawn(move || cut_frames(&frames, &grid, &slot, &wake));
     std::thread::spawn(move || {
         let mut from = BufReader::with_capacity(1 << 20, from);
+        let mut frames: u64 = 0;
         loop {
             let incoming = match Message::read(&mut from) {
                 Ok(Some(Message::Event(event))) => Incoming::Event(event),
@@ -454,6 +457,10 @@ fn read_helper(
                     height,
                     pixels,
                 })) => {
+                    frames += 1;
+                    if browserlog::worth_logging(frames) {
+                        log.line(&format!("frame {frames} from the helper: {width}x{height}"));
+                    }
                     if let Ok(mut waiting) = latest.frame.lock() {
                         *waiting = Some(Frame {
                             width,
@@ -467,6 +474,9 @@ fn read_helper(
                 Ok(None) => Incoming::Gone("it closed its output".into()),
                 Err(error) => Incoming::Gone(error.to_string()),
             };
+            if let Incoming::Gone(why) = &incoming {
+                log.line(&format!("helper output ended after {frames} frames: {why}"));
+            }
             let gone = matches!(incoming, Incoming::Gone(_));
             if to.send(incoming).is_err() || gone {
                 break;
@@ -623,6 +633,9 @@ struct App {
     /// Replies to requests, from the threads that answer them.
     replies: Sender<Incoming>,
     quit: bool,
+    log: BrowserLog,
+    /// Updates drawn so far, counted for the log.
+    drawn: u64,
 }
 
 impl App {
@@ -685,6 +698,10 @@ impl App {
             height: height / self.reduce,
             scale: f64::from(self.scale()) / f64::from(self.reduce),
         };
+        self.log.line(&format!(
+            "pane {cols}x{rows} cells of {}x{} pixels; sent {command:?}",
+            cell.0, cell.1
+        ));
         self.send(&command);
     }
 
@@ -858,6 +875,10 @@ impl App {
                 self.rows = rows;
             }
         }
+        self.drawn += 1;
+        if browserlog::worth_logging(self.drawn) {
+            self.log.line(&format!("drew update {}", self.drawn));
+        }
         true
     }
 
@@ -919,6 +940,7 @@ pub fn run(
     executable: &Path,
     url: Option<&str>,
     keys: Keymap<BrowserAction>,
+    log: &BrowserLog,
 ) -> Result<(), ViewFailed> {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -933,7 +955,20 @@ pub fn run(
     }));
     // Cells are never drawn: ratatui only sets up the screen and puts it back.
     let _terminal = ratatui::init();
-    let picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
+    let picker = Picker::from_query_stdio().unwrap_or_else(|error| {
+        log.line(&format!("terminal query failed: {error}"));
+        Picker::halfblocks()
+    });
+    let font = picker.font_size();
+    log.line(&format!(
+        "terminal: TERM={:?} TERM_PROGRAM={:?}; graphics {:?}, tmux {}, cell {}x{} pixels",
+        std::env::var("TERM").unwrap_or_default(),
+        std::env::var("TERM_PROGRAM").unwrap_or_default(),
+        picker.protocol_type(),
+        picker.tmux_detected(),
+        font.width,
+        font.height
+    ));
     if picker.protocol_type() != ProtocolType::Kitty || picker.tmux_detected() {
         ratatui::restore();
         return Err(ViewFailed::NoGraphics);
@@ -941,11 +976,15 @@ pub fn run(
     let pixel_mouse = pixel_mouse_supported();
     let light = crate::viewer::query_color_scheme();
     let enhanced = crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false);
+    log.line(&format!(
+        "pixel mouse {pixel_mouse}, light theme {light:?}, keyboard enhancement {enhanced}; starting {}",
+        executable.display()
+    ));
     let mut command = Process::new(executable);
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(log.helper_stderr().map_or_else(Stdio::null, Stdio::from))
         .env("LEAF_BROWSER_SURFACE", "terminal")
         .env(
             "LEAF_AGENT",
@@ -976,7 +1015,6 @@ pub fn run(
             error: io::Error::other("its input and output weren't connected"),
         });
     };
-    let font = picker.font_size();
     let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
     let cell = (font.width.max(1), font.height.max(1));
     let grid = Arc::new(Mutex::new(Grid {
@@ -992,6 +1030,7 @@ pub fn run(
         sender.clone(),
         Arc::clone(&slot),
         Arc::clone(&grid),
+        log.clone(),
     );
     let mut app = App {
         helper: to_helper,
@@ -1010,6 +1049,8 @@ pub fn run(
         copy: None,
         replies: sender.clone(),
         quit: false,
+        log: log.clone(),
+        drawn: 0,
     };
     let setup = execute!(
         io::stdout(),
@@ -1038,6 +1079,10 @@ pub fn run(
         .map_err(ViewFailed::from)
         .and_then(|()| event_loop(&mut app, &receiver, &slot));
     stop.store(true, Ordering::Relaxed);
+    log.line(&format!(
+        "closed after {} drawn updates: {result:?}",
+        app.drawn
+    ));
     let _ = app.kitty.flush(&mut io::stdout(), &[]);
     let _ = io::stdout().write_all(b"\x1b[?1016l");
     if enhanced {

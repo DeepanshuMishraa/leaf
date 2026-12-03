@@ -13,6 +13,7 @@ mod boardsvg;
 mod boardview;
 mod browser;
 mod browserkeys;
+mod browserlog;
 mod browserview;
 mod captions;
 mod chart;
