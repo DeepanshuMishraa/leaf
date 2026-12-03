@@ -256,7 +256,14 @@ To point at UI, press `alt+p` (or the pointer button in the bar), click elements
 
 A blank browser pane? Run it with a log and attach the file to an issue: `LEAF_BROWSER_LOG=/tmp/leaf-browser.log leaf browser https://example.com`. The log records what leaf found out about the terminal, the size it asked for, how the page was captured, and which frames were sent and drawn. Runs are appended to the same file.
 
-**Open Simulator…** (or `leaf sim open <udid>`) opens an iPhone Duo, iPhone 18 Pro Max or iPhone 17 Pro Max simulator on a 3D iPhone in a pane, macOS 13+ with Xcode. Other iPhones stay out of the list. The 3D phones (about 13 MB) aren't part of leaf: run `leaf sim install` (or **Install Simulator…** in the palette) once, which lists them, asks, downloads them and turns the simulator on. The iPhone Duo runs its own iOS and folds and opens with `cmd+f`. Your agent drives it, or any booted iPhone simulator, without screenshots: `leaf sim snapshot` lists the screen's elements from iOS accessibility, each with a ref, and `leaf sim tap @e3`, `fill`, `scroll`, `wait` and `launch` act on them (see `leaf sim help` and the `leaf-sim` skill).
+**Open Simulator…** in Rex opens an installed simulator on a 3D phone in a pane on macOS 13 or later. Run `leaf sim install` or pick **Install Simulator…** in Rex, then choose **iPhone (iOS)** or **Android** to download that platform's models and enable the pane. For scripts, use `leaf sim install --platform ios --yes` or `leaf sim install --platform android --yes`.
+
+- **iOS** uses Xcode and lists the iPhone Duo, iPhone 18 Pro Max and iPhone 17 Pro Max. Press `cmd+f` to fold or open the Duo.
+- **Android** uses Android Emulator and SDK Platform-Tools. Install both in Android Studio's SDK Manager and create a phone in Device Manager. Set `ANDROID_HOME` if your SDK is outside `~/Library/Android/sdk` and its tools are outside your PATH. Leaf draws the emulator on a Galaxy S26 Ultra.
+
+Run `leaf sim list` to find a device ID, then `leaf sim open <id>` in a Rex pane. Android IDs start with `android-`. When Leaf starts an Android emulator, it runs without a separate window and stops when its pane closes. An emulator that was already running stays open.
+
+Agents use `leaf sim snapshot` to read accessibility elements and `leaf sim tap @e3`, `fill`, `scroll`, `wait` and `launch` to drive either platform. The same commands also work on a booted device outside Rex. See `leaf sim help` and the `leaf-sim` skill.
 
 ### With Amber
 

@@ -30,6 +30,7 @@ _leaf() {
     'review:Review changes file by file and send a verdict'
     'agent:Set up agents, skills and plan review hooks'
     'browser:Open a WebKit browser drawn in this terminal'
+    'sim:Open and drive iOS and Android simulators'
     'board:Draw on a whiteboard with the agent'
     'whiteboard:Draw on a whiteboard with the agent'
     'comments:List saved diff comments'
@@ -112,6 +113,23 @@ _leaf() {
       _arguments \
         '--overlay[float a WebKit window over the Rex pane instead]' \
         '1:address or command:(bar)'
+      ;;
+    sim)
+      if (( CURRENT == 2 )); then
+        _values 'simulator command' install list open info snapshot screenshot tap swipe scroll type fill key button wait apps launch open-url help
+      else
+        local action=$words[2]
+        words=("${(@)words[2,-1]}")
+        (( CURRENT-- ))
+        case $action in
+          install) _arguments '--platform[download models for this platform]:platform:(ios android)' '(-y --yes)'{-y,--yes}'[install without prompting]' ;;
+          list) _arguments '--json[machine-readable JSON]' ;;
+          open) _arguments '1:device ID:' ;;
+          snapshot) _arguments '--device[choose a device]:device ID:' '-i[show interactive elements]' '--diff[show changes]' ;;
+          screenshot) _arguments '--device[choose a device]:device ID:' '1:PNG file:_files -g "*.png"' ;;
+          *) _arguments '--device[choose a device]:device ID:' ;;
+        esac
+      fi
       ;;
     board|whiteboard)
       _arguments \

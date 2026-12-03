@@ -53,3 +53,12 @@ complete -c leaf -n '__fish_use_subcommand; or __fish_seen_subcommand_from board
 complete -c leaf -n '__fish_seen_subcommand_from board whiteboard' -l export -r -F -a '(__fish_complete_suffix .png; __fish_complete_suffix .svg)' -d 'Save the board as a picture'
 complete -c leaf -n __fish_use_subcommand -a comments -d 'List saved diff comments'
 complete -c leaf -n '__fish_seen_subcommand_from comments' -l json -d 'Machine-readable JSON'
+
+complete -c leaf -n __fish_use_subcommand -a sim -d 'Open and drive iOS and Android simulators'
+complete -c leaf -n '__fish_seen_subcommand_from sim; and not __fish_seen_subcommand_from install list open info snapshot screenshot tap swipe scroll type fill key button wait apps launch open-url help' -a 'install list open info snapshot screenshot tap swipe scroll type fill key button wait apps launch open-url help'
+complete -c leaf -n '__fish_seen_subcommand_from sim; and __fish_seen_subcommand_from install' -l platform -x -a 'ios android' -d 'Download models for this platform'
+complete -c leaf -n '__fish_seen_subcommand_from sim; and __fish_seen_subcommand_from install' -s y -l yes -d 'Install without prompting'
+complete -c leaf -n '__fish_seen_subcommand_from sim; and __fish_seen_subcommand_from list' -l json -d 'Machine-readable JSON'
+complete -c leaf -n '__fish_seen_subcommand_from sim; and __fish_seen_subcommand_from snapshot' -s i -d 'Show interactive elements'
+complete -c leaf -n '__fish_seen_subcommand_from sim; and __fish_seen_subcommand_from snapshot' -l diff -d 'Show changes'
+complete -c leaf -n '__fish_seen_subcommand_from sim; and __fish_seen_subcommand_from info snapshot screenshot tap swipe scroll type fill key button wait apps launch open-url' -l device -x -d 'Choose a device'
