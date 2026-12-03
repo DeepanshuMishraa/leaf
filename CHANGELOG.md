@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.20.2
 
 - `leaf browser` draws the page in the pane again with the Homebrew and release builds, where the pane stayed blank and ignored the mouse and keys. The page loaded, but no frame reached the terminal. `leaf browser --overlay` wasn't affected (#119).
 - `LEAF_BROWSER_LOG=/path/to/file leaf browser` writes a debug log of the terminal leaf found, the pane size it asked for, how each frame was captured, and the frames sent and drawn. Attach it to an issue when the browser pane looks wrong (#119).
