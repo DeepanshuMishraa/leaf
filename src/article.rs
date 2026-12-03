@@ -1,5 +1,6 @@
 //! Web pages as readable articles; links that serve a PDF or markdown open as such.
 
+use std::path::Path;
 use std::sync::LazyLock;
 
 use htmd::HtmlToMarkdown;
@@ -62,7 +63,7 @@ pub fn raw_markdown_url(link: &str) -> String {
         .unwrap_or_default();
     match (url.host_str(), segments.as_slice()) {
         (Some("github.com"), [owner, repo, "blob", rest @ ..])
-            if is_markdown_path(url.path()) && !rest.is_empty() =>
+            if markdown::is_markdown(Path::new(url.path())) && !rest.is_empty() =>
         {
             format!(
                 "https://raw.githubusercontent.com/{owner}/{repo}/{}",
@@ -71,11 +72,6 @@ pub fn raw_markdown_url(link: &str) -> String {
         }
         _ => link.to_owned(),
     }
-}
-
-fn is_markdown_path(path: &str) -> bool {
-    let path = path.to_ascii_lowercase();
-    path.ends_with(".md") || path.ends_with(".markdown")
 }
 
 /// A title for a document without one: the file name from its URL, or the host.
@@ -88,13 +84,14 @@ fn link_title(url: &str) -> String {
         .and_then(|mut s| s.rfind(|p| !p.is_empty()))
         .unwrap_or("");
     let decoded = percent_decode(last);
-    let lower = decoded.to_ascii_lowercase();
-    let name = [".pdf", ".md", ".markdown"]
-        .iter()
-        .find(|ext| lower.ends_with(*ext))
-        .map_or(decoded.as_str(), |ext| {
-            &decoded[..decoded.len() - ext.len()]
-        });
+    let path = Path::new(&decoded);
+    let pdf = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+    let name = match path.file_stem().and_then(|s| s.to_str()) {
+        Some(stem) if pdf || markdown::is_markdown(path) => stem,
+        _ => decoded.as_str(),
+    };
     if name.is_empty() {
         parsed.host_str().unwrap_or(url).to_owned()
     } else {
@@ -144,7 +141,7 @@ fn is_markdown(content_type: Option<&str>, url: &str) -> bool {
         Some("text/markdown" | "text/x-markdown") => true,
         // Raw file hosts serve markdown as plain text or binary; trust the extension.
         Some("text/plain" | "application/octet-stream") | None => {
-            Url::parse(url).is_ok_and(|u| is_markdown_path(u.path()))
+            Url::parse(url).is_ok_and(|u| markdown::is_markdown(Path::new(u.path())))
         }
         _ => false,
     }
@@ -346,6 +343,7 @@ mod tests {
             "My Paper"
         );
         assert_eq!(link_title("https://x.org/docs/GUIDE.MD"), "GUIDE");
+        assert_eq!(link_title("https://x.org/docs/intro.mdx"), "intro");
         assert_eq!(link_title("https://x.org/"), "x.org");
     }
 
@@ -374,6 +372,10 @@ mod tests {
         assert!(is_markdown(
             Some("text/plain; charset=utf-8"),
             "https://raw.githubusercontent.com/o/r/main/README.md"
+        ));
+        assert!(is_markdown(
+            Some("text/plain"),
+            "https://raw.githubusercontent.com/o/r/main/docs/intro.mdx"
         ));
         assert!(!is_markdown(Some("text/html"), "https://x.org/post.md"));
         assert!(!is_markdown(Some("text/plain"), "https://x.org/notes.txt"));

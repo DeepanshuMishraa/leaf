@@ -267,7 +267,7 @@ fn load_file(path: &Path) -> Result<Doc, String> {
     if lower.ends_with(".pdf") || lower.ends_with(".epub") {
         return pdf::open(path).map_err(|e| e.to_string());
     }
-    if lower.ends_with(".md") || lower.ends_with(".markdown") {
+    if markdown::is_markdown(path) {
         return markdown::open(path).map_err(|e| e.to_string());
     }
     if rst::is_rst(path) {

@@ -16,7 +16,7 @@ use crate::look::Look;
 use crate::news::News;
 use crate::popover::{self, Edit};
 
-const READABLE: [&str; 4] = ["pdf", "epub", "md", "markdown"];
+const READABLE: [&str; 2] = ["pdf", "epub"];
 /// Most recent documents listed.
 const RECENT: usize = 8;
 
@@ -36,6 +36,7 @@ fn readable(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| READABLE.iter().any(|r| e.eq_ignore_ascii_case(r)))
+        || crate::markdown::is_markdown(path)
         || crate::picture::is_picture(path)
         || crate::html::is_html(path)
         || crate::office::Kind::of(path).is_some()
