@@ -46,8 +46,8 @@ use crate::look::Look;
 use crate::news::News;
 use crate::popover::{self, Edit};
 use crate::pr::{
-    self, Action, CheckStatus, CloseReason, Detail, Ended, Ending, Entry, EventKind, Kind,
-    Mergeability, PrRef, Relation, Source, State, Status, Verdict,
+    self, Action, CheckStatus, Checkout, CloseReason, Detail, Ended, Ending, Entry, EventKind,
+    Kind, Mergeability, PrRef, Relation, SearchResults, Source, State, Status, Verdict,
 };
 use crate::prkeys::{PrAction, PrListAction};
 use crate::prmedia::{self, Gallery, Shown};
@@ -106,6 +106,15 @@ impl Footers<'_> {
             self.0.arrow(PrAction::Up),
             self.0.arrow(PrAction::Down)
         )
+    }
+
+    fn read_only(&self) -> Vec<Offer> {
+        vec![
+            (self.tabs(), "tabs"),
+            (self.of(PrAction::Open), "browser"),
+            (self.of(PrAction::Help), "keys"),
+            (self.of(PrAction::Quit), "back"),
+        ]
     }
 
     fn issue(&self) -> Vec<Offer> {
@@ -197,7 +206,7 @@ fn spinner() -> char {
 /// Where `leaf pr` starts.
 pub enum Start {
     List,
-    Pr(PrRef),
+    Item(PrRef, Kind),
 }
 
 enum Load<T> {
@@ -207,11 +216,12 @@ enum Load<T> {
 }
 
 enum Msg {
-    Searched(usize, Result<Vec<Entry>, String>),
+    Searched(usize, Result<SearchResults, String>),
     /// Your GitHub login, which colors the list's rows.
     Me(String),
     Viewed(PrRef, Box<Result<Detail, String>>),
     Acted(PrRef, Kind, Result<String, String>),
+    BrowserFailed(PrRef, Kind, String),
     /// The patch fetched for a head commit.
     Patched(PrRef, String, Result<String, String>),
     /// An Actions job's steps and log.
@@ -291,7 +301,7 @@ enum Fetch {
 struct Slot {
     source: Source,
     status: Status,
-    entries: Option<Vec<Entry>>,
+    results: Option<SearchResults>,
     fetch: Fetch,
     background: bool,
 }
@@ -365,7 +375,7 @@ struct List {
     selection: Option<Selection>,
     dragging: bool,
     polled: Instant,
-    pending: Vec<(usize, Vec<Entry>)>,
+    pending: Vec<(usize, SearchResults)>,
 }
 
 impl List {
@@ -379,7 +389,10 @@ impl List {
 
     /// Everything a tab found for the shown status, each once, newest first.
     fn all(&self, kind: Kind) -> Vec<Entry> {
-        pr::merge(self.slots_of(kind).filter_map(|s| s.entries.clone()))
+        pr::merge(
+            self.slots_of(kind)
+                .filter_map(|s| Some(s.results.as_ref()?.entries.clone())),
+        )
     }
 
     /// The shown tab's rows that match the filter.
@@ -425,9 +438,16 @@ impl List {
         }
     }
 
+    fn has_scope_switch(&self) -> bool {
+        !self
+            .slots
+            .iter()
+            .any(|slot| matches!(slot.source, Source::ForgejoRepo { .. }))
+    }
+
     /// Switches between everything and what's assigned to you.
     fn show_scope(&mut self, scope: Scope) {
-        if self.scope != scope {
+        if self.has_scope_switch() && self.scope != scope {
             self.scope = scope;
             self.reset_pick();
         }
@@ -469,8 +489,8 @@ impl List {
         if self.dragging || self.selection.is_some() || !self.typed.is_empty() {
             return Vec::new();
         }
-        for (index, entries) in std::mem::take(&mut self.pending) {
-            self.replace_entries(index, entries);
+        for (index, results) in std::mem::take(&mut self.pending) {
+            self.replace_results(index, results);
         }
         // Every search `reload(true)` starts, whatever the scope shows, so a
         // slow one outside it isn't started again while it's still out.
@@ -484,21 +504,21 @@ impl List {
         self.reload(true)
     }
 
-    fn searched(&mut self, index: usize, result: Result<Vec<Entry>, String>) {
+    fn searched(&mut self, index: usize, result: Result<SearchResults, String>) {
         let Some(slot) = self.slots.get_mut(index) else {
             return;
         };
         match result {
-            Ok(entries) => {
+            Ok(results) => {
                 slot.fetch = Fetch::Done;
                 self.pending.retain(|(at, _)| *at != index);
                 if self.dragging
                     || self.selection.is_some()
                     || (slot.background && !self.typed.is_empty())
                 {
-                    self.pending.push((index, entries));
+                    self.pending.push((index, results));
                 } else {
-                    self.replace_entries(index, entries);
+                    self.replace_results(index, results);
                 }
             }
             Err(error) => slot.fetch = Fetch::Failed(error),
@@ -513,16 +533,21 @@ impl List {
         }
     }
 
-    fn replace_entries(&mut self, index: usize, entries: Vec<Entry>) {
+    fn replace_results(&mut self, index: usize, results: SearchResults) {
         let picked = self.picked();
         if let Some(slot) = self.slots.get_mut(index) {
-            slot.entries = Some(entries);
+            slot.results = Some(results);
         }
         let entries = self.entries();
         self.selected = picked
             .and_then(|pr| entries.iter().position(|entry| entry.pr == pr))
             .unwrap_or(self.selected)
             .min(entries.len().saturating_sub(1));
+    }
+
+    fn truncated(&self) -> bool {
+        self.slots_of(self.kind)
+            .any(|s| s.results.as_ref().is_some_and(|results| results.truncated))
     }
 
     fn failure(&self) -> Option<String> {
@@ -783,7 +808,12 @@ impl Page {
             self.reveal = true;
             self.cache = None;
         } else {
-            self.toast = Some("No comments to reply to yet".to_owned());
+            let note = if self.pr.read_only() {
+                "No comments yet"
+            } else {
+                "No comments to reply to yet"
+            };
+            self.toast = Some(note.to_owned());
         }
     }
 
@@ -969,7 +999,7 @@ struct App {
     /// Time spent here, for the home screen's heat map.
     clock: usage::Clock,
     rx: Receiver<Msg>,
-    here: Option<String>,
+    here: Option<Checkout>,
     branch: Option<String>,
     /// `None` when leaf was started on one pull request; leaving it quits.
     list: Option<List>,
@@ -993,7 +1023,7 @@ struct App {
 /// Runs the pull request viewer until it's closed.
 pub fn run(
     start: Start,
-    here: Option<String>,
+    here: Option<Checkout>,
     branch: Option<String>,
     keys: KeysConfig,
 ) -> io::Result<()> {
@@ -1029,7 +1059,7 @@ pub fn run(
     };
     match start {
         Start::List => app.open_list(),
-        Start::Pr(pr) => app.open_page(pr, Kind::Pull),
+        Start::Item(pr, kind) => app.open_page(pr, kind),
     }
     let result = setup.and_then(|_| app.event_loop(&mut terminal));
     let _ = app.gallery.clear();
@@ -1042,20 +1072,42 @@ impl App {
     /// Shows the list from the last run's answers and asks the open searches
     /// again, all at once.
     fn open_list(&mut self) {
-        let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            if let Ok(me) = pr::viewer() {
-                let _ = tx.send(Msg::Me(me));
+        let (sources, me) = match &self.here {
+            Some(Checkout::Forgejo(instance, repo)) => (
+                [Kind::Pull, Kind::Issue]
+                    .into_iter()
+                    .map(|kind| Source::ForgejoRepo {
+                        instance: instance.clone(),
+                        repo: repo.clone(),
+                        kind,
+                    })
+                    .collect(),
+                None,
+            ),
+            here => {
+                let repo = match here {
+                    Some(Checkout::GitHub(repo)) => Some(repo.as_str()),
+                    _ => None,
+                };
+                let tx = self.tx.clone();
+                std::thread::spawn(move || {
+                    if let Ok(me) = pr::viewer() {
+                        let _ = tx.send(Msg::Me(me));
+                    }
+                });
+                (
+                    pr::sources(repo, self.branch.as_deref()),
+                    pr::cached_viewer(),
+                )
             }
-        });
+        };
         // Every search twice over: open rows asked now, done ones shown from
         // last time and asked only once they're looked at.
-        let sources = pr::sources(self.here.as_deref(), self.branch.as_deref());
         let slots: Vec<Slot> = [Status::Open, Status::Done]
             .into_iter()
             .flat_map(|status| {
                 sources.iter().map(move |source| Slot {
-                    entries: pr::cached_search(source, status),
+                    results: pr::cached_search(source, status).map(SearchResults::complete),
                     source: source.clone(),
                     status,
                     fetch: Fetch::Idle,
@@ -1068,7 +1120,7 @@ impl App {
             status: Status::Open,
             scope: Scope::All,
             slots,
-            me: pr::cached_viewer(),
+            me,
             tab_hits: Vec::new(),
             typed: String::new(),
             selected: 0,
@@ -1377,6 +1429,15 @@ impl App {
             Msg::Me(me) => {
                 if let Some(list) = &mut self.list {
                     list.me = Some(me);
+                }
+            }
+            Msg::BrowserFailed(pr, kind, error) => {
+                if let Some(page) = self
+                    .page
+                    .as_mut()
+                    .filter(|page| page.pr == pr && page.kind == kind)
+                {
+                    page.toast = Some(error);
                 }
             }
             Msg::Viewed(pr, result) => {
@@ -2016,10 +2077,25 @@ impl App {
         }
 
         let half = terminal.size().map(|s| s.height as usize / 2).unwrap_or(10);
+        let read_only = page.pr.read_only();
+        let mut refused = false;
         for action in self.keys.pr.actions(&key) {
+            use PrAction as A;
+            if read_only
+                && matches!(
+                    action,
+                    A::Comment | A::Reply | A::Merge | A::Close | A::Ready | A::Approve | A::Rerun
+                )
+            {
+                refused = true;
+                continue;
+            }
             if let Some(stay) = self.page_action(action, half, terminal)? {
                 return Ok(stay);
             }
+        }
+        if refused && let Some(page) = &mut self.page {
+            page.toast = Some(crate::forgejo::READ_ONLY.to_owned());
         }
         Ok(true)
     }
@@ -2155,6 +2231,18 @@ impl App {
                     Err(e) => format!("Couldn't open {url} ({e})"),
                 });
             }
+            A::Open if page.pr.read_only() => {
+                let (tx, pr, kind, url) = (self.tx.clone(), page.pr.clone(), page.kind, page.url());
+                page.toast = Some(
+                    "Asked your browser to open this page. If it doesn't open, copy the link."
+                        .to_owned(),
+                );
+                std::thread::spawn(move || {
+                    if let Err(error) = pr::open_forgejo_url(&url) {
+                        let _ = tx.send(Msg::BrowserFailed(pr, kind, error.to_string()));
+                    }
+                });
+            }
             A::Open => {
                 let opened = match page.kind {
                     Kind::Pull => pr::open_in_browser(&page.pr),
@@ -2165,7 +2253,7 @@ impl App {
                     Err(e) => e.to_string(),
                 });
             }
-            A::Copy if page.kind == Kind::Pull => {
+            A::Copy if page.kind == Kind::Pull && !page.pr.read_only() => {
                 copy(&page.pr.checkout());
                 page.toast = Some(format!("Copied {}", page.pr.checkout()));
             }
@@ -2492,7 +2580,10 @@ fn draw_list(
     // flips either.
     let mut switch = Vec::new();
     let mut labels = Vec::new();
-    for scope in [Scope::All, Scope::Assigned] {
+    for scope in [Scope::All, Scope::Assigned]
+        .into_iter()
+        .filter(|_| list.has_scope_switch())
+    {
         if !switch.is_empty() {
             switch.push(Span::styled("  ·  ", dim));
         }
@@ -2508,7 +2599,9 @@ fn draw_list(
         ));
         switch.push(Span::styled(scope.label(), style));
     }
-    switch.push(Span::raw("     "));
+    if !switch.is_empty() {
+        switch.push(Span::raw("     "));
+    }
     for status in [Status::Open, Status::Done] {
         let label = status.label(list.kind);
         let on = status == list.status;
@@ -2545,8 +2638,10 @@ fn draw_list(
 
     // Beside the filter: what the colors mean for open rows; for done ones,
     // a sparkline of the last twelve weeks.
+    let truncated = list.truncated();
     let mut aside = Vec::new();
     match list.status {
+        _ if truncated => aside.push(Span::styled("Partial list", dim)),
         Status::Open if list.me.is_some() => {
             for relation in Relation::ALL {
                 if entries.iter().any(|e| list.relation(e) == relation) {
@@ -2602,7 +2697,7 @@ fn draw_list(
         ]
     };
     let used: usize = field.iter().chain(&aside).map(|s| s.content.width()).sum();
-    if used + 2 >= w {
+    if used + 2 >= w && !truncated {
         aside.clear();
     }
     f.render_widget(
@@ -2620,13 +2715,20 @@ fn draw_list(
         let what = list.kind.title().to_lowercase();
         let state = list.status.label(list.kind).to_lowercase();
         let text = if list.loading() {
-            format!("{}  Loading your {state} {what}", spinner())
+            let your = if list.has_scope_switch() { "your " } else { "" };
+            format!("{}  Loading {your}{state} {what}", spinner())
         } else if let Some(e) = list.failure().filter(|_| list.typed.is_empty()) {
             e
+        } else if truncated {
+            format!("No {state} {what} match in the pages leaf read. The repository may have more.")
         } else if list.typed.is_empty() && list.scope == Scope::Assigned {
             format!("No {state} {what} are assigned to you.")
         } else if list.typed.is_empty() {
-            format!("No {state} {what} concern you.")
+            if list.has_scope_switch() {
+                format!("No {state} {what} concern you.")
+            } else {
+                format!("No {state} {what} in this repository.")
+            }
         } else {
             format!("Nothing matches “{}”.", list.typed)
         };
@@ -2746,12 +2848,16 @@ fn draw_list(
     let footer = match (list.failure(), &list.note) {
         (_, Some(note)) => Line::from(Span::styled(clip(note, w), dim)),
         (Some(e), None) if total > 0 => Line::from(Span::styled(clip(&e, w), dim)),
-        _ => keys_line(
-            &[
+        _ => {
+            let mut offers: Vec<(String, &str)> = vec![
                 ("↑↓".to_owned(), "move"),
                 ("enter".to_owned(), "open"),
                 (keys.first(PrListAction::SwitchStatus), &flip),
-                (keys.first(PrListAction::Scope), &scope),
+            ];
+            if list.has_scope_switch() {
+                offers.push((keys.first(PrListAction::Scope), &scope));
+            }
+            offers.extend([
                 (
                     keys.label(PrListAction::SwitchKind).replace('/', ""),
                     "pulls · issues",
@@ -2760,9 +2866,9 @@ fn draw_list(
                 (keys.first(PrListAction::CopyNumber), "copy #"),
                 (keys.first(PrListAction::Reload), "reload"),
                 ("esc".to_owned(), "quit"),
-            ],
-            w,
-        ),
+            ]);
+            keys_line(&offers, w)
+        }
     };
     if let Some(ink) = ink {
         art::chrome(f.buffer_mut(), area, x, width, 4, ink);
@@ -3388,7 +3494,7 @@ fn draw_page(
     }
     footer(f, page, area, x, width, keys);
     if let Mode::Help = page.mode {
-        draw_help(f, area, page.kind, ink, keys);
+        draw_help(f, area, page.kind, page.pr.read_only(), ink, keys);
     }
 }
 
@@ -3519,6 +3625,7 @@ fn footer(f: &mut Frame, page: &Page, area: Rect, x: u16, width: u16, keys: &Key
                 format!("{} Loading the diff…", spinner()),
                 dim,
             )),
+            _ if page.pr.read_only() => keys_line(&offers.read_only(), width as usize),
             _ if page.tab == Tab::Comments => keys_line(&offers.comments(), width as usize),
             _ if page.tab == Tab::Checks && page.log.is_some() => {
                 keys_line(&offers.log(page.expanded), width as usize)
@@ -3535,7 +3642,7 @@ fn footer(f: &mut Frame, page: &Page, area: Rect, x: u16, width: u16, keys: &Key
 }
 
 /// The keys as `[keys.pr]` binds them, so a rebound key shows here too.
-fn help_rows(kind: Kind, keys: &Keymap<PrAction>) -> Vec<(String, &'static str)> {
+fn help_rows(kind: Kind, read_only: bool, keys: &Keymap<PrAction>) -> Vec<(String, &'static str)> {
     use PrAction as A;
     let first = |action| keys.first(action);
     let join = |actions: &[PrAction]| {
@@ -3570,8 +3677,27 @@ fn help_rows(kind: Kind, keys: &Keymap<PrAction>) -> Vec<(String, &'static str)>
     );
     let on_comments = format!("{} on Comments", keys.pair(A::Down, A::Up));
     let quit = join(&[A::Quit, A::Escape]);
-    let rows = match kind {
-        Kind::Pull => vec![
+    let rows = match (kind, read_only) {
+        (kind, true) => vec![
+            (
+                tabs,
+                if kind == Kind::Pull {
+                    "Summary, Timeline, Comments, Code, Checks"
+                } else {
+                    "Summary, Timeline, Comments"
+                },
+            ),
+            (scroll, "scroll a line, half a screen"),
+            (screens, "a screen, top and bottom"),
+            ("drag".to_owned(), "select text; it's copied"),
+            (first(A::Expand), "expand long comments and quotes"),
+            (on_comments, "pick the next or previous comment"),
+            (first(A::Open), "open on Forgejo"),
+            (join(&[A::Copy, A::CopyNumber]), "copy the link, number"),
+            (first(A::Reload), "reload"),
+            (quit, "back to the list, or quit"),
+        ],
+        (Kind::Pull, false) => vec![
             (tabs, "Summary, Timeline, Comments, Code, Checks"),
             (
                 join(&[A::Summary, A::Timeline, A::Comments, A::Code, A::Checks]),
@@ -3616,7 +3742,7 @@ fn help_rows(kind: Kind, keys: &Keymap<PrAction>) -> Vec<(String, &'static str)>
             (first(A::Reload), "reload"),
             (quit, "back to the list, or quit"),
         ],
-        Kind::Issue => vec![
+        (Kind::Issue, false) => vec![
             (tabs, "Summary, Timeline, Comments"),
             (
                 join(&[A::Summary, A::Timeline, A::Comments]),
@@ -3651,10 +3777,11 @@ fn draw_help(
     f: &mut Frame,
     area: Rect,
     kind: Kind,
+    read_only: bool,
     ink: Option<art::Ink>,
     keymap: &Keymap<PrAction>,
 ) {
-    let keys = help_rows(kind, keymap);
+    let keys = help_rows(kind, read_only, keymap);
     let column = keys
         .iter()
         .map(|(key, _)| key.width())
@@ -3774,11 +3901,17 @@ fn summary(detail: &Detail, width: usize, gallery: &mut Gallery, heading_color: 
             ("Closed without merging".to_owned(), RED)
         }
         (State::Draft, _) => ("Draft".to_owned(), DIM),
+        (_, Mergeability::Ready) if detail.pr.read_only() => {
+            ("No merge conflicts reported".to_owned(), GREEN)
+        }
         (_, Mergeability::Ready) => ("Ready to merge".to_owned(), GREEN),
         (_, Mergeability::Conflicts) => (format!("Conflicts with {}", detail.base), RED),
         (_, Mergeability::Blocked) => ("Blocked by required reviews or checks".to_owned(), YELLOW),
         (_, Mergeability::Behind) => (format!("Behind {}", detail.base), YELLOW),
         (_, Mergeability::Unstable) => ("Mergeable, some checks fail".to_owned(), YELLOW),
+        (_, Mergeability::Unknown) if detail.pr.read_only() => {
+            ("Mergeability not reported".to_owned(), DIM)
+        }
         (_, Mergeability::Unknown) => ("Checking mergeability…".to_owned(), DIM),
     };
     lines.push(field(
@@ -3918,7 +4051,11 @@ fn checks_tab(
     if detail.checks.is_empty() {
         return (
             vec![Line::from(Span::styled(
-                "No checks ran on this pull request.",
+                if detail.pr.read_only() {
+                    "Leaf doesn't load Forgejo checks yet. Open this PR in your browser to see them."
+                } else {
+                    "No checks ran on this pull request."
+                },
                 dim,
             ))],
             Vec::new(),
@@ -4656,7 +4793,11 @@ fn comments(
         Kind::Issue => "issue",
     };
     let empty = vec![Line::from(Span::styled(
-        format!("No comments on this {subject} yet. c writes the first one."),
+        if detail.pr.read_only() {
+            format!("No comments on this {subject} yet.")
+        } else {
+            format!("No comments on this {subject} yet. c writes the first one.")
+        },
         Style::default().fg(DIM),
     ))];
     Listed {
@@ -4783,7 +4924,7 @@ fn events(
                 .chain(std::iter::once(&when))
                 .map(|s| s.content.width())
                 .sum();
-            let right = if needed < width {
+            let right = if !detail.pr.read_only() && needed < width {
                 hint.into_iter().chain(std::iter::once(when)).collect()
             } else {
                 vec![when]
@@ -4899,6 +5040,7 @@ mod tests {
             PrRef {
                 repo: "o/r".into(),
                 number: 1,
+                instance: None,
             },
             Kind::Pull,
             Load::Ready(detail(State::Open)),
@@ -4999,6 +5141,7 @@ mod tests {
             PrRef {
                 repo: "o/r".into(),
                 number: 1,
+                instance: None,
             },
             Kind::Pull,
             Load::Loading,
@@ -5051,6 +5194,7 @@ mod tests {
             pr: PrRef {
                 repo: "o/r".into(),
                 number: 7,
+                instance: None,
             },
             kind: Kind::Pull,
             assignees: Vec::new(),
@@ -5137,6 +5281,53 @@ mod tests {
             gallery: Gallery::plain(),
             now: 0,
             keys: KeysConfig::default(),
+        }
+    }
+
+    #[test]
+    fn a_disabled_forgejo_action_does_not_consume_an_available_binding() {
+        let mut detail = detail(State::Open);
+        detail.pr = crate::forgejo::parse_link("https://codeberg.org/o/r/pulls/7")
+            .unwrap()
+            .0;
+        let mut app = app_with_page(detail);
+        app.keys = toml::from_str::<crate::config::Config>("[keys.pr]\nreply = \"ctrl+?\"")
+            .unwrap()
+            .keys;
+        let backend = ratatui::backend::CrosstermBackend::new(io::stdout());
+        let options = ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Fixed(Rect::new(0, 0, 90, 30)),
+        };
+        let mut terminal = ratatui::Terminal::with_options(backend, options).unwrap();
+        let key = KeyEvent::new(KeyCode::Char('?'), KeyModifiers::CONTROL);
+        assert_eq!(app.keys.pr.actions(&key), [PrAction::Reply, PrAction::Help]);
+        assert!(app.page_key(key, &mut terminal).unwrap());
+        let page = app.page.as_ref().unwrap();
+        assert!(matches!(page.mode, Mode::Help));
+        assert!(page.toast.is_none());
+
+        app.page.as_mut().unwrap().mode = Mode::Normal;
+        assert!(
+            app.page_key(
+                KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE),
+                &mut terminal
+            )
+            .unwrap()
+        );
+        let page = app.page.as_ref().unwrap();
+        assert!(matches!(page.mode, Mode::Normal));
+        assert_eq!(page.toast.as_deref(), Some(crate::forgejo::READ_ONLY));
+    }
+
+    #[test]
+    fn forgejo_help_offers_the_browser_instead_of_write_actions() {
+        let keys = KeysConfig::default();
+        for kind in [Kind::Pull, Kind::Issue] {
+            let help = help_rows(kind, true, &keys.pr);
+            assert!(help.iter().any(|(_, text)| *text == "open on Forgejo"));
+            assert!(!help.iter().any(|(_, text)| text.contains("reply")
+                || text.contains("approve")
+                || text.contains("merge")));
         }
     }
 
@@ -5454,6 +5645,7 @@ mod tests {
             PrRef {
                 repo: "o/r".into(),
                 number: 1,
+                instance: None,
             },
             Kind::Pull,
             Load::Loading,
@@ -5595,6 +5787,7 @@ mod tests {
         let pr = PrRef {
             repo: "o/r".into(),
             number: 1,
+            instance: None,
         };
         let mut page = Page::new(pr.clone(), Kind::Pull, Load::Ready(detail(State::Open)));
         assert_eq!(page.step(1, false), Step::Tab(Tab::Timeline));
@@ -5630,6 +5823,7 @@ mod tests {
         let pr = PrRef {
             repo: "o/r".into(),
             number: 1,
+            instance: None,
         };
         let mut page = Page::new(pr, Kind::Pull, Load::Ready(d));
         page.show(Tab::Comments);
@@ -5742,6 +5936,7 @@ mod tests {
             pr: PrRef {
                 repo: "o/r".into(),
                 number,
+                instance: None,
             },
             title: title.into(),
             author: "me".into(),
@@ -5753,28 +5948,34 @@ mod tests {
             Slot {
                 source: Source::Authored(Kind::Pull),
                 status: Status::Open,
-                entries: Some(vec![entry(1, "fix quotes"), entry(2, "add pr")]),
+                results: Some(SearchResults::complete(vec![
+                    entry(1, "fix quotes"),
+                    entry(2, "add pr"),
+                ])),
                 fetch: Fetch::Done,
                 background: false,
             },
             Slot {
                 source: Source::Reviewing,
                 status: Status::Open,
-                entries: Some(vec![entry(2, "add pr")]),
+                results: Some(SearchResults::complete(vec![entry(2, "add pr")])),
                 fetch: Fetch::Loading,
                 background: false,
             },
             Slot {
                 source: Source::Authored(Kind::Issue),
                 status: Status::Open,
-                entries: Some(vec![entry(3, "crash on open")]),
+                results: Some(SearchResults::complete(vec![entry(3, "crash on open")])),
                 fetch: Fetch::Done,
                 background: false,
             },
             Slot {
                 source: Source::Authored(Kind::Issue),
                 status: Status::Done,
-                entries: Some(vec![entry(4, "old crash"), entry(5, "older crash")]),
+                results: Some(SearchResults::complete(vec![
+                    entry(4, "old crash"),
+                    entry(5, "older crash"),
+                ])),
                 fetch: Fetch::Idle,
                 background: false,
             },
@@ -5834,7 +6035,7 @@ mod tests {
                 .map(move |source| Slot {
                     source,
                     status,
-                    entries: Some(vec![live_row(1), live_row(2)]),
+                    results: Some(SearchResults::complete(vec![live_row(1), live_row(2)])),
                     fetch: Fetch::Done,
                     background: false,
                 })
@@ -5847,6 +6048,7 @@ mod tests {
             pr: PrRef {
                 repo: "o/r".into(),
                 number,
+                instance: None,
             },
             title: format!("row {number}"),
             author: "me".into(),
@@ -5854,6 +6056,92 @@ mod tests {
             draft: false,
             ended: None,
         }
+    }
+
+    #[test]
+    fn a_partial_merged_list_does_not_claim_the_repository_has_no_merges() {
+        let instance = crate::forgejo::parse_link("https://codeberg.org/o/r/pulls/7")
+            .unwrap()
+            .0
+            .instance
+            .unwrap();
+        let mut list = list_of(vec![Slot {
+            source: Source::ForgejoRepo {
+                instance,
+                repo: "o/r".into(),
+                kind: Kind::Pull,
+            },
+            status: Status::Done,
+            results: None,
+            fetch: Fetch::Loading,
+            background: false,
+        }]);
+        list.status = Status::Done;
+        list.searched(
+            0,
+            Ok(SearchResults {
+                entries: Vec::new(),
+                truncated: true,
+            }),
+        );
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 20)).unwrap();
+        terminal
+            .draw(|f| draw_list(f, &mut list, 0, None, &Keymap::default()))
+            .unwrap();
+        let drawn: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(drawn.contains("Partial list"), "{drawn}");
+        assert!(drawn.contains("The repository may have more."), "{drawn}");
+    }
+
+    #[test]
+    fn partial_list_warning_follows_the_displayed_rows_through_refreshes() {
+        let instance = crate::forgejo::parse_link("https://codeberg.org/o/r/pulls/7")
+            .unwrap()
+            .0
+            .instance
+            .unwrap();
+        let mut list = list_of(vec![Slot {
+            source: Source::ForgejoRepo {
+                instance,
+                repo: "o/r".into(),
+                kind: Kind::Pull,
+            },
+            status: Status::Open,
+            results: None,
+            fetch: Fetch::Loading,
+            background: false,
+        }]);
+        list.searched(
+            0,
+            Ok(SearchResults {
+                entries: vec![live_row(1)],
+                truncated: true,
+            }),
+        );
+        assert!(list.truncated());
+        assert_eq!(list.reload(true).len(), 1);
+        assert!(list.loading());
+        assert!(list.truncated());
+        list.searched(0, Err("offline".into()));
+        assert_eq!(list.failure().as_deref(), Some("offline"));
+        assert!(list.truncated());
+
+        list.reload(true);
+        list.dragging = true;
+        list.searched(0, Ok(SearchResults::complete(vec![live_row(2)])));
+        assert_eq!(list.picked().map(|pr| pr.number), Some(1));
+        assert!(list.truncated());
+        list.dragging = false;
+        list.poll();
+        assert_eq!(list.picked().map(|pr| pr.number), Some(2));
+        assert!(!list.truncated());
     }
 
     #[test]
@@ -5942,7 +6230,14 @@ mod tests {
         list.polled -= POLL;
         assert_eq!(list.poll().len(), 1);
         list.typed = "row".into();
-        list.searched(0, Ok(vec![live_row(1), live_row(2), live_row(3)]));
+        list.searched(
+            0,
+            Ok(SearchResults::complete(vec![
+                live_row(1),
+                live_row(2),
+                live_row(3),
+            ])),
+        );
         assert_eq!(list.count(), 2);
         assert!(list.poll().is_empty());
         assert_eq!(list.count(), 2);
@@ -5951,7 +6246,10 @@ mod tests {
         assert_eq!(list.count(), 3);
         list.typed = "row".into();
         list.reload(false);
-        list.searched(0, Ok(vec![live_row(1), live_row(2)]));
+        list.searched(
+            0,
+            Ok(SearchResults::complete(vec![live_row(1), live_row(2)])),
+        );
         assert_eq!(
             list.count(),
             2,
@@ -5969,7 +6267,14 @@ mod tests {
             head: (0, 2),
         });
         list.slots[0].fetch = Fetch::Loading;
-        list.searched(0, Ok(vec![live_row(1), live_row(2), live_row(3)]));
+        list.searched(
+            0,
+            Ok(SearchResults::complete(vec![
+                live_row(1),
+                live_row(2),
+                live_row(3),
+            ])),
+        );
         assert!(
             !list.loading(),
             "arrival clears inflight state even while deferred"
@@ -5985,7 +6290,10 @@ mod tests {
         assert_eq!(list.picked(), picked);
         assert_eq!(list.selected, 1);
         assert!(list.pending.is_empty());
-        list.searched(0, Ok(vec![live_row(1), live_row(2)]));
+        list.searched(
+            0,
+            Ok(SearchResults::complete(vec![live_row(1), live_row(2)])),
+        );
         assert_eq!(list.selected, 0);
         assert_eq!(list.picked(), picked);
     }
@@ -6013,6 +6321,7 @@ mod tests {
             pr: PrRef {
                 repo: "o/leaf".into(),
                 number,
+                instance: None,
             },
             title: title.into(),
             author: "me".into(),
@@ -6023,11 +6332,11 @@ mod tests {
         let mut list = list_of(vec![Slot {
             source: Source::Authored(Kind::Pull),
             status: Status::Done,
-            entries: Some(vec![
+            results: Some(SearchResults::complete(vec![
                 done(1, "ship it", Ending::Merged, "2026-11-14T09:00:00Z"),
                 done(2, "fix quotes", Ending::Merged, "2026-11-13T09:00:00Z"),
                 done(3, "old work", Ending::Merged, "2026-08-01T09:00:00Z"),
-            ]),
+            ])),
             fetch: Fetch::Done,
             background: false,
         }]);
@@ -6070,6 +6379,7 @@ mod tests {
             pr: PrRef {
                 repo: "o/r".into(),
                 number,
+                instance: None,
             },
             title: title.into(),
             author: "someone".into(),
@@ -6080,7 +6390,7 @@ mod tests {
         let slot = |source: Source, entries: Vec<Entry>| Slot {
             source,
             status: Status::Open,
-            entries: Some(entries),
+            results: Some(SearchResults::complete(entries)),
             fetch: Fetch::Done,
             background: false,
         };
@@ -6140,6 +6450,7 @@ mod tests {
             pr: PrRef {
                 repo: "o/r".into(),
                 number: 1,
+                instance: None,
             },
             title: String::new(),
             author: String::new(),
@@ -6169,6 +6480,7 @@ mod tests {
             PrRef {
                 repo: "o/r".into(),
                 number: 1,
+                instance: None,
             },
             Kind::Pull,
             Load::Loading,
@@ -6205,6 +6517,7 @@ mod tests {
             PrRef {
                 repo: "o/r".into(),
                 number: 1,
+                instance: None,
             },
             Kind::Pull,
             Load::Loading,

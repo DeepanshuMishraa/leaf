@@ -31,6 +31,7 @@ mod edge;
 mod find;
 mod follow;
 mod font;
+mod forgejo;
 mod format;
 mod gec;
 mod github;
@@ -133,7 +134,7 @@ macro_rules! usage {
         concat!("Usage: leaf [open] [file.pdf | file.epub | file.md | file.html | office file | picture | audio | url]   (nothing named: pick one)
        leaf [open] --type <md | rst | html | txt | language> <file>   read a file in a format its name doesn't show
        leaf diff [options] [path | revision | pull request or merge request url]
-       leaf pr [number | owner/repo#number | url]   pull requests and issues that concern you, or the pull request named
+       leaf pr [number | owner/repo#number | url]   browse your queue or the current repository; a link opens a pull request or issue
        leaf play <file | link | words>   play an audio file, a song from YouTube, YouTube Music, SoundCloud, Bandcamp or a Spotify link, or the best match for the words
        leaf browser [--overlay] [URL]   open a WebKit browser drawn in this terminal, on macOS (--overlay: a window over the Rex pane)
        leaf browser bar [minimal | full | toggle]   hide the overlay's address bar until the pointer is at the top
@@ -1285,37 +1286,21 @@ fn diff_command(args: &[String]) -> ExitCode {
 
 /// `leaf pr`: lists the pull requests and issues that concern you, or opens the pull request named.
 fn pr_command(args: &[String]) -> ExitCode {
-    // A GitLab checkout has merge requests, which this list doesn't read yet.
-    // A link to a pull request still opens: it names its own repository, so the
-    // folder it's run in doesn't matter.
-    let forge_repo = pr::current_forge_repo();
-    let here = match &forge_repo {
-        Some((github::Forge::GitHub, project)) => Some(project.clone()),
-        Some((github::Forge::GitLab, _)) | None => None,
-    };
-    let gitlab_here = || match &forge_repo {
-        Some((github::Forge::GitLab, project)) => Some(pr::PrFailed::GitLabRepo {
-            project: project.clone(),
-        }),
-        _ => None,
-    };
+    let here = pr::current_forge_repo();
     let start = match args {
-        [] => match gitlab_here() {
-            Some(e) => {
+        [] => {
+            if let Some(pr::Checkout::GitLab(project)) = &here {
+                let e = pr::PrFailed::GitLabRepo {
+                    project: project.clone(),
+                };
                 eprintln!("leaf: {e}");
                 return ExitCode::from(2);
             }
-            None => prview::Start::List,
-        },
-        [target] => match pr::PrRef::parse(target, here.as_deref()) {
-            Ok(pr) => prview::Start::Pr(pr),
+            prview::Start::List
+        }
+        [target] => match pr::PrRef::parse(target, here.as_ref()) {
+            Ok((pr, kind)) => prview::Start::Item(pr, kind),
             Err(e) => {
-                // A bare number is the folder's own pull request, which a
-                // GitLab checkout can't name.
-                let e = match (&e, gitlab_here()) {
-                    (pr::PrFailed::NoRepo { .. }, Some(gitlab)) => gitlab,
-                    _ => e,
-                };
                 eprintln!("leaf: {e}");
                 return ExitCode::from(2);
             }

@@ -192,6 +192,21 @@ leaf pr owner/repo#12
 
 Tabs for summary, timeline, comments, code and checks. Merge, approve, comment, close and re-run jobs from the terminal. Needs `gh` signed in.
 
+### Forgejo
+
+Forgejo does not require `gh`. In a Forgejo checkout, `leaf pr` lists that repository's pull requests and issues. `leaf pr 12` opens a pull request; a full `/pulls/12` or `/issues/12` link works from any folder. Browse the summary, timeline, comments and diff. Forgejo is read-only in Leaf, and its checks are not loaded yet. Press `o` to open the item in your browser.
+
+Leaf recognizes `codeberg.org` without setup. For a self-hosted Forgejo, set `FORGEJO_HOST` to its HTTPS origin, including the port if needed. Installations under a URL subpath are not supported. HTTPS uses your system's trusted certificates. `FORGEJO_TOKEN` is optional for public repositories. For private repositories, set it to a token with `read:repository` and `read:issue` access. Leaf sends it only to the exact configured origin (or `https://codeberg.org` if `FORGEJO_HOST` is unset).
+
+```sh
+export FORGEJO_HOST=https://forge.example.org
+leaf pr https://forge.example.org/owner/repo/pulls/12
+leaf pr https://forge.example.org/owner/repo/issues/7
+leaf diff https://forge.example.org/owner/repo/pulls/12
+```
+
+`leaf diff` and the Code tab try `fj` first, then the Forgejo API. `fj` can use its own login to fetch a diff, but the PR and issue pages use the API and don't read `fj`'s login.
+
 ## Whiteboard
 
 ```sh
