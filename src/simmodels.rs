@@ -85,7 +85,7 @@ pub const GALAXY: Model = Model {
     sha256: "92acc696248a28a1d15685a23e88c7e3bfd2553d2ba1773e84a7ee34b0034658",
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Platform {
     Ios,
     Android,
@@ -107,7 +107,7 @@ impl Platform {
         }
     }
 
-    fn models(self) -> &'static [Model] {
+    pub(crate) fn models(self) -> &'static [Model] {
         match self {
             Self::Ios => &IOS_MODELS,
             Self::Android => std::slice::from_ref(&GALAXY),

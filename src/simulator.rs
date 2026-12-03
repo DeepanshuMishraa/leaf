@@ -923,12 +923,13 @@ enum Shot {
 /// The prompt for the agent: which device, where its screenshot is, the
 /// marked region, how to drive it, then the question.
 fn prompt(device: &Device, shot: &Shot, ask: &Ask) -> String {
+    let simulator = match device.platform() {
+        Platform::Ios => "iOS Simulator",
+        Platform::Android => "Android Emulator",
+    };
     let mut out = format!(
-        "From the {} simulator open in leaf: {} ({}), device {}.\n",
-        device.platform().name(),
-        device.name,
-        device.runtime,
-        device.udid
+        "From the {simulator} open in leaf: {} ({}), device {}.\n",
+        device.name, device.runtime, device.udid
     );
     match shot {
         Shot::Saved { path, size } => {
@@ -1642,12 +1643,18 @@ mod tests {
         assert_eq!(Body::for_name("iPhone 18 Pro"), None);
         assert_eq!(Body::for_name("iPhone 17 Pro Max"), Some(Body::ProMax17));
         // Each body's model is one `leaf sim install` downloads.
-        for body in [Body::Duo, Body::ProMax18, Body::ProMax17] {
+        for (body, platform) in [
+            (Body::Duo, Platform::Ios),
+            (Body::ProMax18, Platform::Ios),
+            (Body::ProMax17, Platform::Ios),
+            (Body::Galaxy, Platform::Android),
+        ] {
             assert!(
-                crate::simmodels::MODELS
+                platform
+                    .models()
                     .iter()
                     .any(|model| model.file == body.model()),
-                "{body:?}'s {} isn't in MODELS",
+                "{body:?}'s {} is missing from the {platform:?} install",
                 body.model()
             );
         }
@@ -1762,15 +1769,28 @@ mod tests {
             path: PathBuf::from("/tmp/shot.png"),
             size: Some((1206, 2622)),
         };
-        let prompt = prompt(&device(), &shot, &ask);
-        assert!(prompt.starts_with(
+        let ios_prompt = prompt(&device(), &shot, &ask);
+        assert!(ios_prompt.starts_with(
             "From the iOS Simulator open in leaf: iPhone 17 Pro (iOS 26.1), device B2."
         ));
-        assert!(prompt.contains("/tmp/shot.png (1206×2622 pixels)"));
-        assert!(prompt.contains("x 10, y 20, 300 wide and 80 tall"));
-        assert!(prompt.contains("`leaf sim tap X Y`"));
-        assert!(prompt.contains("--device B2"));
-        assert!(prompt.ends_with("\n\nWhy is this button grey?\n"));
+        assert!(ios_prompt.contains("/tmp/shot.png (1206×2622 pixels)"));
+        assert!(ios_prompt.contains("x 10, y 20, 300 wide and 80 tall"));
+        assert!(ios_prompt.contains("`leaf sim tap X Y`"));
+        assert!(ios_prompt.contains("--device B2"));
+        assert!(ios_prompt.ends_with("\n\nWhy is this button grey?\n"));
+
+        let android = Device {
+            name: "Pixel_8".into(),
+            udid: "android-Pixel_8".into(),
+            runtime: "Android 15".into(),
+            body: Body::Galaxy,
+            ..device()
+        };
+        let android_prompt = prompt(&android, &shot, &ask);
+        assert!(android_prompt.starts_with(
+            "From the Android Emulator open in leaf: Pixel_8 (Android 15), device android-Pixel_8."
+        ));
+        assert!(android_prompt.contains("--device android-Pixel_8"));
     }
 
     #[test]
