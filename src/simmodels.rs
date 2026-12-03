@@ -6,7 +6,7 @@
 //!
 //! The store is the Cloudflare R2 bucket `leaf-sim-models`, served at
 //! `STORE`. A changed model goes up under a new version folder, and `STORE`
-//! and `MODELS` move to it, so a URL always names the same bytes:
+//! and the manifest move to it, so a URL always names the same bytes:
 //!
 //! ```text
 //! wrangler r2 object put leaf-sim-models/v2/<file> --file <file> \
@@ -28,10 +28,12 @@
 //! - iphone-17-pro-max.usdz: the iPhone 17 Pro Max in silver, supplied by
 //!   leaf's author. Screen _7ProMax_Screen, facing -Z, under cover glass
 //!   _7ProMax_glass.
+//! - galaxy-s26-ultra.usdz: the Galaxy model supplied for the Android pane.
+//!   Screen material Screen, facing +Z on the mesh's local XY plane.
 
 use std::fmt;
 use std::fs;
-use std::io::{self, IsTerminal, Read as _, Write as _};
+use std::io::{self, IsTerminal, Read as _, Write};
 use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
@@ -48,15 +50,14 @@ const USER_AGENT: &str = concat!("leaf/", env!("CARGO_PKG_VERSION"));
 pub struct Model {
     /// Its file name, in the store and on disk.
     pub file: &'static str,
-    /// The iPhones it's drawn for.
+    /// The phone it is drawn for.
     pub phones: &'static str,
     pub bytes: u64,
     pub sha256: &'static str,
 }
 
-/// Every model `leaf sim install` downloads. `Body::model` in simulator.rs
-/// names one of these files. Leaf offers these three phones and no others.
-pub const MODELS: [Model; 3] = [
+/// Models downloaded by the iOS install option.
+const IOS_MODELS: [Model; 3] = [
     Model {
         file: "iphone-duo-open.usdz",
         phones: "iPhone Duo (folds and opens)",
@@ -76,6 +77,47 @@ pub const MODELS: [Model; 3] = [
         sha256: "47f01e5ec7d22832d392389606617d6c5fe4a184f04212fbc7acfb9ae82f7a2c",
     },
 ];
+
+pub const GALAXY: Model = Model {
+    file: "galaxy-s26-ultra.usdz",
+    phones: "Galaxy S26 Ultra",
+    bytes: 5_079_819,
+    sha256: "92acc696248a28a1d15685a23e88c7e3bfd2553d2ba1773e84a7ee34b0034658",
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Platform {
+    Ios,
+    Android,
+}
+
+impl Platform {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "ios" => Some(Self::Ios),
+            "android" => Some(Self::Android),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ios => "iOS",
+            Self::Android => "Android",
+        }
+    }
+
+    pub(crate) fn models(self) -> &'static [Model] {
+        match self {
+            Self::Ios => &IOS_MODELS,
+            Self::Android => std::slice::from_ref(&GALAXY),
+        }
+    }
+}
+
+fn all_models() -> impl Iterator<Item = &'static Model> {
+    IOS_MODELS.iter().chain([&GALAXY])
+}
 
 /// Why the models couldn't be installed or found.
 #[derive(Debug)]
@@ -186,9 +228,9 @@ pub fn dir() -> Result<PathBuf, ModelsFailed> {
 }
 
 /// The models not yet installed.
-pub fn missing() -> Result<Vec<Model>, ModelsFailed> {
+fn missing(models: &[Model]) -> Result<Vec<Model>, ModelsFailed> {
     let mut missing = Vec::new();
-    for model in MODELS {
+    for &model in models {
         if !model.installed()? {
             missing.push(model);
         }
@@ -199,7 +241,7 @@ pub fn missing() -> Result<Vec<Model>, ModelsFailed> {
 /// The installed model `file`, or None when that file isn't one leaf ships
 /// or it isn't on disk whole. A phone never borrows another phone's model.
 pub fn path(file: &str) -> Result<Option<PathBuf>, ModelsFailed> {
-    let Some(model) = MODELS.iter().find(|model| model.file == file) else {
+    let Some(model) = all_models().find(|model| model.file == file) else {
         return Ok(None);
     };
     if model.installed()? {
@@ -212,17 +254,23 @@ pub fn path(file: &str) -> Result<Option<PathBuf>, ModelsFailed> {
 /// `leaf sim install`: lists the models, asks (unless `yes`), downloads the
 /// missing ones, turns the simulator on in leaf's config and has Rex reload
 /// its palette.
-pub fn install(yes: bool) -> Result<(), ModelsFailed> {
+pub fn install(platform: Option<Platform>, yes: bool) -> Result<(), ModelsFailed> {
+    let platform = match platform {
+        Some(platform) => platform,
+        None if yes => Platform::Ios,
+        None => select_platform()?,
+    };
+    let models = platform.models();
     let dir = dir()?;
-    let missing = missing()?;
-    println!("The iOS Simulator pane draws each simulator on a 3D iPhone. Its models:\n");
-    let width = MODELS
+    let missing = missing(models)?;
+    println!("{} simulator models\n", platform.name());
+    let width = models
         .iter()
         .map(|model| model.phones.len())
         .max()
         .unwrap_or(0);
-    for model in MODELS {
-        let state = if missing.contains(&model) {
+    for model in models {
+        let state = if missing.contains(model) {
             ""
         } else {
             "  installed"
@@ -272,8 +320,98 @@ pub fn install(yes: bool) -> Result<(), ModelsFailed> {
             "Restart Rex (or run `rex config reload`) to see Leaf: Open Simulator… in its palette."
         );
     }
+    if platform == Platform::Android && !crate::androidsim::sdk_installed() {
+        println!("{}", crate::androidsim::SETUP);
+    }
     println!("From a terminal: `leaf sim list`, then `leaf sim open <udid>` in a Rex pane.");
     Ok(())
+}
+
+/// Picks a platform without taking over the terminal's alternate screen.
+fn select_platform() -> Result<Platform, ModelsFailed> {
+    use crossterm::{
+        cursor::MoveUp,
+        event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+        execute,
+        style::{Color, Print, ResetColor, SetForegroundColor},
+        terminal::{Clear, ClearType, disable_raw_mode, enable_raw_mode},
+    };
+
+    // Draw on stderr when stdout is redirected, so `leaf sim install > log`
+    // still asks.
+    let mut out: Box<dyn Write> = if io::stdout().is_terminal() {
+        Box::new(io::stdout())
+    } else if io::stderr().is_terminal() {
+        Box::new(io::stderr())
+    } else {
+        return Err(ModelsFailed::Declined { interactive: false });
+    };
+    if !io::stdin().is_terminal() {
+        return Err(ModelsFailed::Declined { interactive: false });
+    }
+    let failed = |cause| ModelsFailed::Disk {
+        path: PathBuf::from("terminal"),
+        cause,
+    };
+    writeln!(
+        out,
+        "Choose a simulator platform  ↑/↓ or 1/2, Enter to select, Esc to cancel"
+    )
+    .map_err(failed)?;
+    enable_raw_mode().map_err(failed)?;
+    let mut selected = Platform::Ios;
+    let result = (|| {
+        loop {
+            for (platform, number, label, color) in [
+                (Platform::Ios, "1", "iPhone (iOS)", Color::Blue),
+                (Platform::Android, "2", "Android", Color::Green),
+            ] {
+                let cursor = if selected == platform { "❯" } else { " " };
+                execute!(
+                    out,
+                    Clear(ClearType::CurrentLine),
+                    SetForegroundColor(color),
+                    Print(format!("  {cursor} {number}. {label}")),
+                    ResetColor,
+                    Print("\r\n")
+                )
+                .map_err(failed)?;
+            }
+            loop {
+                let Event::Key(key) = event::read().map_err(failed)? else {
+                    continue;
+                };
+                if key.kind == KeyEventKind::Release {
+                    continue;
+                }
+                match key.code {
+                    KeyCode::Enter => return Ok(selected),
+                    KeyCode::Esc | KeyCode::Char('q') => {
+                        return Err(ModelsFailed::Declined { interactive: true });
+                    }
+                    KeyCode::Char('c' | 'd') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        return Err(ModelsFailed::Declined { interactive: true });
+                    }
+                    KeyCode::Up | KeyCode::Left | KeyCode::Char('1') => selected = Platform::Ios,
+                    KeyCode::Down | KeyCode::Right | KeyCode::Char('2') => {
+                        selected = Platform::Android
+                    }
+                    KeyCode::Tab => {
+                        selected = if selected == Platform::Ios {
+                            Platform::Android
+                        } else {
+                            Platform::Ios
+                        }
+                    }
+                    _ => continue,
+                }
+                execute!(out, MoveUp(2)).map_err(failed)?;
+                break;
+            }
+        }
+    })();
+    let restored = disable_raw_mode().map_err(failed);
+    result.and_then(|platform| restored.map(|()| platform))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -375,7 +513,7 @@ mod tests {
 
     #[test]
     fn checksums_are_sha256_hex() {
-        for model in MODELS {
+        for model in all_models() {
             assert_eq!(model.sha256.len(), 64, "{}", model.file);
             assert!(
                 model.sha256.bytes().all(|b| b.is_ascii_hexdigit()),
@@ -414,9 +552,9 @@ mod tests {
 
     #[test]
     fn urls_are_versioned() {
-        assert!(MODELS[0].url().ends_with("/v1/iphone-duo-open.usdz"));
+        assert!(IOS_MODELS[0].url().ends_with("/v1/iphone-duo-open.usdz"));
         assert!(
-            MODELS
+            IOS_MODELS
                 .iter()
                 .any(|model| model.url().ends_with("/v1/iphone-17-pro-max.usdz"))
         );

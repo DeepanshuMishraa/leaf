@@ -346,10 +346,10 @@ function M.setup(opts)
     rex.action{
       name = "leaf_simulator",
       title = "Leaf: Open Simulator…",
-      description = "Pick an installed iPhone simulator and open it on a 3D iPhone in a pane beside"
+      description = "Pick an installed iOS or Android simulator and open it on a 3D phone in a pane beside"
         .. " this one. Your agent can tap, swipe and type on it with `leaf sim`.",
       category = "Leaf",
-      keywords = "leaf simulator ios iphone xcode device app simctl 3d",
+      keywords = "leaf simulator ios iphone xcode android emulator adb device app simctl 3d",
       args = { udid = "string?" },
       run = function(ctx, args)
         if ctx.server ~= nil then
@@ -364,13 +364,12 @@ function M.setup(opts)
           local items, err = leaf_json("sim", "--list")
           if items == nil then error("leaf: couldn't list simulators: " .. tostring(err), 0) end
           if #items == 0 then
-            error("leaf: the picker offers the iPhone Duo, iPhone 18 Pro Max and iPhone 17 Pro Max,"
-              .. " and none of those are installed. Add an iOS runtime in Xcode → Settings"
-              .. " → Components (or run `xcodebuild -downloadPlatform iOS`), then create one of them.", 0)
+            error("leaf: no supported simulators are installed. Create an iPhone Duo, iPhone 18 Pro Max"
+              .. " or iPhone 17 Pro Max in Xcode, or create an Android phone in Android Studio’s Device Manager.", 0)
           end
           local picked, reason = ask{
             title = "Open simulator",
-            placeholder = "Search installed iPhone simulators",
+            placeholder = "Search iOS and Android simulators",
             items = items,
           }
           if reason == "fallback" then
@@ -383,14 +382,40 @@ function M.setup(opts)
         open_pane(ctx, "simulator", argv("sim", "open", udid), cwd(ctx))
       end,
     }
+
+    -- Android has one 3D model, so this skips the picker and opens the
+    -- first emulator leaf lists, which puts a booted one first.
+    rex.action{
+      name = "leaf_android_simulator",
+      title = "Leaf: Open Android Simulator",
+      description = "Open your Android emulator on a 3D phone in a pane beside this one."
+        .. " Your agent can tap, swipe and type on it with `leaf sim`.",
+      category = "Leaf",
+      keywords = "leaf simulator android emulator adb pixel galaxy device app 3d",
+      run = function(ctx)
+        if ctx.server ~= nil then
+          error("leaf: simulators run on this Mac, so they aren't available in a session on a remote host.", 0)
+        end
+        local items, err = leaf_json("sim", "--list")
+        if items == nil then error("leaf: couldn't list simulators: " .. tostring(err), 0) end
+        for _, item in ipairs(items) do
+          if type(item.id) == "string" and item.id:sub(1, 8) == "android-" then
+            open_pane(ctx, "simulator", argv("sim", "open", item.id), cwd(ctx))
+            return
+          end
+        end
+        error("leaf: no Android phone emulator is installed. Create a phone in Android Studio’s Device Manager,"
+          .. " then run Leaf: Open Android Simulator again.", 0)
+      end,
+    }
   elseif on_mac() then
     rex.action{
       name = "leaf_simulator_install",
       title = "Leaf: Install Simulator…",
-      description = "Download the 3D iPhones leaf's iOS Simulator pane draws on (it lists them and"
-        .. " asks first), then Leaf: Open Simulator… appears here.",
+      description = "Choose iPhone (iOS) or Android and download its 3D phone models."
+        .. " Leaf: Open Simulator… appears here after install.",
       category = "Leaf",
-      keywords = "leaf simulator ios iphone xcode install download 3d models",
+      keywords = "leaf simulator ios iphone xcode android emulator install download 3d models",
       run = function(ctx)
         if ctx.server ~= nil then
           error("leaf: simulators run on this Mac, so they aren't available in a session on a remote host.", 0)

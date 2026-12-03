@@ -92,6 +92,10 @@ mod sheet;
 mod sheetkeys;
 mod sheetview;
 // Only macOS runs `leaf sim`; elsewhere these are compiled but unused.
+#[cfg(target_os = "macos")]
+mod androidgrpc;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod androidsim;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod simmodels;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -202,7 +206,7 @@ Rex: leaf rex install puts Leaf in the command palette: open (with a picker), re
 }
 #[cfg(target_os = "macos")]
 const USAGE: &str = usage!(
-    "       leaf sim [install | list | open <udid> | tap | swipe | type | screenshot | …]   an iOS Simulator on a 3D iPhone in Rex (leaf sim help)\n"
+    "       leaf sim [install | list | open <udid> | tap | swipe | type | screenshot | …]   iOS and Android simulators in Rex (leaf sim help)\n"
 );
 #[cfg(not(target_os = "macos"))]
 const USAGE: &str = usage!("");

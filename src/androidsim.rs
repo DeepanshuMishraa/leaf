@@ -1,0 +1,1134 @@
+//! Android Emulator discovery, boot ownership and ADB input for `leaf sim`.
+
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, TcpListener};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+pub const PREFIX: &str = "android-";
+pub const SETUP: &str = "Install Android Emulator and SDK Platform-Tools in Android Studio, then create a phone in Device Manager. If your SDK is outside ~/Library/Android/sdk, set ANDROID_HOME.";
+
+pub struct Avd {
+    pub name: String,
+    pub booted: bool,
+    pub runtime: String,
+}
+
+pub fn name(id: &str) -> Option<&str> {
+    id.strip_prefix(PREFIX).filter(|name| valid_name(name))
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 200
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+}
+
+fn tool(relative: &str) -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Android/sdk"));
+    for root in [
+        std::env::var_os("ANDROID_HOME").map(PathBuf::from),
+        std::env::var_os("ANDROID_SDK_ROOT").map(PathBuf::from),
+        home,
+        Some(PathBuf::from(
+            "/opt/homebrew/share/android-commandlinetools",
+        )),
+        Some(PathBuf::from("/usr/local/share/android-commandlinetools")),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let path = root.join(relative);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    let binary = relative.rsplit('/').next()?;
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(binary))
+        .find(|path| path.is_file())
+}
+
+pub fn sdk_installed() -> bool {
+    tool("platform-tools/adb").is_some() && tool("emulator/emulator").is_some()
+}
+
+fn property<'a>(config: &'a str, key: &str) -> Option<&'a str> {
+    config
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .find_map(|(name, value)| (name.trim() == key).then(|| value.trim()))
+}
+
+fn avd_config(name: &str) -> Option<String> {
+    let home = std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".android"));
+    let user = std::env::var_os("ANDROID_USER_HOME").map(PathBuf::from);
+    let emulator = std::env::var_os("ANDROID_EMULATOR_HOME").map(PathBuf::from);
+    let roots = [
+        std::env::var_os("ANDROID_AVD_HOME").map(PathBuf::from),
+        emulator.as_ref().map(|root| root.join("avd")),
+        user.as_ref().map(|root| root.join("avd")),
+        home.as_ref().map(|root| root.join("avd")),
+    ];
+    roots.into_iter().flatten().find_map(|root| {
+        let pointer = std::fs::read_to_string(root.join(format!("{name}.ini"))).unwrap_or_default();
+        let path = property(&pointer, "path")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| root.join(format!("{name}.avd")));
+        std::fs::read_to_string(path.join("config.ini")).ok()
+    })
+}
+
+fn phone(config: &str) -> bool {
+    let device = property(config, "hw.device.name")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let tag = property(config, "tag.id").unwrap_or_default();
+    if [
+        "tablet",
+        "fold",
+        "desktop",
+        "automotive",
+        "wear",
+        "_tv",
+        "-tv",
+    ]
+    .iter()
+    .any(|kind| device.contains(kind) || tag.contains(kind))
+    {
+        return false;
+    }
+    let number = |key| {
+        property(config, key)?
+            .parse::<u64>()
+            .ok()
+            .filter(|n| *n > 0)
+    };
+    if let (Some(width), Some(height)) = (number("hw.lcd.width"), number("hw.lcd.height")) {
+        let short = width.min(height) as f64;
+        let long = width.max(height) as f64;
+        if long / short < 1.5
+            || number("hw.lcd.density").is_some_and(|dpi| short * 160.0 / dpi as f64 >= 600.0)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn runtime(config: &str) -> String {
+    let api = property(config, "image.sysdir.1").and_then(|path| {
+        path.split('/')
+            .find_map(|part| part.strip_prefix("android-"))
+    });
+    match api {
+        Some("29") => "Android 10".into(),
+        Some("30") => "Android 11".into(),
+        Some("31" | "32") => "Android 12".into(),
+        Some("33") => "Android 13".into(),
+        Some("34") => "Android 14".into(),
+        Some("35") => "Android 15".into(),
+        Some("36" | "36.1") => "Android 16".into(),
+        Some("37") => "Android 17".into(),
+        Some(api) => format!("Android (API {api})"),
+        None => "Android".into(),
+    }
+}
+
+fn output(command: &mut Command) -> Result<Vec<u8>, String> {
+    let program = command.get_program().to_string_lossy().into_owned();
+    let out = command
+        .output()
+        .map_err(|e| format!("couldn't run {program} ({e})"))?;
+    finish(&program, out)
+}
+
+/// Like `output`, but stops and reaps the command if it is still running at
+/// `deadline`, so a hung ADB can't hold up a caller with its own timeout.
+fn output_by(command: &mut Command, deadline: Instant) -> Result<Vec<u8>, String> {
+    let program = command.get_program().to_string_lossy().into_owned();
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("couldn't run {program} ({e})"))?;
+    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut bytes);
+            }
+            bytes
+        })
+    };
+    let stdout = drain(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let stderr = drain(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            let out = Output {
+                status,
+                stdout: stdout.join().unwrap_or_default(),
+                stderr: stderr.join().unwrap_or_default(),
+            };
+            return finish(&program, out);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "{program} didn't answer in time, so leaf stopped it. If ADB is stuck, run `adb kill-server` and try again."
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn finish(program: &str, out: Output) -> Result<Vec<u8>, String> {
+    if out.status.success() {
+        return Ok(out.stdout);
+    }
+    let message = if out.stderr.is_empty() {
+        &out.stdout
+    } else {
+        &out.stderr
+    };
+    Err(format!(
+        "{program} failed ({}): {}",
+        out.status,
+        String::from_utf8_lossy(message).trim()
+    ))
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).trim().to_owned()
+}
+
+/// How long device discovery waits for ADB or the emulator to answer. A hung
+/// ADB then can't block `leaf sim list` or the iOS devices beside it. The
+/// first call can start the ADB server, which takes a few seconds.
+const DISCOVERY: Duration = Duration::from_secs(10);
+
+fn running(adb: &Path) -> Result<BTreeMap<String, String>, String> {
+    running_by(adb, Instant::now() + DISCOVERY)
+}
+
+/// `running`, with each ADB call stopped at `deadline`.
+fn running_by(adb: &Path, deadline: Instant) -> Result<BTreeMap<String, String>, String> {
+    let run = |command: &mut Command| output_by(command, deadline);
+    let devices = run(Command::new(adb).arg("devices"))?;
+    let mut found = BTreeMap::new();
+    for line in String::from_utf8_lossy(&devices).lines() {
+        let mut words = line.split_whitespace();
+        let Some(serial) = words.next().filter(|s| valid_serial(s)) else {
+            continue;
+        };
+        if words.next() != Some("device") {
+            continue;
+        }
+        let Ok(response) = run(Command::new(adb).args(["-s", serial, "emu", "avd", "name"])) else {
+            continue;
+        };
+        let response = String::from_utf8_lossy(&response);
+        if let Some(name) = response
+            .lines()
+            .next()
+            .map(str::trim)
+            .filter(|n| valid_name(n))
+        {
+            found
+                .entry(name.to_owned())
+                .or_insert_with(|| serial.to_owned());
+        }
+    }
+    Ok(found)
+}
+
+fn valid_serial(serial: &str) -> bool {
+    serial
+        .strip_prefix("emulator-")
+        .is_some_and(|port| port.parse::<u16>().is_ok())
+}
+
+/// Include AVDs that are powered off and running instances even when the
+/// emulator executable is absent from this shell's PATH.
+pub fn avds() -> Result<Vec<Avd>, String> {
+    let live = tool("platform-tools/adb")
+        .map(|adb| running(&adb))
+        .transpose();
+    let installed = tool("emulator/emulator")
+        .map(|emulator| {
+            output_by(
+                Command::new(emulator).arg("-list-avds"),
+                Instant::now() + DISCOVERY,
+            )
+        })
+        .transpose();
+    let running = match (&live, &installed) {
+        (Err(error), Ok(None)) | (Ok(None), Err(error)) | (Err(error), Err(_)) => {
+            return Err(error.clone());
+        }
+        _ => live.ok().flatten().unwrap_or_default(),
+    };
+    let mut avds: BTreeMap<_, _> = running.into_keys().map(|name| (name, true)).collect();
+    if let Ok(Some(installed)) = installed {
+        for name in String::from_utf8_lossy(&installed)
+            .lines()
+            .map(str::trim)
+            .filter(|n| valid_name(n))
+        {
+            avds.entry(name.to_owned()).or_insert(false);
+        }
+    }
+    Ok(avds
+        .into_iter()
+        .filter_map(|(name, booted)| {
+            let config = avd_config(&name).unwrap_or_default();
+            phone(&config).then(|| Avd {
+                name,
+                booted,
+                runtime: runtime(&config),
+            })
+        })
+        .collect())
+}
+
+pub struct Target {
+    pub adb: PathBuf,
+    pub serial: String,
+}
+
+impl Target {
+    pub fn resolve(name: &str) -> Result<Self, String> {
+        let adb = tool("platform-tools/adb").ok_or(SETUP)?;
+        let serial = running(&adb)?.remove(name).ok_or_else(|| {
+            format!("{name} hasn't connected to ADB. Wait for Android to boot, or open it with `leaf sim open {PREFIX}{name}`.")
+        })?;
+        Ok(Self { adb, serial })
+    }
+
+    pub fn from_pane() -> Result<Self, String> {
+        let adb = std::env::var_os("LEAF_SIM_ADB")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .ok_or(SETUP)?;
+        let serial = std::env::var("LEAF_SIM_ANDROID_SERIAL")
+            .ok()
+            .filter(|s| valid_serial(s))
+            .ok_or(SETUP)?;
+        Ok(Self { adb, serial })
+    }
+
+    fn adb(&self, args: &[&str]) -> Result<Vec<u8>, String> {
+        output(
+            Command::new(&self.adb)
+                .args(["-s", &self.serial])
+                .args(args),
+        )
+    }
+
+    // adb shell concatenates arguments into one command line. Quote every
+    // argument for the device's shell before sending it across.
+    fn shell(&self, args: &[&str]) -> Result<String, String> {
+        let command = args
+            .iter()
+            .map(|arg| format!("'{}'", arg.replace('\'', "'\\''")))
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.adb(&["shell", &command]).map(|bytes| text(&bytes))
+    }
+
+    pub fn screenshot(&self) -> Result<Vec<u8>, String> {
+        let bytes = self.adb(&["exec-out", "screencap", "-p"])?;
+        dimensions(&bytes)?;
+        Ok(bytes)
+    }
+
+    fn size(&self) -> Result<[i64; 2], String> {
+        dimensions(&self.screenshot()?)
+    }
+
+    fn snapshot(&self) -> Result<Value, String> {
+        // UI Automator waits for accessibility events to go idle before
+        // dumping. Capture a fresh hierarchy each time, including after input.
+        // Use a unique file so concurrent commands can't read each other's XML.
+        let file = format!("/data/local/tmp/leaf-window-{}.xml", std::process::id());
+        let read = || {
+            let reply = self.shell(&["uiautomator", "dump", &file])?;
+            let xml = if reply.starts_with("ERROR") {
+                Err(reply)
+            } else {
+                self.shell(&["cat", &file])
+            };
+            let _ = self.shell(&["rm", "-f", &file]);
+            xml
+        };
+        let mut result = read();
+        for _ in 0..2 {
+            if result.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+            result = read();
+        }
+        let xml = result.map_err(|error| {
+            format!("Couldn't read Android accessibility ({error}). Wait for the screen to settle, then run `leaf sim snapshot` again.")
+        })?;
+        let [width, height] = self.size()?;
+        hierarchy(&xml, width, height)
+    }
+
+    pub fn drive(&self, id: &str, request: &Value) -> Result<Value, String> {
+        if request.get("info").is_some() {
+            let [width, height] = self.size()?;
+            let version = self.shell(&["getprop", "ro.build.version.release"])?;
+            return Ok(
+                json!({ "udid": id, "name": name(id).unwrap_or(id), "runtime": format!("Android {version}"), "width": width, "height": height }),
+            );
+        }
+        if request.get("snapshot").is_some() {
+            return self.snapshot();
+        }
+        if let Some(action) = request.get("tap").or_else(|| request.get("swipe")) {
+            let size = self.size()?;
+            if let Some(expected) = action.get("size")
+                && *expected != json!(size)
+            {
+                return Err("The screen changed size since leaf read the element. Run `leaf sim snapshot` and try again.".into());
+            }
+            let point = |key: &str| -> Result<[String; 2], String> {
+                let xy = &action[key];
+                let coordinate = |i: usize| {
+                    xy[i]
+                        .as_f64()
+                        .filter(|v| *v >= 0.0 && *v < size[i] as f64)
+                        .map(|v| (v as i64).to_string())
+                };
+                match (coordinate(0), coordinate(1)) {
+                    (Some(x), Some(y)) => Ok([x, y]),
+                    _ => Err(format!(
+                        "The touch is outside the {}×{} Android screen.",
+                        size[0], size[1]
+                    )),
+                }
+            };
+            if request.get("tap").is_some() {
+                let [x, y] = point("at")?;
+                self.shell(&["input", "tap", &x, &y])?;
+            } else {
+                let [x1, y1] = point("from")?;
+                let [x2, y2] = point("to")?;
+                let duration =
+                    (action["duration"].as_f64().unwrap_or(0.3).clamp(0.05, 5.0) * 1000.0) as u32;
+                self.shell(&["input", "swipe", &x1, &y1, &x2, &y2, &duration.to_string()])?;
+            }
+        } else if let Some(value) = request["type"]["text"].as_str() {
+            for args in text_commands(value)? {
+                self.send_input(&args)?;
+            }
+        } else if let Some(key) = request["key"]["name"].as_str() {
+            self.key(key)?;
+        } else if let Some(button) = request["button"]["name"].as_str() {
+            let key = match button.to_ascii_lowercase().as_str() {
+                "home" => "HOME",
+                "lock" | "side" | "power" => "POWER",
+                "back" => "BACK",
+                "recents" => "APP_SWITCH",
+                "assistant" | "siri" => "ASSIST",
+                _ => {
+                    return Err(
+                        "Android buttons: home, lock, power, back, recents, assistant.".into(),
+                    );
+                }
+            };
+            self.shell(&["input", "keyevent", key])?;
+        } else {
+            return Err("Unknown Android simulator request.".into());
+        }
+        Ok(json!({}))
+    }
+
+    fn key(&self, name: &str) -> Result<(), String> {
+        self.send_input(&key_command(name)?)
+    }
+
+    fn send_input(&self, args: &[String]) -> Result<(), String> {
+        let args: Vec<_> = std::iter::once("input")
+            .chain(args.iter().map(String::as_str))
+            .collect();
+        self.shell(&args).map(|_| ())
+    }
+
+    pub fn apps(&self) -> Result<Vec<(String, String, bool)>, String> {
+        let list = |flags: &[&str]| -> Result<Vec<String>, String> {
+            let args: Vec<_> = ["pm", "list", "packages"]
+                .into_iter()
+                .chain(flags.iter().copied())
+                .collect();
+            Ok(self
+                .shell(&args)?
+                .lines()
+                .filter_map(|line| line.strip_prefix("package:"))
+                .map(str::to_owned)
+                .collect())
+        };
+        let launchers = self.shell(&[
+            "cmd",
+            "package",
+            "query-activities",
+            "--brief",
+            "--components",
+            "-a",
+            "android.intent.action.MAIN",
+            "-c",
+            "android.intent.category.LAUNCHER",
+        ])?;
+        let all: std::collections::BTreeSet<_> = launchers
+            .lines()
+            .filter_map(|component| component.split_once('/').map(|(package, _)| package))
+            .filter(|package| valid_name(package))
+            .collect();
+        let user = list(&["-3"])?;
+        let mut apps: Vec<_> = all
+            .into_iter()
+            .map(str::to_owned)
+            .map(|package| {
+                let name = app_name(&package).to_owned();
+                let user = user.contains(&package);
+                (name, package, user)
+            })
+            .collect();
+        apps.sort_by_key(|(name, package, user)| {
+            (!*user, name.to_ascii_lowercase(), package.clone())
+        });
+        Ok(apps)
+    }
+
+    pub fn launch(&self, package: &str) -> Result<(), String> {
+        self.start_activity(&[
+            "-a",
+            "android.intent.action.MAIN",
+            "-c",
+            "android.intent.category.LAUNCHER",
+            "-p",
+            package,
+        ])
+    }
+
+    pub fn open_url(&self, url: &str) -> Result<(), String> {
+        self.start_activity(&["-a", "android.intent.action.VIEW", "-d", url])
+    }
+
+    fn start_activity(&self, intent: &[&str]) -> Result<(), String> {
+        let args: Vec<_> = ["am", "start", "-W"]
+            .into_iter()
+            .chain(intent.iter().copied())
+            .collect();
+        let reply = self.shell(&args)?;
+        if reply
+            .lines()
+            .any(|line| line.starts_with("Error") || line.starts_with("Exception"))
+        {
+            return Err(reply);
+        }
+        Ok(())
+    }
+}
+
+fn key_command(name: &str) -> Result<Vec<String>, String> {
+    let mut keys: Vec<_> = name.split('+').collect();
+    if name.ends_with("++") {
+        keys.truncate(keys.len() - 2);
+        keys.push("+");
+    } else if name == "+" {
+        keys = vec!["+"];
+    }
+    let last = keys.pop().unwrap_or_default();
+    let mut codes = Vec::new();
+    for modifier in keys {
+        codes.push(match modifier.to_ascii_lowercase().as_str() {
+            "cmd" | "command" | "ctrl" | "control" => "CTRL_LEFT",
+            "shift" => "SHIFT_LEFT",
+            "alt" | "option" | "opt" => "ALT_LEFT",
+            "meta" => "META_LEFT",
+            _ => return Err(format!("Unknown Android key modifier {modifier}.")),
+        });
+    }
+    if last.len() == 1 && codes.is_empty() && last.as_bytes()[0].is_ascii_punctuation() {
+        validate_text(last)?;
+        return Ok(vec!["text".into(), last.into()]);
+    }
+    if last.len() == 1 && last.as_bytes()[0].is_ascii_uppercase() && !codes.contains(&"SHIFT_LEFT")
+    {
+        codes.push("SHIFT_LEFT");
+    }
+    let uppercase = last.to_ascii_uppercase();
+    let key = match uppercase.as_str() {
+        "ESC" | "ESCAPE" => "ESCAPE",
+        "BACKSPACE" | "DELETE" => "DEL",
+        "FORWARDDELETE" => "FORWARD_DEL",
+        "UP" => "DPAD_UP",
+        "DOWN" => "DPAD_DOWN",
+        "LEFT" => "DPAD_LEFT",
+        "RIGHT" => "DPAD_RIGHT",
+        "HOME" => "MOVE_HOME",
+        "END" => "MOVE_END",
+        "PAGEUP" => "PAGE_UP",
+        "PAGEDOWN" => "PAGE_DOWN",
+        "RETURN" | "ENTER" => "ENTER",
+        "+" => "PLUS",
+        "-" => "MINUS",
+        "=" => "EQUALS",
+        "." => "PERIOD",
+        "," => "COMMA",
+        " " => "SPACE",
+        "SPACE" | "TAB" | "DEL" => &uppercase,
+        _ if uppercase.len() == 1 && uppercase.as_bytes()[0].is_ascii_alphanumeric() => &uppercase,
+        _ => return Err(format!("Unknown Android key {name}.")),
+    };
+    codes.push(key);
+    let mode = if codes.len() > 1 {
+        "keycombination"
+    } else {
+        "keyevent"
+    };
+    Ok(std::iter::once(mode.to_owned())
+        .chain(codes.iter().map(|key| format!("KEYCODE_{key}")))
+        .collect())
+}
+
+fn text_commands(value: &str) -> Result<Vec<Vec<String>>, String> {
+    validate_text(value)?;
+    let mut commands = Vec::new();
+    let mut chars = value.chars().peekable();
+    let mut chunk = String::new();
+    let flush = |commands: &mut Vec<Vec<String>>, chunk: &mut String| {
+        if !chunk.is_empty() {
+            commands.push(vec!["text".into(), std::mem::take(chunk)]);
+        }
+    };
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\n' | '\r' | '\t' => {
+                flush(&mut commands, &mut chunk);
+                commands.push(key_command(if ch == '\t' { "tab" } else { "enter" })?);
+                if ch == '\r' && chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+            }
+            ' ' => chunk.push_str("%s"),
+            // Android interprets %s as a space. Split a literal %s across calls.
+            '%' if chars.peek() == Some(&'s') => {
+                chunk.push(ch);
+                flush(&mut commands, &mut chunk);
+            }
+            _ => chunk.push(ch),
+        }
+    }
+    flush(&mut commands, &mut chunk);
+    Ok(commands)
+}
+
+pub fn validate_text(value: &str) -> Result<(), String> {
+    if value
+        .chars()
+        .any(|ch| !matches!(ch, ' '..='~' | '\r' | '\n' | '\t'))
+    {
+        return Err("Android keyboard input supports printable ASCII, Tab and Enter. Use the emulator's clipboard to paste other characters.".into());
+    }
+    Ok(())
+}
+
+fn app_name(package: &str) -> &str {
+    match package {
+        "com.android.settings" => "Settings",
+        "com.android.chrome" => "Chrome",
+        "com.android.vending" => "Play Store",
+        _ => package.rsplit('.').next().unwrap_or(package),
+    }
+}
+
+fn dimensions(bytes: &[u8]) -> Result<[i64; 2], String> {
+    if bytes.len() < 24
+        || !bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR")
+        || bytes[16..20] == [0; 4]
+        || bytes[20..24] == [0; 4]
+    {
+        return Err(
+            "ADB didn't return a screen image. Wait for Android to boot and try again.".into(),
+        );
+    }
+    let read = |i| i64::from(u32::from_be_bytes(bytes[i..i + 4].try_into().unwrap()));
+    Ok([read(16), read(20)])
+}
+
+fn hierarchy(xml: &str, width: i64, height: i64) -> Result<Value, String> {
+    let document = roxmltree::Document::parse(xml)
+        .map_err(|e| format!("couldn't read Android accessibility XML ({e})"))?;
+    let root = document.root_element();
+    if root.tag_name().name() != "hierarchy" {
+        return Err("Android didn't return an accessibility hierarchy.".into());
+    }
+    let package = root
+        .first_element_child()
+        .and_then(|node| node.attribute("package"))
+        .unwrap_or_default();
+    let mut elements = vec![json!({
+        "role": "Application", "depth": 0, "id": package,
+        "label": app_name(package), "frame": [0, 0, width, height],
+    })];
+    let clickable = |node: roxmltree::Node<'_, '_>| {
+        node.attribute("clickable") == Some("true")
+            || node.attribute("long-clickable") == Some("true")
+    };
+    for node in root.descendants().filter(|node| node.has_tag_name("node")) {
+        let attr = |key: &str| node.attribute(key).unwrap_or_default();
+        let bounds: Vec<i64> = attr("bounds")
+            .split(['[', ']', ','])
+            .filter_map(|n| n.parse().ok())
+            .collect();
+        let [left, top, right, bottom] = bounds.as_slice() else {
+            continue;
+        };
+        // A password node's text is the secret itself, whatever its class.
+        let password = attr("password") == "true";
+        let text = if password { "" } else { attr("text") };
+        let description = attr("content-desc");
+        let role = match attr("class").rsplit('.').next().unwrap_or_default() {
+            "EditText" => "TextField",
+            "CheckBox" | "Switch" | "ToggleButton" => "CheckBox",
+            "RadioButton" => "RadioButton",
+            "SeekBar" => "Slider",
+            _ if attr("checkable") == "true" => "CheckBox",
+            _ if clickable(node) => "Button",
+            _ if attr("scrollable") == "true" => "ScrollArea",
+            "ImageView" => "Image",
+            _ if !text.is_empty() || !description.is_empty() => "StaticText",
+            _ => "Group",
+        };
+        let label = match role {
+            "TextField" => description,
+            _ if !description.is_empty() => description,
+            "Button" | "RadioButton" | "CheckBox" if text.is_empty() => {
+                // Android often makes the row clickable and puts its title
+                // on a separate TextView. Keep the title in snapshot -i.
+                node.descendants()
+                    .skip(1)
+                    .filter(|child| child.has_tag_name("node"))
+                    .find_map(|child| {
+                        let nested_action = child
+                            .ancestors()
+                            .take_while(|ancestor| *ancestor != node)
+                            .any(clickable);
+                        if nested_action || child.attribute("password") == Some("true") {
+                            return None;
+                        }
+                        child.attribute("text").filter(|label| !label.is_empty())
+                    })
+                    .unwrap_or_default()
+            }
+            _ => text,
+        };
+        let value = match role {
+            "TextField" => text,
+            "CheckBox" | "RadioButton" if attr("checked") == "true" => "1",
+            "CheckBox" | "RadioButton" => "0",
+            _ => "",
+        };
+        elements.push(json!({
+            "role": role, "label": label, "value": value, "id": attr("resource-id"),
+            "depth": node.ancestors().filter(|parent| parent.has_tag_name("node")).count(),
+            "disabled": attr("enabled") == "false",
+            "frame": [left, top, right - left, bottom - top],
+        }));
+    }
+    Ok(json!({ "width": width, "height": height, "elements": elements }))
+}
+
+/// The gRPC port sits this far above the console port: 5554 gets 8554, the
+/// emulator's own default.
+const GRPC_OFFSET: u16 = 3000;
+
+/// Only a process started by this invocation is stopped when the pane closes.
+pub struct Boot {
+    pub target: Target,
+    name: String,
+    child: Option<Child>,
+    _lock: Option<std::fs::File>,
+}
+
+impl Boot {
+    pub fn open(name: &str, lock_dir: &Path) -> Result<Self, String> {
+        let adb = tool("platform-tools/adb").ok_or(SETUP)?;
+        std::fs::create_dir_all(lock_dir).map_err(|e| e.to_string())?;
+        // Serialize open for this AVD, even before the pane binds its socket.
+        // The fd is released if leaf is killed.
+        let lock = boot_lock(lock_dir, name)?
+            .ok_or_else(|| format!("{name} is already opening or open in a Leaf pane."))?;
+        use std::os::fd::AsRawFd;
+        if let Some(serial) = running(&adb)?.remove(name) {
+            return Ok(Self {
+                target: Target { adb, serial },
+                name: name.to_owned(),
+                child: None,
+                _lock: Some(lock),
+            });
+        }
+        let emulator = tool("emulator/emulator").ok_or(SETUP)?;
+        // Reserve distinct ports for concurrent Leaf boots until the child
+        // exits. Android Emulator also checks the OS ports at startup.
+        let (port, port_lock) = (5554..=5584)
+            .step_by(2)
+            .find_map(|port| {
+                let path = lock_dir.join(format!("android-port-{port}.lock"));
+                let file = std::fs::File::options()
+                    .create(true)
+                    .truncate(false)
+                    .write(true)
+                    .open(path)
+                    .ok()?;
+                if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+                    return None;
+                }
+                let _console = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).ok()?;
+                let _adb = TcpListener::bind((Ipv4Addr::LOCALHOST, port + 1)).ok()?;
+                let _grpc = TcpListener::bind((Ipv4Addr::LOCALHOST, port + GRPC_OFFSET)).ok()?;
+                Some((port, file))
+            })
+            .ok_or("No Android Emulator ports are free.")?;
+        let log = std::fs::File::create(lock_dir.join(format!("{PREFIX}{name}.log")))
+            .map_err(|e| e.to_string())?;
+        let err = log.try_clone().map_err(|e| e.to_string())?;
+        let child = Command::new(emulator)
+            // `-grpc` turns on the local service the pane streams frames
+            // from (androidgrpc.rs). Without a port, an emulator that loads a
+            // snapshot doesn't start it. The token keeps other users out.
+            .args(["-avd", name, "-port", &port.to_string(), "-no-window"])
+            .args([
+                "-grpc",
+                &(port + GRPC_OFFSET).to_string(),
+                "-grpc-use-token",
+            ])
+            .stdin(Stdio::null())
+            .stdout(log)
+            .stderr(err)
+            .spawn()
+            .map_err(|e| format!("couldn't start Android Emulator ({e})"))?;
+        let mut boot = Self {
+            target: Target {
+                adb,
+                serial: format!("emulator-{port}"),
+            },
+            name: name.to_owned(),
+            child: Some(child),
+            _lock: Some(lock),
+        };
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let result = loop {
+            if let Some(status) = boot
+                .child
+                .as_mut()
+                .unwrap()
+                .try_wait()
+                .map_err(|e| e.to_string())?
+            {
+                break Err(format!(
+                    "Android Emulator stopped ({status}). See {}.",
+                    lock_dir.join(format!("{PREFIX}{name}.log")).display()
+                ));
+            }
+            let live = running_by(&boot.target.adb, deadline);
+            if live
+                .as_ref()
+                .is_ok_and(|avds| avds.get(name) == Some(&boot.target.serial))
+            {
+                break Ok(());
+            }
+            if Instant::now() >= deadline {
+                break Err(format!(
+                    "{name} didn't connect to ADB. See {}.",
+                    lock_dir.join(format!("{PREFIX}{name}.log")).display()
+                ));
+            }
+            live?;
+            std::thread::sleep(Duration::from_millis(250));
+        };
+        drop(port_lock);
+        result?;
+        Ok(boot)
+    }
+}
+
+impl Boot {
+    /// Starts `leaf sim --android-guard` in its own session, out of reach of
+    /// the pane's hangup, to shut the emulator down once `helper` exits.
+    pub fn guard(&self, helper: u32) -> Result<(), String> {
+        use std::os::unix::process::CommandExt;
+        let leaf = std::env::current_exe().map_err(|e| e.to_string())?;
+        let name = self.name.clone();
+        let mut command = Command::new(leaf);
+        command
+            .args(["sim", "--android-guard"])
+            .arg(format!("{PREFIX}{name}"))
+            .arg(&self.target.serial)
+            .arg(helper.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        // SAFETY: setsid is async-signal-safe and touches no Rust state.
+        unsafe {
+            command.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        command.spawn().map(drop).map_err(|e| {
+            format!("couldn't start the guardian that stops {name} when its pane closes ({e})")
+        })
+    }
+}
+
+/// Takes the lock `Boot::open` holds for `name`. `None` means another
+/// process holds it.
+fn boot_lock(lock_dir: &Path, name: &str) -> Result<Option<std::fs::File>, String> {
+    use std::os::fd::AsRawFd;
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock_dir.join(format!("{PREFIX}{name}.boot")))
+        .map_err(|e| e.to_string())?;
+    let held = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0;
+    Ok((!held).then_some(lock))
+}
+
+/// Waits for the pane's helper to exit, then stops the emulator, as long as
+/// `serial` still belongs to `name`. A serial can be reused by another
+/// emulator after this one stops.
+///
+/// The check and the kill run under the AVD's boot lock, so a pane that
+/// reopens the AVD meanwhile keeps it. ADB can report the emulator offline
+/// for a moment, so a missing entry is retried for a few seconds.
+pub fn guard(name: &str, serial: &str, helper: i32, lock_dir: &Path) {
+    while helper > 0 && unsafe { libc::kill(helper, 0) } == 0 {
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let Some(adb) = tool("platform-tools/adb") else {
+        return;
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        // The pane's own leaf holds the lock until it exits, just after the
+        // helper. A lock still held at the deadline belongs to a new pane.
+        if let Ok(Some(_lock)) = boot_lock(lock_dir, name) {
+            match running_by(&adb, deadline).map(|mut avds| avds.remove(name)) {
+                Ok(Some(live)) if live == serial => {
+                    let _ = output_by(
+                        Command::new(&adb).args(["-s", serial, "emu", "kill"]),
+                        Instant::now() + Duration::from_secs(10),
+                    );
+                    return;
+                }
+                // Another emulator now owns the name.
+                Ok(Some(_)) => return,
+                Ok(None) | Err(_) => {}
+            }
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+impl Drop for Boot {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.child {
+            // Signal the owned emulator PID directly. A recycled ADB serial
+            // may already refer to a different emulator.
+            if matches!(child.try_wait(), Ok(None)) {
+                unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+                for _ in 0..20 {
+                    if matches!(child.try_wait(), Ok(Some(_))) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                let _ = child.kill();
+            }
+            let _ = child.wait();
+        }
+    }
+}
+
+/// Entry point invoked by the pane, which already knows the ADB serial.
+pub fn pane_drive(id: &str) -> Result<Value, String> {
+    let mut input = String::new();
+    std::io::stdin()
+        .take(1_048_576)
+        .read_to_string(&mut input)
+        .map_err(|e| e.to_string())?;
+    let request = serde_json::from_str(&input).map_err(|e| e.to_string())?;
+    Target::from_pane()?.drive(id, &request)
+}
+
+pub fn write_screenshot(id: &str, path: &Path) -> Result<(), String> {
+    let bytes = Target::resolve(name(id).ok_or("Invalid Android device id.")?)?.screenshot()?;
+    std::fs::File::create(path)
+        .and_then(|mut file| file.write_all(&bytes))
+        .map_err(|e| format!("couldn't save {} ({e})", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accessibility_nodes_keep_roles_bounds_and_state_without_passwords() {
+        let xml = r#"<hierarchy>
+          <node package="com.example.app" class="android.widget.FrameLayout" bounds="[0,0][400,800]">
+            <node class="android.widget.Button" resource-id="com.example.app:id/save"
+                  text="Submit" content-desc="Save" clickable="true" enabled="false" bounds="[20,30][120,75]"/>
+            <node class="android.widget.Switch" checkable="true" checked="true" bounds="[0,30][10,50]"/>
+            <node class="android.widget.EditText" text="value" content-desc="Username" bounds="[0,100][400,150]"/>
+            <node class="android.widget.EditText" text="secret" password="true" bounds="[0,160][400,210]"/>
+            <node class="android.view.View" clickable="true" bounds="[0,230][400,270]">
+              <node class="android.widget.TextView" text="Search settings" bounds="[0,235][200,265]"/>
+            </node>
+            <node class="com.example.PinView" text="hunter2" password="true" bounds="[0,280][400,320]"/>
+          </node>
+        </hierarchy>"#;
+        let snapshot = hierarchy(xml, 400, 800).unwrap();
+        let rows = snapshot["elements"].as_array().unwrap();
+        assert_eq!(rows[0]["id"], "com.example.app");
+        assert_eq!(
+            rows[2],
+            json!({
+                "role": "Button", "label": "Save", "value": "", "id": "com.example.app:id/save",
+                "disabled": true, "frame": [20, 30, 100, 45], "depth": 2,
+            })
+        );
+        assert_eq!(rows[3]["role"], "CheckBox");
+        assert_eq!(rows[3]["value"], "1");
+        assert_eq!(rows[4]["role"], "TextField");
+        assert_eq!(rows[4]["label"], "Username");
+        assert_eq!(rows[4]["value"], "value");
+        assert_eq!(rows[5]["value"], "");
+        assert_eq!(rows[6]["label"], "Search settings");
+        let pin = rows.last().unwrap();
+        assert_eq!((&pin["label"], &pin["value"]), (&json!(""), &json!("")));
+        assert!(hierarchy("<broken", 400, 800).is_err());
+    }
+
+    #[test]
+    fn a_command_that_hangs_past_its_deadline_is_stopped_with_an_error() {
+        let started = Instant::now();
+        let result = output_by(
+            Command::new("sleep").arg("5"),
+            started + Duration::from_millis(100),
+        );
+        assert!(result.unwrap_err().contains("didn't answer in time"));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let echoed = output_by(Command::new("echo").arg("hi"), started + DISCOVERY);
+        assert_eq!(echoed.unwrap(), b"hi\n");
+    }
+
+    #[test]
+    fn hardware_keys_and_chords_use_android_keycodes() {
+        assert_eq!(key_command("enter").unwrap(), ["keyevent", "KEYCODE_ENTER"]);
+        assert_eq!(
+            key_command("cmd+a").unwrap(),
+            ["keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_A"]
+        );
+        assert_eq!(
+            key_command("shift+tab").unwrap(),
+            ["keycombination", "KEYCODE_SHIFT_LEFT", "KEYCODE_TAB"]
+        );
+        assert_eq!(
+            key_command("A").unwrap(),
+            ["keycombination", "KEYCODE_SHIFT_LEFT", "KEYCODE_A"]
+        );
+        assert_eq!(key_command("+").unwrap(), ["text", "+"]);
+        assert_eq!(
+            key_command("ctrl++").unwrap(),
+            ["keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_PLUS"]
+        );
+        assert!(key_command("unknown").is_err());
+        assert!(key_command("unknown+a").is_err());
+    }
+
+    #[test]
+    fn typing_keeps_spaces_and_literal_percent_s_and_sends_tab_and_enter() {
+        assert_eq!(
+            text_commands("a b%s\tc\r\n").unwrap(),
+            [
+                ["text", "a%sb%"],
+                ["text", "s"],
+                ["keyevent", "KEYCODE_TAB"],
+                ["text", "c"],
+                ["keyevent", "KEYCODE_ENTER"],
+            ]
+        );
+        assert!(text_commands("").unwrap().is_empty());
+        assert!(text_commands("café").is_err());
+        assert!(text_commands("a\0b").is_err());
+    }
+
+    #[test]
+    fn device_names_and_serials_only_accept_supported_identifiers() {
+        assert_eq!(name("android-Pixel_8.API-35"), Some("Pixel_8.API-35"));
+        for id in [
+            "Pixel",
+            "android-",
+            "android-Pixel Phone",
+            "android-../../test",
+        ] {
+            assert_eq!(name(id), None);
+        }
+        assert!(valid_serial("emulator-5554"));
+        for serial in ["", "device-5554", "emulator-65536", "emulator-5554;"] {
+            assert!(!valid_serial(serial));
+        }
+    }
+
+    #[test]
+    fn android_version_and_phone_shape_come_from_the_avd_config() {
+        let config = "image.sysdir.1=system-images/android-35/google_apis/arm64-v8a/\n\
+                      hw.device.name=pixel_8\nhw.lcd.width=1080\nhw.lcd.height=2400\nhw.lcd.density=420";
+        assert!(phone(config));
+        assert_eq!(runtime(config), "Android 15");
+        assert_eq!(runtime(""), "Android");
+        assert!(!phone("hw.device.name = pixel_fold"));
+        assert!(!phone("hw.lcd.width=1800\nhw.lcd.height=2200"));
+        assert!(!phone(
+            "hw.lcd.width=1600\nhw.lcd.height=2560\nhw.lcd.density=320"
+        ));
+    }
+
+    #[test]
+    fn png_size_requires_a_valid_header_and_nonzero_dimensions() {
+        let mut header = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        header.extend(1080u32.to_be_bytes());
+        header.extend(2400u32.to_be_bytes());
+        assert_eq!(dimensions(&header).unwrap(), [1080, 2400]);
+        assert!(dimensions(b"adb error").is_err());
+        assert!(dimensions(&header[..23]).is_err());
+        header[16..20].fill(0);
+        assert!(dimensions(&header).is_err());
+    }
+}

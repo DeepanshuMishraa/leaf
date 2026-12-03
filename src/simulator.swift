@@ -1,4 +1,4 @@
-// Leaf's iOS Simulator pane: a simulator's live screen on a 3D iPhone, in a
+// Leaf's simulator pane: a live iOS or Android screen on a 3D phone, in a
 // window kept over one Rex block (see src/pane.swift). The iPhone Duo
 // (LEAF_SIM_DUO=1) is drawn on a foldable model that swings open and shut.
 // A helper inside the device (src/duo-hinge.m) turns iOS's hinge with it, the
@@ -23,6 +23,7 @@
 
 import AppKit
 import Metal
+import MetalKit
 import SceneKit
 
 // MARK: - Errors
@@ -514,6 +515,7 @@ struct Phone {
 
     /// leaf's models, by file name (Rust's `Body::model` picks one).
     static let models: [String: Model] = [
+        "galaxy-s26-ultra.usdz": Model(screenMaterial: "Screen"),
         "iphone.usdz": Model(screenMaterial: "COLOUR_Cherry_Screen", onScreen: ["Front_Cam", "Front_Sensor"]),
         "iphone-duo-open.usdz": Model(screenMaterial: "COLOUR_Cherry_Screen", onScreen: ["Front_Cam", "Front_Sensor"]),
         "iphone-17-pro-max.usdz": Model(screenMaterial: "_7ProMax_Screen", facing: .minusZ, coverGlass: ["_7ProMax_glass"]),
@@ -1036,11 +1038,306 @@ final class AskCard: NSView {
 
 // MARK: - Simulator pane
 
+/// Reads the Rust gRPC client's framed RGBA output off the capture queue.
+private final class AndroidFrameStream {
+    struct Frame {
+        let width: Int
+        let height: Int
+        let pixels: Data
+    }
+
+    private let process = Process()
+    private let lifetime = Pipe()
+    private let lock = NSLock()
+    private var latest: Frame?
+    private var receivedFrame = false
+    private var ended = false
+    private let deadline = ProcessInfo.processInfo.systemUptime + 4
+
+    init(leaf: String, id: String) throws {
+        let pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: leaf)
+        process.arguments = ["sim", "--android-frames", id]
+        process.standardInput = lifetime
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        DispatchQueue.global(qos: .userInteractive).async {
+            self.read(pipe.fileHandleForReading)
+        }
+    }
+
+    private func read(_ input: FileHandle) {
+        defer {
+            lock.lock()
+            ended = true
+            lock.unlock()
+            try? input.close()
+        }
+        func readExactly(_ count: Int) -> Data? {
+            var data = Data(count: count)
+            let complete = data.withUnsafeMutableBytes { bytes -> Bool in
+                guard let start = bytes.baseAddress else { return false }
+                var offset = 0
+                while offset < count {
+                    let read = Darwin.read(input.fileDescriptor, start.advanced(by: offset), count - offset)
+                    if read < 0 && errno == EINTR { continue }
+                    guard read > 0 else { return false }
+                    offset += read
+                }
+                return true
+            }
+            return complete ? data : nil
+        }
+        while let header = readExactly(8) {
+            let (width, height) = header.withUnsafeBytes { bytes in
+                (Int(UInt32(littleEndian: bytes.loadUnaligned(as: UInt32.self))),
+                 Int(UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: 4, as: UInt32.self))))
+            }
+            guard (1...8192).contains(width), (1...8192).contains(height),
+                  width * height <= 16 * 1024 * 1024,
+                  let pixels = readExactly(width * height * 4) else { return }
+            lock.lock()
+            latest = Frame(width: width, height: height, pixels: pixels)
+            receivedFrame = true
+            lock.unlock()
+        }
+    }
+
+    func take() -> (frame: Frame?, active: Bool, alive: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        let frame = latest
+        latest = nil
+        let alive = !ended && (receivedFrame || ProcessInfo.processInfo.systemUptime < deadline)
+        return (frame, receivedFrame, alive)
+    }
+
+    func stop() {
+        try? lifetime.fileHandleForWriting.close()
+        if process.isRunning { process.terminate() }
+    }
+}
+
+/// Android streams frames over gRPC and falls back to ADB capture.
+/// The Rust driver also handles ADB input when there's no Leaf pane.
+final class AndroidDisplay {
+    let adb: String
+    let serial: String
+    let leaf: String
+    let id: String
+    let input = DispatchQueue(label: "leaf.sim.android.input", qos: .userInitiated)
+    let frames = DispatchQueue(label: "leaf.sim.android.frames", qos: .userInteractive)
+    var loadingFrame = false
+    private let metal: MTLDevice?
+    private let textures: MTKTextureLoader?
+    // Owned by the capture queue.
+    private var stream: AndroidFrameStream?
+    private var triedStreaming = false
+    private var lastADBFrameAt: TimeInterval = -.infinity
+    private var lastFrame: MTLTexture?
+    // Only the input queue reads or changes the shell.
+    private var shell: Process?
+    private var shellInput: FileHandle?
+
+    init?(environment: [String: String], id: String) {
+        guard let adb = environment["LEAF_SIM_ADB"], let serial = environment["LEAF_SIM_ANDROID_SERIAL"],
+              let leaf = environment["LEAF_SIM_LEAF_EXE"] else { return nil }
+        self.adb = adb
+        self.serial = serial
+        self.leaf = leaf
+        self.id = id
+        let device = MTLCreateSystemDefaultDevice()
+        metal = device
+        textures = device.map(MTKTextureLoader.init(device:))
+    }
+
+    private func run(_ executable: String, _ arguments: [String], input: Data? = nil) -> Data? {
+        let process = Process()
+        let output = Pipe()
+        let request = input.map { _ in Pipe() }
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        process.standardInput = request ?? FileHandle.nullDevice
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            if let input, let writer = request?.fileHandleForWriting {
+                defer { try? writer.close() }
+                try writer.write(contentsOf: input)
+            }
+        } catch {
+            if process.isRunning { process.terminate() }
+            return nil
+        }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return process.terminationStatus == 0 ? data : nil
+    }
+
+    func frame() -> MTLTexture? {
+        if !triedStreaming {
+            triedStreaming = true
+            stream = try? AndroidFrameStream(leaf: leaf, id: id)
+        }
+        if let stream {
+            let (frame, active, alive) = stream.take()
+            if let frame {
+                lastFrame = frame.pixels.withUnsafeBytes {
+                    texture(width: frame.width, height: frame.height, pixels: $0.baseAddress)
+                }
+                if lastFrame == nil {
+                    stream.stop()
+                    self.stream = nil
+                }
+            }
+            if alive && active, let lastFrame { return lastFrame }
+            if !alive {
+                stream.stop()
+                self.stream = nil
+            }
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - lastADBFrameAt < 0.1 { return lastFrame }
+        lastADBFrameAt = now
+        lastFrame = adbFrame()
+        return lastFrame
+    }
+
+    private func adbFrame() -> MTLTexture? {
+        if let data = run(adb, ["-s", serial, "exec-out", "screencap"]),
+           let texture = rawTexture(data) { return texture }
+
+        // Older or vendor images can return a different framebuffer format.
+        guard let data = run(adb, ["-s", serial, "exec-out", "screencap", "-p"]),
+              let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
+        return try? textures?.newTexture(cgImage: image, options: [.origin: MTKTextureLoader.Origin.topLeft])
+    }
+
+    private func rawTexture(_ data: Data) -> MTLTexture? {
+        // AOSP screencap writes little-endian width, height, pixel format and
+        // color space, then one tightly packed row at a time.
+        guard data.count >= 12 else { return nil }
+        return data.withUnsafeBytes { bytes in
+            func header(_ offset: Int) -> Int {
+                Int(UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: UInt32.self)))
+            }
+            let width = header(0), height = header(4), format = header(8)
+            guard width > 0, width <= 8192, height > 0, height <= 8192,
+                  format == 1 || format == 2 else { return nil }
+            let stride = width * 4
+            let offset = data.count - stride * height
+            guard offset == 12 || offset == 16 else { return nil }
+            return texture(width: width, height: height, pixels: bytes.baseAddress?.advanced(by: offset))
+        }
+    }
+
+    private func texture(width: Int, height: Int, pixels: UnsafeRawPointer?) -> MTLTexture? {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba8Unorm_srgb, width: width, height: height, mipmapped: false)
+        descriptor.usage = .shaderRead
+        guard let texture = metal?.makeTexture(descriptor: descriptor), let pixels else { return nil }
+        texture.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0,
+                        withBytes: pixels, bytesPerRow: width * 4)
+        return texture
+    }
+
+    /// Android draws the emulated phone's rounded corners and camera hole
+    /// over its own picture, and they'd sit inside the 3D phone's glass
+    /// beside its own. SystemUI's debug mode draws them in a clear colour
+    /// instead, until the emulator restarts. Older Android has no such
+    /// command, so a failure keeps the picture as it was.
+    func hideScreenDecorations() {
+        input.async {
+            _ = self.run(self.adb, ["-s", self.serial, "shell", "cmd statusbar screen-decor --debug true --color '#00000000'"])
+        }
+    }
+
+    func booted() -> Bool {
+        guard let state = run(adb, ["-s", serial, "shell", "getprop", "sys.boot_completed"]) else { return false }
+        return String(decoding: state, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "1"
+    }
+
+    func connected() -> Bool {
+        guard let state = run(adb, ["-s", serial, "get-state"]) else { return false }
+        return String(decoding: state, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "device"
+    }
+
+    func touch(_ phase: String, at point: CGPoint, size: CGSize, failed: @escaping () -> Void) {
+        let x = min(Int(size.width) - 1, max(0, Int(point.x * size.width)))
+        let y = min(Int(size.height) - 1, max(0, Int(point.y * size.height)))
+        let line = Data("input motionevent \(phase) \(x) \(y)\n".utf8)
+        input.async {
+            for _ in 0..<2 {
+                do {
+                    let writer = try self.touchShell()
+                    try writer.write(contentsOf: line)
+                    return
+                } catch {
+                    self.closeShell()
+                }
+            }
+            DispatchQueue.main.async(execute: failed)
+        }
+    }
+
+    private func touchShell() throws -> FileHandle {
+        if let shell, shell.isRunning, let shellInput { return shellInput }
+        closeShell()
+        let process = Process()
+        let pipe = Pipe()
+        let writer = pipe.fileHandleForWriting
+        // The transport can disappear between isRunning and write.
+        _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
+        process.executableURL = URL(fileURLWithPath: adb)
+        process.arguments = ["-s", serial, "shell", "-T"]
+        process.standardInput = pipe
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        shell = process
+        shellInput = writer
+        return writer
+    }
+
+    func stop() {
+        input.async { self.closeShell() }
+        frames.async {
+            self.stream?.stop()
+            self.stream = nil
+        }
+    }
+
+    private func closeShell() {
+        try? shellInput?.close()
+        shellInput = nil
+        if let shell, shell.isRunning { shell.terminate() }
+        shell = nil
+    }
+
+    // These requests are small enough to write before draining the reply.
+    // Leaf's CLI sends an object, and the helper returns its answer unchanged.
+    func drive(_ request: [String: Any]) -> [String: Any] {
+        guard let data = try? JSONSerialization.data(withJSONObject: request),
+              let reply = run(leaf, ["sim", "--android-drive", id], input: data),
+              let decoded = (try? JSONSerialization.jsonObject(with: reply)) as? [String: Any] else {
+            return Driver.failed("Leaf's Android driver stopped without answering.")
+        }
+        return decoded
+    }
+}
+
 final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDelegate {
     let udid: String
     let name: String
     let runtime: String
     let developerDir: String
+    let android: AndroidDisplay?
+    var androidSize: CGSize?
+    var androidReady = false
+    var androidFailedFrames = 0
 
     let bar = Bar()
     let titleLabel = NSTextField(labelWithString: "")
@@ -1124,6 +1421,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         self.name = name
         self.runtime = runtime
         self.developerDir = developerDir
+        android = AndroidDisplay(environment: ProcessInfo.processInfo.environment, id: udid)
         home = ToolButton(symbol: "house", label: "Home (⇧⌘H)", target: nil, action: #selector(Simulator.pressHome))
         lock = ToolButton(symbol: "lock", label: "Lock (⌘L)", target: nil, action: #selector(Simulator.pressLock))
         turn = ToolButton(symbol: "rotate.3d", label: "Face Front (⌘0)", target: nil, action: #selector(Simulator.toggleFront))
@@ -1250,7 +1548,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     }
 
     func updateControls() {
-        let live = hid != nil
+        let live = hid != nil || androidReady
         home.isEnabled = live
         lock.isEnabled = live
         ask.isEnabled = !didShutDown
@@ -1306,14 +1604,20 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         return (surface.width < surface.height) != (glass.size.width < glass.size.height)
     }
 
+    private var frameSize: CGSize? {
+        if let androidSize { return androidSize }
+        guard let surface else { return nil }
+        return CGSize(width: surface.width, height: surface.height)
+    }
+
     /// Where the picture sits on the glass, as fractions of it, after any
     /// quarter turn. A picture of another shape than the glass is fitted in
     /// the middle with black beside it.
     var picture: CGRect {
         let whole = CGRect(x: 0, y: 0, width: 1, height: 1)
-        guard let glass, let surface, surface.width > 0, surface.height > 0 else { return whole }
-        let (across, down) = quarterTurned ? (surface.height, surface.width) : (surface.width, surface.height)
-        let ratio = (CGFloat(across) / CGFloat(down)) / (glass.size.width / glass.size.height)
+        guard let glass, let size = frameSize, size.width > 0, size.height > 0 else { return whole }
+        let (across, down) = quarterTurned ? (size.height, size.width) : (size.width, size.height)
+        let ratio = (across / down) / (glass.size.width / glass.size.height)
         if abs(ratio - 1) < 0.1 { return whole }
         if ratio < 1 { return CGRect(x: (1 - ratio) / 2, y: 0, width: ratio, height: 1) }
         return CGRect(x: 0, y: (1 - 1 / ratio) / 2, width: 1, height: 1 / ratio)
@@ -1366,7 +1670,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
 
     func loadPhone() {
         guard let url = modelURL() else {
-            fail(SimFailure(message: "leaf didn't say which 3D iPhone to draw. Run `leaf sim install`, then open the simulator again with `leaf sim open`."))
+            fail(SimFailure(message: "leaf didn't say which 3D phone to draw. Run `leaf sim install`, then open the simulator again with `leaf sim open`."))
             return
         }
         switch Phone.load(url, foldable: pose != nil) {
@@ -1565,12 +1869,19 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
             marquee.isHidden = true
             return
         }
-        if let point = screenPoint(event, slide: false), let hid {
-            // The Duo's screen changed and its touches aren't routed yet.
-            guard touchable else { return }
-            dragging = .touch(point)
-            hid.touch(.down, at: point)
-            return
+        if let point = screenPoint(event, slide: false) {
+            if let android, androidReady, let size = androidSize {
+                dragging = .touch(point)
+                androidTouch(android, "DOWN", at: point, size: size)
+                return
+            }
+            if let hid {
+                // The Duo's screen changed and its touches aren't routed yet.
+                guard touchable else { return }
+                dragging = .touch(point)
+                hid.touch(.down, at: point)
+                return
+            }
         }
         if event.clickCount == 2 {
             toggleFront()
@@ -1587,7 +1898,8 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         case .touch(let last):
             let point = screenPoint(event, slide: true) ?? last
             dragging = .touch(point)
-            hid?.touch(.moved, at: point)
+            if let android, let size = androidSize { androidTouch(android, "MOVE", at: point, size: size) }
+            else { hid?.touch(.moved, at: point) }
         case .turning(let last):
             guard !orbit.front else { return }
             let now = event.locationInWindow
@@ -1611,7 +1923,9 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     func mouseUp(_ event: NSEvent) {
         switch dragging {
         case .touch(let last):
-            hid?.touch(.up, at: screenPoint(event, slide: true) ?? last)
+            let point = screenPoint(event, slide: true) ?? last
+            if let android, let size = androidSize { androidTouch(android, "UP", at: point, size: size) }
+            else { hid?.touch(.up, at: point) }
         case .turning:
             orbit.lastTouched = Date()
         case .marking:
@@ -1649,8 +1963,9 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     /// Typing goes to the simulator; command shortcuts stay with the menus.
     func keyDown(_ event: NSEvent) -> Bool {
         lastInputAt = Date()
-        guard !event.modifierFlags.contains(.command), let hid,
-              let usage = Keys.fromKeyCode[event.keyCode] else { return false }
+        guard !event.modifierFlags.contains(.command) else { return false }
+        if android != nil { return androidKey(event) }
+        guard let hid, let usage = Keys.fromKeyCode[event.keyCode] else { return false }
         hid.key(usage, down: true)
         return true
     }
@@ -1671,8 +1986,60 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         heldModifiers = flags.intersection([.control, .shift, .option])
     }
 
-    @objc func pressHome() { hidAsync { $0.press(.home) } }
-    @objc func pressLock() { hidAsync { $0.press(.lock) } }
+    private static let androidKeys: [UInt16: String] = [
+        36: "enter", 48: "tab", 51: "backspace", 53: "escape", 76: "enter",
+        115: "home", 116: "pageup", 117: "forwarddelete", 119: "end", 121: "pagedown",
+        123: "left", 124: "right", 125: "down", 126: "up",
+    ]
+
+    private func androidKey(_ event: NSEvent) -> Bool {
+        guard androidReady else { return false }
+        let flags = event.modifierFlags
+        let modified = flags.contains(.control) || flags.contains(.option)
+        let code = Self.androidKeys[event.keyCode]
+        if code != nil || modified {
+            guard let key = code ?? event.charactersIgnoringModifiers, !key.isEmpty else { return false }
+            var chord: [String] = []
+            if flags.contains(.control) { chord.append("ctrl") }
+            if flags.contains(.option) { chord.append("alt") }
+            if flags.contains(.shift) { chord.append("shift") }
+            chord.append(key)
+            androidAction(["key": ["name": chord.joined(separator: "+")]])
+        } else {
+            guard let text = event.characters, !text.isEmpty else { return false }
+            androidAction(["type": ["text": text]])
+        }
+        return true
+    }
+
+    private func androidTouch(_ android: AndroidDisplay, _ phase: String, at point: CGPoint, size: CGSize) {
+        android.touch(phase, at: point, size: size) { [weak self] in
+            self?.showStatus("Android stopped receiving touches. Wait for it to reconnect and try again.", busy: false)
+        }
+    }
+
+    private func androidAction(_ request: [String: Any]) {
+        guard let android, androidReady else { return }
+        android.input.async { [weak self] in
+            let reply = android.drive(request)
+            if let failure = reply["failed"] as? [String: String], let message = failure["message"] {
+                DispatchQueue.main.async { [weak self] in self?.showStatus(message, busy: false) }
+            }
+        }
+    }
+
+    @objc func pressHome() {
+        if android != nil { androidAction(["button": ["name": "home"]]) }
+        else { hidAsync { $0.press(.home) } }
+    }
+
+    @objc func pressLock() {
+        if android != nil { androidAction(["button": ["name": "lock"]]) }
+        else { hidAsync { $0.press(.lock) } }
+    }
+
+    @objc func pressBack() { androidAction(["button": ["name": "back"]]) }
+    @objc func pressRecents() { androidAction(["button": ["name": "recents"]]) }
 
     /// Pastes the clipboard's text by typing it.
     @objc func paste() {
@@ -1682,7 +2049,8 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
             return
         }
         guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else { return }
-        hidAsync { $0.type(text) }
+        if android != nil { androidAction(["type": ["text": text]]) }
+        else { hidAsync { $0.type(text) } }
     }
 
     func hidAsync(_ work: @escaping (HID) -> Void) {
@@ -1691,6 +2059,64 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     }
 
     // MARK: Starting the simulator
+
+    private func bootAndroid(_ android: AndroidDisplay) {
+        startServer()
+        showStatus("Starting \(name)…", busy: true)
+        let start = Date()
+        var lastBootPoll: TimeInterval = -.infinity
+        surfacePoll = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            guard let self, !android.loadingFrame else { return }
+            let ready = self.androidReady
+            if !ready {
+                let now = ProcessInfo.processInfo.systemUptime
+                guard now - lastBootPoll >= 0.1 else { return }
+                lastBootPoll = now
+            }
+            android.loadingFrame = true
+            let shouldCheckBoot = !ready && Date().timeIntervalSince(start) < 180
+            android.frames.async { [weak self] in
+                let booted = ready || (shouldCheckBoot && android.booted())
+                let texture = booted ? android.frame() : nil
+                let disconnected = booted && texture == nil && !android.connected()
+                DispatchQueue.main.async { [weak self] in
+                    android.loadingFrame = false
+                    guard let self else { return }
+                    if let texture, let phone = self.phone {
+                        let size = CGSize(width: texture.width, height: texture.height)
+                        let changed = self.androidSize != size
+                        self.androidSize = size
+                        self.androidFailedFrames = 0
+                        if (phone.material.diffuse.contents as? MTLTexture) !== texture {
+                            phone.pivot.removeAction(forKey: "loading")
+                            phone.material.diffuse.contents = texture
+                        }
+                        if changed { self.dressGlass() }
+                        if !self.androidReady {
+                            self.androidReady = true
+                            self.updateControls()
+                            self.fadeStatus()
+                            android.hideScreenDecorations()
+                        }
+                    } else if disconnected || !shouldCheckBoot && !ready {
+                        self.androidFailedFrames += 1
+                        if self.androidFailedFrames >= 3 {
+                            self.androidReady = false
+                            self.didShutDown = true
+                            self.surfacePoll?.invalidate()
+                            self.phone?.pivot.removeAction(forKey: "loading")
+                            self.phone?.material.diffuse.contents = NSColor.black
+                            if self.askShown { self.closeAsk() }
+                            self.updateControls()
+                            self.showStatus(disconnected ? self.shutdownMessage : "\(self.name) did not finish starting.", busy: false)
+                        }
+                    } else {
+                        self.androidFailedFrames = 0
+                    }
+                }
+            }
+        }
+    }
 
     func boot() {
         showStatus("Starting \(name)…", busy: true)
@@ -1841,7 +2267,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
             status.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
             guard let self else { return }
-            if self.hid != nil { self.status.isHidden = true }
+            if self.hid != nil || self.androidReady { self.status.isHidden = true }
             self.status.alphaValue = 1
         })
     }
@@ -2116,6 +2542,17 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
 
     /// One request from `leaf sim`, on the server's thread (see `Driver`).
     func handle(_ request: [String: Any]) -> [String: Any] {
+        if let android {
+            let (ready, closed, size) = DispatchQueue.main.sync { (androidReady, didShutDown, androidSize) }
+            guard ready else { return Driver.failed(closed ? shutdownMessage : "\(name) is still starting. Wait for its home screen, then try again.") }
+            let passive = request["snapshot"] != nil || request["info"] != nil
+            let reply = passive ? android.drive(request) : android.input.sync { android.drive(request) }
+            let tap = request["tap"] as? [String: Any], swipe = request["swipe"] as? [String: Any]
+            if reply["ok"] != nil, let size, let at = (tap?["at"] ?? swipe?["from"]) as? [NSNumber], at.count == 2 {
+                ripple(CGPoint(x: at[0].doubleValue / size.width, y: at[1].doubleValue / size.height))
+            }
+            return reply
+        }
         enum State { case starting, shutDown, folding, live(LiveScreen) }
         let state = DispatchQueue.main.sync { () -> State in
             self.checkForShutdown()
@@ -2221,14 +2658,13 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     @objc func sendAsk() {
         guard !asking else { return }
         var request: [String: Any] = ["question": askCard.field.stringValue]
-        if let mark, let surface {
+        if let mark, let size = frameSize {
             // `mark` is a fraction of the framebuffer. The open Duo's screenshot
             // is landscape: a framebuffer point (x, y) is at (1 - y, x) there.
             let shot = quarterTurned
                 ? CGRect(x: 1 - mark.maxY, y: mark.minX, width: mark.height, height: mark.width)
                 : mark
-            let (w, h) = quarterTurned ? (CGFloat(surface.height), CGFloat(surface.width))
-                : (CGFloat(surface.width), CGFloat(surface.height))
+            let (w, h) = quarterTurned ? (size.height, size.width) : (size.width, size.height)
             request["region"] = [Int(shot.minX * w), Int(shot.minY * h), Int(shot.width * w), Int(shot.height * h)]
         }
         guard tellLeaf(["ask": request]) else {
@@ -2388,7 +2824,11 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         listenToLeaf()
         askWhichAgent()
         loadPhone()
-        boot()
+        if let android {
+            if phone != nil { bootAndroid(android) }
+        } else {
+            boot()
+        }
     }
 
     /// A device leaf booted is shut down by its guardian once this helper
@@ -2396,6 +2836,8 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     /// running.
     override func willShutDown() {
         server?.stop()
+        surfacePoll?.invalidate()
+        android?.stop()
     }
 
     /// Records this helper as the device's owner, next to the control
@@ -2735,12 +3177,22 @@ final class SimulatorDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             .separator(),
             item("Ask About the Screen", #selector(Simulator.toggleAsk), "a", [.command, .shift], target: s),
         ])
-        submenu("Device", [
-            item("Open", #selector(Simulator.toggleFold), "f", target: s),
-            .separator(),
+        let commonDeviceItems = [
             item("Home", #selector(Simulator.pressHome), "h", [.command, .shift], target: s),
             item("Lock", #selector(Simulator.pressLock), "l", target: s),
-        ])
+        ]
+        if s.android == nil {
+            submenu("Device", [
+                item("Open", #selector(Simulator.toggleFold), "f", target: s),
+                .separator(),
+            ] + commonDeviceItems)
+        } else {
+            submenu("Device", commonDeviceItems + [
+                .separator(),
+                item("Back", #selector(Simulator.pressBack), "", target: s),
+                item("Recents", #selector(Simulator.pressRecents), "", target: s),
+            ])
+        }
         submenu("View", [
             item("Face Front / Turn in 3D", #selector(Simulator.toggleFront), "0", target: s),
             item("Zoom In", #selector(Simulator.zoomIn), "=", target: s),
@@ -2757,9 +3209,10 @@ enum SimulatorMain {
         if CommandLine.arguments.dropFirst().first == "--drive" { Headless.run() }
         let (session, block) = PaneApp.rexBlock(for: "the simulator")
         let environment = ProcessInfo.processInfo.environment
+        let developerDir = environment["LEAF_DEVELOPER_DIR"] ?? ""
         guard let udid = environment["LEAF_SIM_UDID"], !udid.isEmpty,
-              let developerDir = environment["LEAF_DEVELOPER_DIR"], !developerDir.isEmpty else {
-            FileHandle.standardError.write(Data("leaf: the simulator pane needs LEAF_SIM_UDID and LEAF_DEVELOPER_DIR; open it with `leaf sim open`.\n".utf8))
+              !developerDir.isEmpty || environment["LEAF_SIM_ADB"] != nil else {
+            FileHandle.standardError.write(Data("leaf: open the simulator pane with `leaf sim open`.\n".utf8))
             exit(1)
         }
         let simulator = Simulator(session: session, block: block, udid: udid,
