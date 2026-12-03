@@ -122,13 +122,12 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          # macOS 26 runners carry the Xcode 26 SDK, which captions.swift needs (SpeechAnalyzer).
           - target: aarch64-apple-darwin
-            os: macos-26
+            os: macos-15
           # Cross-built on Apple silicon (Intel runners are being retired)
           # and run under Rosetta for the smoke test.
           - target: x86_64-apple-darwin
-            os: macos-26
+            os: macos-15
             run: arch -x86_64
           # The oldest supported Ubuntu, so the binary needs the oldest glibc (2.35).
           - target: x86_64-unknown-linux-gnu
