@@ -407,7 +407,6 @@ impl Api {
                 Value::Null if pagination == Pagination::Timeline => Vec::new(),
                 _ => return Err(self.invalid(path, "expected a list")),
             };
-            let empty = batch.is_empty();
             items.extend(batch);
             more = if headers.linked {
                 headers.next
@@ -417,9 +416,9 @@ impl Api {
                     // Forgejo can filter timeline rows after paging, including
                     // every row on a page. Older servers count only that page.
                     Pagination::Timeline => true,
-                    Pagination::Reviews => {
-                        !empty && headers.total.is_none_or(|total| items.len() < total)
-                    }
+                    // Older servers can omit other users' pending reviews
+                    // after paging, leaving an empty page before visible reviews.
+                    Pagination::Reviews => headers.total.is_none_or(|total| items.len() < total),
                 }
             };
             if !more {
@@ -1235,6 +1234,39 @@ mod tests {
             .unwrap();
         assert_eq!(pages.items, [json!(1), json!(2)]);
         assert!(!pages.truncated);
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn a_filtered_empty_review_page_does_not_hide_later_approvals() {
+        const TOTAL: &str = "X-Total-Count: 51\r\n";
+        let (base, thread) = mock(&[
+            (
+                "GET /api/v1/reviews?limit=50&page=1 HTTP/1.1",
+                "200 OK",
+                TOTAL,
+                "[]",
+            ),
+            (
+                "GET /api/v1/reviews?limit=50&page=2 HTTP/1.1",
+                "200 OK",
+                TOTAL,
+                r#"[{"state":"APPROVED","user":{"login":"reviewer"}}]"#,
+            ),
+            (
+                "GET /api/v1/reviews?limit=50&page=3 HTTP/1.1",
+                "200 OK",
+                TOTAL,
+                "[]",
+            ),
+        ]);
+        let pages = Api { base, token: None }
+            .pages("reviews", "", MAX_PAGES, Pagination::Reviews)
+            .unwrap();
+        assert_eq!(
+            pages.items,
+            [json!({"state":"APPROVED","user":{"login":"reviewer"}})]
+        );
         thread.join().unwrap();
     }
 

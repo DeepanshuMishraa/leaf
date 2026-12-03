@@ -293,7 +293,6 @@ enum Fetch {
     Idle,
     Loading,
     Done,
-    Truncated,
     Failed(String),
 }
 
@@ -301,7 +300,7 @@ enum Fetch {
 struct Slot {
     source: Source,
     status: Status,
-    entries: Option<Vec<Entry>>,
+    results: Option<SearchResults>,
     fetch: Fetch,
     background: bool,
 }
@@ -375,7 +374,7 @@ struct List {
     selection: Option<Selection>,
     dragging: bool,
     polled: Instant,
-    pending: Vec<(usize, Vec<Entry>)>,
+    pending: Vec<(usize, SearchResults)>,
 }
 
 impl List {
@@ -389,7 +388,10 @@ impl List {
 
     /// Everything a tab found for the shown status, each once, newest first.
     fn all(&self, kind: Kind) -> Vec<Entry> {
-        pr::merge(self.slots_of(kind).filter_map(|s| s.entries.clone()))
+        pr::merge(
+            self.slots_of(kind)
+                .filter_map(|s| Some(s.results.as_ref()?.entries.clone())),
+        )
     }
 
     /// The shown tab's rows that match the filter.
@@ -486,8 +488,8 @@ impl List {
         if self.dragging || self.selection.is_some() || !self.typed.is_empty() {
             return Vec::new();
         }
-        for (index, entries) in std::mem::take(&mut self.pending) {
-            self.replace_entries(index, entries);
+        for (index, results) in std::mem::take(&mut self.pending) {
+            self.replace_results(index, results);
         }
         // Every search `reload(true)` starts, whatever the scope shows, so a
         // slow one outside it isn't started again while it's still out.
@@ -506,20 +508,16 @@ impl List {
             return;
         };
         match result {
-            Ok(SearchResults { entries, truncated }) => {
-                slot.fetch = if truncated {
-                    Fetch::Truncated
-                } else {
-                    Fetch::Done
-                };
+            Ok(results) => {
+                slot.fetch = Fetch::Done;
                 self.pending.retain(|(at, _)| *at != index);
                 if self.dragging
                     || self.selection.is_some()
                     || (slot.background && !self.typed.is_empty())
                 {
-                    self.pending.push((index, entries));
+                    self.pending.push((index, results));
                 } else {
-                    self.replace_entries(index, entries);
+                    self.replace_results(index, results);
                 }
             }
             Err(error) => slot.fetch = Fetch::Failed(error),
@@ -534,10 +532,10 @@ impl List {
         }
     }
 
-    fn replace_entries(&mut self, index: usize, entries: Vec<Entry>) {
+    fn replace_results(&mut self, index: usize, results: SearchResults) {
         let picked = self.picked();
         if let Some(slot) = self.slots.get_mut(index) {
-            slot.entries = Some(entries);
+            slot.results = Some(results);
         }
         let entries = self.entries();
         self.selected = picked
@@ -548,7 +546,7 @@ impl List {
 
     fn truncated(&self) -> bool {
         self.slots_of(self.kind)
-            .any(|s| matches!(s.fetch, Fetch::Truncated))
+            .any(|s| s.results.as_ref().is_some_and(|results| results.truncated))
     }
 
     fn failure(&self) -> Option<String> {
@@ -1108,7 +1106,7 @@ impl App {
             .into_iter()
             .flat_map(|status| {
                 sources.iter().map(move |source| Slot {
-                    entries: pr::cached_search(source, status),
+                    results: pr::cached_search(source, status).map(SearchResults::complete),
                     source: source.clone(),
                     status,
                     fetch: Fetch::Idle,
@@ -5932,28 +5930,34 @@ mod tests {
             Slot {
                 source: Source::Authored(Kind::Pull),
                 status: Status::Open,
-                entries: Some(vec![entry(1, "fix quotes"), entry(2, "add pr")]),
+                results: Some(SearchResults::complete(vec![
+                    entry(1, "fix quotes"),
+                    entry(2, "add pr"),
+                ])),
                 fetch: Fetch::Done,
                 background: false,
             },
             Slot {
                 source: Source::Reviewing,
                 status: Status::Open,
-                entries: Some(vec![entry(2, "add pr")]),
+                results: Some(SearchResults::complete(vec![entry(2, "add pr")])),
                 fetch: Fetch::Loading,
                 background: false,
             },
             Slot {
                 source: Source::Authored(Kind::Issue),
                 status: Status::Open,
-                entries: Some(vec![entry(3, "crash on open")]),
+                results: Some(SearchResults::complete(vec![entry(3, "crash on open")])),
                 fetch: Fetch::Done,
                 background: false,
             },
             Slot {
                 source: Source::Authored(Kind::Issue),
                 status: Status::Done,
-                entries: Some(vec![entry(4, "old crash"), entry(5, "older crash")]),
+                results: Some(SearchResults::complete(vec![
+                    entry(4, "old crash"),
+                    entry(5, "older crash"),
+                ])),
                 fetch: Fetch::Idle,
                 background: false,
             },
@@ -6013,7 +6017,7 @@ mod tests {
                 .map(move |source| Slot {
                     source,
                     status,
-                    entries: Some(vec![live_row(1), live_row(2)]),
+                    results: Some(SearchResults::complete(vec![live_row(1), live_row(2)])),
                     fetch: Fetch::Done,
                     background: false,
                 })
@@ -6050,7 +6054,7 @@ mod tests {
                 kind: Kind::Pull,
             },
             status: Status::Done,
-            entries: None,
+            results: None,
             fetch: Fetch::Loading,
             background: false,
         }]);
@@ -6076,6 +6080,50 @@ mod tests {
             .collect();
         assert!(drawn.contains("Partial list"), "{drawn}");
         assert!(drawn.contains("The repository may have more."), "{drawn}");
+    }
+
+    #[test]
+    fn partial_list_warning_follows_the_displayed_rows_through_refreshes() {
+        let instance = crate::forgejo::parse_link("https://codeberg.org/o/r/pulls/7")
+            .unwrap()
+            .0
+            .instance
+            .unwrap();
+        let mut list = list_of(vec![Slot {
+            source: Source::ForgejoRepo {
+                instance,
+                repo: "o/r".into(),
+                kind: Kind::Pull,
+            },
+            status: Status::Open,
+            results: None,
+            fetch: Fetch::Loading,
+            background: false,
+        }]);
+        list.searched(
+            0,
+            Ok(SearchResults {
+                entries: vec![live_row(1)],
+                truncated: true,
+            }),
+        );
+        assert!(list.truncated());
+        assert_eq!(list.reload(true).len(), 1);
+        assert!(list.loading());
+        assert!(list.truncated());
+        list.searched(0, Err("offline".into()));
+        assert_eq!(list.failure().as_deref(), Some("offline"));
+        assert!(list.truncated());
+
+        list.reload(true);
+        list.dragging = true;
+        list.searched(0, Ok(SearchResults::complete(vec![live_row(2)])));
+        assert_eq!(list.picked().map(|pr| pr.number), Some(1));
+        assert!(list.truncated());
+        list.dragging = false;
+        list.poll();
+        assert_eq!(list.picked().map(|pr| pr.number), Some(2));
+        assert!(!list.truncated());
     }
 
     #[test]
@@ -6266,11 +6314,11 @@ mod tests {
         let mut list = list_of(vec![Slot {
             source: Source::Authored(Kind::Pull),
             status: Status::Done,
-            entries: Some(vec![
+            results: Some(SearchResults::complete(vec![
                 done(1, "ship it", Ending::Merged, "2026-11-14T09:00:00Z"),
                 done(2, "fix quotes", Ending::Merged, "2026-11-13T09:00:00Z"),
                 done(3, "old work", Ending::Merged, "2026-08-01T09:00:00Z"),
-            ]),
+            ])),
             fetch: Fetch::Done,
             background: false,
         }]);
@@ -6324,7 +6372,7 @@ mod tests {
         let slot = |source: Source, entries: Vec<Entry>| Slot {
             source,
             status: Status::Open,
-            entries: Some(entries),
+            results: Some(SearchResults::complete(entries)),
             fetch: Fetch::Done,
             background: false,
         };
