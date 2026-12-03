@@ -189,7 +189,7 @@ pub fn agents(installed: &[Installed], current: Option<&str>) -> Vec<Item> {
     .collect()
 }
 
-/// The installed iPhone simulators, booted ones first. Ids are udids.
+/// Installed simulators, with booted devices first.
 pub fn simulators(devices: &[crate::simulator::Device]) -> Vec<Item> {
     devices
         .iter()
@@ -197,7 +197,11 @@ pub fn simulators(devices: &[crate::simulator::Device]) -> Vec<Item> {
             id: device.udid.clone(),
             title: device.name.clone(),
             subtitle: device.runtime.clone(),
-            icon: "iphone",
+            icon: if device.platform() == crate::simmodels::Platform::Android {
+                "smartphone"
+            } else {
+                "iphone"
+            },
             detail: if device.booted() {
                 "booted".to_owned()
             } else {

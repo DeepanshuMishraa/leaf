@@ -37,6 +37,7 @@ ratex-svg = { version = "0.1.16", default-features = false, features = ["embed-f
 ratex-types = { version = "0.1.16", default-features = false }
 regex = "1"
 resvg = { version = "0.48", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
+roxmltree = "0.21"
 rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
 rusqlite = { version = "0.40", features = ["bundled", "hooks", "limits"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
