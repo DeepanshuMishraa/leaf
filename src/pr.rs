@@ -23,8 +23,8 @@ pub enum PrFailed {
     Forgejo(#[from] forgejo::ForgejoFailed),
     #[error("{}", forgejo::READ_ONLY)]
     ReadOnly,
-    #[error("Could not open {url} ({cause}). Copy the link and open it in your browser.")]
-    Browser { url: String, cause: String },
+    #[error("Could not open the browser. Copy the link. ({cause})")]
+    Browser { cause: String },
     #[error(
         "Pull requests are read through the GitHub CLI (`gh`), which isn't installed. Install it from https://cli.github.com, run `gh auth login`, then try again."
     )]
@@ -1952,27 +1952,46 @@ pub fn perform(pr: &PrRef, kind: Kind, action: &Action) -> Result<String, PrFail
 
 /// Opens the pull request's page in the browser.
 pub fn open_in_browser(pr: &PrRef) -> Result<(), PrFailed> {
-    if pr.read_only() {
-        return open_url(pr.url());
-    }
     let number = pr.number.to_string();
     gh(&["pr", "view", &number, "-R", &pr.repo, "--web"]).map(|_| ())
 }
 
 /// Opens an issue's page in the browser.
 pub fn open_issue(issue: &PrRef) -> Result<(), PrFailed> {
-    if issue.read_only() {
-        return open_url(issue.issue_url());
-    }
     let number = issue.number.to_string();
     gh(&["issue", "view", &number, "-R", &issue.repo, "--web"]).map(|_| ())
 }
 
-fn open_url(url: String) -> Result<(), PrFailed> {
-    crate::prmedia::open(&url).map_err(|error| PrFailed::Browser {
-        url,
-        cause: error.to_string(),
-    })
+// Forgejo pages call this off the terminal thread. Some Linux launchers
+// stay alive until the browser closes, even after handing it the link.
+pub(crate) fn open_forgejo_url(url: &str) -> Result<(), PrFailed> {
+    let launcher = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let mut command = Command::new(launcher);
+    command.arg(url);
+    wait_for_browser_launcher(command)
+}
+
+fn wait_for_browser_launcher(mut command: Command) -> Result<(), PrFailed> {
+    let launcher = command.get_program().to_string_lossy().into_owned();
+    let status = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|error| PrFailed::Browser {
+            cause: format!("`{launcher}`: {error}"),
+        })?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(PrFailed::Browser {
+            cause: format!("`{launcher}` returned {status}"),
+        })
+    }
 }
 
 /// Seconds since 1970 for an ISO 8601 UTC time such as `2026-11-12T04:29:54Z`.
@@ -2021,6 +2040,22 @@ pub fn ago(iso: &str, now: i64) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_forgejo_browser_launcher_that_starts_but_fails_offers_the_link_fallback() {
+        let launch = |script| {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            wait_for_browser_launcher(command)
+        };
+        assert!(launch("exit 0").is_ok());
+        let failure = launch("exit 3").unwrap_err();
+        assert!(matches!(failure, PrFailed::Browser { .. }));
+        let text = failure.to_string();
+        assert!(text.contains("Copy the link"), "{text}");
+        assert!(text.contains("exit status: 3"), "{text}");
+    }
 
     #[test]
     fn targets_parse_from_numbers_names_and_links() {

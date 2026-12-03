@@ -221,6 +221,7 @@ enum Msg {
     Me(String),
     Viewed(PrRef, Box<Result<Detail, String>>),
     Acted(PrRef, Kind, Result<String, String>),
+    BrowserFailed(PrRef, Kind, String),
     /// The patch fetched for a head commit.
     Patched(PrRef, String, Result<String, String>),
     /// An Actions job's steps and log.
@@ -1430,6 +1431,15 @@ impl App {
                     list.me = Some(me);
                 }
             }
+            Msg::BrowserFailed(pr, kind, error) => {
+                if let Some(page) = self
+                    .page
+                    .as_mut()
+                    .filter(|page| page.pr == pr && page.kind == kind)
+                {
+                    page.toast = Some(error);
+                }
+            }
             Msg::Viewed(pr, result) => {
                 self.inflight.remove(&pr);
                 let shown = self.page.as_ref().is_some_and(|p| p.pr == pr);
@@ -2221,16 +2231,24 @@ impl App {
                     Err(e) => format!("Couldn't open {url} ({e})"),
                 });
             }
+            A::Open if page.pr.read_only() => {
+                let (tx, pr, kind, url) = (self.tx.clone(), page.pr.clone(), page.kind, page.url());
+                page.toast = Some(
+                    "Asked your browser to open this page. If it doesn't open, copy the link."
+                        .to_owned(),
+                );
+                std::thread::spawn(move || {
+                    if let Err(error) = pr::open_forgejo_url(&url) {
+                        let _ = tx.send(Msg::BrowserFailed(pr, kind, error.to_string()));
+                    }
+                });
+            }
             A::Open => {
                 let opened = match page.kind {
                     Kind::Pull => pr::open_in_browser(&page.pr),
                     Kind::Issue => pr::open_issue(&page.pr),
                 };
                 page.toast = Some(match opened {
-                    Ok(()) if page.pr.read_only() => {
-                        "Asked your browser to open this page. If it doesn't open, copy the link."
-                            .to_owned()
-                    }
                     Ok(()) => format!("Opened {} in the browser", page.pr.label()),
                     Err(e) => e.to_string(),
                 });
