@@ -403,6 +403,8 @@ fn parse_csv(text: &str, delimiter: char) -> Vec<Vec<String>> {
 /// the right because their fields are written back on save.
 fn trim(mut sheet: Sheet, keep_trailing_columns: bool) -> Sheet {
     let blank = |s: &String| s.trim().is_empty();
+    let preserved_width =
+        keep_trailing_columns.then(|| sheet.rows.iter().map(Vec::len).max().unwrap_or(0));
     while sheet.rows.last().is_some_and(|r| r.iter().all(blank)) {
         sheet.rows.pop();
     }
@@ -413,16 +415,14 @@ fn trim(mut sheet: Sheet, keep_trailing_columns: bool) -> Sheet {
         .count();
     sheet.rows.drain(..top);
     sheet.origin.0 += top;
-    let width = if keep_trailing_columns {
-        sheet.rows.iter().map(Vec::len).max()
-    } else {
+    let width = preserved_width.unwrap_or_else(|| {
         sheet
             .rows
             .iter()
             .map(|r| r.iter().rposition(|c| !blank(c)).map_or(0, |i| i + 1))
             .max()
-    }
-    .unwrap_or(0);
+            .unwrap_or(0)
+    });
     let left = sheet
         .rows
         .iter()

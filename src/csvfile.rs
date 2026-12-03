@@ -230,7 +230,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         for (name, sep) in [("people.csv", ','), ("people.tsv", '\t')] {
             let path = dir.join(name);
-            std::fs::write(&path, format!("Name{sep}Age{sep}\nAda{sep}36{sep}\n")).unwrap();
+            std::fs::write(
+                &path,
+                format!("Name{sep}Age\nAda{sep}36\n{sep}{sep}{sep}\n"),
+            )
+            .unwrap();
 
             let mut sheet = crate::sheet::load(&path).unwrap().remove(0);
             sheet.rows[1][1] = "37".into();
@@ -241,7 +245,7 @@ mod tests {
 
             assert_eq!(
                 std::fs::read_to_string(&path).unwrap(),
-                format!("Name{sep}Age{sep}\nAda{sep}37{sep}\n"),
+                format!("Name{sep}Age{sep}{sep}\nAda{sep}37{sep}{sep}\n"),
                 "{name}"
             );
         }
