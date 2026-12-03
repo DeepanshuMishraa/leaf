@@ -92,6 +92,8 @@ mod sheet;
 mod sheetkeys;
 mod sheetview;
 // Only macOS runs `leaf sim`; elsewhere these are compiled but unused.
+#[cfg(target_os = "macos")]
+mod androidgrpc;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod androidsim;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

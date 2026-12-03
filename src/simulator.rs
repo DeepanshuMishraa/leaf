@@ -79,7 +79,7 @@ enum Body {
     ProMax18,
     /// The iPhone 17 Pro Max.
     ProMax17,
-    Pixel9,
+    Galaxy,
 }
 
 impl Body {
@@ -112,7 +112,7 @@ impl Body {
             Body::Duo => "iphone-duo-open.usdz",
             Body::ProMax18 => "iphone.usdz",
             Body::ProMax17 => "iphone-17-pro-max.usdz",
-            Body::Pixel9 => crate::simmodels::PIXEL_9.file,
+            Body::Galaxy => crate::simmodels::GALAXY.file,
         }
     }
 }
@@ -132,7 +132,7 @@ impl Device {
     }
 
     pub fn platform(&self) -> Platform {
-        if self.body == Body::Pixel9 {
+        if self.body == Body::Galaxy {
             Platform::Android
         } else {
             Platform::Ios
@@ -306,7 +306,7 @@ pub fn devices() -> Result<Vec<Device>, String> {
             name: avd.name,
             state: if avd.booted { "Booted" } else { "Shutdown" }.into(),
             runtime: avd.runtime,
-            body: Body::Pixel9,
+            body: Body::Galaxy,
             version: Vec::new(),
         })),
         Err(error) if devices.is_empty() => return Err(error),
@@ -1111,6 +1111,11 @@ fn open(udid: &str) -> Result<(), String> {
             executable.display()
         )
     })?;
+    if let Some(boot) = &_android_boot {
+        // Rex may kill this process with the pane, so a guardian outside it
+        // shuts the emulator down once the helper exits.
+        boot.guard(child.id())?;
+    }
     if let (Some(mut to_helper), Some(from_helper)) = (child.stdin.take(), child.stdout.take()) {
         for line in BufReader::new(from_helper).lines() {
             let Ok(line) = line else { break };
@@ -1182,6 +1187,17 @@ fn command(args: &[String]) -> Result<(), SimError> {
         ["install", options @ ..] => {
             let (platform, yes) = install_options(options)?;
             Ok(crate::simmodels::install(platform, yes).map_err(String::from)?)
+        }
+        #[cfg(target_os = "macos")]
+        ["--android-frames", udid] => {
+            let avd = androidsim::name(udid).ok_or(SimError::Usage)?;
+            Ok(crate::androidgrpc::frames(avd)?)
+        }
+        ["--android-guard", udid, serial, pid] => {
+            let avd = androidsim::name(udid).ok_or(SimError::Usage)?;
+            let pid = pid.parse().map_err(|_| SimError::Usage)?;
+            androidsim::guard(avd, serial, pid);
+            Ok(())
         }
         ["--android-drive", udid] if androidsim::name(udid).is_some() => {
             let reply = match androidsim::pane_drive(udid) {
@@ -1647,7 +1663,7 @@ mod tests {
             (Body::Duo, Platform::Ios),
             (Body::ProMax18, Platform::Ios),
             (Body::ProMax17, Platform::Ios),
-            (Body::Pixel9, Platform::Android),
+            (Body::Galaxy, Platform::Android),
         ] {
             assert!(
                 platform
@@ -1783,7 +1799,7 @@ mod tests {
             name: "Pixel_8".into(),
             udid: "android-Pixel_8".into(),
             runtime: "Android 15".into(),
-            body: Body::Pixel9,
+            body: Body::Galaxy,
             ..device()
         };
         let android_prompt = prompt(&android, &shot, &ask);

@@ -70,3 +70,8 @@ zip = { version = "9.7", default-features = false, features = ["deflate"] }
 [target.'cfg(not(any(target_family = "windows", target_os = "macos", target_os = "ios", target_arch = "wasm32", target_env = "ohos")))'.dependencies]
 font-kit = { version = "0.14", default-features = false, features = ["source-fontconfig-dlopen"] }
 fontique = { version = "0.12.0", default-features = false, features = ["fontconfig-dlopen"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+prost = "0.14"
+tonic = { version = "0.14", default-features = false, features = ["channel", "codegen"] }
+tonic-prost = "0.14"

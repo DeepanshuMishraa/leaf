@@ -259,13 +259,11 @@ A blank browser pane? Run it with a log and attach the file to an issue: `LEAF_B
 **Open Simulator…** in Rex opens an installed simulator on a 3D phone in a pane on macOS 13 or later. Run `leaf sim install` or pick **Install Simulator…** in Rex, then choose **iPhone (iOS)** or **Android** to download that platform's models and enable the pane. For scripts, use `leaf sim install --platform ios --yes` or `leaf sim install --platform android --yes`.
 
 - **iOS** uses Xcode and lists the iPhone Duo, iPhone 18 Pro Max and iPhone 17 Pro Max. Press `cmd+f` to fold or open the Duo.
-- **Android** uses Android Emulator and SDK Platform-Tools. Install both in Android Studio's SDK Manager and create a phone in Device Manager. Set `ANDROID_HOME` if your SDK is outside `~/Library/Android/sdk` and its tools are outside your PATH. Leaf draws the emulator on a Pixel 9.
+- **Android** uses Android Emulator and SDK Platform-Tools. Install both in Android Studio's SDK Manager and create a phone in Device Manager. Set `ANDROID_HOME` if your SDK is outside `~/Library/Android/sdk` and its tools are outside your PATH. Leaf draws the emulator on a Galaxy S26 Ultra. Leaf streams the display from the emulator's local gRPC service, which it turns on with a token when it starts the emulator. An emulator started elsewhere without gRPC falls back to ADB screen capture, at a few frames a second. ADB handles input on both.
 
-Run `leaf sim list` to find a device ID, then `leaf sim open <id>` in a Rex pane. Android IDs start with `android-`. When Leaf starts an Android emulator, it runs without a separate window and stops when its pane closes. An emulator that was already running stays open.
+Run `leaf sim list` to find a device ID, then `leaf sim open <id>` in a Rex pane. Android IDs start with `android-`. Leaf starts an Android emulator without a separate window. Closing the pane stops the emulator, including one that was already running.
 
 Agents use `leaf sim snapshot` to read accessibility elements and `leaf sim tap @e3`, `fill`, `scroll`, `wait` and `launch` to drive either platform. The same commands also work on a booted device outside Rex. See `leaf sim help` and the `leaf-sim` skill.
-
-The Android pane uses [Pixel 9 Smartphone - notextures](https://sketchfab.com/3d-models/pixel-9-smartphone-notextures-83803cd5418a49479b1a614426d44f14) by [pixapexel](https://sketchfab.com/pixapexel), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Leaf converts it to USDZ and adapts the front glass to display the emulator screen.
 
 ### With Amber
 

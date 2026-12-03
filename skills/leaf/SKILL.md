@@ -97,7 +97,7 @@ leaf sim launch Settings         # by name or bundle id
 
 These work on a booted iPhone Duo, 18 Pro Max or 17 Pro Max, in a Leaf pane or not, except anything that touches the iPhone Duo's screen (`tap`, `swipe`, `scroll`, `fill`, and `type` with a ref, which taps first): open it with `leaf sim open` first, since only its pane knows which screen faces front. With more than one booted, add `--device <udid>`. In a pane, the person sees a ring wherever you touch. Build and install apps with `xcodebuild` and `xcrun simctl install <udid> <app>` as usual.
 
-**Android.** Install Android Emulator and SDK Platform-Tools and create a phone in Android Studio's Device Manager. Run `leaf sim list` for IDs such as `android-Pixel_8`, then `leaf sim open android-Pixel_8` in Rex. If Leaf starts the emulator, closing the pane stops it. An already running Android emulator stays open. The `leaf-sim` skill covers accessibility commands on both platforms.
+**Android.** Install Android Emulator and SDK Platform-Tools and create a phone in Android Studio's Device Manager. Run `leaf sim list` for IDs such as `android-Pixel_8`, then `leaf sim open android-Pixel_8` in Rex. Closing the pane stops the emulator, even one that was already running. The `leaf-sim` skill covers accessibility commands on both platforms.
 
 **Questions about the screen.** The person presses the speech bubble (or `shift+cmd+a`), optionally drags over part of the screen, types a question and presses `enter`. The message includes the device, a screenshot path and the marked region in pixels. Read the screenshot, then answer.
 

@@ -418,10 +418,26 @@ impl Target {
                 .map(str::to_owned)
                 .collect())
         };
-        let all = list(&[])?;
+        let launchers = self.shell(&[
+            "cmd",
+            "package",
+            "query-activities",
+            "--brief",
+            "--components",
+            "-a",
+            "android.intent.action.MAIN",
+            "-c",
+            "android.intent.category.LAUNCHER",
+        ])?;
+        let all: std::collections::BTreeSet<_> = launchers
+            .lines()
+            .filter_map(|component| component.split_once('/').map(|(package, _)| package))
+            .filter(|package| valid_name(package))
+            .collect();
         let user = list(&["-3"])?;
         let mut apps: Vec<_> = all
             .into_iter()
+            .map(str::to_owned)
             .map(|package| {
                 let name = app_name(&package).to_owned();
                 let user = user.contains(&package);
@@ -673,9 +689,14 @@ fn hierarchy(xml: &str, width: i64, height: i64) -> Result<Value, String> {
     Ok(json!({ "width": width, "height": height, "elements": elements }))
 }
 
+/// The gRPC port sits this far above the console port: 5554 gets 8554, the
+/// emulator's own default.
+const GRPC_OFFSET: u16 = 3000;
+
 /// Only a process started by this invocation is stopped when the pane closes.
 pub struct Boot {
     pub target: Target,
+    name: String,
     child: Option<Child>,
     _lock: Option<std::fs::File>,
 }
@@ -700,6 +721,7 @@ impl Boot {
         if let Some(serial) = running(&adb)?.remove(name) {
             return Ok(Self {
                 target: Target { adb, serial },
+                name: name.to_owned(),
                 child: None,
                 _lock: Some(lock),
             });
@@ -722,6 +744,7 @@ impl Boot {
                 }
                 let _console = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).ok()?;
                 let _adb = TcpListener::bind((Ipv4Addr::LOCALHOST, port + 1)).ok()?;
+                let _grpc = TcpListener::bind((Ipv4Addr::LOCALHOST, port + GRPC_OFFSET)).ok()?;
                 Some((port, file))
             })
             .ok_or("No Android Emulator ports are free.")?;
@@ -729,7 +752,15 @@ impl Boot {
             .map_err(|e| e.to_string())?;
         let err = log.try_clone().map_err(|e| e.to_string())?;
         let child = Command::new(emulator)
+            // `-grpc` turns on the local service the pane streams frames
+            // from (androidgrpc.rs). Without a port, an emulator that loads a
+            // snapshot doesn't start it. The token keeps other users out.
             .args(["-avd", name, "-port", &port.to_string(), "-no-window"])
+            .args([
+                "-grpc",
+                &(port + GRPC_OFFSET).to_string(),
+                "-grpc-use-token",
+            ])
             .stdin(Stdio::null())
             .stdout(log)
             .stderr(err)
@@ -740,6 +771,7 @@ impl Boot {
                 adb,
                 serial: format!("emulator-{port}"),
             },
+            name: name.to_owned(),
             child: Some(child),
             _lock: Some(lock),
         };
@@ -771,6 +803,55 @@ impl Boot {
         drop(port_lock);
         result?;
         Ok(boot)
+    }
+}
+
+impl Boot {
+    /// Starts `leaf sim --android-guard` in its own session, out of reach of
+    /// the pane's hangup, to shut the emulator down once `helper` exits.
+    pub fn guard(&self, helper: u32) -> Result<(), String> {
+        use std::os::unix::process::CommandExt;
+        let leaf = std::env::current_exe().map_err(|e| e.to_string())?;
+        let name = self.name.clone();
+        let mut command = Command::new(leaf);
+        command
+            .args(["sim", "--android-guard"])
+            .arg(format!("{PREFIX}{name}"))
+            .arg(&self.target.serial)
+            .arg(helper.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        // SAFETY: setsid is async-signal-safe and touches no Rust state.
+        unsafe {
+            command.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        command.spawn().map(drop).map_err(|e| {
+            format!("couldn't start the guardian that stops {name} when its pane closes ({e})")
+        })
+    }
+}
+
+/// Waits for the pane's helper to exit, then stops the emulator, as long as
+/// `serial` still belongs to `name`. A serial can be reused by another
+/// emulator after this one stops.
+pub fn guard(name: &str, serial: &str, helper: i32) {
+    while helper > 0 && unsafe { libc::kill(helper, 0) } == 0 {
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let Some(adb) = tool("platform-tools/adb") else {
+        return;
+    };
+    if running(&adb)
+        .ok()
+        .and_then(|mut avds| avds.remove(name))
+        .as_deref()
+        == Some(serial)
+    {
+        let _ = output(Command::new(&adb).args(["-s", serial, "emu", "kill"]));
     }
 }
 

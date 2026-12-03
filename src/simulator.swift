@@ -515,7 +515,7 @@ struct Phone {
 
     /// leaf's models, by file name (Rust's `Body::model` picks one).
     static let models: [String: Model] = [
-        "pixel-9.usdz": Model(screenMaterial: "Screen"),
+        "galaxy-s26-ultra.usdz": Model(screenMaterial: "Screen"),
         "iphone.usdz": Model(screenMaterial: "COLOUR_Cherry_Screen", onScreen: ["Front_Cam", "Front_Sensor"]),
         "iphone-duo-open.usdz": Model(screenMaterial: "COLOUR_Cherry_Screen", onScreen: ["Front_Cam", "Front_Sensor"]),
         "iphone-17-pro-max.usdz": Model(screenMaterial: "_7ProMax_Screen", facing: .minusZ, coverGlass: ["_7ProMax_glass"]),
@@ -1038,8 +1038,89 @@ final class AskCard: NSView {
 
 // MARK: - Simulator pane
 
-/// Android supplies frames and input over ADB. The Rust driver also handles
-/// the same requests when the emulator is open outside a Leaf pane.
+/// Reads the Rust gRPC client's framed RGBA output off the capture queue.
+private final class AndroidFrameStream {
+    struct Frame {
+        let width: Int
+        let height: Int
+        let pixels: Data
+    }
+
+    private let process = Process()
+    private let lifetime = Pipe()
+    private let lock = NSLock()
+    private var latest: Frame?
+    private var receivedFrame = false
+    private var ended = false
+    private let deadline = ProcessInfo.processInfo.systemUptime + 4
+
+    init(leaf: String, id: String) throws {
+        let pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: leaf)
+        process.arguments = ["sim", "--android-frames", id]
+        process.standardInput = lifetime
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        DispatchQueue.global(qos: .userInteractive).async {
+            self.read(pipe.fileHandleForReading)
+        }
+    }
+
+    private func read(_ input: FileHandle) {
+        defer {
+            lock.lock()
+            ended = true
+            lock.unlock()
+            try? input.close()
+        }
+        func readExactly(_ count: Int) -> Data? {
+            var data = Data(count: count)
+            let complete = data.withUnsafeMutableBytes { bytes -> Bool in
+                guard let start = bytes.baseAddress else { return false }
+                var offset = 0
+                while offset < count {
+                    let read = Darwin.read(input.fileDescriptor, start.advanced(by: offset), count - offset)
+                    if read < 0 && errno == EINTR { continue }
+                    guard read > 0 else { return false }
+                    offset += read
+                }
+                return true
+            }
+            return complete ? data : nil
+        }
+        while let header = readExactly(8) {
+            let (width, height) = header.withUnsafeBytes { bytes in
+                (Int(UInt32(littleEndian: bytes.loadUnaligned(as: UInt32.self))),
+                 Int(UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: 4, as: UInt32.self))))
+            }
+            guard (1...8192).contains(width), (1...8192).contains(height),
+                  width * height <= 16 * 1024 * 1024,
+                  let pixels = readExactly(width * height * 4) else { return }
+            lock.lock()
+            latest = Frame(width: width, height: height, pixels: pixels)
+            receivedFrame = true
+            lock.unlock()
+        }
+    }
+
+    func take() -> (frame: Frame?, active: Bool, alive: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        let frame = latest
+        latest = nil
+        let alive = !ended && (receivedFrame || ProcessInfo.processInfo.systemUptime < deadline)
+        return (frame, receivedFrame, alive)
+    }
+
+    func stop() {
+        try? lifetime.fileHandleForWriting.close()
+        if process.isRunning { process.terminate() }
+    }
+}
+
+/// Android streams frames over gRPC and falls back to ADB capture.
+/// The Rust driver also handles ADB input when there's no Leaf pane.
 final class AndroidDisplay {
     let adb: String
     let serial: String
@@ -1050,6 +1131,11 @@ final class AndroidDisplay {
     var loadingFrame = false
     private let metal: MTLDevice?
     private let textures: MTKTextureLoader?
+    // Owned by the capture queue.
+    private var stream: AndroidFrameStream?
+    private var triedStreaming = false
+    private var lastADBFrameAt: TimeInterval = -.infinity
+    private var lastFrame: MTLTexture?
     // Only the input queue reads or changes the shell.
     private var shell: Process?
     private var shellInput: FileHandle?
@@ -1091,6 +1177,35 @@ final class AndroidDisplay {
     }
 
     func frame() -> MTLTexture? {
+        if !triedStreaming {
+            triedStreaming = true
+            stream = try? AndroidFrameStream(leaf: leaf, id: id)
+        }
+        if let stream {
+            let (frame, active, alive) = stream.take()
+            if let frame {
+                lastFrame = frame.pixels.withUnsafeBytes {
+                    texture(width: frame.width, height: frame.height, pixels: $0.baseAddress)
+                }
+                if lastFrame == nil {
+                    stream.stop()
+                    self.stream = nil
+                }
+            }
+            if alive && active, let lastFrame { return lastFrame }
+            if !alive {
+                stream.stop()
+                self.stream = nil
+            }
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - lastADBFrameAt < 0.1 { return lastFrame }
+        lastADBFrameAt = now
+        lastFrame = adbFrame()
+        return lastFrame
+    }
+
+    private func adbFrame() -> MTLTexture? {
         if let data = run(adb, ["-s", serial, "exec-out", "screencap"]),
            let texture = rawTexture(data) { return texture }
 
@@ -1104,7 +1219,7 @@ final class AndroidDisplay {
     private func rawTexture(_ data: Data) -> MTLTexture? {
         // AOSP screencap writes little-endian width, height, pixel format and
         // color space, then one tightly packed row at a time.
-        guard data.count >= 12, let metal else { return nil }
+        guard data.count >= 12 else { return nil }
         return data.withUnsafeBytes { bytes in
             func header(_ offset: Int) -> Int {
                 Int(UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: UInt32.self)))
@@ -1115,14 +1230,28 @@ final class AndroidDisplay {
             let stride = width * 4
             let offset = data.count - stride * height
             guard offset == 12 || offset == 16 else { return nil }
-            let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-                pixelFormat: .rgba8Unorm_srgb, width: width, height: height, mipmapped: false)
-            descriptor.usage = .shaderRead
-            guard let texture = metal.makeTexture(descriptor: descriptor),
-                  let pixels = bytes.baseAddress?.advanced(by: offset) else { return nil }
-            texture.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0,
-                            withBytes: pixels, bytesPerRow: stride)
-            return texture
+            return texture(width: width, height: height, pixels: bytes.baseAddress?.advanced(by: offset))
+        }
+    }
+
+    private func texture(width: Int, height: Int, pixels: UnsafeRawPointer?) -> MTLTexture? {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba8Unorm_srgb, width: width, height: height, mipmapped: false)
+        descriptor.usage = .shaderRead
+        guard let texture = metal?.makeTexture(descriptor: descriptor), let pixels else { return nil }
+        texture.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0,
+                        withBytes: pixels, bytesPerRow: width * 4)
+        return texture
+    }
+
+    /// Android draws the emulated phone's rounded corners and camera hole
+    /// over its own picture, and they'd sit inside the 3D phone's glass
+    /// beside its own. SystemUI's debug mode draws them in a clear colour
+    /// instead, until the emulator restarts. Older Android has no such
+    /// command, so a failure keeps the picture as it was.
+    func hideScreenDecorations() {
+        input.async {
+            _ = self.run(self.adb, ["-s", self.serial, "shell", "cmd statusbar screen-decor --debug true --color '#00000000'"])
         }
     }
 
@@ -1175,6 +1304,10 @@ final class AndroidDisplay {
 
     func stop() {
         input.async { self.closeShell() }
+        frames.async {
+            self.stream?.stop()
+            self.stream = nil
+        }
     }
 
     private func closeShell() {
@@ -1485,7 +1618,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         guard let glass, let size = frameSize, size.width > 0, size.height > 0 else { return whole }
         let (across, down) = quarterTurned ? (size.height, size.width) : (size.width, size.height)
         let ratio = (across / down) / (glass.size.width / glass.size.height)
-        if abs(ratio - 1) < 0.1 && android == nil { return whole }
+        if abs(ratio - 1) < 0.1 { return whole }
         if ratio < 1 { return CGRect(x: (1 - ratio) / 2, y: 0, width: ratio, height: 1) }
         return CGRect(x: 0, y: (1 - 1 / ratio) / 2, width: 1, height: 1 / ratio)
     }
@@ -1931,10 +2064,16 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         startServer()
         showStatus("Starting \(name)…", busy: true)
         let start = Date()
-        surfacePoll = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+        var lastBootPoll: TimeInterval = -.infinity
+        surfacePoll = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
             guard let self, !android.loadingFrame else { return }
-            android.loadingFrame = true
             let ready = self.androidReady
+            if !ready {
+                let now = ProcessInfo.processInfo.systemUptime
+                guard now - lastBootPoll >= 0.1 else { return }
+                lastBootPoll = now
+            }
+            android.loadingFrame = true
             let shouldCheckBoot = !ready && Date().timeIntervalSince(start) < 180
             android.frames.async { [weak self] in
                 let booted = ready || (shouldCheckBoot && android.booted())
@@ -1948,13 +2087,16 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
                         let changed = self.androidSize != size
                         self.androidSize = size
                         self.androidFailedFrames = 0
-                        phone.pivot.removeAction(forKey: "loading")
-                        phone.material.diffuse.contents = texture
+                        if (phone.material.diffuse.contents as? MTLTexture) !== texture {
+                            phone.pivot.removeAction(forKey: "loading")
+                            phone.material.diffuse.contents = texture
+                        }
                         if changed { self.dressGlass() }
                         if !self.androidReady {
                             self.androidReady = true
                             self.updateControls()
                             self.fadeStatus()
+                            android.hideScreenDecorations()
                         }
                     } else if disconnected || !shouldCheckBoot && !ready {
                         self.androidFailedFrames += 1
@@ -2125,7 +2267,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
             status.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
             guard let self else { return }
-            if self.hid != nil { self.status.isHidden = true }
+            if self.hid != nil || self.androidReady { self.status.isHidden = true }
             self.status.alphaValue = 1
         })
     }
