@@ -53,6 +53,7 @@ mod markdown;
 mod math;
 mod memory;
 mod mermaid;
+mod model;
 mod mono;
 mod news;
 mod office;
@@ -136,8 +137,9 @@ use viewer::ViewerOptions;
 /// The usage text, with `leaf sim` only on macOS, where simulators run.
 macro_rules! usage {
     ($sim:expr) => {
-        concat!("Usage: leaf [open] [file.pdf | file.epub | file.md | file.html | office file | picture | audio | url]   (nothing named: pick one)
+        concat!("Usage: leaf [open] [file.pdf | file.epub | file.md | file.html | office file | picture | audio | 3D model | url]   (nothing named: pick one)
        leaf [open] --type <md | rst | html | txt | language> <file>   read a file in a format its name doesn't show
+       leaf open --model <file>   open a local file as a 3D model in Rex on macOS
        leaf diff [options] [path | revision | pull request or merge request url]
        leaf pr [number | owner/repo#number | url]   browse your queue or the current repository; a link opens a pull request or issue
        leaf play <file | link | words>   play an audio file, a song from YouTube, YouTube Music, SoundCloud, Bandcamp or a Spotify link, or the best match for the words
@@ -581,6 +583,7 @@ fn main() -> ExitCode {
                 }
             },
             [flag, block] if flag == "--beside" => pick_and_open(Some(block)),
+            [flag, path] if flag == "--model" => open_model(Path::new(path)),
             [flag, path] if flag == "--list" => list_documents(path, false),
             [flag, path, recent] if flag == "--list" && recent == "--recent" => {
                 list_documents(path, true)
@@ -1080,6 +1083,9 @@ fn typed_open_command(args: &[String]) -> ExitCode {
 /// Reads `first`, in `format` when `--type` named one. Documents reached
 /// from it (links, neighbouring pictures) go by their own extensions.
 fn open(first: &str, format: Option<format::Format>) -> ExitCode {
+    if format.is_none() && !is_url(first) && model::recognizes(Path::new(first)) {
+        return open_model(Path::new(first));
+    }
     let mut format = format;
     let config = match config::load() {
         Ok(config) => config,
@@ -1229,6 +1235,16 @@ fn open(first: &str, format: Option<format::Format>) -> ExitCode {
                 );
                 return ExitCode::from(1);
             }
+        }
+    }
+}
+
+fn open_model(path: &Path) -> ExitCode {
+    match model::open(path) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("leaf: {error}");
+            ExitCode::FAILURE
         }
     }
 }

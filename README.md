@@ -26,7 +26,7 @@ Homebrew:
 brew install deepanshumishraa/tap/leaf
 ```
 
-From source (Linux also needs `build-essential pkg-config libclang-dev libasound2-dev libfontconfig1`; macOS needs `xcode-select --install` for the browser and the simulator pane, and Xcode's iOS Simulator SDK for the iPhone Duo's hinge):
+From source (Linux also needs `build-essential pkg-config libclang-dev libasound2-dev libfontconfig1`. On macOS, install CMake and the Xcode Command Line Tools. The iPhone Duo's hinge also needs Xcode's iOS Simulator SDK):
 
 ```sh
 cargo install leaf-reader
@@ -264,6 +264,12 @@ A blank browser pane? Run it with a log and attach the file to an issue: `LEAF_B
 Run `leaf sim list` to find a device ID, then `leaf sim open <id>` in a Rex pane. Android IDs start with `android-`. Leaf starts an Android emulator without a separate window. Closing the pane stops the emulator, including one that was already running.
 
 Agents use `leaf sim snapshot` to read accessibility elements and `leaf sim tap @e3`, `fill`, `scroll`, `wait` and `launch` to drive either platform. The same commands also work on a booted device outside Rex. See `leaf sim help` and the `leaf-sim` skill.
+
+### 3D models
+
+Run `leaf open model.glb` in a local Rex pane on macOS 13 or later, or pick a model with **Leaf: Open Document…**. Drag or use the arrow keys to orbit, shift-drag to pan, and scroll or pinch to zoom. Press `0` to fit the model, `w` to toggle wireframe, and `esc` to return to the shell.
+
+Leaf opens USD and USDZ, OBJ, STL, PLY, Collada, Alembic, and SceneKit files through macOS. The bundled Assimp importer adds glTF, GLB, FBX, 3DS, 3MF, and [other formats](https://github.com/assimp/assimp/blob/v6.0.6/doc/Fileformats.md). Keep textures and other sidecar files with the model. Import fidelity varies by format, especially for materials and animation. For a model with an ambiguous extension such as `.x`, run `leaf open --model FILE`.
 
 ### With Amber
 

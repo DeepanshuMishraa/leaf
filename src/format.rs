@@ -57,6 +57,10 @@ impl Format {
                 name,
                 what: "pictures",
             }),
+            _ if crate::model::recognizes(&as_file) => Err(FormatFailed::ByExtension {
+                name,
+                what: "3D models",
+            }),
             _ if crate::syntax::knows(&name) => Ok(Format::Text {
                 language: Some(name),
             }),

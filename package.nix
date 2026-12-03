@@ -4,6 +4,7 @@
   rustPlatform,
   installShellFiles,
   pkg-config,
+  cmake,
   fontconfig,
   sqlite,
   alsa-lib,
@@ -26,7 +27,10 @@ rustPlatform.buildRustPackage (finalAttrs: {
     pkg-config
     rustPlatform.bindgenHook
     installShellFiles
-  ];
+  ]
+  ++ lib.optionals stdenv.hostPlatform.isDarwin [ cmake ];
+
+  dontUseCmakeConfigure = true;
 
   buildInputs = [
     fontconfig
@@ -42,6 +46,8 @@ rustPlatform.buildRustPackage (finalAttrs: {
         --nushell completions/leaf.nu
     # The pinned nixpkgs predates installShellCompletion --powershell.
     install -Dm644 completions/leaf.ps1 $out/share/powershell/${program}.Completion.ps1
+  '' + lib.optionalString stdenv.hostPlatform.isDarwin ''
+    install -Dm644 LICENSE.assimp $out/share/doc/leaf/LICENSE.assimp
   '';
 
   meta = with lib; {

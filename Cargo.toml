@@ -72,6 +72,8 @@ font-kit = { version = "0.14", default-features = false, features = ["source-fon
 fontique = { version = "0.12.0", default-features = false, features = ["fontconfig-dlopen"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+asset-importer = { version = "0.9.0", default-features = false, features = ["build-assimp", "export", "static-link"] }
 prost = "0.14"
+tempfile = "3"
 tonic = { version = "0.14", default-features = false, features = ["channel", "codegen"] }
 tonic-prost = "0.14"
