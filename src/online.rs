@@ -2,9 +2,11 @@
 //! SoundCloud or Bandcamp link (anything yt-dlp plays), a Spotify song
 //! link, or words to search YouTube Music for. yt-dlp finds the audio
 //! stream and prints it, and the player starts on it at once (`stream.rs`)
-//! while the same yt-dlp saves the track in leaf's cache. The waveform and
-//! captions read the saved file, and a link played before opens from it
-//! without asking yt-dlp again.
+//! while the same yt-dlp downloads the track to a temporary folder. The
+//! waveform and captions read the downloaded file. While the player keeps
+//! the track (`s`, on at first), it's copied into leaf's cache, the
+//! library, and a link played before opens from there without asking
+//! yt-dlp again. The temporary folder goes when the player closes.
 //!
 //! Spotify's own audio is locked to its apps, so a Spotify link is read
 //! for its title and artist and the song is found on YouTube Music.
@@ -12,8 +14,7 @@
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 /// Saved tracks kept; older ones are removed as new ones are saved.
@@ -200,16 +201,95 @@ pub enum Found {
     },
 }
 
-/// A track being saved in the cache. Dropping it stops the download.
+/// A track from the web being downloaded to a temporary folder, and kept
+/// in the library while `keep` is on. Dropping it stops the download,
+/// removes the temporary folder, and removes the library's copy when the
+/// track isn't kept.
 pub struct Saving {
-    /// The saved file, once it's complete.
+    /// The downloaded file, in the temporary folder, once it's complete.
     pub saved: Arc<OnceLock<PathBuf>>,
-    cancel: Arc<AtomicBool>,
+    keeping: Keeping,
+    /// yt-dlp, shared with the thread that waits for it.
+    child: Arc<Mutex<Child>>,
+    work: PathBuf,
+}
+
+impl Saving {
+    /// Whether the track stays in the library once the player closes.
+    pub fn keeps(&self) -> bool {
+        self.keeping.keep
+    }
+
+    /// Keeps the track, or stops keeping it.
+    pub fn toggle_keep(&mut self) {
+        self.keeping.keep = !self.keeping.keep;
+        self.settle();
+    }
+
+    /// Copies a finished track into the library while it's kept, and takes
+    /// it out while it isn't. Call it again once `saved` is set.
+    pub fn settle(&mut self) {
+        let file = self.saved.get().cloned();
+        self.keeping.settle(file.as_deref());
+    }
+
+    /// The library's copy, when this player put one there.
+    pub fn kept(&self) -> Option<PathBuf> {
+        self.keeping.placed.then(|| self.keeping.target())
+    }
 }
 
 impl Drop for Saving {
     fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        if let Ok(mut child) = self.child.lock() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        self.settle();
+        let _ = std::fs::remove_dir_all(&self.work);
+    }
+}
+
+/// Whether a downloaded track belongs in the library, and whether this
+/// player put it there.
+struct Keeping {
+    library: PathBuf,
+    meta: Meta,
+    keep: bool,
+    /// Set when this player copied the track in, so turning `keep` off
+    /// never removes a copy someone kept before.
+    placed: bool,
+}
+
+impl Keeping {
+    fn target(&self) -> PathBuf {
+        self.library.join(format!("{}.m4a", self.meta.id))
+    }
+
+    /// Brings the library in line with `keep`, given the finished `file`.
+    fn settle(&mut self, file: Option<&Path>) {
+        let target = self.target();
+        if self.keep {
+            let Some(file) = file else {
+                return;
+            };
+            if self.placed || target.is_file() {
+                return;
+            }
+            // The details go last: the library lists a track by them.
+            self.placed = std::fs::copy(file, &target).is_ok()
+                && serde_json::to_string(&self.meta)
+                    .is_ok_and(|json| std::fs::write(target.with_extension("json"), json).is_ok());
+            if self.placed {
+                prune(&self.library);
+            } else {
+                let _ = std::fs::remove_file(&target);
+            }
+        } else if self.placed {
+            let _ = std::fs::remove_file(target.with_extension("json"));
+            let _ = std::fs::remove_file(&target);
+            self.placed = false;
+        }
     }
 }
 
@@ -304,7 +384,8 @@ fn search(words: &str, what: &str) -> Result<Found, OnlineFailed> {
     fetch(&music, what).or_else(|_| fetch(&format!("ytsearch1:{words}"), what))
 }
 
-/// Starts yt-dlp on `target`: it prints the track, then saves it.
+/// Starts yt-dlp on `target`: it prints the track, then downloads it to a
+/// temporary folder of its own.
 fn fetch(target: &str, what: &str) -> Result<Found, OnlineFailed> {
     let not_found = |cause: String| OnlineFailed::NotFound {
         what: what.to_owned(),
@@ -313,8 +394,8 @@ fn fetch(target: &str, what: &str) -> Result<Found, OnlineFailed> {
     let dir = cache_dir().ok_or_else(|| not_found("HOME is unset, so there's no cache".into()))?;
     std::fs::create_dir_all(&dir)
         .map_err(|e| not_found(format!("couldn't create {}: {e}", dir.display())))?;
-    // Each save downloads to a name of its own, so two players fetching the
-    // same track never remove each other's partial file.
+    // Each download has a folder of its own, so two players fetching the
+    // same track never remove each other's files.
     let mark = format!(
         "{}-{}",
         std::process::id(),
@@ -322,7 +403,10 @@ fn fetch(target: &str, what: &str) -> Result<Found, OnlineFailed> {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos())
     );
-    let mut child = Command::new("yt-dlp")
+    let work = std::env::temp_dir().join(format!("leaf-play-{mark}"));
+    std::fs::create_dir_all(&work)
+        .map_err(|e| not_found(format!("couldn't create {}: {e}", work.display())))?;
+    let spawned = Command::new("yt-dlp")
         .args([
             "-q",
             "--no-warnings",
@@ -336,13 +420,19 @@ fn fetch(target: &str, what: &str) -> Result<Found, OnlineFailed> {
         // small ranges at once come down in seconds.
         .args(["-N", "8", "--http-chunk-size", "512K"])
         .args(["--print", PRINT, "--no-simulate", "-o"])
-        .arg(dir.join(format!("%(id)s.download.{mark}.%(ext)s")))
+        .arg(work.join("%(id)s.%(ext)s"))
         .arg(target)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| not_found(format!("yt-dlp didn't start ({e})")))?;
+        .spawn();
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&work);
+            return Err(not_found(format!("yt-dlp didn't start ({e})")));
+        }
+    };
     let first = child.stdout.take().and_then(|out| {
         let mut line = String::new();
         BufReader::new(out).read_line(&mut line).ok()?;
@@ -355,6 +445,7 @@ fn fetch(target: &str, what: &str) -> Result<Found, OnlineFailed> {
         }
         let _ = child.kill();
         let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&work);
         let why = why
             .lines()
             .rev()
@@ -365,11 +456,17 @@ fn fetch(target: &str, what: &str) -> Result<Found, OnlineFailed> {
     };
     let saving = Saving {
         saved: Arc::new(OnceLock::new()),
-        cancel: Arc::new(AtomicBool::new(false)),
+        keeping: Keeping {
+            library: dir,
+            meta: meta.clone(),
+            keep: true,
+            placed: false,
+        },
+        child: Arc::new(Mutex::new(child)),
+        work: work.clone(),
     };
-    let (saved, cancel, kept) = (saving.saved.clone(), saving.cancel.clone(), meta.clone());
-    let partial = format!("{}.download.{mark}.", meta.id);
-    std::thread::spawn(move || finish_saving(child, &dir, &partial, &kept, &saved, &cancel));
+    let (saved, child, id) = (saving.saved.clone(), saving.child.clone(), meta.id.clone());
+    std::thread::spawn(move || finish_saving(&child, &work, &id, &saved));
     Ok(Found::Streaming {
         meta,
         url,
@@ -378,47 +475,35 @@ fn fetch(target: &str, what: &str) -> Result<Found, OnlineFailed> {
     })
 }
 
-/// Waits for yt-dlp to finish saving, then puts the track in its place.
-/// `partial` starts the names of this save's own download files.
-fn finish_saving(
-    mut child: Child,
-    dir: &Path,
-    partial: &str,
-    meta: &Meta,
-    saved: &OnceLock<PathBuf>,
-    cancel: &AtomicBool,
-) {
+/// Waits for yt-dlp to finish downloading into `work`, then sets `saved`
+/// to the track as `{id}.m4a` there. Dropping the `Saving` kills yt-dlp and
+/// removes `work`, which ends this early.
+fn finish_saving(child: &Mutex<Child>, work: &Path, id: &str, saved: &OnceLock<PathBuf>) {
     let succeeded = loop {
-        if cancel.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            remove_partial(dir, partial);
+        let Ok(mut child) = child.lock() else {
             return;
-        }
+        };
         match child.try_wait() {
             Ok(Some(status)) => break status.success(),
-            Ok(None) => std::thread::sleep(Duration::from_millis(200)),
+            Ok(None) => {
+                drop(child);
+                std::thread::sleep(Duration::from_millis(200));
+            }
             Err(_) => break false,
         }
     };
-    let downloaded = std::fs::read_dir(dir).ok().and_then(|entries| {
-        entries.flatten().map(|e| e.path()).find(|p| {
-            p.file_name()
-                .is_some_and(|n| n.to_string_lossy().starts_with(partial))
-        })
-    });
+    let downloaded = std::fs::read_dir(work)
+        .ok()
+        .and_then(|entries| entries.flatten().map(|e| e.path()).next());
     let (Some(downloaded), true) = (downloaded, succeeded) else {
-        remove_partial(dir, partial);
         return;
     };
-    let target = dir.join(format!("{}.m4a", meta.id));
-    let placed = if downloaded.extension().is_some_and(|e| e == "m4a") {
-        std::fs::rename(&downloaded, &target).is_ok()
-    } else {
+    let target = work.join(format!("{id}.m4a"));
+    let placed = downloaded == target || {
         // Opus in WebM: converted, so every reader takes it. Written under
-        // this save's own name first, then moved into place whole.
-        let converting = dir.join(format!("{partial}converted.m4a"));
-        let converted = Command::new("ffmpeg")
+        // another name first, then moved into place whole.
+        let converting = work.join("converting.m4a");
+        Command::new("ffmpeg")
             .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
             .arg(&downloaded)
             .args(["-vn", "-c:a", "aac", "-b:a", "192k"])
@@ -430,29 +515,10 @@ fn finish_saving(
             .stderr(Stdio::null())
             .status()
             .is_ok_and(|s| s.success())
-            && std::fs::rename(&converting, &target).is_ok();
-        remove_partial(dir, partial);
-        converted
+            && std::fs::rename(&converting, &target).is_ok()
     };
-    if !placed {
-        return;
-    }
-    if let Ok(json) = serde_json::to_string(meta) {
-        let _ = std::fs::write(dir.join(format!("{}.json", meta.id)), json);
-    }
-    let _ = saved.set(target);
-    prune(dir);
-}
-
-/// Removes this save's download files, whose names start with `partial`.
-fn remove_partial(dir: &Path, partial: &str) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().starts_with(partial) {
-            let _ = std::fs::remove_file(entry.path());
-        }
+    if placed {
+        let _ = saved.set(target);
     }
 }
 
@@ -773,6 +839,79 @@ mod tests {
         std::fs::write(dir.join(FOUND), r#"{"a":"new"}"#).unwrap();
         let titles: Vec<String> = library_in(&dir).into_iter().map(|k| k.meta.title).collect();
         assert_eq!(titles, ["Newer", "Older"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_kept_track_is_copied_into_the_library_and_taken_out_when_unkept() {
+        let dir = std::env::temp_dir().join(format!("leaf-keeping-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let library = dir.join("library");
+        std::fs::create_dir_all(&library).unwrap();
+        let file = dir.join("abc.m4a");
+        std::fs::write(&file, b"audio").unwrap();
+        let mut keeping = Keeping {
+            library: library.clone(),
+            meta: Meta {
+                id: "abc".into(),
+                title: "Song".into(),
+                artist: None,
+                duration: None,
+            },
+            keep: true,
+            placed: false,
+        };
+        keeping.settle(None);
+        assert!(
+            library_in(&library).is_empty(),
+            "nothing to keep until it's downloaded"
+        );
+        keeping.settle(Some(&file));
+        let titles: Vec<String> = library_in(&library)
+            .into_iter()
+            .map(|k| k.meta.title)
+            .collect();
+        assert_eq!(titles, ["Song"]);
+        keeping.keep = false;
+        keeping.settle(Some(&file));
+        assert!(
+            library_in(&library).is_empty(),
+            "an unkept track leaves the library"
+        );
+        assert!(file.is_file(), "the downloaded file plays on");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn turning_keep_off_never_removes_a_track_kept_before() {
+        let dir = std::env::temp_dir().join(format!("leaf-kept-before-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let library = dir.join("library");
+        std::fs::create_dir_all(&library).unwrap();
+        let meta = Meta {
+            id: "abc".into(),
+            title: "Song".into(),
+            artist: None,
+            duration: None,
+        };
+        std::fs::write(library.join("abc.m4a"), b"audio").unwrap();
+        std::fs::write(
+            library.join("abc.json"),
+            serde_json::to_string(&meta).unwrap(),
+        )
+        .unwrap();
+        let file = dir.join("abc.m4a");
+        std::fs::write(&file, b"audio").unwrap();
+        let mut keeping = Keeping {
+            library: library.clone(),
+            meta,
+            keep: true,
+            placed: false,
+        };
+        keeping.settle(Some(&file));
+        keeping.keep = false;
+        keeping.settle(Some(&file));
+        assert_eq!(library_in(&library).len(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 

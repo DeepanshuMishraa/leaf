@@ -463,17 +463,32 @@ impl App {
             AudioAction::Library => {
                 self.library = match self.library {
                     Some(_) => None,
-                    None => Some(Library::open(self.playing.as_deref())),
+                    None => Some(Library::open(self.in_library().as_deref())),
+                }
+            }
+            AudioAction::Keep => {
+                if let Some(saving) = &mut self.saving {
+                    saving.toggle_keep();
                 }
             }
             AudioAction::Help => self.help = true,
         }
     }
 
+    /// The track playing as the library lists it: for a track from the web,
+    /// its copy in the library rather than the temporary file playing.
+    fn in_library(&self) -> Option<PathBuf> {
+        self.saving
+            .as_ref()
+            .and_then(Saving::kept)
+            .or_else(|| self.playing.clone())
+    }
+
     /// Plays `kept` in place of the track playing, at the same speed and
-    /// volume. A track from the web still downloading stops saving.
+    /// volume. A track from the web still downloading stops saving, and
+    /// one not kept is deleted.
     fn switch(&mut self, kept: Kept) {
-        if self.playing.as_deref() == Some(kept.path.as_path()) {
+        if self.in_library().as_deref() == Some(kept.path.as_path()) {
             return;
         }
         // Paused first, so two tracks never sound at once.
@@ -548,14 +563,17 @@ impl App {
     fn draw(&mut self, area: Rect, buf: &mut Buffer) {
         // A track from the web gets its waveform and captions once saved.
         if self.waveform.is_none()
-            && let Some(path) = self.saving.as_ref().and_then(|s| s.saved.get())
+            && let Some(saving) = &mut self.saving
+            && let Some(path) = saving.saved.get().cloned()
         {
-            self.waveform = Some(Waveform::scan(path));
-            self.captions = Some(Captions::start(path));
-            self.playing = Some(path.clone());
+            saving.settle();
+            self.waveform = Some(Waveform::scan(&path));
+            self.captions = Some(Captions::start(&path));
+            self.playing = Some(path);
         }
         let palette = Palette::of(self.look.colors());
         let full = area;
+        let current = self.in_library();
         let area = match self.library.as_mut() {
             Some(library) => {
                 // Beside the player when both fit, else over it.
@@ -579,7 +597,7 @@ impl App {
                     self.library_keys.first(AudioLibraryAction::Close)
                 );
                 let sidebar = Rect::new(area.x, area.y, side, area.height);
-                library.draw(sidebar, buf, &ink, self.playing.as_deref(), &footer);
+                library.draw(sidebar, buf, &ink, current.as_deref(), &footer);
                 Rect::new(area.x + side, area.y, area.width - side, area.height)
             }
             None => area,
@@ -808,33 +826,43 @@ impl App {
     fn draw_hint(&self, x: u16, y: u16, width: u16, buf: &mut Buffer, palette: &Palette) {
         let k = |a| self.keys.first(a);
         let dim = palette.dim();
-        // Captions in the accent while they're on, so the hint shows which.
-        let captions = if self.show_captions {
-            Style::default().fg(Palette::rgb(palette.accent))
-        } else {
-            dim
-        };
+        // Captions and keep in the accent while they're on, so the hint
+        // shows which.
+        let accent = Style::default().fg(Palette::rgb(palette.accent));
+        let captions = if self.show_captions { accent } else { dim };
+        // A track from the web says whether it's kept in the library.
+        let keep = self.saving.as_ref().map(|saving| {
+            if saving.keeps() {
+                (format!("{} kept", k(AudioAction::Keep)), accent)
+            } else {
+                (format!("{} not kept", k(AudioAction::Keep)), dim)
+            }
+        });
         // As many as fit, most used first.
-        let parts = [
-            (format!("{} play", k(AudioAction::PlayPause)), dim),
-            (
+        let parts: Vec<(String, Style)> = [
+            Some((format!("{} play", k(AudioAction::PlayPause)), dim)),
+            Some((
                 format!(
                     "{} seek",
                     self.keys.pair(AudioAction::Back, AudioAction::Forward)
                 ),
                 dim,
-            ),
-            (format!("{} library", k(AudioAction::Library)), dim),
-            (format!("{} speed", k(AudioAction::Speed)), dim),
-            (
+            )),
+            keep,
+            Some((format!("{} library", k(AudioAction::Library)), dim)),
+            Some((format!("{} speed", k(AudioAction::Speed)), dim)),
+            Some((
                 format!(
                     "{} volume",
                     self.keys.pair(AudioAction::Louder, AudioAction::Quieter)
                 ),
                 dim,
-            ),
-            (format!("{} captions", k(AudioAction::Captions)), captions),
-        ];
+            )),
+            Some((format!("{} captions", k(AudioAction::Captions)), captions)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         let tail = (format!("{} keys", k(AudioAction::Help)), dim);
         const GAP: usize = 3;
         let line_width = |parts: &[&(String, Style)]| {

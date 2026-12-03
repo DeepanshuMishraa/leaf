@@ -21,6 +21,7 @@ actions! {
         Quieter = "quieter" ["down", "-"] "quieter",
         Captions = "captions" ["c"] "show or hide captions (macOS)",
         Library = "library" ["t"] "show or hide the library of saved tracks",
+        Keep = "keep" ["s"] "keep a track from the web in the library, or delete it when the player closes",
         Help = "help" ["?"] "show these keys",
     }
 }
