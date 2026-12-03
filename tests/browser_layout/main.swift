@@ -1,10 +1,12 @@
-// On macOS: xcrun swiftc src/browser.swift tests/browser_layout/main.swift -o /tmp/leaf-layout && /tmp/leaf-layout
+// On macOS: xcrun swiftc src/browser.swift src/browser/surface.swift tests/browser_layout/main.swift -o /tmp/leaf-layout
 import AppKit
 
 typealias Object = [String: Any]
 
 // Run this test executable as a stand-in for Rex so we can observe what actually gets sent.
 let args = CommandLine.arguments
+if args.contains("--context-menu") { try checkContextMenu() }
+
 if args.dropFirst().starts(with: ["api", "call"]) {
     if args.count == 5, args[3] == "session.resize_layer",
        let log = ProcessInfo.processInfo.environment["LEAF_TEST_RESIZE_LOG"] {
@@ -15,6 +17,69 @@ if args.dropFirst().starts(with: ["api", "call"]) {
     }
     exit(0)
 }
+
+func checkContextMenu() throws -> Never {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    let page = directory.appendingPathComponent("page.html")
+    let destination = directory.appendingPathComponent("picked.html")
+    try "<a href='picked.html' style='position:absolute;inset:0'>Open me</a>".write(to: page, atomically: true, encoding: .utf8)
+    try "<title>Picked</title>".write(to: destination, atomically: true, encoding: .utf8)
+
+    func finish(_ error: String? = nil) -> Never {
+        try? FileManager.default.removeItem(at: directory)
+        if let error { FileHandle.standardError.write(Data("Context menu: \(error)\n".utf8)) }
+        exit(error == nil ? 0 : 1)
+    }
+    func waitFor(_ description: String, until check: @escaping () -> Bool, then next: @escaping () -> Void) {
+        let deadline = Date().addingTimeInterval(5)
+        func poll() {
+            if check() { next() }
+            else if Date() >= deadline { finish("timed out waiting for \(description)") }
+            else { DispatchQueue.main.asyncAfter(deadline: .now() + 0.02, execute: poll) }
+        }
+        poll()
+    }
+
+    let app = NSApplication.shared
+    app.setActivationPolicy(.prohibited)
+    let surface = Surface(output: LeafOutput())
+    let web = surface.browser.web
+    let root = surface.browser.root
+    let observer = NotificationCenter.default.addObserver(
+        forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil
+    ) { _ in finish("a native menu began tracking") }
+    func click(_ button: String, at point: NSPoint) {
+        for action in ["down", "up"] {
+            surface.handle(["op": "mouse", "button": button, "action": action,
+                            "x": point.x * surface.scale, "y": (surface.window.frame.height - point.y) * surface.scale])
+        }
+    }
+    DispatchQueue.main.async {
+        surface.window.orderFrontRegardless()
+        surface.window.makeFirstResponder(web)
+        surface.browser.load(page)
+        waitFor("the fixture to load", until: { web.url == page && !web.isLoading }) {
+            click("right", at: NSPoint(x: web.frame.midX, y: web.frame.midY))
+            waitFor("the in-pane menu", until: { root.subviews.last is Chooser }) {
+                guard let chooser = root.subviews.last as? Chooser,
+                      let index = chooser.options.firstIndex(where: { $0.label == "Open Link" }) else {
+                    finish("the link action is missing")
+                }
+                let row = chooser.list.arrangedSubviews[index]
+                let point = NSPoint(x: chooser.bounds.width - 28, y: row.bounds.midY)
+                click("left", at: row.convert(point, to: nil))
+                waitFor("Open Link to navigate", until: { web.url == destination }) {
+                    guard !(root.subviews.last is Chooser) else { finish("the menu stayed open after selection") }
+                    finish()
+                }
+            }
+        }
+    }
+    withExtendedLifetime(observer) { app.run() }
+    finish("the app stopped before the test finished")
+}
+
 var failures = [String]()
 func checkResize(_ condition: Bool, _ message: String) {
     if !condition { failures.append(message) }
