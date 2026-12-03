@@ -267,7 +267,7 @@ Agents use `leaf sim snapshot` to read accessibility elements and `leaf sim tap 
 
 ### 3D models
 
-Run `leaf open model.glb` in a local Rex pane on macOS 13 or later, or pick a model with **Leaf: Open Document…**. Drag or use the arrow keys to orbit, shift-drag to pan, and scroll or pinch to zoom. Press `0` to fit the model, `w` to toggle wireframe, and `esc` to return to the shell.
+Run `leaf open model.glb` on macOS 13 or later, in a local Rex pane or a Kitty graphics terminal such as Ghostty or kitty outside tmux. In Rex you can also pick a model with **Leaf: Open Document…**. Drag or use the arrow keys to orbit, shift-drag to pan, and scroll or press `+` / `-` to zoom. Press `0` to fit the model, `w` to toggle wireframe, and `esc` to return to the shell.
 
 Leaf opens USD and USDZ, OBJ, STL, PLY, Collada, Alembic, and SceneKit files through macOS. The bundled Assimp importer adds glTF, GLB, FBX, 3DS, 3MF, and [other formats](https://github.com/assimp/assimp/blob/v6.0.6/doc/Fileformats.md). Keep textures and other sidecar files with the model. Import fidelity varies by format, especially for materials and animation. For a model with an ambiguous extension such as `.x`, run `leaf open --model FILE`.
 

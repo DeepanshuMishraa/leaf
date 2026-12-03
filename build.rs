@@ -45,7 +45,11 @@ const HELPERS: [Helper; 4] = [
     },
     Helper {
         name: "leaf-model-host",
-        sources: &["src/pane.swift", "src/model.swift"],
+        sources: &[
+            "src/pane.swift",
+            "src/model.swift",
+            "src/model-surface.swift",
+        ],
         library: true,
         what: "the 3D model viewer",
     },

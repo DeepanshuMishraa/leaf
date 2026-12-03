@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Open 3D models such as GLB, FBX, OBJ, STL and USDZ with `leaf open FILE` in a local Rex pane on macOS. Drag to orbit, shift-drag to pan, scroll to zoom, and press `0` to fit or `w` to show wireframe (#128).
+- Open 3D models such as GLB, FBX, OBJ, STL and USDZ with `leaf open FILE` on macOS in Rex, Ghostty, and other Kitty graphics terminals. Drag to orbit, shift-drag to pan, scroll to zoom, and press `0` to fit or `w` to show wireframe (#128).
 - Right-clicking a page in `leaf browser` opens a working menu inside the terminal pane, without a second macOS menu blocking clicks (#127).
 - Editing and saving a CSV or TSV file keeps empty columns at the right edge (#125).
 - Open Android phone emulators on a 3D Galaxy S26 Ultra in a Rex pane. `leaf sim install` offers iPhone and Android model downloads, and the same accessibility commands drive both platforms. Android panes stream live frames over the emulator’s local gRPC service, and closing the pane stops the emulator. **Leaf: Open Android Simulator** in Rex opens it without a picker (#126).

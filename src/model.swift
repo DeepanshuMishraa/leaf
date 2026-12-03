@@ -1,4 +1,4 @@
-// SceneKit model viewer in the same Rex pane overlay as the simulator.
+// Shared SceneKit loading and camera controls for the model viewer.
 import AppKit
 import ModelIO
 import SceneKit
@@ -37,8 +37,11 @@ struct ModelBounds {
 
 enum ModelScene {
     static func read(_ url: URL, original: URL) -> (SCNScene, ModelBounds)? {
+        let assetDirectories = [url, original].map {
+            URL(fileURLWithPath: $0.deletingLastPathComponent().path, isDirectory: true)
+        }
         let options: [SCNSceneSource.LoadingOption: Any] = [
-            .assetDirectoryURLs: [url.deletingLastPathComponent(), original.deletingLastPathComponent()],
+            .assetDirectoryURLs: assetDirectories,
             .convertToYUp: true,
         ]
         let scene: SCNScene?
@@ -46,14 +49,14 @@ enum ModelScene {
             // SceneKit's URL-based Collada loader uses an XPC service. The
             // data initializer also works for files in Rex and temp folders.
             let data = try? Data(contentsOf: url, options: .mappedIfSafe)
-            scene = data.flatMap { SCNSceneSource(data: $0, options: options)?.scene(options: options) }
+            scene = data.flatMap {
+                let source = url == original ? $0 : resolveTextures(in: $0, from: assetDirectories)
+                return SCNSceneSource(data: source, options: options)?.scene(options: options)
+            }
         } else {
             scene = try? SCNScene(url: url, options: options)
         }
         if let scene, let bounds = ModelBounds(scene: scene) {
-            if url != original && ["gltf", "glb"].contains(original.pathExtension.lowercased()) {
-                fixTextureURLs(in: scene)
-            }
             return (scene, bounds)
         }
         guard MDLAsset.canImportFileExtension(url.pathExtension.lowercased()) else { return nil }
@@ -64,22 +67,130 @@ enum ModelScene {
         return ModelBounds(scene: modelIOScene).map { (modelIOScene, $0) }
     }
 
-    private static func fixTextureURLs(in scene: SCNScene) {
-        // Assimp's Collada exporter escapes glTF's already-escaped URIs.
-        // Only repair a missing file when the decoded path exists.
+    private static func resolveTextures(in data: Data, from directories: [URL]) -> Data {
+        // The Collada data loader can resolve relative URLs against the
+        // wrong directory. Assimp writes embedded textures next to the
+        // converted scene and keeps external references relative to the model.
+        let opening = Data("<library_images>".utf8)
+        let closing = Data("</library_images>".utf8)
+        guard let start = data.range(of: opening)?.upperBound,
+              let end = data.range(of: closing, in: start..<data.endIndex)?.lowerBound,
+              let images = String(data: data[start..<end], encoding: .utf8) else { return data }
+
+        let pattern = try! NSRegularExpression(pattern: "<init_from>([^<]+)</init_from>")
+        let source = images as NSString
+        let changed = NSMutableString(string: images)
         let files = FileManager.default
-        scene.rootNode.enumerateHierarchy { node, _ in
-            for material in node.geometry?.materials ?? [] {
-                for property in [material.diffuse, material.ambient, material.emission, material.specular,
-                                 material.normal, material.transparent, material.reflective] {
-                    guard let url = property.contents as? URL, url.isFileURL,
-                          let decoded = url.path.removingPercentEncoding, decoded != url.path,
-                          !files.fileExists(atPath: url.path), files.fileExists(atPath: decoded) else { continue }
-                    property.contents = URL(fileURLWithPath: decoded)
-                }
+        for match in pattern.matches(in: images, range: NSRange(location: 0, length: source.length)).reversed() {
+            let range = match.range(at: 1)
+            let name = source.substring(with: range)
+            guard let path = name.removingPercentEncoding else { continue }
+            // A glTF URI may already be escaped before Assimp writes it.
+            let names = [path, path.removingPercentEncoding ?? path]
+            let candidate = directories.lazy.flatMap { directory in
+                names.lazy.map { URL(fileURLWithPath: $0, relativeTo: directory).absoluteURL }
+            }.first { files.fileExists(atPath: $0.path) }
+            if let candidate {
+                let escaped = candidate.absoluteString.replacingOccurrences(of: "&", with: "&amp;")
+                changed.replaceCharacters(in: range, with: escaped)
             }
         }
+        if images == changed as String { return data }
+        var resolved = data
+        resolved.replaceSubrange(start..<end, with: (changed as String).utf8)
+        return resolved
     }
+}
+
+final class ModelCamera {
+    let node = SCNNode()
+    private let modelBounds: ModelBounds
+    private var yaw: Float = 0.45
+    private var pitch: Float = 0.26
+    private var scale: Float = 1
+    private var target: SIMD3<Float>
+    private var distance: Float = 1
+
+    private var size = CGSize.zero
+
+    init(scene: SCNScene, bounds: ModelBounds) {
+        modelBounds = bounds
+        target = bounds.center
+        node.camera = SCNCamera()
+        node.camera?.fieldOfView = 38
+        scene.rootNode.addChildNode(node)
+        addLighting(to: scene)
+    }
+
+    func resize(_ size: CGSize) {
+        self.size = size
+        updateCamera()
+    }
+
+    private func addLighting(to scene: SCNScene) {
+        var hasLights = false
+        scene.rootNode.enumerateHierarchy { node, stop in
+            if node.light != nil {
+                hasLights = true
+                stop.pointee = true
+            }
+        }
+        guard !hasLights else { return }
+
+        func light(_ type: SCNLight.LightType, intensity: CGFloat, angles: SIMD3<Float>) {
+            let node = SCNNode()
+            node.light = SCNLight()
+            node.light?.type = type
+            node.light?.intensity = intensity
+            node.simdEulerAngles = angles
+            node.addChildNode(node)
+        }
+        light(.ambient, intensity: 350, angles: .zero)
+        light(.directional, intensity: 1050, angles: SIMD3(-0.55, 0.45, 0))
+        light(.directional, intensity: 350, angles: SIMD3(0.55, -0.9, 0))
+    }
+
+    private func updateCamera() {
+        guard let optics = node.camera, size.height > 0, size.width > 0 else { return }
+        let aspect = Float(size.width / size.height)
+        let verticalHalfAngle = Float(optics.fieldOfView) * .pi / 360
+        let fittedAngle = min(verticalHalfAngle, atan(tan(verticalHalfAngle) * aspect))
+        distance = modelBounds.radius * 1.12 / sin(fittedAngle) * scale
+        let direction = SIMD3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch))
+        node.simdPosition = target + direction * distance
+        node.simdLook(at: target)
+        optics.zNear = Double(max(modelBounds.radius * 0.001, distance - modelBounds.radius * 1.5))
+        optics.zFar = Double(distance + modelBounds.radius * 4 + simd_distance(target, modelBounds.center))
+    }
+
+    func orbit(x: Float, y: Float) {
+        yaw = (yaw + x).truncatingRemainder(dividingBy: 2 * .pi)
+        pitch = min(1.55, max(-1.55, pitch + y))
+        updateCamera()
+    }
+
+    func zoom(by factor: Float) {
+        scale = min(25, max(0.18, scale * factor))
+        updateCamera()
+    }
+
+    func pan(x: Float, y: Float) {
+        guard let optics = node.camera else { return }
+        let rotation = node.simdOrientation
+        let halfAngle = Float(optics.fieldOfView) * .pi / 360
+        let points = 2 * tan(halfAngle) * distance
+        target += rotation.act(SIMD3(-x, y, 0)) * points
+        updateCamera()
+    }
+
+    func fit() {
+        target = modelBounds.center
+        yaw = 0.45
+        pitch = 0.26
+        scale = 1
+        updateCamera()
+    }
+
 }
 
 final class ModelView: SCNView {
@@ -126,17 +237,10 @@ final class ModelPane: PaneController, NSApplicationDelegate, NSWindowDelegate {
                                            target: self, action: #selector(toggleWireframe))
     private lazy var closeButton = ToolButton(symbol: "xmark", label: "Close Model (Esc)",
                                             target: self, action: #selector(closeModel))
-    private let camera = SCNNode()
-    private let modelBounds: ModelBounds
-    private var yaw: Float = 0.45
-    private var pitch: Float = 0.26
-    private var scale: Float = 1
-    private var target: SIMD3<Float>
-    private var distance: Float = 1
+    private let camera: ModelCamera
 
     init(session: String, block: String, scene: SCNScene, bounds: ModelBounds, title: String) {
-        modelBounds = bounds
-        target = bounds.center
+        camera = ModelCamera(scene: scene, bounds: bounds)
         super.init(session: session, block: block)
         window.level = .normal
         window.collectionBehavior = [.transient, .fullScreenAuxiliary, .ignoresCycle]
@@ -151,11 +255,7 @@ final class ModelPane: PaneController, NSApplicationDelegate, NSWindowDelegate {
         viewport.owner = self
         viewport.scene = scene
         viewport.antialiasingMode = .multisampling4X
-        camera.camera = SCNCamera()
-        camera.camera?.fieldOfView = 38
-        scene.rootNode.addChildNode(camera)
-        viewport.pointOfView = camera
-        addLighting(to: scene)
+        viewport.pointOfView = camera.node
 
         titleLabel.stringValue = title
         titleLabel.toolTip = title
@@ -204,72 +304,19 @@ final class ModelPane: PaneController, NSApplicationDelegate, NSWindowDelegate {
         titleLabel.frame = NSRect(x: 12, y: (top - 17) / 2, width: max(0, width - 108), height: 17)
         controls.isHidden = bottom == 0
         controls.frame = NSRect(x: 8, y: 5, width: max(0, width - 16), height: 15)
-        updateCamera()
+        camera.resize(viewport.bounds.size)
     }
 
-    private func addLighting(to scene: SCNScene) {
-        var hasLights = false
-        scene.rootNode.enumerateHierarchy { node, stop in
-            if node.light != nil {
-                hasLights = true
-                stop.pointee = true
-            }
-        }
-        guard !hasLights else { return }
-
-        func light(_ type: SCNLight.LightType, intensity: CGFloat, angles: SIMD3<Float>) {
-            let node = SCNNode()
-            node.light = SCNLight()
-            node.light?.type = type
-            node.light?.intensity = intensity
-            node.simdEulerAngles = angles
-            camera.addChildNode(node)
-        }
-        light(.ambient, intensity: 350, angles: .zero)
-        light(.directional, intensity: 1050, angles: SIMD3(-0.55, 0.45, 0))
-        light(.directional, intensity: 350, angles: SIMD3(0.55, -0.9, 0))
-    }
-
-    private func updateCamera() {
-        guard let optics = camera.camera, viewport.bounds.height > 0, viewport.bounds.width > 0 else { return }
-        let aspect = Float(viewport.bounds.width / viewport.bounds.height)
-        let verticalHalfAngle = Float(optics.fieldOfView) * .pi / 360
-        let fittedAngle = min(verticalHalfAngle, atan(tan(verticalHalfAngle) * aspect))
-        distance = modelBounds.radius * 1.12 / sin(fittedAngle) * scale
-        let direction = SIMD3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch))
-        camera.simdPosition = target + direction * distance
-        camera.simdLook(at: target)
-        optics.zNear = Double(max(modelBounds.radius * 0.001, distance - modelBounds.radius * 1.5))
-        optics.zFar = Double(distance + modelBounds.radius * 4 + simd_distance(target, modelBounds.center))
-    }
-
-    func orbit(x: Float, y: Float) {
-        yaw = (yaw + x).truncatingRemainder(dividingBy: 2 * .pi)
-        pitch = min(1.55, max(-1.55, pitch + y))
-        updateCamera()
-    }
-
-    func zoom(by factor: Float) {
-        scale = min(25, max(0.18, scale * factor))
-        updateCamera()
-    }
+    func orbit(x: Float, y: Float) { camera.orbit(x: x, y: y) }
+    func zoom(by factor: Float) { camera.zoom(by: factor) }
 
     func pan(x: Float, y: Float) {
-        guard let optics = camera.camera, viewport.bounds.height > 0 else { return }
-        let rotation = camera.simdOrientation
-        let halfAngle = Float(optics.fieldOfView) * .pi / 360
-        let points = 2 * tan(halfAngle) * distance / Float(viewport.bounds.height)
-        target += rotation.act(SIMD3(-x, y, 0)) * points
-        updateCamera()
+        let height = Float(viewport.bounds.height)
+        guard height > 0 else { return }
+        camera.pan(x: x / height, y: y / height)
     }
 
-    @objc private func fit() {
-        target = modelBounds.center
-        yaw = 0.45
-        pitch = 0.26
-        scale = 1
-        updateCamera()
-    }
+    @objc private func fit() { camera.fit() }
 
     @objc private func toggleWireframe() {
         viewport.debugOptions.formSymmetricDifference(.showWireframe)
@@ -331,11 +378,16 @@ enum ModelMain {
     static func main() {
         let arguments = CommandLine.arguments
         let checking = arguments.count == 4 && arguments[3] == "--check"
-        guard arguments.count == 3 || checking else { exit(64) }
+        let terminal = arguments.count == 4 && arguments[3] == "--terminal"
+        guard arguments.count == 3 || checking || terminal else { exit(64) }
         let input = URL(fileURLWithPath: arguments[1])
         let original = URL(fileURLWithPath: arguments[2])
         guard let (scene, bounds) = ModelScene.read(input, original: original) else { exit(65) }
         if checking { return }
+        if terminal {
+            ModelSurface.run(scene: scene, bounds: bounds)
+            return
+        }
         let (session, block) = PaneApp.rexBlock(for: "the 3D model viewer")
         PaneApp.run(ModelPane(session: session, block: block, scene: scene, bounds: bounds,
                              title: original.lastPathComponent))

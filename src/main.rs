@@ -54,6 +54,8 @@ mod math;
 mod memory;
 mod mermaid;
 mod model;
+#[cfg(target_os = "macos")]
+mod modelview;
 mod mono;
 mod news;
 mod office;
@@ -139,7 +141,7 @@ macro_rules! usage {
     ($sim:expr) => {
         concat!("Usage: leaf [open] [file.pdf | file.epub | file.md | file.html | office file | picture | audio | 3D model | url]   (nothing named: pick one)
        leaf [open] --type <md | rst | html | txt | language> <file>   read a file in a format its name doesn't show
-       leaf open --model <file>   open a local file as a 3D model in Rex on macOS
+       leaf open --model <file>   open a local file as a 3D model on macOS
        leaf diff [options] [path | revision | pull request or merge request url]
        leaf pr [number | owner/repo#number | url]   browse your queue or the current repository; a link opens a pull request or issue
        leaf play <file | link | words>   play an audio file, a song from YouTube, YouTube Music, SoundCloud, Bandcamp or a Spotify link, or the best match for the words

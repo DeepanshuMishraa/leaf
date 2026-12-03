@@ -53,7 +53,7 @@ Register-ArgumentCompleter -Native -CommandName leaf -ScriptBlock {
     $flags = @{
         'open'       = [ordered]@{
             '--database-url' = 'Open the PostgreSQL URL in DATABASE_URL'
-            '--model'        = 'Open a local file as a 3D model in Rex'
+            '--model'        = 'Open a local file as a 3D model on macOS'
             '--type'         = 'Read the file in this format, whatever its name'
         }
         'diff'       = $diffFlags

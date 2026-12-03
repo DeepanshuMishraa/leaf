@@ -1,4 +1,4 @@
-//! Opens local models in Rex's native pane. SceneKit and Model I/O read
+//! Opens local models in Rex or a Kitty graphics terminal. SceneKit and Model I/O read
 //! their own formats directly. Assimp translates the others into Collada.
 
 use std::path::Path;
@@ -36,7 +36,7 @@ fn imported_format(extension: &str) -> bool {
 #[derive(Debug, thiserror::Error)]
 pub enum OpenFailed {
     #[cfg(not(target_os = "macos"))]
-    #[error("3D models open in Rex on macOS 13 or later.")]
+    #[error("3D models need macOS 13 or later.")]
     Platform,
     #[cfg(target_os = "macos")]
     #[error("couldn't open {} as a 3D model. {reason}", path.display())]
@@ -78,8 +78,6 @@ mod mac {
         if !metadata.is_file() {
             return Err("Name a model file.".into());
         }
-        let block = agent::rex_block()
-            .ok_or("Run leaf open from a local Rex pane, or use Leaf: Open Document in Rex.")?;
         if helper::macos_version().is_some_and(|version| version < (13, 0)) {
             return Err("The model viewer needs macOS 13 or later.".into());
         }
@@ -88,9 +86,6 @@ mod mac {
                 "Install Apple's Swift toolchain and rebuild leaf to get the model viewer.".into(),
             );
         }
-        let session = agent::rex_session_api_id()
-            .map_err(|error| format!("Couldn't find this pane's Rex session ({error})."))?;
-        let rex = agent::rex_program()?;
         let dir = helper::unpack(
             "model",
             "3D model viewer",
@@ -101,13 +96,33 @@ mod mac {
             }],
         )?;
 
-        let launch = |model: &Path| {
-            let status = Command::new(dir.join(HOST_NAME))
-                .arg(model)
-                .arg(&source)
-                .env("REX_SESSION", &session)
-                .env("REX_BLOCK", &block)
-                .env("LEAF_REX", &rex)
+        let rex = agent::rex_block()
+            .map(|block| {
+                Ok::<_, String>((block, agent::rex_session_api_id()?, agent::rex_program()?))
+            })
+            .transpose()?;
+        let mut terminal = if rex.is_none() {
+            Some(crate::modelview::TerminalView::enter()?)
+        } else {
+            None
+        };
+        let title = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy();
+        let mut launch = |model: &Path| {
+            let mut command = Command::new(dir.join(HOST_NAME));
+            command.arg(model).arg(&source);
+            if let Some(view) = terminal.as_mut() {
+                return view.run(&mut command, &title);
+            }
+            if let Some((block, session, rex)) = &rex {
+                command
+                    .env("REX_SESSION", session)
+                    .env("REX_BLOCK", block)
+                    .env("LEAF_REX", rex);
+            }
+            let status = command
                 .status()
                 .map_err(|error| format!("Couldn't start the viewer ({error})."))?;
             match status.code() {

@@ -1,0 +1,364 @@
+//! Displays offscreen SceneKit frames through Kitty graphics and turns
+//! terminal input into camera updates. The helper owns the scene and camera.
+
+use std::io::{self, IsTerminal, Read, Write};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::time::Duration;
+
+use crossterm::cursor::{Hide, MoveTo, Show};
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
+    MouseButton, MouseEventKind,
+};
+use crossterm::style::Print;
+use crossterm::terminal::{
+    self, BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate, EnterAlternateScreen,
+    LeaveAlternateScreen,
+};
+use crossterm::{execute, queue};
+use image::RgbaImage;
+use ratatui::layout::Rect;
+use ratatui_image::picker::{Picker, ProtocolType};
+use serde::Serialize;
+use unicode_width::UnicodeWidthChar;
+
+use crate::kitty::{Image, Kitty};
+
+pub struct TerminalView {
+    cell: (u16, u16),
+    light: bool,
+    active: bool,
+    kitty: Kitty,
+    frame: Option<Image>,
+}
+
+impl TerminalView {
+    pub fn enter() -> Result<Self, String> {
+        const NEEDS_TERMINAL: &str =
+            "Use a local Rex pane or a Kitty graphics terminal such as Ghostty outside tmux.";
+        if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+            return Err(NEEDS_TERMINAL.into());
+        }
+        terminal::enable_raw_mode().map_err(|e| e.to_string())?;
+        let mut view = Self {
+            cell: (1, 1),
+            light: false,
+            active: false,
+            kitty: Kitty::default(),
+            frame: None,
+        };
+        let picker = Picker::from_query_stdio().map_err(|e| e.to_string())?;
+        if picker.protocol_type() != ProtocolType::Kitty || picker.tmux_detected() {
+            return Err(NEEDS_TERMINAL.into());
+        }
+        let font = picker.font_size();
+        view.cell = (font.width.max(1), font.height.max(1));
+        view.light = crate::viewer::query_color_scheme().unwrap_or(false);
+        view.active = true;
+        execute!(io::stdout(), EnterAlternateScreen, Hide, EnableMouseCapture)
+            .map_err(|e| e.to_string())?;
+        Ok(view)
+    }
+
+    /// Returns false when the helper rejects the file before displaying it,
+    /// so the caller can try the other importer.
+    pub fn run(&mut self, command: &mut Command, title: &str) -> Result<bool, String> {
+        let mut helper = Helper(
+            command
+                .arg("--terminal")
+                .env("LEAF_MODEL_LIGHT", if self.light { "1" } else { "0" })
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("Couldn't start the viewer ({e})."))?,
+        );
+        let mut input = helper
+            .0
+            .stdin
+            .take()
+            .ok_or("The viewer has no input stream.")?;
+        let mut output = helper
+            .0
+            .stdout
+            .take()
+            .ok_or("The viewer has no output stream.")?;
+        let mut ready = [0];
+        if output.read(&mut ready).map_err(|e| e.to_string())? == 0 {
+            let status = helper.0.wait().map_err(|e| e.to_string())?;
+            return match status.code() {
+                Some(65) => Ok(false),
+                Some(69) => Err("Couldn't start Metal to render the model.".into()),
+                _ => Err(format!("The viewer exited unexpectedly ({status}).")),
+            };
+        }
+        self.interact(&mut input, &mut output, title)
+            .map_err(|e| format!("The model viewer stopped ({e})."))?;
+        Ok(true)
+    }
+
+    fn interact(
+        &mut self,
+        input: &mut ChildStdin,
+        output: &mut ChildStdout,
+        title: &str,
+    ) -> io::Result<()> {
+        let (mut cols, mut rows) = terminal::size()?;
+        let mut controls = Controls::default();
+        let mut update = Update::default();
+        loop {
+            self.draw(
+                input,
+                output,
+                title,
+                (cols, rows),
+                &update,
+                controls.wireframe,
+            )?;
+            update = Update::default();
+            let mut queued = 0;
+            loop {
+                match event::read()? {
+                    Event::Resize(width, height) => {
+                        (cols, rows) = (width, height);
+                        controls.drag = None;
+                        update.changed = true;
+                    }
+                    other => {
+                        if !controls.apply(other, &mut update, self.cell, rows) {
+                            return Ok(());
+                        }
+                    }
+                }
+                // Combine queued drag and scroll events into one render.
+                if update.changed {
+                    if queued == 31 || !event::poll(Duration::ZERO)? {
+                        break;
+                    }
+                    queued += 1;
+                }
+            }
+        }
+    }
+
+    fn draw(
+        &mut self,
+        input: &mut ChildStdin,
+        output: &mut ChildStdout,
+        title: &str,
+        (cols, rows): (u16, u16),
+        update: &Update,
+        wireframe: bool,
+    ) -> io::Result<()> {
+        let rect = Rect::new(0, 1, cols, rows.saturating_sub(2));
+        // Draw at terminal pixel aspect, with a bound on rendering and upload cost.
+        let shown = if !rect.is_empty() {
+            let (width, height) = pixel_size(rect, self.cell);
+            let request = Request {
+                width,
+                height,
+                orbit: update.orbit,
+                pan: update.pan,
+                zoom: update.zoom,
+                fit: update.fit,
+                wireframe,
+            };
+            serde_json::to_writer(&mut *input, &request)?;
+            input.write_all(b"\n")?;
+            let mut pixels = RgbaImage::new(width, height);
+            output.read_exact(pixels.as_mut())?;
+            self.kitty.upload(&pixels, rect.width, rect.height, 1)
+        } else {
+            None
+        };
+        if let Some(old) = std::mem::replace(&mut self.frame, shown) {
+            self.kitty.free(old);
+        }
+        let mut stdout = io::stdout().lock();
+        queue!(stdout, BeginSynchronizedUpdate, Clear(ClearType::All))?;
+        if rows > 0 {
+            queue!(stdout, MoveTo(0, 0), Print(fit_text(title, cols)))?;
+        }
+        if rows > 1 {
+            let hint = if cols >= 63 {
+                "Drag orbit  Shift-drag pan  Scroll zoom  0 fit  W wireframe  Q close"
+            } else {
+                "Arrows orbit  +/- zoom  0 fit  W wire  Q close"
+            };
+            queue!(stdout, MoveTo(0, rows - 1), Print(fit_text(hint, cols)))?;
+        }
+        let placement = shown.map(|image| (image, rect));
+        let result = self.kitty.flush(&mut stdout, placement.as_slice());
+        let end = execute!(stdout, EndSynchronizedUpdate);
+        result.and(end)
+    }
+}
+
+impl Drop for TerminalView {
+    fn drop(&mut self) {
+        if self.active {
+            if let Some(frame) = self.frame.take() {
+                self.kitty.free(frame);
+            }
+            let _ = self.kitty.flush(&mut io::stdout(), &[]);
+            let _ = execute!(
+                io::stdout(),
+                EndSynchronizedUpdate,
+                DisableMouseCapture,
+                Show,
+                LeaveAlternateScreen
+            );
+        }
+        let _ = terminal::disable_raw_mode();
+    }
+}
+
+struct Helper(Child);
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[derive(Serialize)]
+struct Request {
+    width: u32,
+    height: u32,
+    orbit: [f32; 2],
+    pan: [f32; 2],
+    zoom: f32,
+    fit: bool,
+    wireframe: bool,
+}
+
+struct Update {
+    orbit: [f32; 2],
+    pan: [f32; 2],
+    zoom: f32,
+    fit: bool,
+    changed: bool,
+}
+
+impl Default for Update {
+    fn default() -> Self {
+        Self {
+            orbit: [0.; 2],
+            pan: [0.; 2],
+            zoom: 1.,
+            fit: false,
+            changed: false,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Controls {
+    drag: Option<(MouseButton, u16, u16)>,
+    wireframe: bool,
+}
+
+impl Controls {
+    fn apply(&mut self, event: Event, update: &mut Update, cell: (u16, u16), rows: u16) -> bool {
+        match event {
+            Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
+                KeyCode::Esc | KeyCode::Char('q' | 'Q') => return false,
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    return false;
+                }
+                KeyCode::Char('0') => {
+                    *update = Update {
+                        fit: true,
+                        ..Update::default()
+                    };
+                }
+                KeyCode::Char('w' | 'W') => self.wireframe = !self.wireframe,
+                KeyCode::Char('=' | '+') => update.zoom *= 0.85,
+                KeyCode::Char('-') => update.zoom *= 1.18,
+                KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down => {
+                    let (x, y) = match key.code {
+                        KeyCode::Left => (-1., 0.),
+                        KeyCode::Right => (1., 0.),
+                        KeyCode::Up => (0., 1.),
+                        _ => (0., -1.),
+                    };
+                    if key.modifiers.contains(KeyModifiers::SHIFT) {
+                        update.pan[0] += x * 0.04;
+                        update.pan[1] -= y * 0.04;
+                    } else {
+                        update.orbit[0] += x * 0.09;
+                        update.orbit[1] += y * 0.09;
+                    }
+                }
+                _ => return true,
+            },
+            Event::Mouse(mouse) => match mouse.kind {
+                MouseEventKind::Down(button)
+                    if mouse.row > 0 && mouse.row < rows.saturating_sub(1) =>
+                {
+                    self.drag = Some((button, mouse.column, mouse.row));
+                    return true;
+                }
+                MouseEventKind::Up(_) => {
+                    self.drag = None;
+                    return true;
+                }
+                MouseEventKind::Drag(button) => {
+                    let Some((pressed, col, row)) = self.drag.filter(|(b, _, _)| *b == button)
+                    else {
+                        return true;
+                    };
+                    self.drag = Some((pressed, mouse.column, mouse.row));
+                    let x = (f32::from(mouse.column) - f32::from(col)) * f32::from(cell.0);
+                    let y = (f32::from(mouse.row) - f32::from(row)) * f32::from(cell.1);
+                    if button != MouseButton::Left || mouse.modifiers.contains(KeyModifiers::SHIFT)
+                    {
+                        let height = f32::from(rows.saturating_sub(2).max(1)) * f32::from(cell.1);
+                        update.pan[0] += x / height;
+                        update.pan[1] += y / height;
+                    } else {
+                        update.orbit[0] -= x * 0.005;
+                        update.orbit[1] += y * 0.005;
+                    }
+                }
+                MouseEventKind::ScrollUp => update.zoom *= 0.91,
+                MouseEventKind::ScrollDown => update.zoom *= 1.10,
+                _ => return true,
+            },
+            _ => return true,
+        }
+        update.changed = true;
+        true
+    }
+}
+
+fn pixel_size(rect: Rect, cell: (u16, u16)) -> (u32, u32) {
+    let width = u32::from(rect.width) * u32::from(cell.0);
+    let height = u32::from(rect.height) * u32::from(cell.1);
+    let divisor = u64::from(width.max(height).max(1280));
+    let limit = |pixels| (u64::from(pixels) * 1280 / divisor).max(1) as u32;
+    (limit(width), limit(height))
+}
+
+fn fit_text(text: &str, cols: u16) -> String {
+    let mut width = 0;
+    text.chars()
+        .filter(|ch| !ch.is_control())
+        .take_while(|ch| {
+            width += ch.width().unwrap_or(0);
+            width < usize::from(cols)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_size_keeps_pixel_aspect_and_limits_large_panes() {
+        assert_eq!(pixel_size(Rect::new(0, 1, 80, 30), (8, 16)), (640, 480));
+        assert_eq!(pixel_size(Rect::new(0, 1, 160, 90), (16, 32)), (1137, 1280));
+    }
+}
