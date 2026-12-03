@@ -325,6 +325,18 @@ impl Source for MarkdownSource {
     }
 }
 
+/// MDX is Markdown with JSX mixed in. Most MDX files are plain Markdown with
+/// front matter, so they read as Markdown. JSX is read as HTML: a component's
+/// tags are hidden and the text inside shows unformatted, and `import` and
+/// `export` lines show as a paragraph.
+const EXTENSIONS: [&str; 3] = ["md", "markdown", "mdx"];
+
+pub fn is_markdown(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
 pub fn open(path: &Path) -> Result<Doc, MarkdownFailed> {
     let bytes = std::fs::read(path).map_err(|cause| {
         let path = path.display().to_string();
@@ -387,6 +399,16 @@ fn document(title: String, text: &str, base: Base) -> Doc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mdx_files_are_read_as_markdown() {
+        for name in ["notes.md", "NOTES.Markdown", "about.mdx", "Post.MDX"] {
+            assert!(is_markdown(Path::new(name)), "{name}");
+        }
+        for name in ["notes.txt", "mdx", "notes.md.bak"] {
+            assert!(!is_markdown(Path::new(name)), "{name}");
+        }
+    }
 
     fn math_layout(doc: &Doc, width: u16) -> render::Laid {
         let sizes = |href: &str| match Doc::image_ref(href) {

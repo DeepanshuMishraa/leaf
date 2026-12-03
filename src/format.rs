@@ -41,7 +41,7 @@ impl Format {
         let name = name.trim_start_matches('.').to_ascii_lowercase();
         let as_file = Path::new("file").with_extension(&name);
         match name.as_str() {
-            "md" | "markdown" => Ok(Format::Markdown),
+            _ if crate::markdown::is_markdown(&as_file) => Ok(Format::Markdown),
             "rst" | "rest" => Ok(Format::Rst),
             "html" | "htm" | "xhtml" | "xht" => Ok(Format::Html),
             "txt" | "text" | "plain" => Ok(Format::Text { language: None }),
@@ -86,6 +86,7 @@ mod tests {
         assert_eq!(Format::parse("md"), Ok(Format::Markdown));
         assert_eq!(Format::parse(".MD"), Ok(Format::Markdown));
         assert_eq!(Format::parse("markdown"), Ok(Format::Markdown));
+        assert_eq!(Format::parse("mdx"), Ok(Format::Markdown));
         assert_eq!(Format::parse("rst"), Ok(Format::Rst));
         assert_eq!(Format::parse("htm"), Ok(Format::Html));
         assert_eq!(Format::parse("txt"), Ok(Format::Text { language: None }));
