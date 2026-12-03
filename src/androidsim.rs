@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -70,8 +70,10 @@ fn property<'a>(config: &'a str, key: &str) -> Option<&'a str> {
 fn avd_config(name: &str) -> Option<String> {
     let home = std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".android"));
     let user = std::env::var_os("ANDROID_USER_HOME").map(PathBuf::from);
+    let emulator = std::env::var_os("ANDROID_EMULATOR_HOME").map(PathBuf::from);
     let roots = [
         std::env::var_os("ANDROID_AVD_HOME").map(PathBuf::from),
+        emulator.as_ref().map(|root| root.join("avd")),
         user.as_ref().map(|root| root.join("avd")),
         home.as_ref().map(|root| root.join("avd")),
     ];
@@ -146,6 +148,59 @@ fn output(command: &mut Command) -> Result<Vec<u8>, String> {
     let out = command
         .output()
         .map_err(|e| format!("couldn't run {program} ({e})"))?;
+    finish(&program, out)
+}
+
+/// Like `output`, but stops and reaps the command if it is still running at
+/// `deadline`, so a hung ADB can't hold up a caller with its own timeout.
+fn output_by(command: &mut Command, deadline: Instant) -> Result<Vec<u8>, String> {
+    let program = command.get_program().to_string_lossy().into_owned();
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("couldn't run {program} ({e})"))?;
+    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut bytes);
+            }
+            bytes
+        })
+    };
+    let stdout = drain(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let stderr = drain(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            let out = Output {
+                status,
+                stdout: stdout.join().unwrap_or_default(),
+                stderr: stderr.join().unwrap_or_default(),
+            };
+            return finish(&program, out);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("{program} didn't answer in time"));
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn finish(program: &str, out: Output) -> Result<Vec<u8>, String> {
     if out.status.success() {
         return Ok(out.stdout);
     }
@@ -166,7 +221,16 @@ fn text(bytes: &[u8]) -> String {
 }
 
 fn running(adb: &Path) -> Result<BTreeMap<String, String>, String> {
-    let devices = output(Command::new(adb).arg("devices"))?;
+    running_by(adb, None)
+}
+
+/// `running`, with each ADB call stopped at `deadline` when one is given.
+fn running_by(adb: &Path, deadline: Option<Instant>) -> Result<BTreeMap<String, String>, String> {
+    let run = |command: &mut Command| match deadline {
+        Some(deadline) => output_by(command, deadline),
+        None => output(command),
+    };
+    let devices = run(Command::new(adb).arg("devices"))?;
     let mut found = BTreeMap::new();
     for line in String::from_utf8_lossy(&devices).lines() {
         let mut words = line.split_whitespace();
@@ -176,8 +240,7 @@ fn running(adb: &Path) -> Result<BTreeMap<String, String>, String> {
         if words.next() != Some("device") {
             continue;
         }
-        let Ok(response) = output(Command::new(adb).args(["-s", serial, "emu", "avd", "name"]))
-        else {
+        let Ok(response) = run(Command::new(adb).args(["-s", serial, "emu", "avd", "name"])) else {
             continue;
         };
         let response = String::from_utf8_lossy(&response);
@@ -636,7 +699,9 @@ fn hierarchy(xml: &str, width: i64, height: i64) -> Result<Value, String> {
         let [left, top, right, bottom] = bounds.as_slice() else {
             continue;
         };
-        let text = attr("text");
+        // A password node's text is the secret itself, whatever its class.
+        let password = attr("password") == "true";
+        let text = if password { "" } else { attr("text") };
         let description = attr("content-desc");
         let role = match attr("class").rsplit('.').next().unwrap_or_default() {
             "EditText" => "TextField",
@@ -674,7 +739,7 @@ fn hierarchy(xml: &str, width: i64, height: i64) -> Result<Value, String> {
             _ => text,
         };
         let value = match role {
-            "TextField" if attr("password") != "true" => text,
+            "TextField" => text,
             "CheckBox" | "RadioButton" if attr("checked") == "true" => "1",
             "CheckBox" | "RadioButton" => "0",
             _ => "",
@@ -707,17 +772,9 @@ impl Boot {
         std::fs::create_dir_all(lock_dir).map_err(|e| e.to_string())?;
         // Serialize open for this AVD, even before the pane binds its socket.
         // The fd is released if leaf is killed.
-        let lock_path = lock_dir.join(format!("{PREFIX}{name}.boot"));
-        let lock = std::fs::File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(lock_path)
-            .map_err(|e| e.to_string())?;
+        let lock = boot_lock(lock_dir, name)?
+            .ok_or_else(|| format!("{name} is already opening or open in a Leaf pane."))?;
         use std::os::fd::AsRawFd;
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            return Err(format!("{name} is already opening or open in a Leaf pane."));
-        }
         if let Some(serial) = running(&adb)?.remove(name) {
             return Ok(Self {
                 target: Target { adb, serial },
@@ -775,7 +832,7 @@ impl Boot {
             child: Some(child),
             _lock: Some(lock),
         };
-        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + Duration::from_secs(60);
         let result = loop {
             if let Some(status) = boot
                 .child
@@ -789,15 +846,20 @@ impl Boot {
                     lock_dir.join(format!("{PREFIX}{name}.log")).display()
                 ));
             }
-            if running(&boot.target.adb)?.get(name) == Some(&boot.target.serial) {
+            let live = running_by(&boot.target.adb, Some(deadline));
+            if live
+                .as_ref()
+                .is_ok_and(|avds| avds.get(name) == Some(&boot.target.serial))
+            {
                 break Ok(());
             }
-            if std::time::Instant::now() >= deadline {
+            if Instant::now() >= deadline {
                 break Err(format!(
                     "{name} didn't connect to ADB. See {}.",
                     lock_dir.join(format!("{PREFIX}{name}.log")).display()
                 ));
             }
+            live?;
             std::thread::sleep(Duration::from_millis(250));
         };
         drop(port_lock);
@@ -835,23 +897,53 @@ impl Boot {
     }
 }
 
+/// Takes the lock `Boot::open` holds for `name`. `None` means another
+/// process holds it.
+fn boot_lock(lock_dir: &Path, name: &str) -> Result<Option<std::fs::File>, String> {
+    use std::os::fd::AsRawFd;
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock_dir.join(format!("{PREFIX}{name}.boot")))
+        .map_err(|e| e.to_string())?;
+    let held = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0;
+    Ok((!held).then_some(lock))
+}
+
 /// Waits for the pane's helper to exit, then stops the emulator, as long as
 /// `serial` still belongs to `name`. A serial can be reused by another
 /// emulator after this one stops.
-pub fn guard(name: &str, serial: &str, helper: i32) {
+///
+/// The check and the kill run under the AVD's boot lock, so a pane that
+/// reopens the AVD meanwhile keeps it. ADB can report the emulator offline
+/// for a moment, so a missing entry is retried for a few seconds.
+pub fn guard(name: &str, serial: &str, helper: i32, lock_dir: &Path) {
     while helper > 0 && unsafe { libc::kill(helper, 0) } == 0 {
         std::thread::sleep(Duration::from_millis(250));
     }
     let Some(adb) = tool("platform-tools/adb") else {
         return;
     };
-    if running(&adb)
-        .ok()
-        .and_then(|mut avds| avds.remove(name))
-        .as_deref()
-        == Some(serial)
-    {
-        let _ = output(Command::new(&adb).args(["-s", serial, "emu", "kill"]));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        // The pane's own leaf holds the lock until it exits, just after the
+        // helper. A lock still held at the deadline belongs to a new pane.
+        if let Ok(Some(_lock)) = boot_lock(lock_dir, name) {
+            match running_by(&adb, Some(deadline)).map(|mut avds| avds.remove(name)) {
+                Ok(Some(live)) if live == serial => {
+                    let _ = output_by(
+                        Command::new(&adb).args(["-s", serial, "emu", "kill"]),
+                        Instant::now() + Duration::from_secs(10),
+                    );
+                    return;
+                }
+                // Another emulator now owns the name.
+                Ok(Some(_)) => return,
+                Ok(None) | Err(_) => {}
+            }
+        }
+        std::thread::sleep(Duration::from_millis(250));
     }
 }
 
@@ -909,6 +1001,7 @@ mod tests {
             <node class="android.view.View" clickable="true" bounds="[0,230][400,270]">
               <node class="android.widget.TextView" text="Search settings" bounds="[0,235][200,265]"/>
             </node>
+            <node class="com.example.PinView" text="hunter2" password="true" bounds="[0,280][400,320]"/>
           </node>
         </hierarchy>"#;
         let snapshot = hierarchy(xml, 400, 800).unwrap();
@@ -928,6 +1021,8 @@ mod tests {
         assert_eq!(rows[4]["value"], "value");
         assert_eq!(rows[5]["value"], "");
         assert_eq!(rows[6]["label"], "Search settings");
+        let pin = rows.last().unwrap();
+        assert_eq!((&pin["label"], &pin["value"]), (&json!(""), &json!("")));
         assert!(hierarchy("<broken", 400, 800).is_err());
     }
 

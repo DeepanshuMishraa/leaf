@@ -246,6 +246,12 @@ mod tests {
         assert!(rows.iter().all(|row| row.icon == "iphone"));
     }
 
+    #[test]
+    fn android_emulators_show_a_smartphone_icon() {
+        let rows = simulators(&[Device::listed_android("Pixel_9")]);
+        assert_eq!(rows[0].icon, "smartphone");
+    }
+
     fn tree(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("leaf-palette-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

@@ -131,6 +131,21 @@ impl Device {
         }
     }
 
+    /// An Android emulator as `leaf sim list` would list it, for other
+    /// modules' tests.
+    #[cfg(test)]
+    pub fn listed_android(name: &str) -> Device {
+        Device {
+            body: Body::Galaxy,
+            ..Device::listed(
+                &format!("{}{name}", crate::androidsim::PREFIX),
+                name,
+                "Android 16",
+                "Shutdown",
+            )
+        }
+    }
+
     pub fn platform(&self) -> Platform {
         if self.body == Body::Galaxy {
             Platform::Android
@@ -1114,7 +1129,11 @@ fn open(udid: &str) -> Result<(), String> {
     if let Some(boot) = &_android_boot {
         // Rex may kill this process with the pane, so a guardian outside it
         // shuts the emulator down once the helper exits.
-        boot.guard(child.id())?;
+        if let Err(error) = boot.guard(child.id()) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
     }
     if let (Some(mut to_helper), Some(from_helper)) = (child.stdin.take(), child.stdout.take()) {
         for line in BufReader::new(from_helper).lines() {
@@ -1196,7 +1215,7 @@ fn command(args: &[String]) -> Result<(), SimError> {
         ["--android-guard", udid, serial, pid] => {
             let avd = androidsim::name(udid).ok_or(SimError::Usage)?;
             let pid = pid.parse().map_err(|_| SimError::Usage)?;
-            androidsim::guard(avd, serial, pid);
+            androidsim::guard(avd, serial, pid, &socket_dir()?);
             Ok(())
         }
         ["--android-drive", udid] if androidsim::name(udid).is_some() => {

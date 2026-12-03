@@ -54,11 +54,17 @@ complete -c leaf -n '__fish_seen_subcommand_from board whiteboard' -l export -r 
 complete -c leaf -n __fish_use_subcommand -a comments -d 'List saved diff comments'
 complete -c leaf -n '__fish_seen_subcommand_from comments' -l json -d 'Machine-readable JSON'
 
+# `leaf sim <action>`: check positions, so a diff ref named `sim` or an app
+# named `install` isn't taken for a command.
+function __leaf_sim_action
+    set -l words (commandline -opc)
+    test (count $words) -ge 3; and test "$words[2]" = sim; and contains -- $words[3] $argv
+end
 complete -c leaf -n __fish_use_subcommand -a sim -d 'Open and drive iOS and Android simulators'
-complete -c leaf -n '__fish_seen_subcommand_from sim; and not __fish_seen_subcommand_from install list open info snapshot screenshot tap swipe scroll type fill key button wait apps launch open-url help' -a 'install list open info snapshot screenshot tap swipe scroll type fill key button wait apps launch open-url help'
-complete -c leaf -n '__fish_seen_subcommand_from sim; and __fish_seen_subcommand_from install' -l platform -x -a 'ios android' -d 'Download models for this platform'
-complete -c leaf -n '__fish_seen_subcommand_from sim; and __fish_seen_subcommand_from install' -s y -l yes -d 'Install without prompting'
-complete -c leaf -n '__fish_seen_subcommand_from sim; and __fish_seen_subcommand_from list' -l json -d 'Machine-readable JSON'
-complete -c leaf -n '__fish_seen_subcommand_from sim; and __fish_seen_subcommand_from snapshot' -s i -d 'Show interactive elements'
-complete -c leaf -n '__fish_seen_subcommand_from sim; and __fish_seen_subcommand_from snapshot' -l diff -d 'Show changes'
-complete -c leaf -n '__fish_seen_subcommand_from sim; and __fish_seen_subcommand_from info snapshot screenshot tap swipe scroll type fill key button wait apps launch open-url' -l device -x -d 'Choose a device'
+complete -c leaf -n 'test (count (commandline -opc)) -eq 2; and test (commandline -opc)[2] = sim' -a 'install list open info snapshot screenshot tap swipe scroll type fill key button wait apps launch open-url help'
+complete -c leaf -n '__leaf_sim_action install' -l platform -x -a 'ios android' -d 'Download models for this platform'
+complete -c leaf -n '__leaf_sim_action install' -s y -l yes -d 'Install without prompting'
+complete -c leaf -n '__leaf_sim_action list' -l json -d 'Machine-readable JSON'
+complete -c leaf -n '__leaf_sim_action snapshot' -s i -d 'Show interactive elements'
+complete -c leaf -n '__leaf_sim_action snapshot' -l diff -d 'Show changes'
+complete -c leaf -n '__leaf_sim_action info snapshot screenshot tap swipe scroll type fill key button wait apps launch open-url' -l device -x -d 'Choose a device'

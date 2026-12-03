@@ -33,7 +33,7 @@
 
 use std::fmt;
 use std::fs;
-use std::io::{self, IsTerminal, Read as _, Write as _};
+use std::io::{self, IsTerminal, Read as _, Write};
 use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
@@ -337,19 +337,31 @@ fn select_platform() -> Result<Platform, ModelsFailed> {
         terminal::{Clear, ClearType, disable_raw_mode, enable_raw_mode},
     };
 
-    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+    // Draw on stderr when stdout is redirected, so `leaf sim install > log`
+    // still asks.
+    let mut out: Box<dyn Write> = if io::stdout().is_terminal() {
+        Box::new(io::stdout())
+    } else if io::stderr().is_terminal() {
+        Box::new(io::stderr())
+    } else {
+        return Err(ModelsFailed::Declined { interactive: false });
+    };
+    if !io::stdin().is_terminal() {
         return Err(ModelsFailed::Declined { interactive: false });
     }
     let failed = |cause| ModelsFailed::Disk {
         path: PathBuf::from("terminal"),
         cause,
     };
-    println!("Choose a simulator platform  ↑/↓ or 1/2, Enter to select, Esc to cancel");
+    writeln!(
+        out,
+        "Choose a simulator platform  ↑/↓ or 1/2, Enter to select, Esc to cancel"
+    )
+    .map_err(failed)?;
     enable_raw_mode().map_err(failed)?;
     let mut selected = Platform::Ios;
     let result = (|| {
         loop {
-            let mut out = io::stdout();
             for (platform, number, label, color) in [
                 (Platform::Ios, "1", "iPhone (iOS)", Color::Blue),
                 (Platform::Android, "2", "Android", Color::Green),
