@@ -20,10 +20,27 @@
 // pixels, row by row from the top.
 //
 // Environment: LEAF_BROWSER_URL (optional first page), LEAF_AGENT (named on
-// the start page), LEAF_BROWSER_DARK (1 for dark, 0 for light).
+// the start page), LEAF_BROWSER_DARK (1 for dark, 0 for light),
+// LEAF_BROWSER_LOG (set: debug lines on stderr, which leaf points at the log
+// file; see src/browserlog.rs).
 
 import AppKit
 import WebKit
+
+/// Debug lines for `LEAF_BROWSER_LOG`, on stderr. Safe from any queue.
+enum HelperLog {
+    static let on = !(ProcessInfo.processInfo.environment["LEAF_BROWSER_LOG"] ?? "").isEmpty
+    static let started = Date()
+
+    static func line(_ text: @autoclosure () -> String) {
+        guard on else { return }
+        let seconds = String(format: "%8.3f", Date().timeIntervalSince(started))
+        FileHandle.standardError.write(Data("[helper \(seconds)] \(text())\n".utf8))
+    }
+
+    /// The first few of a kind, then every hundredth, as leaf's log does.
+    static func worth(_ n: Int) -> Bool { n <= 3 || n % 100 == 0 }
+}
 
 /// What goes to leaf, framed, from one queue so messages never interleave.
 final class LeafOutput {
@@ -94,6 +111,11 @@ final class Surface: NSObject {
     var restoredCount = -1
     /// The toolbar button under the pointer, drawn lit.
     var hovered: ToolButton?
+    /// Counted for `HelperLog`: ops from leaf, on the main queue, and frames
+    /// sent and how the last one was captured, on `packing`.
+    var received = 0
+    var framesSent = 0
+    var capturedBy = ""
 
     static let busyRate: TimeInterval = 1.0 / 120
     static let idleRate: TimeInterval = 1.0 / 4
@@ -325,6 +347,9 @@ final class Surface: NSObject {
         window.orderFrontRegardless()
         listen()
         let initial = ProcessInfo.processInfo.environment["LEAF_BROWSER_URL"] ?? ""
+        HelperLog.line("started, macOS \(ProcessInfo.processInfo.operatingSystemVersionString); "
+            + "screens \(NSScreen.screens.map { NSStringFromRect($0.frame) }); window \(NSStringFromRect(window.frame)); "
+            + "page \(initial.isEmpty ? "start page" : initial)")
         if initial.isEmpty {
             browser.showHome()
             browser.focusAddress()
@@ -367,8 +392,15 @@ final class Surface: NSObject {
     }
 
     func received(_ line: Data) {
-        guard let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { return }
-        if object["op"] is String {
+        guard let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else {
+            HelperLog.line("couldn't read a line from leaf: \(String(decoding: line.prefix(200), as: UTF8.self))")
+            return
+        }
+        if let op = object["op"] as? String {
+            received += 1
+            if op == "resize" || HelperLog.worth(received) {
+                HelperLog.line("op \(received): \(String(decoding: line.prefix(200), as: UTF8.self))")
+            }
             handle(object)
         } else {
             browser.replied(line)
@@ -407,19 +439,30 @@ final class Surface: NSObject {
         guard window.frame.width > 1,
               let image = CGWindowListCreateImage(.null, .optionIncludingWindow, CGWindowID(window.windowNumber),
                                                   [.bestResolution, .boundsIgnoreFraming]) else {
+            packing.async { self.captured(by: "WebKit snapshot (no window server picture)") }
             return snapshot()
         }
         let content = size.width / window.frame.width
         packing.async {
             switch Surface.packed(image, content: content, width: Int(pixels.width), height: Int(pixels.height)) {
             case .frame(let body):
+                self.captured(by: "window server")
                 self.send(body: body)
             case .blank:
+                self.captured(by: "WebKit snapshot (window server picture was blank)")
                 DispatchQueue.main.async { self.snapshot() }
             case .unusual(let picture):
+                self.captured(by: "window server, redrawn (\(picture.width)x\(picture.height) for \(pixels))")
                 self.send(layers: [(picture, CGRect(origin: .zero, size: size))], size: size, pixels: pixels)
             }
         }
+    }
+
+    /// Logs how frames are captured whenever that changes. Runs on `packing`.
+    func captured(by way: String) {
+        guard HelperLog.on, way != capturedBy else { return }
+        capturedBy = way
+        HelperLog.line("capturing by \(way)")
     }
 
     /// No picture from the window server (the displays are asleep, say):
@@ -520,6 +563,8 @@ final class Surface: NSObject {
     func send(body: Data) {
         guard body != lastFrame else { return done() }
         lastFrame = body
+        framesSent += 1
+        if HelperLog.worth(framesSent) { HelperLog.line("sending frame \(framesSent), \(body.count) bytes") }
         // A changed frame keeps the busy rate, so an animation or a video
         // plays at full speed without input to wake it.
         DispatchQueue.main.async { self.busy() }
@@ -637,6 +682,7 @@ final class Surface: NSObject {
         pixels = CGSize(width: width.rounded(), height: height.rounded())
         size = NSSize(width: (width / self.scale).rounded(), height: (height / self.scale).rounded())
         place()
+        HelperLog.line("resized to \(pixels) pixels at scale \(self.scale); window \(NSStringFromRect(window.frame))")
         packing.async { self.lastFrame = nil }
         busy()
     }

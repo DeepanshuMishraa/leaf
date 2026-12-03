@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `leaf browser` draws the page in the pane again with the Homebrew and release builds, where the pane stayed blank and ignored the mouse and keys. The page loaded, but no frame reached the terminal. `leaf browser --overlay` wasn't affected (#119).
+- `LEAF_BROWSER_LOG=/path/to/file leaf browser` writes a debug log of the terminal leaf found, the pane size it asked for, how each frame was captured, and the frames sent and drawn. Attach it to an issue when the browser pane looks wrong (#119).
 - Shell completions for nushell (`completions/leaf.nu`) and PowerShell (`completions/leaf.ps1`). The Nix package installs both (#123).
 - Browse pull requests and issues on Codeberg or your Forgejo server with `leaf pr`. Open a link from any folder, or run `leaf pr` in a Forgejo checkout to list its items. `leaf diff` and the Code tab try `fj` first, then the Forgejo API. Set `FORGEJO_HOST` for a self-hosted instance and `FORGEJO_TOKEN` for private repository browsing. Forgejo support is read-only.
 - `.mdx` files open as Markdown, where they showed as source code with line numbers. The file picker lists them, `--type mdx` reads a file as Markdown, and links to raw `.mdx` files open as Markdown too. JSX isn't rendered: a component's tags are hidden and the text inside shows unformatted, and `import` and `export` lines show as a paragraph (#122).

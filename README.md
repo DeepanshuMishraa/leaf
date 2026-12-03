@@ -254,6 +254,8 @@ To point at UI, press `alt+p` (or the pointer button in the bar), click elements
 
 `leaf browser --overlay [url]` opens the earlier browser instead: a native window floating over the Rex pane, on the Mac only. **Minimal Address Bar** in the palette hides its address strip.
 
+A blank browser pane? Run it with a log and attach the file to an issue: `LEAF_BROWSER_LOG=/tmp/leaf-browser.log leaf browser https://example.com`. The log records what leaf found out about the terminal, the size it asked for, how the page was captured, and which frames were sent and drawn. Runs are appended to the same file.
+
 **Open Simulator…** (or `leaf sim open <udid>`) opens an iPhone Duo, iPhone 18 Pro Max or iPhone 17 Pro Max simulator on a 3D iPhone in a pane, macOS 13+ with Xcode. Other iPhones stay out of the list. The 3D phones (about 13 MB) aren't part of leaf: run `leaf sim install` (or **Install Simulator…** in the palette) once, which lists them, asks, downloads them and turns the simulator on. The iPhone Duo runs its own iOS and folds and opens with `cmd+f`. Your agent drives it, or any booted iPhone simulator, without screenshots: `leaf sim snapshot` lists the screen's elements from iOS accessibility, each with a ref, and `leaf sim tap @e3`, `fill`, `scroll`, `wait` and `launch` act on them (see `leaf sim help` and the `leaf-sim` skill).
 
 ### With Amber
