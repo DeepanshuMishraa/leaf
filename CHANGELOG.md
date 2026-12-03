@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Shell completions for nushell (`completions/leaf.nu`) and PowerShell (`completions/leaf.ps1`). The Nix package installs both (#123).
 - Browse pull requests and issues on Codeberg or your Forgejo server with `leaf pr`. Open a link from any folder, or run `leaf pr` in a Forgejo checkout to list its items. `leaf diff` and the Code tab try `fj` first, then the Forgejo API. Set `FORGEJO_HOST` for a self-hosted instance and `FORGEJO_TOKEN` for private repository browsing. Forgejo support is read-only.
 - `.mdx` files open as Markdown, where they showed as source code with line numbers. The file picker lists them, `--type mdx` reads a file as Markdown, and links to raw `.mdx` files open as Markdown too. JSX isn't rendered: a component's tags are hidden and the text inside shows unformatted, and `import` and `export` lines show as a paragraph (#122).
 - Play audio files with `leaf play song.mp3`: MP3, AAC and ALAC, FLAC, WAV, AIFF, CAF and Ogg Vorbis. A live spectrum moves with the sound, and the track's waveform is the seek bar, which a click or drag jumps along. `space` plays or pauses, `←/→` seek 5 seconds and `H`/`L` 30, `]` goes round 1×, 1.5× and 2×, `[` and `>` step down to 0.5× or up to 4×, all without changing the pitch, and `↑/↓` set the volume. On macOS 26 and later, captions show what's being said, with the spoken word marked, transcribed on the device by macOS's own speech recognition. Rebind the keys under `[keys.audio]`.

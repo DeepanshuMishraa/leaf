@@ -1,0 +1,141 @@
+# Completions for leaf. Install: add this line to your $PROFILE:
+#   . /path/to/completions/leaf.ps1
+# When nothing here matches, PowerShell completes file names.
+
+Register-ArgumentCompleter -Native -CommandName leaf -ScriptBlock {
+    param($wordToComplete, $commandAst, $cursorPosition)
+
+    $commands = [ordered]@{
+        'open'       = 'Read a PDF, office file, markdown file, HTML page, text file or web page'
+        'play'       = 'Play a song from a link or found by name'
+        'diff'       = 'Review a diff'
+        'pr'         = 'Pull requests and issues that concern you'
+        'plan'       = 'Review a plan block by block and send a verdict'
+        'review'     = 'Review changes file by file and send a verdict'
+        'agent'      = 'Set up agents, skills and plan review hooks'
+        'browser'    = 'Open a WebKit browser drawn in this terminal'
+        'board'      = 'Draw on a whiteboard with the agent'
+        'whiteboard' = 'Draw on a whiteboard with the agent'
+        'comments'   = 'List saved diff comments'
+        'ask'        = 'Ask an open agent about selected text'
+        'rex'        = 'Add or remove the Rex command palette actions'
+        'voice'      = 'Show or set the voice that reads aloud'
+        'voices'     = 'Pick a voice from every voice there is'
+        'font'       = 'Choose a reader font'
+        'agents'     = 'Pick the installed agent questions go to'
+        'version'    = 'Print the installed version'
+        'upgrade'    = 'Install the newest release'
+        'sponsor'    = 'Open the sponsor page in the browser'
+        'sponsors'   = 'Show everyone who sponsors leaf'
+    }
+
+    $diffFlags = [ordered]@{
+        '--staged' = 'Staged changes'
+        '-s'       = 'Staged changes'
+        '--branch' = 'This branch against its base branch'
+        '-b'       = 'This branch against its base branch'
+        '--inline' = 'One column, removed lines above added ones'
+        '-i'       = 'One column, removed lines above added ones'
+        '--base'   = 'Compare against a base'
+        '--range'  = 'Revision or revision range'
+        '-r'       = 'Revision or revision range'
+        '--patch'  = 'Diff or patch file'
+    }
+    $reviewFlags = [ordered]@{
+        '--wait'     = 'Block until the review is sent and print it'
+        '--print'    = 'Print the review instead of sending it to the agent'
+        '--reply-to' = 'Send into this Rex block'
+        '--result'   = 'Write the review to this file'
+    }
+
+    $merge = { param($a, $b) $all = [ordered]@{}; foreach ($d in $a, $b) { foreach ($k in $d.Keys) { $all[$k] = $d[$k] } }; $all }
+
+    $flags = @{
+        'open'       = [ordered]@{
+            '--database-url' = 'Open the PostgreSQL URL in DATABASE_URL'
+            '--type'         = 'Read the file in this format, whatever its name'
+        }
+        'diff'       = $diffFlags
+        'plan'       = & $merge $reviewFlags ([ordered]@{ '--title' = 'Name shown for the plan' })
+        'review'     = & $merge $reviewFlags $diffFlags
+        'browser'    = [ordered]@{ '--overlay' = 'Float a WebKit window over the Rex pane instead' }
+        'board'      = [ordered]@{ '--export' = 'Save the board as a picture' }
+        'whiteboard' = [ordered]@{ '--export' = 'Save the board as a picture' }
+        'comments'   = [ordered]@{ '--json' = 'Machine-readable JSON' }
+        'ask'        = [ordered]@{
+            '--title'    = 'Document name quoted in the prompt'
+            '--question' = 'Question to send with the selection'
+        }
+        'font'       = [ordered]@{ '--pick' = 'Show each font in open readers as you move to it' }
+        'upgrade'    = [ordered]@{ '--check' = 'Only say if there is a newer release' }
+        'update'     = [ordered]@{ '--check' = 'Only say if there is a newer release' }
+    }
+
+    $voices = @(
+        'en-US-EmmaMultilingualNeural', 'en-US-AriaNeural', 'en-US-GuyNeural',
+        'en-GB-SoniaNeural', 'en-GB-RyanNeural', 'en-AU-NatashaNeural', 'en-IN-NeerjaNeural'
+    )
+
+    # The words before the one being completed.
+    $words = @($commandAst.CommandElements |
+        Where-Object { $_.Extent.EndOffset -lt $cursorPosition -or ($_.Extent.EndOffset -eq $cursorPosition -and $wordToComplete -eq '') } |
+        ForEach-Object { $_.ToString() })
+    $sub = if ($words.Count -gt 1) { $words[1] } else { $null }
+    $prev = $words[-1]
+    # The words after the subcommand, so `leaf agent setup` sees `setup`.
+    $rest = if ($words.Count -gt 2) { @($words[2..($words.Count - 1)]) } else { @() }
+
+    $result = { param($text, $tip) [System.Management.Automation.CompletionResult]::new($text, $text, 'ParameterValue', $tip) }
+    $matching = { param($items) $items | Where-Object { $_ -like "$wordToComplete*" } }
+
+    if ($null -eq $sub) {
+        foreach ($name in $commands.Keys) {
+            if ($name -like "$wordToComplete*") { & $result $name $commands[$name] }
+        }
+        return
+    }
+
+    # Values for the flag just typed.
+    switch ($prev) {
+        '--type' { & $matching @('md', 'rst', 'html', 'txt') | ForEach-Object { & $result $_ 'Format' }; return }
+        '--base' {
+            $refs = git for-each-ref --format='%(refname:short)' refs/heads refs/remotes refs/tags 2>$null
+            & $matching @($refs) | ForEach-Object { & $result $_ 'Ref' }
+            return
+        }
+        { $_ -in '--range', '-r', '--reply-to', '--title', '--question' } { return }
+    }
+
+    if ($wordToComplete -like '-*' -and $flags.ContainsKey($sub)) {
+        $subFlags = $flags[$sub]
+        foreach ($flag in $subFlags.Keys) {
+            if ($flag -like "$wordToComplete*") {
+                [System.Management.Automation.CompletionResult]::new($flag, $flag, 'ParameterName', $subFlags[$flag])
+            }
+        }
+        return
+    }
+
+    switch ($sub) {
+        'agent' {
+            if ($rest.Count -eq 0) {
+                & $result 'setup' 'Set up agents and plan review hooks'
+                & $result 'skill' 'Print one skill for agents that take a file'
+            } elseif ($rest[0] -eq 'setup' -and $wordToComplete -like '-*') {
+                [System.Management.Automation.CompletionResult]::new('--yes', '--yes', 'ParameterName', 'Write without asking')
+                [System.Management.Automation.CompletionResult]::new('--dry-run', '--dry-run', 'ParameterName', 'Show what would change without writing')
+            } elseif ($rest[0] -eq 'skill' -and $rest.Count -eq 1) {
+                & $matching @('leaf', 'leaf-plan', 'leaf-review') | ForEach-Object { & $result $_ 'Skill' }
+            }
+        }
+        { $_ -in 'rex', 'plugin' } {
+            if ($rest.Count -eq 0) {
+                & $result 'install' 'Add the Rex command palette actions'
+                & $result 'uninstall' 'Remove the Rex command palette actions'
+            }
+        }
+        'browser' { if ($rest.Count -eq 0) { & $matching @('bar') | ForEach-Object { & $result $_ 'The overlay address bar' } } }
+        'font' { if ($rest.Count -eq 0) { & $matching @('list', 'select', 'reset') | ForEach-Object { & $result $_ 'Font action' } } }
+        'voice' { if ($rest.Count -eq 0) { & $matching $voices | ForEach-Object { & $result $_ 'Voice' } } }
+    }
+}

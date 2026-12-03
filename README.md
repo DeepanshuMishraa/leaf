@@ -32,7 +32,7 @@ From source (Linux also needs `build-essential pkg-config libclang-dev libasound
 cargo install leaf-reader
 ```
 
-`leaf upgrade` updates in place (Homebrew installs are left to `brew upgrade`). Shell completions are in `completions/` (fish: `leaf.fish`, zsh: `_leaf`).
+`leaf upgrade` updates in place (Homebrew installs are left to `brew upgrade`). Shell completions are in `completions/` (fish: `leaf.fish`, zsh: `_leaf`, nushell: `leaf.nu`, PowerShell: `leaf.ps1`).
 
 ## Reading
 

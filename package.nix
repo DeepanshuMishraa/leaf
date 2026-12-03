@@ -38,7 +38,10 @@ rustPlatform.buildRustPackage (finalAttrs: {
     installShellCompletion           \
         --cmd ${program}             \
         --fish completions/leaf.fish \
-        --zsh completions/_leaf
+        --zsh completions/_leaf      \
+        --nushell completions/leaf.nu
+    # The pinned nixpkgs predates installShellCompletion --powershell.
+    install -Dm644 completions/leaf.ps1 $out/share/powershell/${program}.Completion.ps1
   '';
 
   meta = with lib; {
