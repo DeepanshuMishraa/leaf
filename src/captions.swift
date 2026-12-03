@@ -22,7 +22,6 @@ struct Captions {
         }
         let url = URL(fileURLWithPath: args[1])
         let wanted = args.count >= 3 ? Locale(identifier: args[2]) : Locale.current
-        #if compiler(>=6.2)
         guard #available(macOS 26.0, *) else {
             fail("captions need macOS 26 or later, where SpeechTranscriber is")
         }
@@ -32,15 +31,8 @@ struct Captions {
             fail("transcription stopped: \(error.localizedDescription)")
         }
         exit(0)
-        #else
-        // Built with an SDK older than macOS 26 (as the release runners are),
-        // which has no SpeechTranscriber.
-        _ = (url, wanted)
-        fail("this leaf build has no captions; it was compiled without the macOS 26 SDK")
-        #endif
     }
 
-    #if compiler(>=6.2)
     @available(macOS 26.0, *)
     static func transcribe(url: URL, locale wanted: Locale) async throws {
         guard SpeechTranscriber.isAvailable else {
@@ -87,7 +79,6 @@ struct Captions {
         }
         try await reader.value
     }
-    #endif
 
     static func emit(_ object: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: object),
