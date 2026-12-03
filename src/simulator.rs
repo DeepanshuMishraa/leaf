@@ -79,7 +79,7 @@ enum Body {
     ProMax18,
     /// The iPhone 17 Pro Max.
     ProMax17,
-    Galaxy,
+    Pixel9,
 }
 
 impl Body {
@@ -112,7 +112,7 @@ impl Body {
             Body::Duo => "iphone-duo-open.usdz",
             Body::ProMax18 => "iphone.usdz",
             Body::ProMax17 => "iphone-17-pro-max.usdz",
-            Body::Galaxy => crate::simmodels::GALAXY.file,
+            Body::Pixel9 => crate::simmodels::PIXEL_9.file,
         }
     }
 }
@@ -132,7 +132,7 @@ impl Device {
     }
 
     pub fn platform(&self) -> Platform {
-        if self.body == Body::Galaxy {
+        if self.body == Body::Pixel9 {
             Platform::Android
         } else {
             Platform::Ios
@@ -306,7 +306,7 @@ pub fn devices() -> Result<Vec<Device>, String> {
             name: avd.name,
             state: if avd.booted { "Booted" } else { "Shutdown" }.into(),
             runtime: avd.runtime,
-            body: Body::Galaxy,
+            body: Body::Pixel9,
             version: Vec::new(),
         })),
         Err(error) if devices.is_empty() => return Err(error),
@@ -1647,7 +1647,7 @@ mod tests {
             (Body::Duo, Platform::Ios),
             (Body::ProMax18, Platform::Ios),
             (Body::ProMax17, Platform::Ios),
-            (Body::Galaxy, Platform::Android),
+            (Body::Pixel9, Platform::Android),
         ] {
             assert!(
                 platform
@@ -1783,7 +1783,7 @@ mod tests {
             name: "Pixel_8".into(),
             udid: "android-Pixel_8".into(),
             runtime: "Android 15".into(),
-            body: Body::Galaxy,
+            body: Body::Pixel9,
             ..device()
         };
         let android_prompt = prompt(&android, &shot, &ask);

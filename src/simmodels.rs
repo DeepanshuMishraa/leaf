@@ -28,8 +28,8 @@
 //! - iphone-17-pro-max.usdz: the iPhone 17 Pro Max in silver, supplied by
 //!   leaf's author. Screen _7ProMax_Screen, facing -Z, under cover glass
 //!   _7ProMax_glass.
-//! - galaxy-s26-ultra.usdz: the Galaxy model supplied for the Android pane.
-//!   Screen material Screen, facing +Z on the mesh’s local XY plane.
+//! - pixel-9.usdz: adapted from pixapexel's CC BY 4.0 Pixel 9 model. See
+//!   the README for attribution. Screen material Screen, facing +Z.
 
 use std::fmt;
 use std::fs;
@@ -78,11 +78,11 @@ const IOS_MODELS: [Model; 3] = [
     },
 ];
 
-pub const GALAXY: Model = Model {
-    file: "galaxy-s26-ultra.usdz",
-    phones: "Galaxy S26 Ultra",
-    bytes: 5_079_819,
-    sha256: "92acc696248a28a1d15685a23e88c7e3bfd2553d2ba1773e84a7ee34b0034658",
+pub const PIXEL_9: Model = Model {
+    file: "pixel-9.usdz",
+    phones: "Pixel 9",
+    bytes: 78_287,
+    sha256: "adfc60e1e5aefb52b8ecaf186d0ed08dba687b2813f6b1899a67c4fd796a334a",
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,13 +110,13 @@ impl Platform {
     pub(crate) fn models(self) -> &'static [Model] {
         match self {
             Self::Ios => &IOS_MODELS,
-            Self::Android => std::slice::from_ref(&GALAXY),
+            Self::Android => std::slice::from_ref(&PIXEL_9),
         }
     }
 }
 
 fn all_models() -> impl Iterator<Item = &'static Model> {
-    IOS_MODELS.iter().chain([&GALAXY])
+    IOS_MODELS.iter().chain([&PIXEL_9])
 }
 
 /// Why the models couldn't be installed or found.

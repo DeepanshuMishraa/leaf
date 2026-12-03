@@ -515,7 +515,7 @@ struct Phone {
 
     /// leaf's models, by file name (Rust's `Body::model` picks one).
     static let models: [String: Model] = [
-        "galaxy-s26-ultra.usdz": Model(screenMaterial: "Screen"),
+        "pixel-9.usdz": Model(screenMaterial: "Screen"),
         "iphone.usdz": Model(screenMaterial: "COLOUR_Cherry_Screen", onScreen: ["Front_Cam", "Front_Sensor"]),
         "iphone-duo-open.usdz": Model(screenMaterial: "COLOUR_Cherry_Screen", onScreen: ["Front_Cam", "Front_Sensor"]),
         "iphone-17-pro-max.usdz": Model(screenMaterial: "_7ProMax_Screen", facing: .minusZ, coverGlass: ["_7ProMax_glass"]),

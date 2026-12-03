@@ -3,9 +3,7 @@
 ## Unreleased
 
 - Editing and saving a CSV or TSV file keeps empty columns at the right edge (#125).
-- Open Android phone emulators on a 3D Galaxy in a Rex pane. `leaf sim install` offers iPhone and Android model downloads, and the same accessibility commands drive both platforms.
-
-<!-- TODO(license): Add attribution for the Galaxy S26 Ultra model. -->
+- Open Android phone emulators on a 3D Pixel 9 in a Rex pane. `leaf sim install` offers iPhone and Android model downloads, and the same accessibility commands drive both platforms.
 
 ## 0.20.2
 

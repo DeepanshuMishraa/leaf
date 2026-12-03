@@ -9,7 +9,7 @@ description: Drive a booted iOS Simulator or Android Emulator from the command l
 
 On iOS it drives a booted iPhone Duo, iPhone 18 Pro Max or iPhone 17 Pro Max: one open in a Leaf pane (the person sees a ring where you touch), Simulator.app's, or one booted with `xcrun simctl boot`. Other iPhones are left out. With more than one booted, add `--device <id>` to every command (`leaf sim list` shows the ids).
 
-On Android, install Android Emulator and SDK Platform-Tools, and create a phone AVD in Android Studio's Device Manager. If you installed the SDK to a custom directory, set `ANDROID_HOME` to it. Run `leaf sim install --platform android` to get the 3D Galaxy model for Rex. `leaf sim list` shows Android IDs such as `android-Pixel_8`. Open one with `leaf sim open android-Pixel_8` in Rex, or drive an emulator that is already booted.
+On Android, install Android Emulator and SDK Platform-Tools, and create a phone AVD in Android Studio's Device Manager. If you installed the SDK to a custom directory, set `ANDROID_HOME` to it. Run `leaf sim install --platform android` to get the 3D Pixel 9 model for Rex. `leaf sim list` shows Android IDs such as `android-Pixel_8`. Open one with `leaf sim open android-Pixel_8` in Rex, or drive an emulator that is already booted.
 
 ## The loop
 
