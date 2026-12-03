@@ -120,7 +120,7 @@ This is text to speech in the reader. leaf has no speech-to-text input. `a` star
 
 `leaf rex install` adds leaf to Rex's command palette (`cmd+shift+p`, type Leaf). Updates keep the plugin current. Actions:
 
-- Always: **Open Document…** (a floating picker), **Open Browser**, **Minimal Address Bar**, **Open Simulator…** (on a Mac once `leaf sim install` has run; **Install Simulator…** before), **Open Whiteboard**, **Review Diff**, **Review Staged Changes**, **Review This Branch**, **Pull Requests & Issues**, **Choose Agent…**
+- Always: **Open Document…** (a floating picker), **Open Browser**, **Minimal Address Bar**, **Open Simulator…** and **Open Android Simulator** (on a Mac once `leaf sim install` has run; **Install Simulator…** before), **Open Whiteboard**, **Review Diff**, **Review Staged Changes**, **Review This Branch**, **Pull Requests & Issues**, **Choose Agent…**
 - While a document or diff is open: **Ask Agent About Selection** (`⇧⌘A`)
 - While a document is open: **Read Aloud / Pause**, **Stop Reading Aloud**, **Read Faster**, **Read Slower**, **Next Sentence**, **Previous Sentence**, **Change Voice…**
 
