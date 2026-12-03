@@ -194,7 +194,9 @@ fn output_by(command: &mut Command, deadline: Instant) -> Result<Vec<u8>, String
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(format!("{program} didn't answer in time"));
+            return Err(format!(
+                "{program} didn't answer in time, so leaf stopped it. If ADB is stuck, run `adb kill-server` and try again."
+            ));
         }
         std::thread::sleep(Duration::from_millis(25));
     }
@@ -220,16 +222,18 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).trim().to_owned()
 }
 
+/// How long device discovery waits for ADB or the emulator to answer. A hung
+/// ADB then can't block `leaf sim list` or the iOS devices beside it. The
+/// first call can start the ADB server, which takes a few seconds.
+const DISCOVERY: Duration = Duration::from_secs(10);
+
 fn running(adb: &Path) -> Result<BTreeMap<String, String>, String> {
-    running_by(adb, None)
+    running_by(adb, Instant::now() + DISCOVERY)
 }
 
-/// `running`, with each ADB call stopped at `deadline` when one is given.
-fn running_by(adb: &Path, deadline: Option<Instant>) -> Result<BTreeMap<String, String>, String> {
-    let run = |command: &mut Command| match deadline {
-        Some(deadline) => output_by(command, deadline),
-        None => output(command),
-    };
+/// `running`, with each ADB call stopped at `deadline`.
+fn running_by(adb: &Path, deadline: Instant) -> Result<BTreeMap<String, String>, String> {
+    let run = |command: &mut Command| output_by(command, deadline);
     let devices = run(Command::new(adb).arg("devices"))?;
     let mut found = BTreeMap::new();
     for line in String::from_utf8_lossy(&devices).lines() {
@@ -271,7 +275,12 @@ pub fn avds() -> Result<Vec<Avd>, String> {
         .map(|adb| running(&adb))
         .transpose();
     let installed = tool("emulator/emulator")
-        .map(|emulator| output(Command::new(emulator).arg("-list-avds")))
+        .map(|emulator| {
+            output_by(
+                Command::new(emulator).arg("-list-avds"),
+                Instant::now() + DISCOVERY,
+            )
+        })
         .transpose();
     let running = match (&live, &installed) {
         (Err(error), Ok(None)) | (Ok(None), Err(error)) | (Err(error), Err(_)) => {
@@ -846,7 +855,7 @@ impl Boot {
                     lock_dir.join(format!("{PREFIX}{name}.log")).display()
                 ));
             }
-            let live = running_by(&boot.target.adb, Some(deadline));
+            let live = running_by(&boot.target.adb, deadline);
             if live
                 .as_ref()
                 .is_ok_and(|avds| avds.get(name) == Some(&boot.target.serial))
@@ -930,7 +939,7 @@ pub fn guard(name: &str, serial: &str, helper: i32, lock_dir: &Path) {
         // The pane's own leaf holds the lock until it exits, just after the
         // helper. A lock still held at the deadline belongs to a new pane.
         if let Ok(Some(_lock)) = boot_lock(lock_dir, name) {
-            match running_by(&adb, Some(deadline)).map(|mut avds| avds.remove(name)) {
+            match running_by(&adb, deadline).map(|mut avds| avds.remove(name)) {
                 Ok(Some(live)) if live == serial => {
                     let _ = output_by(
                         Command::new(&adb).args(["-s", serial, "emu", "kill"]),
@@ -1024,6 +1033,19 @@ mod tests {
         let pin = rows.last().unwrap();
         assert_eq!((&pin["label"], &pin["value"]), (&json!(""), &json!("")));
         assert!(hierarchy("<broken", 400, 800).is_err());
+    }
+
+    #[test]
+    fn a_command_that_hangs_past_its_deadline_is_stopped_with_an_error() {
+        let started = Instant::now();
+        let result = output_by(
+            Command::new("sleep").arg("5"),
+            started + Duration::from_millis(100),
+        );
+        assert!(result.unwrap_err().contains("didn't answer in time"));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let echoed = output_by(Command::new("echo").arg("hi"), started + DISCOVERY);
+        assert_eq!(echoed.unwrap(), b"hi\n");
     }
 
     #[test]

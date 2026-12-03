@@ -55,13 +55,34 @@ complete -c leaf -n __fish_use_subcommand -a comments -d 'List saved diff commen
 complete -c leaf -n '__fish_seen_subcommand_from comments' -l json -d 'Machine-readable JSON'
 
 # `leaf sim <action>`: check positions, so a diff ref named `sim` or an app
-# named `install` isn't taken for a command.
-function __leaf_sim_action
+# named `install` isn't taken for a command. `--device` can come before the
+# action, as `leaf sim` accepts it anywhere.
+function __leaf_sim_words
     set -l words (commandline -opc)
-    test (count $words) -ge 3; and test "$words[2]" = sim; and contains -- $words[3] $argv
+    test (count $words) -ge 2; and test "$words[2]" = sim; or return 1
+    set -l skip 0
+    for word in $words[3..-1]
+        if test $skip = 1
+            set skip 0
+        else if test "$word" = --device
+            set skip 1
+        else if not string match -q -- '--device=*' $word
+            echo $word
+        end
+    end
+    # A trailing `--device` still waits for its value.
+    test $skip = 0
+end
+function __leaf_sim_action
+    set -l words (__leaf_sim_words); or return 1
+    test (count $words) -ge 1; and contains -- $words[1] $argv
+end
+function __leaf_sim_needs_action
+    set -l words (__leaf_sim_words); or return 1
+    test (count $words) -eq 0
 end
 complete -c leaf -n __fish_use_subcommand -a sim -d 'Open and drive iOS and Android simulators'
-complete -c leaf -n 'test (count (commandline -opc)) -eq 2; and test (commandline -opc)[2] = sim' -a 'install list open info snapshot screenshot tap swipe scroll type fill key button wait apps launch open-url help'
+complete -c leaf -n __leaf_sim_needs_action -a 'install list open info snapshot screenshot tap swipe scroll type fill key button wait apps launch open-url help'
 complete -c leaf -n '__leaf_sim_action install' -l platform -x -a 'ios android' -d 'Download models for this platform'
 complete -c leaf -n '__leaf_sim_action install' -s y -l yes -d 'Install without prompting'
 complete -c leaf -n '__leaf_sim_action list' -l json -d 'Machine-readable JSON'
