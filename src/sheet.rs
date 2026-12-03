@@ -34,7 +34,7 @@ const ROWS: usize = 60;
 /// Columns on a page, counting the first column repeated on later ones.
 const COLUMNS: usize = 8;
 
-/// One sheet's cells, as text, without empty rows and columns at its edges.
+/// One sheet's cells, as text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sheet {
     pub name: String,
@@ -138,12 +138,13 @@ pub fn load(path: &Path) -> Result<Vec<Sheet>, SheetFailed> {
             })?;
             let text = String::from_utf8_lossy(&bytes);
             let delimiter = if ext == "tsv" { '\t' } else { delimiter(&text) };
-            Ok(vec![trim(Sheet {
+            let sheet = Sheet {
                 name: String::new(),
                 origin: (0, 0),
                 rows: parse_csv(&text, delimiter),
                 formulas: HashMap::new(),
-            })])
+            };
+            Ok(vec![trim(sheet, true)])
         }
         _ => workbook(path, &shown()),
     }
@@ -220,12 +221,13 @@ fn workbook(path: &Path, shown: &str) -> Result<Vec<Sheet>, SheetFailed> {
                     .collect()
             })
             .unwrap_or_default();
-        sheets.push(trim(Sheet {
+        let sheet = Sheet {
             name,
             origin,
             rows,
             formulas,
-        }));
+        };
+        sheets.push(trim(sheet, false));
     }
     Ok(sheets)
 }
@@ -397,9 +399,12 @@ fn parse_csv(text: &str, delimiter: char) -> Vec<Vec<String>> {
     }
 }
 
-/// Drops empty rows and columns from the sheet's edges, moving its origin.
-fn trim(mut sheet: Sheet) -> Sheet {
+/// Trims empty edges and moves the origin. CSV and TSV keep empty columns on
+/// the right because their fields are written back on save.
+fn trim(mut sheet: Sheet, keep_trailing_columns: bool) -> Sheet {
     let blank = |s: &String| s.trim().is_empty();
+    let preserved_width =
+        keep_trailing_columns.then(|| sheet.rows.iter().map(Vec::len).max().unwrap_or(0));
     while sheet.rows.last().is_some_and(|r| r.iter().all(blank)) {
         sheet.rows.pop();
     }
@@ -410,12 +415,14 @@ fn trim(mut sheet: Sheet) -> Sheet {
         .count();
     sheet.rows.drain(..top);
     sheet.origin.0 += top;
-    let width = sheet
-        .rows
-        .iter()
-        .map(|r| r.iter().rposition(|c| !blank(c)).map_or(0, |i| i + 1))
-        .max()
-        .unwrap_or(0);
+    let width = preserved_width.unwrap_or_else(|| {
+        sheet
+            .rows
+            .iter()
+            .map(|r| r.iter().rposition(|c| !blank(c)).map_or(0, |i| i + 1))
+            .max()
+            .unwrap_or(0)
+    });
     let left = sheet
         .rows
         .iter()
@@ -690,17 +697,18 @@ mod tests {
                 .map(|row| row.iter().map(|c| c.to_string()).collect())
                 .collect()
         };
-        let sheet = trim(Sheet {
+        let sheet = Sheet {
             name: "S".into(),
             origin: (0, 0),
             rows: s(&[
-                &["", "", ""],
-                &["", "a", "b"],
-                &["", "c", ""],
-                &["", "", ""],
+                &["", "", "", ""],
+                &["", "a", "b", ""],
+                &["", "c", "", ""],
+                &["", "", "", ""],
             ]),
             formulas: HashMap::new(),
-        });
+        };
+        let sheet = trim(sheet, false);
         assert_eq!(sheet.origin, (1, 1));
         assert_eq!(sheet.rows, s(&[&["a", "b"], &["c", ""]]));
     }

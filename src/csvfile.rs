@@ -223,4 +223,32 @@ mod tests {
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    #[test]
+    fn saving_an_edit_keeps_trailing_empty_columns() {
+        let dir = std::env::temp_dir().join(format!("leaf-csv-cols-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, sep) in [("people.csv", ','), ("people.tsv", '\t')] {
+            let path = dir.join(name);
+            std::fs::write(
+                &path,
+                format!("Name{sep}Age\nAda{sep}36\n{sep}{sep}{sep}\n"),
+            )
+            .unwrap();
+
+            let mut sheet = crate::sheet::load(&path).unwrap().remove(0);
+            sheet.rows[1][1] = "37".into();
+            CsvFile::detect(&path)
+                .unwrap()
+                .save(&sheet.rows, sheet.origin)
+                .unwrap();
+
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                format!("Name{sep}Age{sep}{sep}\nAda{sep}37{sep}{sep}\n"),
+                "{name}"
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
