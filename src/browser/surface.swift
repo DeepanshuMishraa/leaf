@@ -40,6 +40,33 @@ enum HelperLog {
 
     /// The first few of a kind, then every hundredth, as leaf's log does.
     static func worth(_ n: Int) -> Bool { n <= 3 || n % 100 == 0 }
+
+    /// The scheme and host of a page, and nothing that may hold a secret:
+    /// no user, path, query or fragment. People attach this log to issues.
+    static func site(of address: String) -> String {
+        if address.isEmpty { return "start page" }
+        guard let parts = URLComponents(string: address), let host = parts.host, !host.isEmpty else {
+            return "an address (not shown)"
+        }
+        let port = parts.port.map { ":\($0)" } ?? ""
+        return "\(parts.scheme ?? "?")://\(host)\(port)"
+    }
+
+    /// An op from leaf without what was typed or pasted: sizes, positions
+    /// and buttons only, and for keys whether they type text.
+    static func describe(op: String, _ object: [String: Any]) -> String {
+        let shown: [String]
+        switch op {
+        case "resize": shown = ["width", "height", "scale"]
+        case "mouse": shown = ["action", "button", "x", "y"]
+        case "scroll": shown = ["x", "y", "dx", "dy"]
+        default: shown = []
+        }
+        var parts = [op] + shown.compactMap { key in object[key].map { "\(key)=\($0)" } }
+        if op == "key" { parts.append((object["text"] as? String ?? "").isEmpty ? "named key" : "text key") }
+        if op == "text" { parts.append("\((object["text"] as? String ?? "").count) characters") }
+        return parts.joined(separator: " ")
+    }
 }
 
 /// What goes to leaf, framed, from one queue so messages never interleave.
@@ -349,7 +376,7 @@ final class Surface: NSObject {
         let initial = ProcessInfo.processInfo.environment["LEAF_BROWSER_URL"] ?? ""
         HelperLog.line("started, macOS \(ProcessInfo.processInfo.operatingSystemVersionString); "
             + "screens \(NSScreen.screens.map { NSStringFromRect($0.frame) }); window \(NSStringFromRect(window.frame)); "
-            + "page \(initial.isEmpty ? "start page" : initial)")
+            + "page \(HelperLog.site(of: initial))")
         if initial.isEmpty {
             browser.showHome()
             browser.focusAddress()
@@ -393,13 +420,13 @@ final class Surface: NSObject {
 
     func received(_ line: Data) {
         guard let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else {
-            HelperLog.line("couldn't read a line from leaf: \(String(decoding: line.prefix(200), as: UTF8.self))")
+            HelperLog.line("couldn't read a \(line.count)-byte line from leaf as JSON")
             return
         }
         if let op = object["op"] as? String {
             received += 1
             if op == "resize" || HelperLog.worth(received) {
-                HelperLog.line("op \(received): \(String(decoding: line.prefix(200), as: UTF8.self))")
+                HelperLog.line("op \(received): \(HelperLog.describe(op: op, object))")
             }
             handle(object)
         } else {
