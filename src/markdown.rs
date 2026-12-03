@@ -326,8 +326,9 @@ impl Source for MarkdownSource {
 }
 
 /// MDX is Markdown with JSX mixed in. Most MDX files are plain Markdown with
-/// front matter, so they read as Markdown. JSX tags, `import` and `export`
-/// lines show as written.
+/// front matter, so they read as Markdown. JSX is read as HTML: a component's
+/// tags are hidden and the text inside shows unformatted, and `import` and
+/// `export` lines show as a paragraph.
 const EXTENSIONS: [&str; 3] = ["md", "markdown", "mdx"];
 
 pub fn is_markdown(path: &Path) -> bool {
