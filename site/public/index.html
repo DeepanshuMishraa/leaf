@@ -703,6 +703,7 @@
   <symbol id="i-board" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/></symbol>
   <symbol id="i-db" viewBox="0 0 24 24"><ellipse cx="12" cy="5.5" rx="7.5" ry="3"/><path d="M4.5 5.5v13c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3v-13M4.5 12c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3"/></symbol>
   <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9.5h18M3 15h18M9 4v16"/></symbol>
+  <symbol id="i-audio" viewBox="0 0 24 24"><path d="M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4"/></symbol>
   <symbol id="i-arrow" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5"/></symbol>
   <symbol id="i-plus" viewBox="0 0 16 16"><path class="plus" d="M8 3v10M3 8h10"/></symbol>
   <symbol id="i-pr"viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5v7M18 15.5V10a3 3 0 0 0-3-3h-4M13 4.5 10.5 7 13 9.5"/></symbol>
@@ -720,8 +721,9 @@
       <a href="#board" style="--c: var(--gold)"><i class="tile"><svg><use href="#i-board"/></svg></i><span><b>Whiteboard</b>Sketch with your agent</span></a>
       <a href="#browser" style="--c: var(--web)"><i class="tile"><svg><use href="#i-web"/></svg></i><span><b>Browser</b>Point at a page, ask</span></a>
       <a href="#simulator" style="--c: var(--docs)"><i class="tile"><svg><use href="#i-phone"/></svg></i><span><b>Simulator</b>iPhone apps beside your agent</span></a>
-      <a href="#data" style="--c: var(--diff)"><i class="tile"><svg><use href="#i-db"/></svg></i><span><b>Databases <em>New</em></b>SQLite and Postgres tables</span></a>
+      <a href="#data" style="--c: var(--diff)"><i class="tile"><svg><use href="#i-db"/></svg></i><span><b>Databases</b>SQLite and Postgres tables</span></a>
       <a href="#sheets" style="--c: var(--gold)"><i class="tile"><svg><use href="#i-grid"/></svg></i><span><b>Spreadsheets</b>CSV and Excel in a grid</span></a>
+      <a href="#audio" style="--c: var(--diff)"><i class="tile"><svg><use href="#i-audio"/></svg></i><span><b>Audio <em>New</em></b>Files and music from the web</span></a>
       <a href="#rex" class="wide"><img src="rex.png" width="26" height="26" alt=""><span><b>Rex</b>Every action in the command palette</span></a>
     </div>
     <a class="opt heart" href="/sponsor" aria-label="Sponsor"><svg aria-hidden="true"><use href="#i-heart"/></svg><span>Sponsor</span></a>
@@ -737,7 +739,7 @@
   <header class="hero">
     <div class="hero-top" id="hero-top">
     <div class="orbit" id="orbit" aria-hidden="true"></div>
-    <a class="news ver" href="#data"><span class="news-tag">v0.20</span>Browse SQLite and Postgres in the terminal<svg class="news-go" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+    <a class="news ver" href="#audio"><span class="news-tag">v0.20.2</span>Play audio and music in the terminal<svg class="news-go" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-arrow"/></svg></a>
     <h1>
       <span class="line">Read <span class="chip" style="--c: var(--paper); --r: -2deg"><i class="tile"><svg><use href="#i-paper"/></svg></i>papers</span> <span class="chip" style="--c: var(--book); --r: 1.5deg"><i class="tile"><svg><use href="#i-book"/></svg></i>books</span> and <span class="chip" style="--c: var(--docs); --r: -1deg"><i class="tile"><svg><use href="#i-docs"/></svg></i>docs</span></span>
       <span class="line">Review <span class="chip" style="--c: var(--diff); --r: 1.5deg"><i class="tile"><svg><use href="#i-diff"/></svg></i>diffs</span> and <span class="chip" style="--c: var(--pr); --r: -1.5deg"><i class="tile"><svg><use href="#i-pr"/></svg></i>pull requests</span></span>
@@ -882,7 +884,7 @@
   </section>
 
   <section id="data">
-    <span class="pill">Databases · New</span>
+    <span class="pill">Databases</span>
     <h2>Your tables, <span class="hl" style="--hl: var(--hl-green)">without leaving the terminal</span>.</h2>
     <p class="sub">Open a SQLite file or a PostgreSQL URL. Browse tables and views in a grid, check a table's columns, and run read-only SQL with suggestions as you type. The view refreshes when another process writes.</p>
     <code class="run">leaf data.db</code>
@@ -915,6 +917,25 @@
         <li><span class="chip" style="--c: var(--paper)"><i class="tile"><svg><use href="#i-skill"/></svg></i>Ask</span><p>Send the selected cells and the header row to your agent with a question.</p><code class="key">@</code></li>
       </ul>
     </div>
+  </section>
+
+  <section id="audio">
+    <span class="pill">Audio · New</span>
+    <h2>Your music, <span class="hl" style="--hl: var(--hl-purple)">playing in the terminal</span>.</h2>
+    <p class="sub">Play an audio file, a YouTube, SoundCloud or Bandcamp link, or a few words to search YouTube Music for. A live spectrum moves with the sound, and the track's waveform is the seek bar: click or drag it to jump.</p>
+    <code class="run">leaf play daft punk one more time</code>
+    <div class="stage">
+      <span class="scribble" style="top: 16px; right: 7%; --r: 3deg">the waveform is the seek bar</span>
+      <img src="shots/audio.webp" width="1600" height="1043" loading="lazy" alt="leaf playing Outside by Calvin Harris and Ellie Goulding: a purple spectrum of bars, the track's waveform as a seek bar at 0:06, and the keys along the bottom.">
+    </div>
+    <div class="kinds card">
+      <ul>
+        <li><span class="chip" style="--c: var(--diff)"><i class="tile"><svg><use href="#i-audio"/></svg></i>Files</span><p>MP3, AAC, ALAC, FLAC, WAV, AIFF and Ogg, with title and artist from the tags.</p><code>leaf play song.mp3</code></li>
+        <li><span class="chip" style="--c: var(--web)"><i class="tile"><svg><use href="#i-web"/></svg></i>The web</span><p>Links and searches through yt-dlp. Kept tracks play again offline from the library.</p><code class="key">t</code></li>
+        <li><span class="chip" style="--c: var(--docs)"><i class="tile"><svg><use href="#i-docs"/></svg></i>Captions</span><p>What's being said, with the spoken word marked. Transcribed on the device, macOS 26 and later.</p><code class="key">c</code></li>
+      </ul>
+    </div>
+    <p class="note">Speed from 0.5× to 4× without changing the pitch. Links need <code>yt-dlp</code> and <code>ffmpeg</code>.</p>
   </section>
 
   <section id="rex">
