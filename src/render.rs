@@ -18,8 +18,6 @@ use crate::scheme::Colors;
 use crate::syntax;
 use crate::{font, math};
 
-/// Tallest an image gets, in rows, so one figure never fills several screens.
-const MAX_IMAGE_ROWS: u16 = 28;
 /// Rows held for a remote image whose size isn't known yet.
 const REMOTE_IMAGE_ROWS: u16 = 12;
 
@@ -191,15 +189,22 @@ const PIXELS_PER_COLUMN: u32 = 8;
 pub const PAGE_PIXELS: u32 = 1600;
 
 /// Terminal cell size for an image, given the column budget, the image's
-/// pixel size and a cell's pixel size (for its shape).
-pub fn image_cells(max_cols: u16, size: ImageSize, cell: (u16, u16)) -> (u16, u16) {
+/// pixel size, a cell's pixel size (for its shape) and the tallest a figure
+/// may get.
+pub fn image_cells(
+    max_cols: u16,
+    size: ImageSize,
+    cell: (u16, u16),
+    max_image_rows: u16,
+) -> (u16, u16) {
     let (width, height) = (size.pixels.0.max(1), size.pixels.1.max(1));
     let (cell_w, cell_h) = (cell.0.max(1) as u32, cell.1.max(1) as u32);
     let max_cols = max_cols.max(1);
+    let max_rows = max_image_rows.max(1);
     let (cols, tallest) = match size.kind {
         ImageKind::Figure => (
             (width.div_ceil(PIXELS_PER_COLUMN) as u16).clamp(1, max_cols),
-            MAX_IMAGE_ROWS,
+            max_rows,
         ),
         ImageKind::Page => (
             ((max_cols as u32 * width.min(PAGE_PIXELS)).div_ceil(PAGE_PIXELS) as u16)
@@ -886,6 +891,8 @@ struct Ctx<'a> {
     /// A terminal cell's size in pixels.
     cell: (u16, u16),
     family: Option<&'a str>,
+    /// Tallest an inline figure or equation gets, in rows.
+    max_image_rows: u16,
     quote_depth: usize,
     /// The reader font's size on the grid, measured on first use. `None`
     /// inside means the font is proportional and the terminal draws the grid.
@@ -1001,7 +1008,7 @@ impl Ctx<'_> {
         let height = h as f64 * f64::from(cols) / f64::from(natural);
         let row_height = f64::from(PIXELS_PER_COLUMN) * f64::from(self.cell.1.max(1))
             / f64::from(self.cell.0.max(1));
-        let rows = ((height / row_height).ceil() as u16).clamp(1, MAX_IMAGE_ROWS);
+        let rows = ((height / row_height).ceil() as u16).clamp(1, self.max_image_rows.max(1));
         (cols, rows)
     }
 
@@ -1249,7 +1256,7 @@ impl Ctx<'_> {
         let mut used: u16 = 0;
         for image in images {
             let (cols, rows) = match (self.image_sizes)(&image.href) {
-                Some(size) => image_cells(width, size, self.cell),
+                Some(size) => image_cells(width, size, self.cell, self.max_image_rows),
                 None if image.href.starts_with("http") => (width, REMOTE_IMAGE_ROWS),
                 None => continue,
             };
@@ -1959,9 +1966,20 @@ pub fn layout_with_colors(
     colors: MarkdownColors,
     link_urls: LinkUrls,
 ) -> Laid {
-    layout_reader(markdown, width, cell, image_sizes, colors, link_urls, None)
+    layout_reader(
+        markdown,
+        width,
+        cell,
+        image_sizes,
+        colors,
+        link_urls,
+        None,
+        crate::config::DEFAULT_MAX_IMAGE_ROWS,
+    )
 }
 
+/// Lays out a reader page. `max_image_rows` caps how tall an inline figure or equation gets.
+#[allow(clippy::too_many_arguments)]
 pub fn layout_reader(
     markdown: &str,
     width: u16,
@@ -1970,6 +1988,7 @@ pub fn layout_reader(
     colors: MarkdownColors,
     link_urls: LinkUrls,
     family: Option<&str>,
+    max_image_rows: u16,
 ) -> Laid {
     let mut ctx = Ctx {
         laid: Laid {
@@ -1981,6 +2000,7 @@ pub fn layout_reader(
         link_urls,
         cell,
         family,
+        max_image_rows,
         quote_depth: 0,
         grid_size: None,
     };
@@ -2504,20 +2524,66 @@ mod tests {
             pixels,
             kind: ImageKind::Page,
         };
+        let cap = crate::config::DEFAULT_MAX_IMAGE_ROWS;
         // A portrait page is as tall as its width makes it, past a figure's cap.
-        let (cols, rows) = image_cells(76, page((PAGE_PIXELS, PAGE_PIXELS * 1294 / 1000)), (8, 16));
+        let (cols, rows) = image_cells(
+            76,
+            page((PAGE_PIXELS, PAGE_PIXELS * 1294 / 1000)),
+            (8, 16),
+            cap,
+        );
         assert_eq!(cols, 76);
-        assert!(rows > MAX_IMAGE_ROWS, "{rows}");
+        assert!(rows > cap, "{rows}");
         // Widening the column zooms it.
         assert_eq!(
-            image_cells(152, page((PAGE_PIXELS, PAGE_PIXELS)), (8, 16)).0,
+            image_cells(152, page((PAGE_PIXELS, PAGE_PIXELS)), (8, 16), cap).0,
             152
         );
         // Half a page wide takes half the column.
-        assert_eq!(image_cells(76, page((PAGE_PIXELS / 2, 100)), (8, 16)).0, 38);
+        assert_eq!(
+            image_cells(76, page((PAGE_PIXELS / 2, 100)), (8, 16), cap).0,
+            38
+        );
         // A figure keeps its cap.
         let figure = ImageSize::from((PAGE_PIXELS, PAGE_PIXELS * 2));
-        assert_eq!(image_cells(76, figure, (8, 16)).1, MAX_IMAGE_ROWS);
+        assert_eq!(image_cells(76, figure, (8, 16), cap).1, cap);
+    }
+
+    #[test]
+    fn max_image_rows_caps_figures_and_not_pages() {
+        let figure = ImageSize::from((160, 2000));
+        for (cap, expected) in [(0, 1), (5, 5), (28, 28), (80, 80)] {
+            assert_eq!(image_cells(76, figure, (8, 16), cap), (20, expected));
+        }
+        let page = ImageSize {
+            pixels: (PAGE_PIXELS, PAGE_PIXELS),
+            kind: ImageKind::Page,
+        };
+        let capped = image_cells(76, page, (8, 16), 1);
+        assert!(capped.1 > 28, "{}", capped.1);
+        assert_eq!(capped, image_cells(76, page, (8, 16), 28));
+    }
+
+    #[test]
+    fn display_math_stops_at_max_image_rows() {
+        let sizes = |_: &str| Some(ImageSize::from((80, 4000)));
+        let lay_out = |max_image_rows| {
+            layout_reader(
+                "$$x$$",
+                76,
+                (8, 16),
+                &sizes,
+                MarkdownColors::uniform(Color::Blue),
+                LinkUrls::Show,
+                None,
+                max_image_rows,
+            )
+        };
+        assert_eq!(
+            lay_out(crate::config::DEFAULT_MAX_IMAGE_ROWS).figures[0].rows,
+            28
+        );
+        assert_eq!(lay_out(100).figures[0].rows, 100);
     }
 
     fn plain_cells(text: &str) -> Vec<Cell<'static>> {
@@ -2688,6 +2754,7 @@ mod tests {
             MarkdownColors::uniform(Color::Blue),
             LinkUrls::Show,
             Some("Georgia"),
+            crate::config::DEFAULT_MAX_IMAGE_ROWS,
         );
         let wide = layout_reader(
             md,
@@ -2697,6 +2764,7 @@ mod tests {
             MarkdownColors::uniform(Color::Blue),
             LinkUrls::Show,
             Some("Georgia"),
+            crate::config::DEFAULT_MAX_IMAGE_ROWS,
         );
         assert_eq!(narrow.text, wide.text);
         assert_eq!(
@@ -2717,6 +2785,7 @@ mod tests {
             MarkdownColors::uniform(Color::Blue),
             LinkUrls::Show,
             Some("Georgia"),
+            crate::config::DEFAULT_MAX_IMAGE_ROWS,
         );
         let math_row = laid
             .rows
@@ -2750,6 +2819,7 @@ mod tests {
                 MarkdownColors::uniform(Color::Blue),
                 LinkUrls::Show,
                 family,
+                crate::config::DEFAULT_MAX_IMAGE_ROWS,
             )
         };
         let terminal = reader(None);
@@ -2787,6 +2857,7 @@ mod tests {
             MarkdownColors::uniform(Color::Blue),
             LinkUrls::Show,
             Some(serif),
+            crate::config::DEFAULT_MAX_IMAGE_ROWS,
         );
         let text: String = laid.text.iter().collect();
         let row_of = |needle: &str| laid.locate(text.find(needle).expect("in the text")).0;

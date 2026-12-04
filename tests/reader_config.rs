@@ -53,6 +53,7 @@ fn invalid_config_is_reported_before_document_loading() {
     let path = fixture.0.join("config/leaf/config.toml");
     for config in [
         "[reader]\nmax_width = 0",
+        "[reader]\nmax_image_rows = 0",
         "[readre]",
         "[reader]\nmax_wdth = 90",
         "[reader",
