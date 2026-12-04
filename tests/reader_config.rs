@@ -22,7 +22,7 @@ impl Fixture {
         Self(root)
     }
 
-    fn command(&self) -> Command {
+    fn command(&self, target: &str) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_leaf"));
         command.current_dir(&self.0).env_clear();
         for (name, folder) in [
@@ -36,7 +36,7 @@ impl Fixture {
         ] {
             command.env(name, self.0.join(folder));
         }
-        command.args(["open", "missing.md"]);
+        command.args(["open", target]);
         command
     }
 }
@@ -58,7 +58,7 @@ fn invalid_config_is_reported_before_document_loading() {
         "[reader",
     ] {
         fs::write(&path, config).unwrap();
-        let output = fixture.command().output().unwrap();
+        let output = fixture.command("missing.md").output().unwrap();
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(!output.status.success(), "accepted {config:?}");
         assert!(error.contains(&path.display().to_string()), "{error}");
@@ -74,7 +74,7 @@ fn home_config_is_used_when_xdg_is_unset_or_empty() {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, "[reader]\nmax_width = 0").unwrap();
     for empty in [false, true] {
-        let mut command = fixture.command();
+        let mut command = fixture.command("missing.md");
         command.env_remove("XDG_CONFIG_HOME");
         if empty {
             command.env("XDG_CONFIG_HOME", "");
@@ -85,4 +85,46 @@ fn home_config_is_used_when_xdg_is_unset_or_empty() {
         assert!(error.contains(&path.display().to_string()), "{error}");
         assert!(error.contains("reader.max_width"), "{error}");
     }
+}
+
+#[test]
+fn postgres_urls_with_model_extensions_still_go_to_postgres() {
+    let fixture = Fixture::new();
+    for scheme in ["postgres", "postgresql"] {
+        let output = fixture
+            .command(&format!("{scheme}://localhost:invalid/assets.glb"))
+            .output()
+            .unwrap();
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(!output.status.success());
+        assert!(error.contains("PostgreSQL URL"), "{error}");
+    }
+
+    let output = fixture.command("assets.glb").output().unwrap();
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success());
+    assert!(error.contains("3D model"), "{error}");
+}
+
+#[test]
+fn a_sqlite_signature_takes_precedence_over_a_model_extension() {
+    let fixture = Fixture::new();
+    // A damaged database makes SQLite report an error before starting the TUI.
+    let mut damaged = [0; 512];
+    damaged[..16].copy_from_slice(b"SQLite format 3\0");
+    fs::write(fixture.0.join("catalog.obj"), damaged).unwrap();
+    let output = fixture.command("catalog.obj").output().unwrap();
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success());
+    assert!(error.contains("SQLite"), "{error}");
+
+    fs::write(
+        fixture.0.join("triangle.obj"),
+        "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
+    )
+    .unwrap();
+    let output = fixture.command("triangle.obj").output().unwrap();
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success());
+    assert!(error.contains("3D model"), "{error}");
 }

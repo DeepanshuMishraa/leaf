@@ -59,6 +59,7 @@ class Leaf < Formula
 
   def install
     bin.install "leaf"
+    prefix.install "LICENSE.assimp"
   end
 
   test do

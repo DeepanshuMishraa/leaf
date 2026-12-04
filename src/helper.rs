@@ -1,4 +1,4 @@
-//! leaf's native pane helpers (the WebKit browser and the iOS Simulator) are
+//! leaf's native helpers are
 //! compiled by build.rs and embedded in the leaf binary. Each is unpacked
 //! once per leaf version into the user's cache folder, with the files it
 //! reads beside it; nothing is installed in Applications.

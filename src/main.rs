@@ -53,6 +53,11 @@ mod markdown;
 mod math;
 mod memory;
 mod mermaid;
+mod model;
+#[cfg(any(target_os = "linux", all(test, target_os = "macos")))]
+mod modelrender;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod modelview;
 mod mono;
 mod news;
 mod office;
@@ -136,8 +141,9 @@ use viewer::ViewerOptions;
 /// The usage text, with `leaf sim` only on macOS, where simulators run.
 macro_rules! usage {
     ($sim:expr) => {
-        concat!("Usage: leaf [open] [file.pdf | file.epub | file.md | file.html | office file | picture | audio | url]   (nothing named: pick one)
+        concat!("Usage: leaf [open] [file.pdf | file.epub | file.md | file.html | office file | picture | audio | 3D model | url]   (nothing named: pick one)
        leaf [open] --type <md | rst | html | txt | language> <file>   read a file in a format its name doesn't show
+       leaf open --model <file>   open a local file as a 3D model on macOS or Linux
        leaf diff [options] [path | revision | pull request or merge request url]
        leaf pr [number | owner/repo#number | url]   browse your queue or the current repository; a link opens a pull request or issue
        leaf play <file | link | words>   play an audio file, a song from YouTube, YouTube Music, SoundCloud, Bandcamp or a Spotify link, or the best match for the words
@@ -546,6 +552,13 @@ fn board_command(path: &Path) -> ExitCode {
 fn main() -> ExitCode {
     memory::without_large_cache();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(target_os = "linux")]
+    if let [mode, path, terminal] = args.as_slice()
+        && mode == "--model-render-helper"
+        && terminal == "--terminal"
+    {
+        return modelrender::run(Path::new(path));
+    }
     // A leaf updated with `cargo install` brings its Rex plugin up to date. A
     // plugin that can't be refreshed keeps working as it was, so this is quiet.
     let installing = matches!(
@@ -581,6 +594,7 @@ fn main() -> ExitCode {
                 }
             },
             [flag, block] if flag == "--beside" => pick_and_open(Some(block)),
+            [flag, path] if flag == "--model" => open_model(Path::new(path)),
             [flag, path] if flag == "--list" => list_documents(path, false),
             [flag, path, recent] if flag == "--list" && recent == "--recent" => {
                 list_documents(path, true)
@@ -1126,6 +1140,13 @@ fn open(first: &str, format: Option<format::Format>) -> ExitCode {
                 config.keys.db_input,
             );
         }
+        if pending.is_none()
+            && format.is_none()
+            && !is_url(&target)
+            && model::recognizes(&source_path)
+        {
+            return open_model(&source_path);
+        }
         // Audio files picked here play in the player. Music from the web
         // plays only with `leaf play`, so a YouTube link still reads as a page.
         if pending.is_none()
@@ -1229,6 +1250,16 @@ fn open(first: &str, format: Option<format::Format>) -> ExitCode {
                 );
                 return ExitCode::from(1);
             }
+        }
+    }
+}
+
+fn open_model(path: &Path) -> ExitCode {
+    match model::open(path) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("leaf: {error}");
+            ExitCode::FAILURE
         }
     }
 }

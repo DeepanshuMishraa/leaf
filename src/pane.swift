@@ -1,4 +1,4 @@
-// Shared by Leaf's native pane helpers (src/browser.swift, src/simulator.swift):
+// Shared by Leaf's native pane helpers:
 // a borderless window kept exactly over one Rex block.
 //
 // Rex draws its blocks itself and has no way to host a native view, so a
