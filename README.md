@@ -26,7 +26,7 @@ Homebrew:
 brew install deepanshumishraa/tap/leaf
 ```
 
-From source (Linux also needs `build-essential pkg-config libclang-dev libasound2-dev libfontconfig1`. On macOS, install CMake and the Xcode Command Line Tools. The iPhone Duo's hinge also needs Xcode's iOS Simulator SDK):
+From source (Linux also needs `build-essential cmake pkg-config libclang-dev libasound2-dev libfontconfig1 zlib1g-dev`. On macOS, install CMake and the Xcode Command Line Tools. The iPhone Duo's hinge also needs Xcode's iOS Simulator SDK):
 
 ```sh
 cargo install leaf-reader
@@ -267,9 +267,9 @@ Agents use `leaf sim snapshot` to read accessibility elements and `leaf sim tap 
 
 ### 3D models
 
-Run `leaf open model.glb` on macOS 13 or later, in a local Rex pane or a Kitty graphics terminal such as Ghostty or kitty outside tmux. In Rex you can also pick a model with **Leaf: Open Document…**. Drag or use the arrow keys to orbit, shift-drag to pan, and scroll or press `+` / `-` to zoom. Press `0` to fit the model, `w` to toggle wireframe, and `esc` to return to the shell.
+Run `leaf open model.glb` in a Kitty graphics terminal such as Ghostty or kitty outside tmux. It works on Linux and macOS 13 or later. On macOS, the same command also works in a local Rex pane, and Rex lists models under **Leaf: Open Document…**. Drag or use the arrow keys to orbit, shift-drag to pan, and scroll or press `+` / `-` to zoom. Press `0` to fit the model, `w` to toggle wireframe, and `esc` to return to the shell.
 
-Leaf opens USD and USDZ, OBJ, STL, PLY, Collada, Alembic, and SceneKit files through macOS. The bundled Assimp importer adds glTF, GLB, FBX, 3DS, 3MF, and [other formats](https://github.com/assimp/assimp/blob/v6.0.6/doc/Fileformats.md). Keep textures and other sidecar files with the model. Import fidelity varies by format, especially for materials and animation. For a model with an ambiguous extension such as `.x`, run `leaf open --model FILE`.
+The bundled Assimp importer reads GLB, glTF, FBX, OBJ, STL, PLY, 3MF, and [other formats](https://github.com/assimp/assimp/blob/v6.0.6/doc/Fileformats.md). Linux draws static triangle meshes with material colors and base-color textures in software. On macOS, Leaf also uses the system importers for formats such as USDZ, Alembic, and SceneKit files. Keep textures and other sidecar files with the model. Use `leaf open --model FILE` for ambiguous or extensionless files.
 
 ### With Amber
 

@@ -1,4 +1,4 @@
-//! Displays offscreen SceneKit frames through Kitty graphics and turns
+//! Displays offscreen model frames through Kitty graphics and turns
 //! terminal input into camera updates. The helper owns the scene and camera.
 
 use std::io::{self, IsTerminal, Read, Write};
@@ -20,7 +20,7 @@ use crossterm::{execute, queue};
 use image::RgbaImage;
 use ratatui::layout::Rect;
 use ratatui_image::picker::{Picker, ProtocolType};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use unicode_width::UnicodeWidthChar;
 
 use crate::kitty::{Image, Kitty};
@@ -35,8 +35,7 @@ pub struct TerminalView {
 
 impl TerminalView {
     pub fn enter() -> Result<Self, String> {
-        const NEEDS_TERMINAL: &str =
-            "Use a local Rex pane or a Kitty graphics terminal such as Ghostty outside tmux.";
+        const NEEDS_TERMINAL: &str = "Use a Kitty graphics terminal such as Ghostty outside tmux.";
         if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
             return Err(NEEDS_TERMINAL.into());
         }
@@ -216,7 +215,7 @@ impl Drop for Helper {
     }
 }
 
-// The pipe may stall during scene loading or Metal rendering. Read only
+// The pipe may stall during scene loading or rendering. Read only
 // when it has data, and service terminal input even between partial reads.
 fn read_interruptibly(
     reader: &mut (impl Read + AsRawFd),
@@ -284,15 +283,15 @@ impl ViewerInput {
     }
 }
 
-#[derive(Serialize)]
-struct Request {
-    width: u32,
-    height: u32,
-    orbit: [f32; 2],
-    pan: [f32; 2],
-    zoom: f32,
-    fit: bool,
-    wireframe: bool,
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Request {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) orbit: [f32; 2],
+    pub(crate) pan: [f32; 2],
+    pub(crate) zoom: f32,
+    pub(crate) fit: bool,
+    pub(crate) wireframe: bool,
 }
 
 struct Update {

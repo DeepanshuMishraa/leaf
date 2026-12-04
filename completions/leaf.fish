@@ -4,7 +4,7 @@ complete -c leaf -n __fish_use_subcommand -a open -d 'Read a PDF, office file, m
 # Any text file opens too, so every file is offered.
 complete -c leaf -n '__fish_seen_subcommand_from open' -F
 complete -c leaf -n '__fish_seen_subcommand_from open' -l database-url -d 'Open the PostgreSQL URL in DATABASE_URL'
-complete -c leaf -n '__fish_seen_subcommand_from open' -l model -d 'Open a local file as a 3D model on macOS'
+complete -c leaf -n '__fish_seen_subcommand_from open' -l model -d 'Open a local file as a 3D model on macOS or Linux'
 complete -c leaf -n '__fish_seen_subcommand_from open' -l type -x -a 'md rst html txt' -d 'Read the file in this format, whatever its name'
 complete -c leaf -n __fish_use_subcommand -a diff -d 'Review a diff'
 complete -c leaf -n '__fish_seen_subcommand_from diff' -s s -l staged -d 'Staged changes'

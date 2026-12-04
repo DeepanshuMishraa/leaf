@@ -37,7 +37,7 @@ export extern "leaf" [
 # Read a PDF, office file, markdown file, HTML page, text file or web page
 export extern "leaf open" [
   --database-url             # Open the PostgreSQL URL in DATABASE_URL
-  --model                    # Open a local file as a 3D model on macOS
+  --model                    # Open a local file as a 3D model on macOS or Linux
   --type: string@"nu-complete leaf types" # Read the file in this format, whatever its name
   ...documents: path
 ]

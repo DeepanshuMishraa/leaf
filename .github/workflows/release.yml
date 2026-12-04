@@ -49,7 +49,7 @@ jobs:
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config libclang-dev libasound2-dev
+          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config libclang-dev libasound2-dev zlib1g-dev
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -101,7 +101,7 @@ jobs:
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config libclang-dev libasound2-dev
+          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config libclang-dev libasound2-dev zlib1g-dev
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -145,7 +145,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config libclang-dev libasound2-dev
+          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config libclang-dev libasound2-dev zlib1g-dev
 
       - uses: dtolnay/rust-toolchain@stable
         with:

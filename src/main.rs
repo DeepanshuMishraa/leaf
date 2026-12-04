@@ -54,7 +54,9 @@ mod math;
 mod memory;
 mod mermaid;
 mod model;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", all(test, target_os = "macos")))]
+mod modelrender;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod modelview;
 mod mono;
 mod news;
@@ -141,7 +143,7 @@ macro_rules! usage {
     ($sim:expr) => {
         concat!("Usage: leaf [open] [file.pdf | file.epub | file.md | file.html | office file | picture | audio | 3D model | url]   (nothing named: pick one)
        leaf [open] --type <md | rst | html | txt | language> <file>   read a file in a format its name doesn't show
-       leaf open --model <file>   open a local file as a 3D model on macOS
+       leaf open --model <file>   open a local file as a 3D model on macOS or Linux
        leaf diff [options] [path | revision | pull request or merge request url]
        leaf pr [number | owner/repo#number | url]   browse your queue or the current repository; a link opens a pull request or issue
        leaf play <file | link | words>   play an audio file, a song from YouTube, YouTube Music, SoundCloud, Bandcamp or a Spotify link, or the best match for the words
@@ -550,6 +552,13 @@ fn board_command(path: &Path) -> ExitCode {
 fn main() -> ExitCode {
     memory::without_large_cache();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(target_os = "linux")]
+    if let [mode, path, terminal] = args.as_slice()
+        && mode == "--model-render-helper"
+        && terminal == "--terminal"
+    {
+        return modelrender::run(Path::new(path));
+    }
     // A leaf updated with `cargo install` brings its Rex plugin up to date. A
     // plugin that can't be refreshed keeps working as it was, so this is quiet.
     let installing = matches!(

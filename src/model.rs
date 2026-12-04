@@ -1,5 +1,6 @@
 //! Opens local models in Rex or a Kitty graphics terminal. SceneKit and Model I/O read
-//! their own formats directly. Assimp translates the others into Collada.
+//! their own formats directly. Assimp imports the rest, and supplies meshes
+//! directly to the software renderer on Linux.
 
 use std::path::Path;
 
@@ -20,12 +21,12 @@ fn extension(path: &Path) -> Option<String> {
     path.extension()?.to_str().map(str::to_ascii_lowercase)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn imported_format(extension: &str) -> bool {
     asset_importer::is_extension_supported(&format!(".{extension}")).unwrap_or(false)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn imported_format(extension: &str) -> bool {
     matches!(
         extension,
@@ -35,10 +36,10 @@ fn imported_format(extension: &str) -> bool {
 
 #[derive(Debug, thiserror::Error)]
 pub enum OpenFailed {
-    #[cfg(not(target_os = "macos"))]
-    #[error("3D models need macOS 13 or later.")]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[error("3D models need Linux or macOS 13 or later.")]
     Platform,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[error("couldn't open {} as a 3D model. {reason}", path.display())]
     Model {
         path: std::path::PathBuf,
@@ -46,16 +47,111 @@ pub enum OpenFailed {
     },
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn open(_: &Path) -> Result<(), OpenFailed> {
     Err(OpenFailed::Platform)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn open(path: &Path) -> Result<(), OpenFailed> {
-    mac::open(path).map_err(|reason| OpenFailed::Model {
+    open_on_platform(path).map_err(|reason| OpenFailed::Model {
         path: path.to_owned(),
         reason,
+    })
+}
+
+#[cfg(target_os = "macos")]
+use mac::open as open_on_platform;
+
+#[cfg(target_os = "linux")]
+fn open_on_platform(path: &Path) -> Result<(), String> {
+    use std::process::Command;
+
+    let source = std::path::absolute(path).map_err(|error| error.to_string())?;
+    if !source
+        .metadata()
+        .map_err(|error| error.to_string())?
+        .is_file()
+    {
+        return Err("Name a model file.".into());
+    }
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let mut command = Command::new(executable);
+    command.arg("--model-render-helper").arg(source);
+    let title = path
+        .file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy();
+    crate::modelview::TerminalView::enter()?
+        .run(&mut command, &title)?
+        .then_some(())
+        .ok_or_else(|| {
+            "The viewer couldn't read any geometry. Check the file or export it as GLB or OBJ."
+                .into()
+        })
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn import(
+    source: &Path,
+    steps: asset_importer::postprocess::PostProcessSteps,
+) -> Result<asset_importer::Scene, String> {
+    use asset_importer::Importer;
+    use asset_importer::postprocess::PostProcessSteps;
+    use std::fs::File;
+    use std::io::Read;
+
+    let mut header = [0; 84];
+    let extensionless_stl = source.extension().is_none()
+        && File::open(source).is_ok_and(|mut file| {
+            let Ok(metadata) = file.metadata() else {
+                return false;
+            };
+            if file.read_exact(&mut header).is_err() {
+                return false;
+            }
+            let triangles = u64::from(u32::from_le_bytes([
+                header[80], header[81], header[82], header[83],
+            ]));
+            triangles > 0 && metadata.len() == 84 + triangles * 50
+        });
+    // Binary STL has no magic string. Supply the suffix Assimp uses to
+    // select the importer, without copying or renaming the original.
+    let temp;
+    let alias;
+    let file = if extensionless_stl {
+        temp = tempfile::tempdir().map_err(|error| error.to_string())?;
+        alias = temp.path().join("model.stl");
+        std::os::unix::fs::symlink(source, &alias)
+            .map_err(|error| format!("Couldn't prepare the STL file ({error})."))?;
+        &alias
+    } else {
+        source
+    };
+    Importer::new()
+        .import_file_with(file, |options| {
+            options.with_post_process(
+                steps
+                    | PostProcessSteps::TRIANGULATE
+                    | PostProcessSteps::GEN_SMOOTH_NORMALS
+                    | PostProcessSteps::VALIDATE_DATA_STRUCTURE,
+            )
+        })
+        .map_err(|error| {
+            format!(
+                "The importer couldn't read the file ({error}). Try exporting it as GLB or OBJ."
+            )
+        })
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn is_gltf(scene: &asset_importer::Scene) -> bool {
+    use asset_importer::metadata::common_metadata::SOURCE_FORMAT;
+
+    scene.metadata().is_ok_and(|metadata| {
+        metadata
+            .get_string(SOURCE_FORMAT)
+            .is_some_and(|format| format.starts_with("glTF"))
     })
 }
 
@@ -63,12 +159,8 @@ pub fn open(path: &Path) -> Result<(), OpenFailed> {
 mod mac {
     use super::{NATIVE, extension, imported_format};
     use crate::{agent, helper};
-    use asset_importer::Importer;
     use asset_importer::exporter::{Exporter, formats};
-    use asset_importer::metadata::common_metadata;
     use asset_importer::postprocess::PostProcessSteps;
-    use std::fs::File;
-    use std::io::Read;
     use std::path::Path;
     use std::process::Command;
 
@@ -157,56 +249,12 @@ mod mac {
             .ok_or_else(|| unreadable.into())
     }
 
-    fn is_binary_stl(source: &Path) -> bool {
-        let Ok(mut file) = File::open(source) else {
-            return false;
-        };
-        let Ok(metadata) = file.metadata() else {
-            return false;
-        };
-        let mut header = [0; 84];
-        if file.read_exact(&mut header).is_err() {
-            return false;
-        }
-        let triangles = u64::from(u32::from_le_bytes([
-            header[80], header[81], header[82], header[83],
-        ]));
-        triangles > 0 && metadata.len() == 84 + triangles * 50
-    }
-
     pub(super) fn convert(source: &Path, output: &Path) -> Result<bool, String> {
-        // Binary STL has no magic string. An alias supplies the suffix
-        // Assimp needs to select its STL importer without copying the mesh.
-        let alias;
-        let source = if source.extension().is_none() && is_binary_stl(source) {
-            alias = output.with_file_name("source.stl");
-            std::os::unix::fs::symlink(source, &alias)
-                .map_err(|error| format!("Couldn't prepare the STL file ({error})."))?;
-            &alias
-        } else {
-            source
-        };
-        let scene = Importer::new()
-            .import_file_with(source, |options| {
-                options.with_post_process(
-                    PostProcessSteps::TRIANGULATE
-                        | PostProcessSteps::GEN_SMOOTH_NORMALS
-                        | PostProcessSteps::VALIDATE_DATA_STRUCTURE,
-                )
-            })
-            .map_err(|error| {
-                format!(
-                    "The importer couldn't read the file ({error}). Try exporting it as GLB or OBJ."
-                )
-            })?;
+        let scene = super::import(source, PostProcessSteps::empty())?;
         if scene.num_meshes() == 0 {
             return Err("The file contains no meshes to display.".into());
         }
-        let gltf = scene.metadata().is_ok_and(|metadata| {
-            metadata
-                .get_string(common_metadata::SOURCE_FORMAT)
-                .is_some_and(|format| format.starts_with("glTF"))
-        });
+        let gltf = super::is_gltf(&scene);
         Exporter::new()
             .export_to_file(&scene, formats::COLLADA, output)
             .map_err(|error| format!("Couldn't prepare the scene for the viewer ({error})."))?;
