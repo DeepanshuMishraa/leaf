@@ -94,17 +94,22 @@ enum ModelScene {
         let source = images as NSString
         let changed = NSMutableString(string: images)
         let files = FileManager.default
+        let exportFolder = converted.deletingLastPathComponent().standardizedFileURL.path + "/"
         for match in pattern.matches(in: images, range: NSRange(location: 0, length: source.length)).reversed() {
             let range = match.range(at: 1)
             let name = source.substring(with: range)
             guard let path = name.removingPercentEncoding else { continue }
-            let sidecar = URL(fileURLWithPath: path, relativeTo: converted).absoluteURL
+            let sidecar = URL(fileURLWithPath: path, relativeTo: converted).standardizedFileURL
+            // Only Assimp writes into the private export folder, so a file
+            // there is an embedded texture, even if the model's own folder
+            // holds a file with the same name.
+            let embedded = sidecar.path.hasPrefix(exportFolder) && files.fileExists(atPath: sidecar.path)
             // Assimp adds its own escaping to glTF URIs. Only paths from
             // other formats should use that once-decoded string literally.
             let external = gltf ? URL(string: path, relativeTo: original)?.absoluteURL
                 : URL(fileURLWithPath: path, relativeTo: original).absoluteURL
-            let candidate = [external, sidecar].compactMap { $0 }.first {
-                $0.isFileURL && files.fileExists(atPath: $0.path)
+            let candidate = embedded ? sidecar : external.flatMap {
+                $0.isFileURL && files.fileExists(atPath: $0.path) ? $0 : nil
             }
             if let candidate {
                 let escaped = candidate.absoluteString.replacingOccurrences(of: "&", with: "&amp;")

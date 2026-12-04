@@ -12,9 +12,23 @@ pub fn recognizes(path: &Path) -> bool {
     let Some(extension) = extension(path) else {
         return false;
     };
+    // `.abc` also names ABC music notation, which is text. Only binary
+    // Alembic archives open as models.
+    if extension == "abc" {
+        return is_alembic(path);
+    }
     // These extensions can also name everyday text or data files.
     !matches!(extension.as_str(), "xml" | "raw" | "txt" | "json" | "x")
         && (NATIVE.contains(&extension.as_str()) || imported_format(&extension))
+}
+
+// Alembic archives are Ogawa files or, in old exports, HDF5 files.
+fn is_alembic(path: &Path) -> bool {
+    use std::io::Read;
+
+    let mut magic = [0; 5];
+    std::fs::File::open(path).is_ok_and(|mut file| file.read_exact(&mut magic).is_ok())
+        && (&magic == b"Ogawa" || magic.starts_with(b"\x89HDF"))
 }
 
 fn extension(path: &Path) -> Option<String> {
@@ -82,13 +96,14 @@ fn open_on_platform(path: &Path) -> Result<(), String> {
         .file_name()
         .unwrap_or(path.as_os_str())
         .to_string_lossy();
-    crate::modelview::TerminalView::enter()?
-        .run(&mut command, &title)?
-        .then_some(())
-        .ok_or_else(|| {
+    match crate::modelview::TerminalView::enter()?.run(&mut command, &title)? {
+        crate::modelview::Outcome::Closed => Ok(()),
+        crate::modelview::Outcome::Rejected(reason) if !reason.is_empty() => Err(reason),
+        crate::modelview::Outcome::Rejected(_) => Err(
             "The viewer couldn't read any geometry. Check the file or export it as GLB or OBJ."
-                .into()
-        })
+                .into(),
+        ),
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -102,7 +117,9 @@ pub(crate) fn import(
     use std::io::Read;
 
     let mut header = [0; 84];
-    let extensionless_stl = source.extension().is_none()
+    let unknown_suffix = extension(source)
+        .is_none_or(|ext| !NATIVE.contains(&ext.as_str()) && !imported_format(&ext));
+    let binary_stl = unknown_suffix
         && File::open(source).is_ok_and(|mut file| {
             let Ok(metadata) = file.metadata() else {
                 return false;
@@ -119,7 +136,7 @@ pub(crate) fn import(
     // select the importer, without copying or renaming the original.
     let temp;
     let alias;
-    let file = if extensionless_stl {
+    let file = if binary_stl {
         temp = tempfile::tempdir().map_err(|error| error.to_string())?;
         alias = temp.path().join("model.stl");
         std::os::unix::fs::symlink(source, &alias)
@@ -158,6 +175,7 @@ pub(crate) fn is_gltf(scene: &asset_importer::Scene) -> bool {
 #[cfg(target_os = "macos")]
 mod mac {
     use super::{NATIVE, extension, imported_format};
+    use crate::modelview::Outcome;
     use crate::{agent, helper};
     use asset_importer::exporter::{Exporter, formats};
     use asset_importer::postprocess::PostProcessSteps;
@@ -220,8 +238,8 @@ mod mac {
                 .status()
                 .map_err(|error| format!("Couldn't start the viewer ({error})."))?;
             match status.code() {
-                Some(0) => Ok(true),
-                Some(65) => Ok(false),
+                Some(0) => Ok(Outcome::Closed),
+                Some(65) => Ok(Outcome::Rejected(String::new())),
                 _ => Err(format!("The viewer exited unexpectedly ({status}).")),
             }
         };
@@ -229,7 +247,7 @@ mod mac {
         let unreadable =
             "The viewer couldn't read any geometry. Check the file or export it as GLB or OBJ.";
         if let Some(ext) = extension(path).filter(|ext| NATIVE.contains(&ext.as_str())) {
-            if launch(&source, false)? {
+            if let Outcome::Closed = launch(&source, false)? {
                 return Ok(());
             }
             if !imported_format(&ext) {
@@ -244,9 +262,11 @@ mod mac {
             .map_err(|error| format!("Couldn't create a temporary folder ({error})."))?;
         let model = converted.path().join("model.dae");
         let gltf = convert(&source, &model)?;
-        launch(&model, gltf)?
-            .then_some(())
-            .ok_or_else(|| unreadable.into())
+        match launch(&model, gltf)? {
+            Outcome::Closed => Ok(()),
+            Outcome::Rejected(reason) if !reason.is_empty() => Err(reason),
+            Outcome::Rejected(_) => Err(unreadable.into()),
+        }
     }
 
     pub(super) fn convert(source: &Path, output: &Path) -> Result<bool, String> {
@@ -348,5 +368,21 @@ mod tests {
 
         assert!(!mac::convert(&input, &output).unwrap());
         mac::check(&output, &input);
+
+        let renamed = dir.path().join("triangle.bin");
+        std::fs::rename(&input, &renamed).unwrap();
+        assert!(!mac::convert(&renamed, &output).unwrap());
+    }
+
+    #[test]
+    fn abc_files_open_as_models_only_when_they_are_alembic_archives() {
+        let dir = tempfile::tempdir().unwrap();
+        let tune = dir.path().join("reel.abc");
+        std::fs::write(&tune, "X:1\nT:The Reel\nK:D\n|:DFA dAF:|\n").unwrap();
+        let archive = dir.path().join("shot.ABC");
+        std::fs::write(&archive, b"Ogawa\xff\x00\x01").unwrap();
+
+        assert!(!recognizes(&tune));
+        assert!(recognizes(&archive));
     }
 }

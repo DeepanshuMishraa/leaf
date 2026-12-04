@@ -52,7 +52,8 @@ impl Surface {
                     .to_file_path()
                     .ok()?
             } else {
-                base.join(&map.path)
+                // Models exported on Windows often name textures with `\`.
+                base.join(map.path.replace('\\', "/"))
             };
             image::open(path).ok().map(|image| image.into_rgba8())
         });

@@ -60,19 +60,22 @@ impl TerminalView {
         Ok(view)
     }
 
-    /// Returns false when the helper rejects the file before displaying it,
-    /// so the caller can try the other importer.
-    pub fn run(&mut self, command: &mut Command, title: &str) -> Result<bool, String> {
+    pub fn run(&mut self, command: &mut Command, title: &str) -> Result<Outcome, String> {
         let mut helper = Helper(
             command
                 .arg("--terminal")
                 .env("LEAF_MODEL_LIGHT", if self.light { "1" } else { "0" })
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null())
+                .stderr(Stdio::piped())
                 .spawn()
                 .map_err(|e| format!("Couldn't start the viewer ({e})."))?,
         );
+        let diagnostics = helper
+            .0
+            .stderr
+            .take()
+            .map(|stderr| std::thread::spawn(move || last_line(stderr)));
         let mut input = helper
             .0
             .stdin
@@ -90,22 +93,35 @@ impl TerminalView {
         };
         let mut ready = [0];
         match read_interruptibly(&mut output, &mut ready, || events.drain(self.cell)) {
-            Ok(false) => return Ok(true),
+            Ok(false) => return Ok(Outcome::Closed),
             Ok(true) if ready == [1] => {}
             Ok(true) => return Err("The viewer sent an invalid startup message.".into()),
             Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
                 let status = helper.0.wait().map_err(|e| e.to_string())?;
+                // A close key pressed as the helper gave up ends the run
+                // rather than reaching the fallback importer.
+                if !events.drain(self.cell).map_err(|e| e.to_string())? {
+                    return Ok(Outcome::Closed);
+                }
+                let reason = diagnostics
+                    .and_then(|thread| thread.join().ok())
+                    .unwrap_or_default();
                 return match status.code() {
-                    Some(65) => Ok(false),
+                    Some(65) => Ok(Outcome::Rejected(reason)),
                     Some(69) => Err("Couldn't start Metal to render the model.".into()),
-                    _ => Err(format!("The viewer exited unexpectedly ({status}).")),
+                    _ if reason.is_empty() => {
+                        Err(format!("The viewer exited unexpectedly ({status})."))
+                    }
+                    _ => Err(format!(
+                        "The viewer exited unexpectedly ({status}): {reason}"
+                    )),
                 };
             }
             Err(error) => return Err(error.to_string()),
         }
         self.interact(&mut input, &mut output, title, events)
             .map_err(|e| format!("The model viewer stopped ({e})."))?;
-        Ok(true)
+        Ok(Outcome::Closed)
     }
 
     fn interact(
@@ -117,9 +133,9 @@ impl TerminalView {
     ) -> io::Result<()> {
         loop {
             let (cols, rows) = events.size;
-            let update = std::mem::take(&mut events.update);
             let rect = Rect::new(0, 1, cols, rows.saturating_sub(2));
             let shown = if !rect.is_empty() {
+                let update = std::mem::take(&mut events.update);
                 let (width, height) = pixel_size(rect, self.cell);
                 let request = Request {
                     width,
@@ -144,6 +160,9 @@ impl TerminalView {
                     continue;
                 }
             } else {
+                // Keep camera input for when the pane is large enough to
+                // render, and wait for the next event instead of looping.
+                events.update.changed = false;
                 None
             };
             self.present(title, (cols, rows), shown.map(|image| (image, rect)))?;
@@ -206,7 +225,30 @@ impl Drop for TerminalView {
     }
 }
 
+/// How a viewer run ended.
+pub enum Outcome {
+    /// The person closed the viewer.
+    Closed,
+    /// The helper rejected the file before showing it, with its reason if it
+    /// gave one. The caller can try another importer or report the reason.
+    Rejected(String),
+}
+
 struct Helper(Child);
+
+// Reads the helper's diagnostics to the end, so a chatty helper never blocks
+// on a full pipe, and keeps the last line, which carries the reason.
+fn last_line(mut stderr: impl Read) -> String {
+    let mut bytes = Vec::new();
+    let _ = stderr.read_to_end(&mut bytes);
+    String::from_utf8_lossy(&bytes)
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
+        .to_owned()
+}
 
 impl Drop for Helper {
     fn drop(&mut self) {
@@ -432,6 +474,13 @@ mod tests {
         .unwrap();
         assert!(!completed);
         assert_eq!(frame, [b'x', 0]);
+    }
+
+    #[test]
+    fn helper_diagnostics_keep_the_last_reason_line() {
+        let stderr: &[u8] = b"warning: slow import\nThe importer couldn't read the file.\n\n";
+        assert_eq!(last_line(stderr), "The importer couldn't read the file.");
+        assert_eq!(last_line(&b""[..]), "");
     }
 
     #[test]
