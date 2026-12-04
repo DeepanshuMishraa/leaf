@@ -22,6 +22,7 @@ Run `leaf config keys` before you name an action. The names come from leaf itsel
 ```toml
 [reader]
 max_width = 100            # reading column, default 76
+max_image_rows = 60        # tallest an inline figure or equation gets, in rows, default 28
 colorful_markdown = true   # heading and link colors from the terminal palette, default false
 hide_link_urls = true      # no URL after a link's label, default false
 

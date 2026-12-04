@@ -18,6 +18,7 @@ use crate::readerkeys::{BookmarksAction, InkAction, ReaderAction};
 use crate::sheetkeys::SheetAction;
 
 pub const DEFAULT_MAX_WIDTH: u16 = 76;
+pub const DEFAULT_MAX_IMAGE_ROWS: u16 = 28;
 
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -144,14 +145,29 @@ keys_config! {
 #[serde(default, deny_unknown_fields)]
 pub struct ReaderConfig {
     pub max_width: u16,
+    /// Tallest an inline figure or equation gets, in rows.
+    pub max_image_rows: u16,
     pub colorful_markdown: bool,
     pub hide_link_urls: bool,
+}
+
+impl ReaderConfig {
+    fn check(&self) -> Result<(), String> {
+        if self.max_width == 0 {
+            return Err("reader.max_width must be an integer from 1 through 65535".into());
+        }
+        if self.max_image_rows == 0 {
+            return Err("reader.max_image_rows must be an integer from 1 through 65535".into());
+        }
+        Ok(())
+    }
 }
 
 impl Default for ReaderConfig {
     fn default() -> Self {
         Self {
             max_width: DEFAULT_MAX_WIDTH,
+            max_image_rows: DEFAULT_MAX_IMAGE_ROWS,
             colorful_markdown: false,
             hide_link_urls: false,
         }
@@ -338,11 +354,7 @@ pub fn load() -> Result<Config, ConfigFailed> {
         Err(error) => return Err(failed(error.to_string())),
     };
     let config: Config = toml::from_str(&text).map_err(|error| failed(error.to_string()))?;
-    if config.reader.max_width == 0 {
-        return Err(failed(
-            "reader.max_width must be an integer from 1 through 65535".into(),
-        ));
-    }
+    config.reader.check().map_err(failed)?;
     if !(outline::SIDEBAR_MIN..=outline::SIDEBAR_MAX).contains(&config.outline.width) {
         return Err(failed(format!(
             "outline.width must be from {} through {} columns; it is {}",
@@ -552,5 +564,23 @@ mod tests {
         assert!(!default.reader.hide_link_urls);
         assert!(hidden.reader.hide_link_urls);
         assert!(hidden.reader.colorful_markdown);
+    }
+
+    #[test]
+    fn max_image_rows_defaults_to_28_and_takes_a_custom_value() {
+        assert_eq!(Config::default().reader.max_image_rows, 28);
+        assert_eq!(
+            Config::default().reader.max_image_rows,
+            super::DEFAULT_MAX_IMAGE_ROWS
+        );
+        let config: Config = toml::from_str("[reader]\nmax_image_rows = 40").unwrap();
+        assert_eq!(config.reader.max_image_rows, 40);
+    }
+
+    #[test]
+    fn a_zero_max_image_rows_is_refused() {
+        let config: Config = toml::from_str("[reader]\nmax_image_rows = 0").unwrap();
+        let error = config.reader.check().unwrap_err();
+        assert!(error.contains("reader.max_image_rows"), "{error}");
     }
 }

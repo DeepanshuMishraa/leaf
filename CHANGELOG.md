@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Inline figures and equations can be taller than 28 rows. Set `[reader] max_image_rows` to the tallest they may get, in rows. The default stays 28 (#130).
 - Open 3D models such as GLB, FBX, OBJ, STL and USDZ with `leaf open FILE` in Ghostty and other Kitty graphics terminals on Linux and macOS, or in Rex on macOS. Drag to orbit, shift-drag to pan, scroll to zoom, and press `0` to fit or `w` to show wireframe (#128).
 - Right-clicking a page in `leaf browser` opens a working menu inside the terminal pane, without a second macOS menu blocking clicks (#127).
 - Editing and saving a CSV or TSV file keeps empty columns at the right edge (#125).

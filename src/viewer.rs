@@ -454,6 +454,8 @@ pub type StrokesListener = Box<dyn FnMut(&[Stroke])>;
 
 pub struct ViewerOptions {
     pub max_text_width: u16,
+    /// Tallest an inline figure or equation gets, in rows.
+    pub max_image_rows: u16,
     pub colorful_markdown: bool,
     pub hide_link_urls: bool,
     /// The keys the reader answers to, as `[keys.reader]` sets them.
@@ -503,6 +505,7 @@ impl Default for ViewerOptions {
     fn default() -> Self {
         ViewerOptions {
             max_text_width: crate::config::DEFAULT_MAX_WIDTH,
+            max_image_rows: crate::config::DEFAULT_MAX_IMAGE_ROWS,
             colorful_markdown: false,
             hide_link_urls: false,
             keys: KeysConfig::default(),
@@ -940,6 +943,7 @@ impl App {
             self.markdown_colors(),
             link_urls,
             family,
+            self.options.max_image_rows,
         ));
         self.laid.insert(page, (laid.clone(), markdown.is_empty()));
         laid
@@ -1860,13 +1864,11 @@ impl App {
                 if !self.protocols.contains_key(&key) {
                     // Only the rows on screen are drawn: protocols can't clip an image's top.
                     let (w, h) = pixels.dimensions();
-                    let rows = figure.rows as u32;
-                    let (y0, y1) = (
-                        h * from as u32 / rows,
-                        (h * to as u32 / rows)
-                            .max(h * from as u32 / rows + 1)
-                            .min(h),
-                    );
+                    let rows = u64::from(figure.rows);
+                    let y0 = (u64::from(h) * u64::from(from) / rows) as u32;
+                    let y1 = ((u64::from(h) * u64::from(to) / rows) as u32)
+                        .max(y0.saturating_add(1))
+                        .min(h);
                     let slice =
                         image::imageops::crop_imm(pixels.as_ref(), 0, y0, w, y1 - y0).to_image();
                     // Protocols never scale an image up, so it's sized to fill its cells first.
@@ -5732,6 +5734,64 @@ mod tests {
             .filter(|(image, _)| image.layer == 0)
             .map(|(image, _)| image.id)
             .collect()
+    }
+
+    /// A page with one tall figure that decodes to a solid rectangle.
+    struct Tall;
+
+    impl crate::doc::Source for Tall {
+        fn page(&self, _: usize) -> Rc<str> {
+            "Before\n\n![](leaf-image:tall)\n\nAfter".into()
+        }
+        fn image_size(&self, _: &str) -> Option<(u32, u32)> {
+            Some((160, 2000))
+        }
+        fn decode(&self, _: &str, _: u32) -> Option<RgbaImage> {
+            Some(RgbaImage::from_pixel(
+                160,
+                2000,
+                image::Rgba([0, 0, 255, 255]),
+            ))
+        }
+    }
+
+    fn tall_book() -> Doc {
+        Doc {
+            title: "Tall".into(),
+            page_count: None,
+            bookmarks: Vec::new(),
+            source: Box::new(Tall),
+        }
+    }
+
+    #[test]
+    fn a_tall_figure_grows_and_scrolls_when_max_image_rows_is_raised() {
+        let options = ViewerOptions {
+            max_image_rows: 100,
+            ..ViewerOptions::default()
+        };
+        let mut screen = Screen::new(tall_book(), 80, 20, options);
+        let mut frame = screen.draw();
+        assert!(frame.contains("Before"), "{frame}");
+        let rows = screen.app.laid(0).figures[0].rows;
+        assert!(rows > 28, "{rows}");
+        for _ in 0..20 {
+            if frame.contains("After") {
+                break;
+            }
+            frame = screen.press(KeyCode::Char(' '));
+        }
+        assert!(
+            frame.contains("After"),
+            "the end of the figure is reachable"
+        );
+    }
+
+    #[test]
+    fn a_tall_figure_stays_at_28_rows_by_default() {
+        let mut screen = Screen::new(tall_book(), 80, 20, ViewerOptions::default());
+        screen.draw();
+        assert_eq!(screen.app.laid(0).figures[0].rows, 28);
     }
 
     #[test]
