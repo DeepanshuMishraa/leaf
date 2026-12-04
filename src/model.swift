@@ -5,6 +5,17 @@ import SceneKit
 import SceneKit.ModelIO
 import simd
 
+private extension SCNNode {
+    var isVisibleInModel: Bool {
+        var current: SCNNode? = self
+        while let node = current {
+            if node.isHidden { return false }
+            current = node.parent
+        }
+        return true
+    }
+}
+
 struct ModelBounds {
     let center: SIMD3<Float>
     let radius: Float
@@ -13,7 +24,7 @@ struct ModelBounds {
         var low = SIMD3<Float>(repeating: .infinity)
         var high = SIMD3<Float>(repeating: -.infinity)
         scene.rootNode.enumerateHierarchy { node, _ in
-            guard let geometry = node.geometry, geometry.elementCount > 0 else { return }
+            guard let geometry = node.geometry, geometry.elementCount > 0, node.isVisibleInModel else { return }
             let (min, max) = geometry.boundingBox
             // Transform all eight corners. A rotated mesh's world extremes
             // can come from any of its corners.
@@ -50,7 +61,9 @@ enum ModelScene {
             // data initializer also works for files in Rex and temp folders.
             let data = try? Data(contentsOf: url, options: .mappedIfSafe)
             scene = data.flatMap {
-                let source = url == original ? $0 : resolveTextures(in: $0, from: assetDirectories)
+                let gltf = ProcessInfo.processInfo.environment["LEAF_MODEL_GLTF"] == "1"
+                let source = url == original ? $0 : resolveTextures(in: $0,
+                    converted: assetDirectories[0], original: assetDirectories[1], gltf: gltf)
                 return SCNSceneSource(data: source, options: options)?.scene(options: options)
             }
         } else {
@@ -67,7 +80,7 @@ enum ModelScene {
         return ModelBounds(scene: modelIOScene).map { (modelIOScene, $0) }
     }
 
-    private static func resolveTextures(in data: Data, from directories: [URL]) -> Data {
+    private static func resolveTextures(in data: Data, converted: URL, original: URL, gltf: Bool) -> Data {
         // The Collada data loader can resolve relative URLs against the
         // wrong directory. Assimp writes embedded textures next to the
         // converted scene and keeps external references relative to the model.
@@ -85,11 +98,14 @@ enum ModelScene {
             let range = match.range(at: 1)
             let name = source.substring(with: range)
             guard let path = name.removingPercentEncoding else { continue }
-            // A glTF URI may already be escaped before Assimp writes it.
-            let names = [path, path.removingPercentEncoding ?? path]
-            let candidate = directories.lazy.flatMap { directory in
-                names.lazy.map { URL(fileURLWithPath: $0, relativeTo: directory).absoluteURL }
-            }.first { files.fileExists(atPath: $0.path) }
+            let sidecar = URL(fileURLWithPath: path, relativeTo: converted).absoluteURL
+            // Assimp adds its own escaping to glTF URIs. Only paths from
+            // other formats should use that once-decoded string literally.
+            let external = gltf ? URL(string: path, relativeTo: original)?.absoluteURL
+                : URL(fileURLWithPath: path, relativeTo: original).absoluteURL
+            let candidate = [external, sidecar].compactMap { $0 }.first {
+                $0.isFileURL && files.fileExists(atPath: $0.path)
+            }
             if let candidate {
                 let escaped = candidate.absoluteString.replacingOccurrences(of: "&", with: "&amp;")
                 changed.replaceCharacters(in: range, with: escaped)
@@ -130,7 +146,7 @@ final class ModelCamera {
     private func addLighting(to scene: SCNScene) {
         var hasLights = false
         scene.rootNode.enumerateHierarchy { node, stop in
-            if node.light != nil {
+            if node.light != nil && node.isVisibleInModel {
                 hasLights = true
                 stop.pointee = true
             }
@@ -138,12 +154,13 @@ final class ModelCamera {
         guard !hasLights else { return }
 
         func light(_ type: SCNLight.LightType, intensity: CGFloat, angles: SIMD3<Float>) {
-            let node = SCNNode()
-            node.light = SCNLight()
-            node.light?.type = type
-            node.light?.intensity = intensity
-            node.simdEulerAngles = angles
-            node.addChildNode(node)
+            let lightNode = SCNNode()
+            let light = SCNLight()
+            light.type = type
+            light.intensity = intensity
+            lightNode.light = light
+            lightNode.simdEulerAngles = angles
+            scene.rootNode.addChildNode(lightNode)
         }
         light(.ambient, intensity: 350, angles: .zero)
         light(.directional, intensity: 1050, angles: SIMD3(-0.55, 0.45, 0))
@@ -159,8 +176,11 @@ final class ModelCamera {
         let direction = SIMD3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch))
         node.simdPosition = target + direction * distance
         node.simdLook(at: target)
-        optics.zNear = Double(max(modelBounds.radius * 0.001, distance - modelBounds.radius * 1.5))
-        optics.zFar = Double(distance + modelBounds.radius * 4 + simd_distance(target, modelBounds.center))
+        let depth = distance + simd_dot(target - modelBounds.center, direction)
+        let padding = modelBounds.radius * 1.5
+        let near = max(modelBounds.radius * 0.001, depth - padding)
+        optics.zNear = Double(near)
+        optics.zFar = Double(max(near + modelBounds.radius, depth + padding))
     }
 
     func orbit(x: Float, y: Float) {

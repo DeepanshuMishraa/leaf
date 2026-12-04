@@ -1085,9 +1085,6 @@ fn typed_open_command(args: &[String]) -> ExitCode {
 /// Reads `first`, in `format` when `--type` named one. Documents reached
 /// from it (links, neighbouring pictures) go by their own extensions.
 fn open(first: &str, format: Option<format::Format>) -> ExitCode {
-    if format.is_none() && !is_url(first) && model::recognizes(Path::new(first)) {
-        return open_model(Path::new(first));
-    }
     let mut format = format;
     let config = match config::load() {
         Ok(config) => config,
@@ -1133,6 +1130,13 @@ fn open(first: &str, format: Option<format::Format>) -> ExitCode {
                 config.keys.db,
                 config.keys.db_input,
             );
+        }
+        if pending.is_none()
+            && format.is_none()
+            && !is_url(&target)
+            && model::recognizes(&source_path)
+        {
+            return open_model(&source_path);
         }
         // Audio files picked here play in the player. Music from the web
         // plays only with `leaf play`, so a YouTube link still reads as a page.

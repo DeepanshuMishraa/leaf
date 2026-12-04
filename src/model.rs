@@ -65,7 +65,10 @@ mod mac {
     use crate::{agent, helper};
     use asset_importer::Importer;
     use asset_importer::exporter::{Exporter, formats};
+    use asset_importer::metadata::common_metadata;
     use asset_importer::postprocess::PostProcessSteps;
+    use std::fs::File;
+    use std::io::Read;
     use std::path::Path;
     use std::process::Command;
 
@@ -101,19 +104,18 @@ mod mac {
                 Ok::<_, String>((block, agent::rex_session_api_id()?, agent::rex_program()?))
             })
             .transpose()?;
-        let mut terminal = if rex.is_none() {
-            Some(crate::modelview::TerminalView::enter()?)
-        } else {
-            None
-        };
         let title = path
             .file_name()
             .unwrap_or(path.as_os_str())
             .to_string_lossy();
-        let mut launch = |model: &Path| {
+        let launch = |model: &Path, gltf: bool| {
             let mut command = Command::new(dir.join(HOST_NAME));
-            command.arg(model).arg(&source);
-            if let Some(view) = terminal.as_mut() {
+            command
+                .arg(model)
+                .arg(&source)
+                .env("LEAF_MODEL_GLTF", if gltf { "1" } else { "0" });
+            if rex.is_none() {
+                let mut view = crate::modelview::TerminalView::enter()?;
                 return view.run(&mut command, &title);
             }
             if let Some((block, session, rex)) = &rex {
@@ -135,7 +137,7 @@ mod mac {
         let unreadable =
             "The viewer couldn't read any geometry. Check the file or export it as GLB or OBJ.";
         if let Some(ext) = extension(path).filter(|ext| NATIVE.contains(&ext.as_str())) {
-            if launch(&source)? {
+            if launch(&source, false)? {
                 return Ok(());
             }
             if !imported_format(&ext) {
@@ -149,13 +151,41 @@ mod mac {
             .tempdir()
             .map_err(|error| format!("Couldn't create a temporary folder ({error})."))?;
         let model = converted.path().join("model.dae");
-        convert(&source, &model)?;
-        launch(&model)?
+        let gltf = convert(&source, &model)?;
+        launch(&model, gltf)?
             .then_some(())
             .ok_or_else(|| unreadable.into())
     }
 
-    pub(super) fn convert(source: &Path, output: &Path) -> Result<(), String> {
+    fn is_binary_stl(source: &Path) -> bool {
+        let Ok(mut file) = File::open(source) else {
+            return false;
+        };
+        let Ok(metadata) = file.metadata() else {
+            return false;
+        };
+        let mut header = [0; 84];
+        if file.read_exact(&mut header).is_err() {
+            return false;
+        }
+        let triangles = u64::from(u32::from_le_bytes([
+            header[80], header[81], header[82], header[83],
+        ]));
+        triangles > 0 && metadata.len() == 84 + triangles * 50
+    }
+
+    pub(super) fn convert(source: &Path, output: &Path) -> Result<bool, String> {
+        // Binary STL has no magic string. An alias supplies the suffix
+        // Assimp needs to select its STL importer without copying the mesh.
+        let alias;
+        let source = if source.extension().is_none() && is_binary_stl(source) {
+            alias = output.with_file_name("source.stl");
+            std::os::unix::fs::symlink(source, &alias)
+                .map_err(|error| format!("Couldn't prepare the STL file ({error})."))?;
+            &alias
+        } else {
+            source
+        };
         let scene = Importer::new()
             .import_file_with(source, |options| {
                 options.with_post_process(
@@ -172,9 +202,15 @@ mod mac {
         if scene.num_meshes() == 0 {
             return Err("The file contains no meshes to display.".into());
         }
+        let gltf = scene.metadata().is_ok_and(|metadata| {
+            metadata
+                .get_string(common_metadata::SOURCE_FORMAT)
+                .is_some_and(|format| format.starts_with("glTF"))
+        });
         Exporter::new()
             .export_to_file(&scene, formats::COLLADA, output)
-            .map_err(|error| format!("Couldn't prepare the scene for the viewer ({error})."))
+            .map_err(|error| format!("Couldn't prepare the scene for the viewer ({error})."))?;
+        Ok(gltf)
     }
 
     #[cfg(test)]
@@ -237,7 +273,7 @@ mod tests {
         )
         .unwrap();
 
-        mac::convert(&input, &output).unwrap();
+        assert!(mac::convert(&input, &output).unwrap());
         assert!(
             std::fs::read_to_string(&output)
                 .unwrap()
@@ -247,5 +283,22 @@ mod tests {
 
         std::fs::remove_file(dir.path().join("positions.bin")).unwrap();
         assert!(mac::convert(&input, &output).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_binary_stl_with_a_blank_header_imports_without_its_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("triangle");
+        let output = dir.path().join("model.dae");
+        let mut bytes = vec![0; 80];
+        bytes.extend(1u32.to_le_bytes());
+        let normal_and_vertices: [f32; 12] = [0., 0., 1., 0., 0., 0., 1., 0., 0., 0., 1., 0.];
+        bytes.extend(normal_and_vertices.into_iter().flat_map(f32::to_le_bytes));
+        bytes.extend(0u16.to_le_bytes());
+        std::fs::write(&input, bytes).unwrap();
+
+        assert!(!mac::convert(&input, &output).unwrap());
+        mac::check(&output, &input);
     }
 }

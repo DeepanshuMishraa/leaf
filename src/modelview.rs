@@ -2,6 +2,7 @@
 //! terminal input into camera updates. The helper owns the scene and camera.
 
 use std::io::{self, IsTerminal, Read, Write};
+use std::os::fd::AsRawFd;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::Duration;
 
@@ -83,16 +84,27 @@ impl TerminalView {
             .stdout
             .take()
             .ok_or("The viewer has no output stream.")?;
+        let mut events = ViewerInput {
+            size: terminal::size().map_err(|e| e.to_string())?,
+            controls: Controls::default(),
+            update: Update::default(),
+        };
         let mut ready = [0];
-        if output.read(&mut ready).map_err(|e| e.to_string())? == 0 {
-            let status = helper.0.wait().map_err(|e| e.to_string())?;
-            return match status.code() {
-                Some(65) => Ok(false),
-                Some(69) => Err("Couldn't start Metal to render the model.".into()),
-                _ => Err(format!("The viewer exited unexpectedly ({status}).")),
-            };
+        match read_interruptibly(&mut output, &mut ready, || events.drain(self.cell)) {
+            Ok(false) => return Ok(true),
+            Ok(true) if ready == [1] => {}
+            Ok(true) => return Err("The viewer sent an invalid startup message.".into()),
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                let status = helper.0.wait().map_err(|e| e.to_string())?;
+                return match status.code() {
+                    Some(65) => Ok(false),
+                    Some(69) => Err("Couldn't start Metal to render the model.".into()),
+                    _ => Err(format!("The viewer exited unexpectedly ({status}).")),
+                };
+            }
+            Err(error) => return Err(error.to_string()),
         }
-        self.interact(&mut input, &mut output, title)
+        self.interact(&mut input, &mut output, title, events)
             .map_err(|e| format!("The model viewer stopped ({e})."))?;
         Ok(true)
     }
@@ -102,75 +114,58 @@ impl TerminalView {
         input: &mut ChildStdin,
         output: &mut ChildStdout,
         title: &str,
+        mut events: ViewerInput,
     ) -> io::Result<()> {
-        let (mut cols, mut rows) = terminal::size()?;
-        let mut controls = Controls::default();
-        let mut update = Update::default();
         loop {
-            self.draw(
-                input,
-                output,
-                title,
-                (cols, rows),
-                &update,
-                controls.wireframe,
-            )?;
-            update = Update::default();
-            let mut queued = 0;
-            loop {
-                match event::read()? {
-                    Event::Resize(width, height) => {
-                        (cols, rows) = (width, height);
-                        controls.drag = None;
-                        update.changed = true;
-                    }
-                    other => {
-                        if !controls.apply(other, &mut update, self.cell, rows) {
-                            return Ok(());
-                        }
-                    }
+            let (cols, rows) = events.size;
+            let update = std::mem::take(&mut events.update);
+            let rect = Rect::new(0, 1, cols, rows.saturating_sub(2));
+            let shown = if !rect.is_empty() {
+                let (width, height) = pixel_size(rect, self.cell);
+                let request = Request {
+                    width,
+                    height,
+                    orbit: update.orbit,
+                    pan: update.pan,
+                    zoom: update.zoom,
+                    fit: update.fit,
+                    wireframe: events.controls.wireframe,
+                };
+                serde_json::to_writer(&mut *input, &request)?;
+                input.write_all(b"\n")?;
+                let mut pixels = RgbaImage::new(width, height);
+                if !read_interruptibly(output, pixels.as_mut(), || events.drain(self.cell))? {
+                    return Ok(());
                 }
-                // Combine queued drag and scroll events into one render.
-                if update.changed {
-                    if queued == 31 || !event::poll(Duration::ZERO)? {
-                        break;
-                    }
-                    queued += 1;
+                if events.size == (cols, rows) {
+                    self.kitty.upload(&pixels, rect.width, rect.height, 1)
+                } else {
+                    // A resize arrived during rendering. The next frame
+                    // will use the new size, so skip the stale placement.
+                    continue;
                 }
+            } else {
+                None
+            };
+            self.present(title, (cols, rows), shown.map(|image| (image, rect)))?;
+            while !events.update.changed {
+                if !events.apply(event::read()?, self.cell) {
+                    return Ok(());
+                }
+            }
+            if !events.drain(self.cell)? {
+                return Ok(());
             }
         }
     }
 
-    fn draw(
+    fn present(
         &mut self,
-        input: &mut ChildStdin,
-        output: &mut ChildStdout,
         title: &str,
         (cols, rows): (u16, u16),
-        update: &Update,
-        wireframe: bool,
+        placement: Option<(Image, Rect)>,
     ) -> io::Result<()> {
-        let rect = Rect::new(0, 1, cols, rows.saturating_sub(2));
-        // Draw at terminal pixel aspect, with a bound on rendering and upload cost.
-        let shown = if !rect.is_empty() {
-            let (width, height) = pixel_size(rect, self.cell);
-            let request = Request {
-                width,
-                height,
-                orbit: update.orbit,
-                pan: update.pan,
-                zoom: update.zoom,
-                fit: update.fit,
-                wireframe,
-            };
-            serde_json::to_writer(&mut *input, &request)?;
-            input.write_all(b"\n")?;
-            let mut pixels = RgbaImage::new(width, height);
-            output.read_exact(pixels.as_mut())?;
-            self.kitty.upload(&pixels, rect.width, rect.height, 1)
-        } else {
-            None
-        };
+        let shown = placement.map(|(image, _)| image);
         if let Some(old) = std::mem::replace(&mut self.frame, shown) {
             self.kitty.free(old);
         }
@@ -187,7 +182,6 @@ impl TerminalView {
             };
             queue!(stdout, MoveTo(0, rows - 1), Print(fit_text(hint, cols)))?;
         }
-        let placement = shown.map(|image| (image, rect));
         let result = self.kitty.flush(&mut stdout, placement.as_slice());
         let end = execute!(stdout, EndSynchronizedUpdate);
         result.and(end)
@@ -219,6 +213,74 @@ impl Drop for Helper {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+    }
+}
+
+// The pipe may stall during scene loading or Metal rendering. Read only
+// when it has data, and service terminal input even between partial reads.
+fn read_interruptibly(
+    reader: &mut (impl Read + AsRawFd),
+    mut bytes: &mut [u8],
+    mut keep_going: impl FnMut() -> io::Result<bool>,
+) -> io::Result<bool> {
+    let mut pipe = libc::pollfd {
+        fd: reader.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    while !bytes.is_empty() {
+        if !keep_going()? {
+            return Ok(false);
+        }
+        match unsafe { libc::poll(&mut pipe, 1, 20) } {
+            0 => continue,
+            -1 => {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(error);
+            }
+            _ => match reader.read(bytes) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(count) => bytes = &mut bytes[count..],
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            },
+        }
+    }
+    Ok(true)
+}
+
+struct ViewerInput {
+    size: (u16, u16),
+    controls: Controls,
+    update: Update,
+}
+
+impl ViewerInput {
+    fn apply(&mut self, event: Event, cell: (u16, u16)) -> bool {
+        if let Event::Resize(cols, rows) = event {
+            self.size = (cols, rows);
+            self.controls.drag = None;
+            self.update.changed = true;
+            return true;
+        }
+        self.controls
+            .apply(event, &mut self.update, cell, self.size.1)
+    }
+
+    fn drain(&mut self, cell: (u16, u16)) -> io::Result<bool> {
+        // Batch motion without letting a stream of input starve the renderer.
+        for _ in 0..32 {
+            if !event::poll(Duration::ZERO)? {
+                break;
+            }
+            if !self.apply(event::read()?, cell) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -355,6 +417,23 @@ fn fit_text(text: &str, cols: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stalled_helper_can_be_cancelled_even_after_a_partial_frame() {
+        use std::os::unix::net::UnixStream;
+
+        let (mut output, mut helper) = UnixStream::pair().unwrap();
+        helper.write_all(b"x").unwrap();
+        let mut frame = [0; 2];
+        let mut polls = 0;
+        let completed = read_interruptibly(&mut output, &mut frame, || {
+            polls += 1;
+            Ok(polls < 3)
+        })
+        .unwrap();
+        assert!(!completed);
+        assert_eq!(frame, [b'x', 0]);
+    }
 
     #[test]
     fn render_size_keeps_pixel_aspect_and_limits_large_panes() {

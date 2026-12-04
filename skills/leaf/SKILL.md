@@ -20,6 +20,8 @@ leaf is a full-screen terminal app and your shell tool has no terminal, so a bar
 
 `rex` is on `PATH` only inside Rex panes. Outside one, leaf looks in `REX_BIN_DIR` and Rex's app folder, and `LEAF_REX` can name the binary.
 
+For 3D models, use a local Rex pane on macOS or ask the person to run `leaf open FILE` in a Kitty graphics terminal such as Ghostty outside tmux.
+
 After opening a screen, end your turn or carry on with other work. Don't sleep, poll or scrape the pane to wait for the person.
 
 ## Which command to use
@@ -35,7 +37,7 @@ After opening a screen, end your turn or carry on with other work. Don't sleep, 
 | Use a real, interactive web page: a dev server, a web app, a site that needs sign-in or JavaScript | `leaf browser [url]` (Rex on macOS only, see below) |
 | See or drive an iOS or Android app in a simulator | `leaf sim open <id>` (Rex on macOS), then `leaf sim snapshot` and `leaf sim tap @e3` (see below and the `leaf-sim` skill) |
 | Flip through pictures | `leaf open shot.png` (`←/→` move through the folder) |
-| Inspect a 3D model | `leaf open model.glb` (macOS, in Rex or a Kitty graphics terminal such as Ghostty). Drag to orbit, shift-drag to pan, scroll to zoom, `0` to fit, `w` for wireframe, `esc` to close. Use `leaf open --model FILE` for ambiguous extensions such as `.x`. |
+| Inspect a 3D model | `leaf open model.glb` (macOS, in Rex or a Kitty graphics terminal outside tmux). Drag to orbit, shift-drag to pan, scroll to zoom, `0` to fit, `w` for wireframe, `esc` to close. Use `leaf open --model FILE` for ambiguous extensions such as `.x`. |
 | Pick from recent documents | `leaf` or `leaf open` with no file |
 | Hear a document read aloud | open it, then tell them to press `a` |
 | Sketch or diagram together | `leaf board [file.excalidraw]` |
