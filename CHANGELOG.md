@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `leaf agents` and **Leaf: Choose Agent…** list the Antigravity CLI (`agy`) when installed, panes running `agy` or `antigravity` count as agent panes, and with none open leaf starts `agy -i <prompt>` in a new pane beside (#131).
+- `leaf agents` and **Leaf: Choose Agent…** list the Antigravity CLI (`agy`) when installed. Panes running `agy` or `antigravity` count as agent panes, and in Rex when `agy` is selected with none open, leaf starts `agy --prompt-interactive <prompt>` in a new pane beside (#135).
 - The leaf website has searchable guides for reading documents and reviewing coding-agent plans in the terminal. The homepage serves HTML to search crawlers and still works with the existing `curl` install command (#134).
 - The Nix package on Apple silicon includes `leaf browser`, the simulator pane, the 3D model viewer and audio captions. The iPhone Duo's hinge still needs a build with Xcode (#133).
 

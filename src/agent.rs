@@ -91,7 +91,8 @@ const PICKABLE: &[&str] = &[
 fn start_command(agent: &str, prompt: &str) -> Option<Vec<String>> {
     let flag = match agent {
         "claude" | "codex" | "cursor-agent" | "grok" => None,
-        "gemini" | "agy" | "qwen" | "copilot" => Some("-i"),
+        "gemini" | "qwen" | "copilot" => Some("-i"),
+        "agy" => Some("--prompt-interactive"),
         "opencode" => Some("--prompt"),
         // `--` ends pi's options, so a prompt starting with `-` stays a message.
         "pi" => Some("--"),
@@ -676,6 +677,14 @@ struct Candidate {
     command: String,
 }
 
+fn same_agent(command: &str, picked: &str) -> bool {
+    command == picked
+        || matches!(
+            (command, picked),
+            ("antigravity", "agy") | ("agy", "antigravity")
+        )
+}
+
 /// Prefers the focused agent, then one in the same window as the document.
 /// With `picked`, only panes running that agent count.
 fn best_candidate<'a>(
@@ -687,7 +696,7 @@ fn best_candidate<'a>(
     let mut best: Option<(u8, &Candidate)> = None;
     for candidate in candidates
         .iter()
-        .filter(|candidate| picked.is_none_or(|name| candidate.command == name))
+        .filter(|candidate| picked.is_none_or(|name| same_agent(&candidate.command, name)))
     {
         let tier = if candidate.id == focused {
             3
@@ -1268,10 +1277,17 @@ mod tests {
                 window: "window:z".into(),
                 command: "claude".into(),
             },
+            Candidate {
+                id: "block:agy".into(),
+                window: "window:z".into(),
+                command: "antigravity".into(),
+            },
         ];
         let best =
             best_candidate(&candidates, "window:a", "block:focused", Some("claude")).unwrap();
         assert_eq!(best.id, "block:far");
+        let agy = best_candidate(&candidates, "window:a", "block:focused", Some("agy")).unwrap();
+        assert_eq!(agy.id, "block:agy");
         assert!(best_candidate(&candidates, "window:a", "block:focused", Some("gemini")).is_none());
     }
 
@@ -1287,7 +1303,11 @@ mod tests {
         );
         assert_eq!(
             start_command("agy", "why?"),
-            Some(vec!["agy".into(), "-i".into(), "why?".into()])
+            Some(vec![
+                "agy".into(),
+                "--prompt-interactive".into(),
+                "why?".into()
+            ])
         );
         assert_eq!(
             start_command("opencode", "why?"),
