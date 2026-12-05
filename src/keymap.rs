@@ -235,18 +235,28 @@ impl Layout {
                 }
             }
         }
-        let capitals: Vec<(char, char)> = places
-            .iter()
-            .filter_map(|&(typed, latin)| {
-                let mut upper = typed.to_uppercase();
-                let capital = match (upper.next(), upper.next()) {
-                    (Some(capital), None) if capital != typed => capital,
-                    _ => return None,
-                };
-                let placed = places.iter().any(|(known, _)| *known == capital);
-                (!placed).then_some((capital, shifted(latin)))
-            })
-            .collect();
+        // Two letters can share a capital, as `ς` and `σ` share `Σ`.
+        let mut capitals: Vec<(char, char)> = Vec::new();
+        for &(typed, latin) in &places {
+            let mut upper = typed.to_uppercase();
+            let capital = match (upper.next(), upper.next()) {
+                (Some(capital), None) if capital != typed => capital,
+                _ => continue,
+            };
+            if places.iter().any(|(known, _)| *known == capital) {
+                continue;
+            }
+            let key = shifted(latin);
+            match capitals.iter().find(|(known, _)| *known == capital) {
+                Some((_, other)) if *other != key => {
+                    return Err(format!(
+                        "keys.layout: `{capital}` is the capital of two letters, so it stands for both `{other}` and `{key}`. Add a row that gives `{capital}` one key."
+                    ));
+                }
+                Some(_) => {}
+                None => capitals.push((capital, key)),
+            }
+        }
         places.extend(capitals);
         Ok(Layout { places })
     }
@@ -379,15 +389,33 @@ impl<A: Action> Keymap<A> {
     /// answers to `ctrl+j` when nothing else takes it. A character bound to
     /// nothing acts as the Latin key `[keys.layout]` places it on.
     pub fn actions(&self, key: &KeyEvent) -> Vec<A> {
-        let found = self.bound(Chord::of(key));
-        match key.code {
-            KeyCode::Char(typed) if found.is_empty() => self
-                .layout
-                .latin(typed)
-                .map(|latin| self.bound(Chord::new(KeyCode::Char(latin), key.modifiers)))
-                .unwrap_or_default(),
-            _ => found,
+        let pressed = Chord::of(key);
+        match self.placed(pressed, key.modifiers) {
+            Some(latin) => self.bound(latin),
+            None => self.bound(pressed),
         }
+    }
+
+    /// The Latin key the layout hears `pressed` as, when it is a character
+    /// bound to nothing here. The layout already says whether the key is
+    /// shifted, so a terminal that reports shift finds the same key as one
+    /// that doesn't.
+    fn placed(&self, pressed: Chord, mods: KeyModifiers) -> Option<Chord> {
+        let KeyCode::Char(typed) = pressed.code else {
+            return None;
+        };
+        if !self.bound(pressed).is_empty() {
+            return None;
+        }
+        let latin = self.layout.latin(typed)?;
+        Some(Chord::new(KeyCode::Char(latin), mods - KeyModifiers::SHIFT))
+    }
+
+    /// Whether `chord`, a key of another table, reaches `action` here
+    /// through the layout.
+    pub fn hears(&self, chord: &Chord, action: A) -> bool {
+        self.placed(*chord, chord.mods)
+            .is_some_and(|latin| self.chords(action).contains(&latin))
     }
 
     fn bound(&self, pressed: Chord) -> Vec<A> {
@@ -725,6 +753,31 @@ mod tests {
         assert_eq!(placed.latin('Ю'), Some('>'));
         let own = layout("\"ж\" = \";\"\n\"Ж\" = \"J\"").unwrap();
         assert_eq!(own.latin('Ж'), Some('J'));
+    }
+
+    #[test]
+    fn a_layout_key_is_the_same_with_shift_reported_or_not() {
+        let mut keys = Keymap::<Test>::default();
+        keys.set_layout(&layout("\"Ж\" = \"j\"\n\"й\" = \"q\"").unwrap());
+        for mods in [KeyModifiers::NONE, KeyModifiers::SHIFT] {
+            assert_eq!(
+                keys.actions(&press(KeyCode::Char('Ж'), mods)),
+                vec![Test::Down]
+            );
+            // `Й` is `Q`, which nothing here is bound to.
+            assert!(keys.actions(&press(KeyCode::Char('Й'), mods)).is_empty());
+        }
+    }
+
+    #[test]
+    fn refuses_a_capital_two_letters_share() {
+        let shared = layout("\"ςσ\" = \"ws\"").unwrap_err();
+        assert!(
+            shared.contains("`Σ` is the capital of two letters"),
+            "{shared}"
+        );
+        let placed = layout("\"ςσ\" = \"ws\"\n\"Σ\" = \"S\"").unwrap();
+        assert_eq!(placed.latin('Σ'), Some('S'));
     }
 
     #[test]

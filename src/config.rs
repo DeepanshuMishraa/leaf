@@ -437,7 +437,14 @@ impl KeysConfig {
         for ((ink_name, ink, _), what) in InkAction::TABLE.iter().zip(InkAction::ABOUT) {
             for (color_name, color, _) in colors.clone() {
                 let theirs = self.reader.chords(*color);
-                if let Some(chord) = self.ink.chords(*ink).iter().find(|c| theirs.contains(c)) {
+                // The layout can make a color's key one of ink's too.
+                let shared = self
+                    .ink
+                    .chords(*ink)
+                    .iter()
+                    .find(|c| theirs.contains(c))
+                    .or_else(|| theirs.iter().find(|c| self.ink.hears(c, *ink)));
+                if let Some(chord) = shared {
                     return Err(format!(
                         "keys.ink.{ink_name} and keys.reader.{color_name} both use `{}`, so with a stroke picked that key would only {what}. Give one of them another key.",
                         chord.label(),
@@ -632,6 +639,18 @@ mod tests {
             config.keys.diff.actions(&typed('j'))
         );
         assert!(!config.keys.diff.actions(&typed('о')).is_empty());
+    }
+
+    #[test]
+    fn a_color_the_layout_places_on_an_ink_key_is_refused() {
+        let config: Config =
+            toml::from_str("[keys.reader]\ncolor_1 = \"р\"\n\n[keys.layout]\n\"р\" = \"h\"")
+                .unwrap();
+        let error = config.keys.check_overlaps().unwrap_err();
+        assert!(
+            error.contains("keys.ink.left") && error.contains("keys.reader.color_1"),
+            "{error}"
+        );
     }
 
     #[test]
