@@ -3,10 +3,58 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>leaf</title>
-<meta name="description" content="leaf is a terminal app for the reading you do around code. It opens papers, books, markdown and web pages, reviews diffs, handles GitHub pull requests, and sends what you select to your coding agent.">
+<title>leaf | Terminal PDF and Markdown Reader &amp; Git Review</title>
+<meta name="description" content="Read PDFs, Markdown, EPUBs and web articles in your terminal. Review Git diffs, GitHub pull requests and AI coding agent plans with leaf on macOS and Linux.">
+<meta name="robots" content="max-image-preview:large">
+<link rel="canonical" href="https://leaf.dipxsy.app/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="leaf">
+<meta property="og:url" content="https://leaf.dipxsy.app/">
+<meta property="og:title" content="leaf | Terminal PDF and Markdown Reader &amp; Git Review">
+<meta property="og:description" content="Read PDFs, Markdown, EPUBs and web articles in your terminal. Review Git diffs, GitHub pull requests and AI coding agent plans with leaf on macOS and Linux.">
+<meta property="og:image" content="https://leaf.dipxsy.app/shots/read.webp">
+<meta property="og:image:type" content="image/webp">
+<meta property="og:image:width" content="1600">
+<meta property="og:image:height" content="1137">
+<meta property="og:image:alt" content="leaf rendering an arXiv paper and its Transformer diagram in the terminal.">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "@id": "https://leaf.dipxsy.app/#website",
+      "url": "https://leaf.dipxsy.app/",
+      "name": "leaf",
+      "alternateName": "leaf-reader",
+      "inLanguage": "en"
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://leaf.dipxsy.app/#leaf",
+      "name": "leaf",
+      "alternateName": "leaf-reader",
+      "url": "https://leaf.dipxsy.app/",
+      "description": "An open-source terminal PDF and Markdown reader for macOS and Linux with Git diff, pull request and coding agent plan review.",
+      "applicationCategory": "DeveloperApplication",
+      "operatingSystem": "macOS, Linux",
+      "isAccessibleForFree": true,
+      "offers": { "@type": "Offer", "price": 0 },
+      "license": "https://github.com/DeepanshuMishraa/leaf/blob/main/LICENSE",
+      "downloadUrl": "https://github.com/DeepanshuMishraa/leaf/releases/latest",
+      "screenshot": "https://leaf.dipxsy.app/shots/read.webp",
+      "sameAs": [
+        "https://github.com/DeepanshuMishraa/leaf",
+        "https://crates.io/crates/leaf-reader"
+      ]
+    }
+  ]
+}
+</script>
 <link rel="icon" href="favicon.ico" sizes="any">
 <link rel="icon" href="favicon-32.png" type="image/png" sizes="32x32">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)">
@@ -736,6 +784,7 @@
     </a>
   </nav>
 
+  <main>
   <header class="hero">
     <div class="hero-top" id="hero-top">
     <div class="orbit" id="orbit" aria-hidden="true"></div>
@@ -745,7 +794,7 @@
       <span class="line">Review <span class="chip" style="--c: var(--diff); --r: 1.5deg"><i class="tile"><svg><use href="#i-diff"/></svg></i>diffs</span> and <span class="chip" style="--c: var(--pr); --r: -1.5deg"><i class="tile"><svg><use href="#i-pr"/></svg></i>pull requests</span></span>
       <span class="line dim"><span class="ink" id="ink">All in your terminal<svg viewBox="0 0 300 12" preserveAspectRatio="none" aria-hidden="true"><path pathLength="1" d="M3 8 C 60 3, 120 10, 180 6 S 260 4, 297 7"/></svg></span></span>
     </h1>
-    <p class="lede">leaf turns what you read into clean pages in your terminal, sends anything you select to the coding agent running beside you, and lets you review its plans and changes before they land.</p>
+    <p class="lede">leaf is a free, open-source terminal app for macOS and Linux. Read PDFs, Markdown and EPUBs, review Git diffs and pull requests, or comment on your coding agent's plans before it builds.</p>
 
     <div class="install">
       <div class="via" role="tablist" aria-label="Install with">
@@ -774,8 +823,8 @@
 
   <section id="read">
     <span class="pill">Read</span>
-    <h2>Give it a file or a link. Get a page you can <span class="hl" style="--hl: var(--hl-yellow)">actually read</span>.</h2>
-    <p class="sub">Figures and tables stay where the author put them. Every document reopens where you stopped.</p>
+    <h2>Read PDFs, Markdown and EPUBs <span class="hl" style="--hl: var(--hl-yellow)">in the terminal</span>.</h2>
+    <p class="sub">Open a local file or a link. Search the text, highlight passages and pick up where you stopped.</p>
     <div class="kinds card">
       <ul>
         <li><span class="chip" style="--c: var(--paper)"><i class="tile"><svg><use href="#i-paper"/></svg></i>Papers</span><p>PDFs and arXiv links, with headings and figures in place.</p><code>leaf open paper.pdf</code></li>
@@ -787,12 +836,13 @@
         <li><span class="chip" style="--c: var(--pr)"><i class="tile"><svg><use href="#i-pr"/></svg></i>Pull requests</span><p>Everything on GitHub that concerns you, open or done.</p><code>leaf pr</code></li>
       </ul>
     </div>
+    <a class="join" href="/terminal-document-reader">Read the terminal document guide →</a>
   </section>
 
   <section id="review">
     <span class="pill">Review</span>
-    <h2>See <span class="hl" style="--hl: var(--hl-green)">what changed</span> before you push.</h2>
-    <p class="sub">Old code on the left, new code on the right, the changed words marked. Comment on any lines and send it to your agent or to GitHub.</p>
+    <h2>Review <span class="hl" style="--hl: var(--hl-green)">Git diffs</span> before you push.</h2>
+    <p class="sub">Compare old and new code side by side. Comment on a line or range and send the note to your coding agent or post it to a GitHub pull request.</p>
     <code class="run">leaf diff --branch</code>
     <div class="stage">
       <img src="shots/diff.webp" width="1600" height="1137" loading="lazy" alt="leaf showing a side by side diff of a Rust file, with removed lines in red on the left and added lines in green on the right.">
@@ -829,11 +879,12 @@
         <li><span class="chip" style="--c: var(--docs)"><i class="tile"><svg><use href="#i-skill"/></svg></i>Skills</span><p>Teach every agent here to open, review and ask with leaf.</p><code>leaf agent setup</code></li>
       </ul>
     </div>
+    <a class="join" href="/review-coding-agent-plans">Read the coding-agent review guide →</a>
   </section>
 
   <section id="prs">
     <span class="pill">Pull requests</span>
-    <h2>Get through your <span class="hl" style="--hl: var(--hl-blue)">review queue</span>.</h2>
+    <h2>Review <span class="hl" style="--hl: var(--hl-blue)">GitHub pull requests</span> in the terminal.</h2>
     <p class="sub">See checks, the description, the timeline and every comment, read the code, then approve, reply or merge. <code>tab</code> shows what's merged and closed. No browser tab needed.</p>
     <code class="run">leaf pr</code>
     <div class="stage">
@@ -1016,8 +1067,8 @@
     <a class="join" href="https://github.com/DeepanshuMishraa/leaf/pulls">Want to help? Open a pull request →</a>
   </section>
 
-  <div class="end card">
-    <h2>Open your next <span class="hl" style="--hl: var(--hl-yellow)">paper</span> in leaf.</h2>
+  <div class="end card" id="install">
+    <h2>Install <span class="hl" style="--hl: var(--hl-yellow)">leaf</span> on macOS or Linux.</h2>
     <div class="install">
       <div class="via" role="tablist" aria-label="Install with">
         <button type="button" role="tab" aria-selected="true" data-via="curl">curl</button>
@@ -1031,6 +1082,7 @@
     </div>
     <p class="note">Or with Rust: <code>cargo install leaf-reader</code></p>
   </div>
+  </main>
 
   <footer>
     <a href="https://github.com/DeepanshuMishraa/leaf">GitHub</a>

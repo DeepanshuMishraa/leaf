@@ -38,13 +38,17 @@ export default {
       }
       return Response.redirect("https://discord.gg/3XFF5gFEu", 302);
     }
+    const isHome = url.pathname === "/";
     const agent = request.headers.get("user-agent") ?? "";
-    const accept = request.headers.get("accept") ?? "";
-    const wantsScript =
-      url.pathname === "/install" ||
-      (url.pathname === "/" && (SHELL_CLIENT.test(agent) || !accept.includes("text/html")));
+    // Crawlers and link previews often send Accept: */* or omit it.
+    const wantsScript = url.pathname === "/install" || (isHome && SHELL_CLIENT.test(agent));
     if (!wantsScript) {
-      return env.ASSETS.fetch(request);
+      const page = await env.ASSETS.fetch(request);
+      if (!isHome) return page;
+
+      const response = new Response(page.body, page);
+      response.headers.append("vary", "user-agent");
+      return response;
     }
     const script = await env.ASSETS.fetch(new Request(new URL("/install.sh", url), request));
     if (!script.ok) {
@@ -53,12 +57,14 @@ export default {
         headers: { "content-type": "text/plain; charset=utf-8" },
       });
     }
-    return new Response(script.body, {
+    const response = new Response(script.body, {
       headers: {
         "content-type": "text/plain; charset=utf-8",
         "cache-control": "public, max-age=300",
-        vary: "user-agent, accept",
       },
     });
+    if (isHome) response.headers.set("vary", "user-agent");
+    else response.headers.set("x-robots-tag", "noindex");
+    return response;
   },
 };

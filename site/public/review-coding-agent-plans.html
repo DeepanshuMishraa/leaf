@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How to Review AI Coding Agent Plans and Git Diffs | leaf</title>
+<meta name="description" content="Review Claude Code and Codex plans before implementation. Use leaf to comment on Markdown plans and Git diffs in your terminal and send feedback to your agent.">
+<meta name="robots" content="max-image-preview:large">
+<link rel="canonical" href="https://leaf.dipxsy.app/review-coding-agent-plans">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
+<link rel="stylesheet" href="/guide.css">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="leaf">
+<meta property="og:url" content="https://leaf.dipxsy.app/review-coding-agent-plans">
+<meta property="og:title" content="How to Review AI Coding Agent Plans and Git Diffs | leaf">
+<meta property="og:description" content="Review Claude Code and Codex plans before implementation. Use leaf to comment on Markdown plans and Git diffs in your terminal and send feedback to your agent.">
+<meta property="og:image" content="https://leaf.dipxsy.app/shots/diff.webp">
+<meta property="og:image:type" content="image/webp">
+<meta property="og:image:width" content="1600">
+<meta property="og:image:height" content="1137">
+<meta property="og:image:alt" content="A side-by-side Git diff with additions and deletions highlighted in leaf.">
+<meta name="twitter:card" content="summary_large_image">
+</head>
+<body>
+  <nav aria-label="Site">
+    <a class="brand" href="/">leaf</a>
+    <a href="/terminal-document-reader">Terminal document reader</a>
+    <a href="/#install">Install leaf</a>
+  </nav>
+  <main>
+    <h1>Review AI coding agent plans and Git diffs in the terminal</h1>
+    <p class="lede">Open a Markdown plan with <code>leaf plan plan.md</code> to comment on specific lines or sections before your coding agent implements it. Afterward, use <code>leaf review --branch</code> to review the changes file by file and send one set of notes back.</p>
+
+    <h2 id="setup">Set up leaf for Claude Code, Codex or another agent</h2>
+    <p><a href="/#install">Install leaf</a>, then run:</p>
+    <pre><code>leaf agent setup</code></pre>
+    <p>Setup installs skills and plan hooks for supported agents it finds. leaf has hooks for Claude Code, Codex, Cursor, Grok Build, Antigravity and Pi. OpenCode uses the skills. In Rex, tmux or Herdr, a review started by your agent can open beside its pane.</p>
+
+    <h2 id="plans">Approve a plan or request changes</h2>
+    <ol>
+      <li>Ask your agent to save its plan as Markdown. Open it with <code>leaf plan plan.md</code>, or have the agent open it through its leaf integration.</li>
+      <li>Leave notes on a block, a line or a range. You can also mark text for removal or replacement.</li>
+      <li>Choose approve, approve with notes or request changes. In an integrated session, leaf sends the verdict and notes back to the agent. When the plan is reopened after revision, leaf shows the changed blocks.</li>
+    </ol>
+
+    <h2 id="diffs">Review Git changes after implementation</h2>
+    <p>Run <code>leaf diff --branch</code> for a side-by-side comparison with the branch's base, or <code>leaf review --branch</code> to start in the file overview.</p>
+    <pre><code>leaf diff --staged
+leaf review --branch</code></pre>
+    <p>Press <kbd>c</kbd> to comment on a line, <kbd>F</kbd> to leave a file note, or <kbd>@</kbd> to ask the agent about a selection. Press <kbd>S</kbd> to send the whole review from an integrated session.</p>
+    <figure>
+      <img src="/shots/diff.webp" width="1600" height="1137" loading="lazy" decoding="async" alt="A Rust file reviewed in leaf with removals on the left and additions on the right.">
+      <figcaption>The split diff shows the old and new versions of a file at the same time.</figcaption>
+    </figure>
+
+    <h2 id="pull-requests">Review a GitHub pull request from the terminal</h2>
+    <p>With GitHub CLI (<code>gh</code>) signed in, run <code>leaf pr</code> to browse pull requests or <code>leaf pr owner/repo#12</code> to open one directly. Read the diff and check results, then comment, approve or merge from leaf.</p>
+  </main>
+  <footer>
+    <a href="https://github.com/DeepanshuMishraa/leaf#margin-review-your-agents-plans-and-changes">Margin reference on GitHub</a>
+    <a href="https://github.com/DeepanshuMishraa/leaf#pull-requests-and-issues">Pull request reference</a>
+  </footer>
+</body>
+</html>

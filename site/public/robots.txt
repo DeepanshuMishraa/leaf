@@ -1,0 +1,11 @@
+User-agent: *
+Disallow: /api/
+
+# Search crawlers such as OAI-SearchBot use the rules above.
+# Preserve the public site's existing training and grounding preferences.
+User-agent: GPTBot
+User-agent: ClaudeBot
+User-agent: Google-Extended
+Disallow: /
+
+Sitemap: https://leaf.dipxsy.app/sitemap.xml
