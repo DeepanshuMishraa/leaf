@@ -200,11 +200,98 @@ impl Chord {
     }
 }
 
+/// `[keys.layout]`: the characters another keyboard layout types, each with
+/// the Latin key in the same place. A typed character no action is bound to
+/// then acts as its Latin key, so `о` scrolls down as `j` does.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Layout {
+    /// Typed character, then the Latin key in its place.
+    places: Vec<(char, char)>,
+}
+
+impl Layout {
+    /// Reads rows such as `"йцукен" = "qwerty"`: each character on the left
+    /// is typed where the layout of the bindings has the one on the right.
+    /// A letter's capital stands for the shifted key, as on a US keyboard,
+    /// unless a row places the capital itself.
+    pub fn with(rows: &BTreeMap<String, String>) -> Result<Self, String> {
+        let mut places: Vec<(char, char)> = Vec::new();
+        for (typed, latin) in rows {
+            let (count, keys) = (typed.chars().count(), latin.chars().count());
+            if count != keys {
+                return Err(format!(
+                    "keys.layout: `{typed}` has {count} characters and `{latin}` has {keys}. Give each typed character the key in its place."
+                ));
+            }
+            for (typed, latin) in typed.chars().zip(latin.chars()) {
+                match places.iter().find(|(known, _)| *known == typed) {
+                    Some((_, other)) if *other != latin => {
+                        return Err(format!(
+                            "keys.layout: `{typed}` stands for both `{other}` and `{latin}`. Give it one key."
+                        ));
+                    }
+                    Some(_) => {}
+                    None => places.push((typed, latin)),
+                }
+            }
+        }
+        // Two letters can share a capital, as `ς` and `σ` share `Σ`.
+        let mut capitals: Vec<(char, char)> = Vec::new();
+        for &(typed, latin) in &places {
+            let mut upper = typed.to_uppercase();
+            let capital = match (upper.next(), upper.next()) {
+                (Some(capital), None) if capital != typed => capital,
+                _ => continue,
+            };
+            if places.iter().any(|(known, _)| *known == capital) {
+                continue;
+            }
+            let key = shifted(latin);
+            match capitals.iter().find(|(known, _)| *known == capital) {
+                Some((_, other)) if *other != key => {
+                    return Err(format!(
+                        "keys.layout: `{capital}` is the capital of two letters, so it stands for both `{other}` and `{key}`. Add a row that gives `{capital}` one key."
+                    ));
+                }
+                Some(_) => {}
+                None => capitals.push((capital, key)),
+            }
+        }
+        places.extend(capitals);
+        Ok(Layout { places })
+    }
+
+    fn latin(&self, typed: char) -> Option<char> {
+        self.places
+            .iter()
+            .find(|(known, _)| *known == typed)
+            .map(|(_, latin)| *latin)
+    }
+}
+
+/// What shift types on `key` on a US keyboard.
+fn shifted(key: char) -> char {
+    const PLAIN: &str = "`1234567890-=[]\\;',./";
+    const SHIFTED: &str = "~!@#$%^&*()_+{}|:\"<>?";
+    match PLAIN.chars().position(|plain| plain == key) {
+        Some(at) => SHIFTED.chars().nth(at).unwrap_or(key),
+        None => key.to_ascii_uppercase(),
+    }
+}
+
+impl<'de> Deserialize<'de> for Layout {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let rows = BTreeMap::<String, String>::deserialize(deserializer)?;
+        Layout::with(&rows).map_err(serde::de::Error::custom)
+    }
+}
+
 /// The keys of every action of one view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Keymap<A> {
     /// In `A::TABLE`'s order, which is the order a shared key tries them in.
     bindings: Vec<(A, Vec<Chord>)>,
+    layout: Layout,
 }
 
 impl<A: Action> Default for Keymap<A> {
@@ -222,7 +309,10 @@ impl<A: Action> Default for Keymap<A> {
                 (*action, chords)
             })
             .collect();
-        Keymap { bindings }
+        Keymap {
+            bindings,
+            layout: Layout::default(),
+        }
     }
 }
 
@@ -296,9 +386,39 @@ impl<A: Action> Keymap<A> {
     /// The actions `key` is bound to, to be tried in order. A binding with
     /// exactly the modifiers held comes first, so `ctrl+d` finds its own
     /// action before `d`'s; then those that ask for fewer of them, so `j` also
-    /// answers to `ctrl+j` when nothing else takes it.
+    /// answers to `ctrl+j` when nothing else takes it. A character bound to
+    /// nothing acts as the Latin key `[keys.layout]` places it on.
     pub fn actions(&self, key: &KeyEvent) -> Vec<A> {
         let pressed = Chord::of(key);
+        match self.placed(pressed, key.modifiers) {
+            Some(latin) => self.bound(latin),
+            None => self.bound(pressed),
+        }
+    }
+
+    /// The Latin key the layout hears `pressed` as, when it is a character
+    /// bound to nothing here. The layout already says whether the key is
+    /// shifted, so a terminal that reports shift finds the same key as one
+    /// that doesn't.
+    fn placed(&self, pressed: Chord, mods: KeyModifiers) -> Option<Chord> {
+        let KeyCode::Char(typed) = pressed.code else {
+            return None;
+        };
+        if !self.bound(pressed).is_empty() {
+            return None;
+        }
+        let latin = self.layout.latin(typed)?;
+        Some(Chord::new(KeyCode::Char(latin), mods - KeyModifiers::SHIFT))
+    }
+
+    /// Whether `chord`, a key of another table, reaches `action` here
+    /// through the layout.
+    pub fn hears(&self, chord: &Chord, action: A) -> bool {
+        self.placed(*chord, chord.mods)
+            .is_some_and(|latin| self.chords(action).contains(&latin))
+    }
+
+    fn bound(&self, pressed: Chord) -> Vec<A> {
         let held = |exact: bool| {
             self.bindings.iter().filter_map(move |(action, chords)| {
                 chords
@@ -315,6 +435,11 @@ impl<A: Action> Keymap<A> {
             })
         };
         held(true).chain(held(false)).collect()
+    }
+
+    /// Hears the keys of another keyboard layout as `layout` places them.
+    pub fn set_layout(&mut self, layout: &Layout) {
+        self.layout = layout.clone();
     }
 
     /// The keys of `action` for a help screen, such as `j/↓`; empty when unbound.
@@ -597,6 +722,80 @@ mod tests {
         let keys = overrides("quit = []").unwrap();
         assert!(keys.actions(&char('q')).is_empty());
         assert_eq!(keys.labels(&[Test::Quit, Test::Next]), "n");
+    }
+
+    fn layout(text: &str) -> Result<Layout, String> {
+        Layout::with(&toml::from_str(text).unwrap())
+    }
+
+    const RUSSIAN: &str = "\"йцукенгшщзхъ\" = \"qwertyuiop[]\"\n\"фывапролджэ\" = \"asdfghjkl;'\"\n\"ячсмитьбю\" = \"zxcvbnm,.\"";
+
+    #[test]
+    fn a_layout_key_acts_as_the_latin_key_in_its_place() {
+        let mut keys = Keymap::<Test>::default();
+        assert!(keys.actions(&char('о')).is_empty());
+        keys.set_layout(&layout(RUSSIAN).unwrap());
+        assert_eq!(keys.actions(&char('о')), vec![Test::Down]);
+        assert_eq!(keys.actions(&char('т')), vec![Test::Next, Test::Turn]);
+        assert_eq!(
+            keys.actions(&press(KeyCode::Char('в'), KeyModifiers::CONTROL)),
+            vec![Test::HalfDown, Test::Turn]
+        );
+        assert!(keys.actions(&char('ё')).is_empty());
+    }
+
+    #[test]
+    fn a_layout_capital_is_the_shifted_latin_key() {
+        let placed = layout(RUSSIAN).unwrap();
+        assert_eq!(placed.latin('Й'), Some('Q'));
+        assert_eq!(placed.latin('Х'), Some('{'));
+        assert_eq!(placed.latin('Ж'), Some(':'));
+        assert_eq!(placed.latin('Ю'), Some('>'));
+        let own = layout("\"ж\" = \";\"\n\"Ж\" = \"J\"").unwrap();
+        assert_eq!(own.latin('Ж'), Some('J'));
+    }
+
+    #[test]
+    fn a_layout_key_is_the_same_with_shift_reported_or_not() {
+        let mut keys = Keymap::<Test>::default();
+        keys.set_layout(&layout("\"Ж\" = \"j\"\n\"й\" = \"q\"").unwrap());
+        for mods in [KeyModifiers::NONE, KeyModifiers::SHIFT] {
+            assert_eq!(
+                keys.actions(&press(KeyCode::Char('Ж'), mods)),
+                vec![Test::Down]
+            );
+            // `Й` is `Q`, which nothing here is bound to.
+            assert!(keys.actions(&press(KeyCode::Char('Й'), mods)).is_empty());
+        }
+    }
+
+    #[test]
+    fn refuses_a_capital_two_letters_share() {
+        let shared = layout("\"ςσ\" = \"ws\"").unwrap_err();
+        assert!(
+            shared.contains("`Σ` is the capital of two letters"),
+            "{shared}"
+        );
+        let placed = layout("\"ςσ\" = \"ws\"\n\"Σ\" = \"S\"").unwrap();
+        assert_eq!(placed.latin('Σ'), Some('S'));
+    }
+
+    #[test]
+    fn a_key_with_its_own_binding_ignores_the_layout() {
+        let mut keys = overrides("quit = \"о\"").unwrap();
+        keys.set_layout(&layout(RUSSIAN).unwrap());
+        assert_eq!(keys.actions(&char('о')), vec![Test::Quit]);
+    }
+
+    #[test]
+    fn refuses_layout_rows_that_do_not_line_up() {
+        let uneven = layout("\"йцу\" = \"qw\"").unwrap_err();
+        assert!(
+            uneven.contains("`йцу` has 3 characters and `qw` has 2"),
+            "{uneven}"
+        );
+        let twice = layout("\"й\" = \"q\"\n\"йц\" = \"jw\"").unwrap_err();
+        assert!(twice.contains("`й` stands for both"), "{twice}");
     }
 
     #[test]

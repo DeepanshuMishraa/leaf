@@ -27,6 +27,7 @@ pub struct Config {
     pub diff: DiffConfig,
     pub outline: OutlineConfig,
     pub plan: PlanConfig,
+    #[serde(deserialize_with = "keys_with_layout")]
     pub keys: KeysConfig,
     pub simulator: SimulatorConfig,
     pub agents: Vec<AgentConfig>,
@@ -137,9 +138,17 @@ macro_rules! keys_config {
         #[serde(default, deny_unknown_fields)]
         pub struct KeysConfig {
             $(pub $field: Keymap<$action>,)+
+            /// `[keys.layout]`: another keyboard layout, for every view.
+            pub layout: keymap::Layout,
         }
 
         impl KeysConfig {
+            /// Hands `[keys.layout]` to every view's keys.
+            fn share_layout(mut self) -> Self {
+                $(self.$field.set_layout(&self.layout);)+
+                self
+            }
+
             /// Every table with every action at its default keys: `leaf keys`.
             pub fn defaults_toml() -> String {
                 [$(keymap::defaults_toml::<$action>()),+].join("\n")
@@ -181,6 +190,12 @@ keys_config! {
     db_input: DbInputAction,
     audio: AudioAction,
     audio_library: AudioLibraryAction,
+}
+
+fn keys_with_layout<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<KeysConfig, D::Error> {
+    KeysConfig::deserialize(deserializer).map(KeysConfig::share_layout)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -422,7 +437,14 @@ impl KeysConfig {
         for ((ink_name, ink, _), what) in InkAction::TABLE.iter().zip(InkAction::ABOUT) {
             for (color_name, color, _) in colors.clone() {
                 let theirs = self.reader.chords(*color);
-                if let Some(chord) = self.ink.chords(*ink).iter().find(|c| theirs.contains(c)) {
+                // The layout can make a color's key one of ink's too.
+                let shared = self
+                    .ink
+                    .chords(*ink)
+                    .iter()
+                    .find(|c| theirs.contains(c))
+                    .or_else(|| theirs.iter().find(|c| self.ink.hears(c, *ink)));
+                if let Some(chord) = shared {
                     return Err(format!(
                         "keys.ink.{ink_name} and keys.reader.{color_name} both use `{}`, so with a stroke picked that key would only {what}. Give one of them another key.",
                         chord.label(),
@@ -601,6 +623,34 @@ mod tests {
         assert_eq!(config.keys.reader.label(ReaderAction::Quit), "x/^q");
         assert_eq!(config.keys.reader.label(ReaderAction::ScrollDown), "j/↓");
         assert_eq!(config.keys.diff.label(DiffAction::NextFile), "tab");
+    }
+
+    #[test]
+    fn the_layout_reaches_every_view() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let config: Config = toml::from_str("[keys.layout]\n\"йо\" = \"qj\"").unwrap();
+        let typed = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        assert_eq!(
+            config.keys.reader.actions(&typed('й')),
+            config.keys.reader.actions(&typed('q'))
+        );
+        assert_eq!(
+            config.keys.diff.actions(&typed('о')),
+            config.keys.diff.actions(&typed('j'))
+        );
+        assert!(!config.keys.diff.actions(&typed('о')).is_empty());
+    }
+
+    #[test]
+    fn a_color_the_layout_places_on_an_ink_key_is_refused() {
+        let config: Config =
+            toml::from_str("[keys.reader]\ncolor_1 = \"р\"\n\n[keys.layout]\n\"р\" = \"h\"")
+                .unwrap();
+        let error = config.keys.check_overlaps().unwrap_err();
+        assert!(
+            error.contains("keys.ink.left") && error.contains("keys.reader.color_1"),
+            "{error}"
+        );
     }
 
     #[test]
