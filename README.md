@@ -160,11 +160,19 @@ reload = "R"        # rebind the default reload key, r
 
 [keys.board]
 tool_box = "R"
+
+# Another keyboard layout: the characters it types, and the Latin keys in the same places.
+[keys.layout]
+"йцукенгшщзхъ" = "qwertyuiop[]"
+"фывапролджэ" = "asdfghjkl;'"
+"ячсмитьбю" = "zxcvbnm,."
 ```
 
 Every view has its own key table: `reader`, `ink`, `bookmarks`, `outline`, `diff`, `diff_comments`, `diff_overview`, `confirm_post`, `verdict`, `plan`, `plan_notes`, `plan_quit`, `board`, `browser`, `pr_list`, `pr` and `sheet`. `leaf config keys` prints them all with every action, its default keys and what it does, ready to copy. Text you type, such as comments, find and filters, keeps its own keys.
 
 Keys are written as `q`, `G`, `ctrl+d`, `alt+enter`, `shift+tab`, `space`, `enter`, `esc`, `tab`, `up`, `pagedown`, `home`, `f1` and so on. A key an action didn't have before is taken from any other action that had it, so each key does one thing; restating an action's defaults changes nothing. A reader color can't share a key with a `[keys.ink]` action, since ink keys come first while a stroke is picked. `?` lists the keys as you set them.
+
+`[keys.layout]` makes the keys work while another keyboard layout is on. Each row gives the characters that layout types, then the Latin keys in the same places, in any number of rows. A typed character that no action is bound to then acts as its Latin key, in every view: with the rows above, `о` scrolls down as `j` does. A letter's capital acts as the shifted key of a US keyboard, so `Й` is `Q` and `Ж` is `:`; a row can place a capital elsewhere. Text you type, such as comments and find, stays as typed.
 
 `leaf config check` reads the file as leaf would. A file that doesn't read stops the reader, `leaf diff`, `leaf review`, `leaf plan`, `leaf board` and `leaf pr` with a message naming the line. If it breaks while `leaf pr` is open, opening the Code tab shows the error instead and `leaf pr` stays as it was. A misspelled action lists the actions its table has, and a misspelled key says how to write one. `leaf config path` prints where the file is.
 
