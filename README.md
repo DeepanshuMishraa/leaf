@@ -218,6 +218,29 @@ leaf board [file.excalidraw]
 
 An Excalidraw-compatible board in the terminal. `@` asks your agent, which draws by editing the file; its changes appear live. `E` exports SVG and PNG. In Rex, **Leaf: Open Whiteboard** in the command palette starts one in the pane's folder.
 
+## Choose an agent for questions
+
+Run `leaf agents` or **Leaf: Choose Agent…** in Rex. **Any agent pane**
+finds an open agent automatically, including Antigravity (`agy`).
+
+Add other CLIs by executable name in `~/.config/leaf/config.toml`. For example,
+add this if `fx` on your machine is the coding agent.
+
+```toml
+[[agents]]
+name = "fx"
+start = ["fx", "{prompt}"]
+```
+
+Leaf detects configured agents in open Rex, tmux and Herdr panes. The picker
+looks up the executable in `start` when configured and uses `name` for entries
+without `start`. In Rex, if a selected agent has no open pane, Leaf can run
+its `start` command in a new split. The first item is the
+executable. Leaf replaces `{prompt}` in the remaining arguments with the
+question and its context, keeping each argument intact. Leave out `start`
+to send only to an open pane for a custom agent. A built-in such as `agy`
+keeps its launch command unless you supply a new `start` command.
+
 ## Margin: review your agent's plans and changes
 
 The [coding agent review guide](https://leaf.dipxsy.app/review-coding-agent-plans) walks through setting up plan hooks, sending a verdict and reviewing the resulting Git diff.

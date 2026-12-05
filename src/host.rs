@@ -167,15 +167,24 @@ impl Host {
     }
 
     /// An agent pane in this window, other than this one, and the agent in it.
-    pub fn find_agent(&self) -> Option<(String, String)> {
+    pub fn find_agent(&self, agents: &agent::Agents<'_>) -> Option<(String, String)> {
         let own = self.own_pane();
         match self {
             Host::Rex => None,
             Host::Herdr => {
                 let listed = output("herdr", &["pane", "list"], None).ok()?;
-                herdr_agents(&listed)
+                herdr_panes(&listed)
                     .into_iter()
-                    .find(|(pane, _)| Some(pane) != own.as_ref())
+                    .filter(|(pane, _)| Some(pane) != own.as_ref())
+                    .find_map(|(pane, reported)| {
+                        let name = reported.or_else(|| {
+                            let info =
+                                output("herdr", &["pane", "process-info", "--pane", &pane], None)
+                                    .ok()?;
+                            herdr_foreground_agent(&info, agents)
+                        })?;
+                        Some((pane, agent::agent_id(&name).to_owned()))
+                    })
             }
             Host::Tmux => {
                 let listed = output(
@@ -185,7 +194,7 @@ impl Host {
                 )
                 .ok()?;
                 let processes = output("ps", &["-A", "-o", "pid=,ppid=,stat=,args="], None).ok()?;
-                tmux_agents(&listed, &processes)
+                tmux_agents(&listed, &processes, agents)
                     .into_iter()
                     .find(|(pane, _)| Some(pane) != own.as_ref())
             }
@@ -259,19 +268,18 @@ fn herdr_pane_id(printed: &str) -> Option<String> {
     .map(str::to_owned)
 }
 
-/// Every pane in `herdr pane list`'s JSON reply that Herdr knows runs an
-/// agent, with that agent's name.
-fn herdr_agents(printed: &str) -> Vec<(String, String)> {
-    fn walk(value: &serde_json::Value, out: &mut Vec<(String, String)>) {
+/// Herdr's panes and any agent already identified by an integration.
+fn herdr_panes(printed: &str) -> Vec<(String, Option<String>)> {
+    fn walk(value: &serde_json::Value, out: &mut Vec<(String, Option<String>)>) {
         match value {
             serde_json::Value::Object(map) => {
-                let pane = map.get("pane_id").and_then(|id| id.as_str());
-                let agent = map
-                    .get("agent")
-                    .and_then(|agent| agent.as_str())
-                    .filter(|agent| !agent.is_empty());
-                if let (Some(pane), Some(agent)) = (pane, agent) {
-                    out.push((pane.to_owned(), agent.to_owned()));
+                if let Some(pane) = map.get("pane_id").and_then(|id| id.as_str()) {
+                    let agent = map
+                        .get("agent")
+                        .and_then(|agent| agent.as_str())
+                        .filter(|agent| !agent.is_empty())
+                        .map(str::to_owned);
+                    out.push((pane.to_owned(), agent));
                 }
                 map.values().for_each(|v| walk(v, out));
             }
@@ -286,13 +294,35 @@ fn herdr_agents(printed: &str) -> Vec<(String, String)> {
     out
 }
 
-/// The agent named by a process's command line: the executable itself, or
-/// the script an interpreter was given. Other arguments don't count, so
-/// `vim /usr/local/bin/claude` isn't taken for Claude.
-fn agent_in_args(args: &str) -> Option<&'static str> {
-    let mut words = args.split_whitespace();
+fn herdr_foreground_agent(printed: &str, agents: &agent::Agents<'_>) -> Option<String> {
+    let info: serde_json::Value = serde_json::from_str(printed).ok()?;
+    let processes = info
+        .pointer("/result/process_info/foreground_processes")?
+        .as_array()?;
+    processes.iter().find_map(|process| {
+        let invoked = if let Some(argv) = process["argv"].as_array() {
+            agent_in_args(argv.iter().map_while(serde_json::Value::as_str), agents)
+        } else {
+            process["cmdline"]
+                .as_str()
+                .and_then(|line| agent_in_args(line.split_whitespace(), agents))
+        };
+        invoked
+            .or_else(|| process["argv0"].as_str().and_then(|exe| agents.name(exe)))
+            .or_else(|| process["name"].as_str().and_then(|exe| agents.name(exe)))
+            .map(str::to_owned)
+    })
+}
+
+/// The agent named by an executable or the script an interpreter was given.
+/// Other executables' arguments don't count, so `vim /usr/local/bin/claude`
+/// isn't taken for Claude.
+fn agent_in_args<'a, 'b>(
+    mut words: impl Iterator<Item = &'b str>,
+    agents: &'a agent::Agents<'_>,
+) -> Option<&'a str> {
     let exe = words.next()?;
-    if let Some(name) = agent::agent_name(exe) {
+    if let Some(name) = agents.name(exe) {
         return Some(name);
     }
     let tag = Path::new(exe).file_name()?.to_str()?.to_ascii_lowercase();
@@ -301,13 +331,13 @@ fn agent_in_args(args: &str) -> Option<&'static str> {
         "node" | "bun" | "deno" | "python" | "python3" | "sh" | "bash" | "zsh"
     );
     interpreter
-        .then(|| words.take(3).find_map(agent::agent_name))
+        .then(|| words.take(3).find_map(|word| agents.name(word)))
         .flatten()
 }
 
 /// The panes in `list-panes` output (`%id<TAB>pid`) that have an agent CLI
 /// running under them, found in `ps -A -o pid=,ppid=,stat=,args=` output.
-fn tmux_agents(panes: &str, processes: &str) -> Vec<(String, String)> {
+fn tmux_agents(panes: &str, processes: &str, agents: &agent::Agents<'_>) -> Vec<(String, String)> {
     let procs: Vec<(u32, u32, bool, &str)> = processes
         .lines()
         .filter_map(|line| {
@@ -338,7 +368,7 @@ fn tmux_agents(panes: &str, processes: &str) -> Vec<(String, String)> {
             for (child, parent, foreground, args) in &procs {
                 if *child == pid
                     && *foreground
-                    && let Some(name) = agent_in_args(args)
+                    && let Some(name) = agent_in_args(args.split_whitespace(), agents)
                 {
                     return Some(name.to_owned());
                 }
@@ -445,9 +475,37 @@ mod tests {
             {"pane_id": "w1:p3", "agent": ""}
         ]}}"#;
         assert_eq!(
-            herdr_agents(listed),
-            vec![("w1:p1".to_owned(), "claude".to_owned())]
+            herdr_panes(listed),
+            vec![
+                ("w1:p1".to_owned(), Some("claude".to_owned())),
+                ("w1:p2".to_owned(), None),
+                ("w1:p3".to_owned(), None),
+            ]
         );
+    }
+
+    #[test]
+    fn configured_agents_are_found_in_herdr_and_tmux_foreground_processes() {
+        let entries = [crate::config::AgentConfig {
+            name: "fx".into(),
+            start: None,
+        }];
+        let agents = agent::Agents(&entries);
+        let info = r#"{"result":{"process_info":{"foreground_processes":[
+            {"name":"vim","argv":["vim","fx"]},
+            {"name":"node","argv":["node","/path with spaces/fx.js"]}
+        ]}}}"#;
+        assert_eq!(herdr_foreground_agent(info, &agents).as_deref(), Some("fx"));
+        assert_eq!(
+            herdr_foreground_agent(info, &agent::Agents::default()),
+            None
+        );
+        let processes = "100 1 Ss+ zsh\n101 100 S+ /opt/bin/fx\n102 200 S /opt/bin/fx\n";
+        assert_eq!(
+            tmux_agents("%1\t100\n%2\t200\n", processes, &agents),
+            vec![("%1".into(), "fx".into())]
+        );
+        assert!(tmux_agents("%1\t100\n", processes, &agent::Agents::default()).is_empty());
     }
 
     #[test]
@@ -465,7 +523,7 @@ mod tests {
   501   500 S    /Users/me/.local/bin/claude
 ";
         assert_eq!(
-            tmux_agents(panes, processes),
+            tmux_agents(panes, processes, &agent::Agents::default()),
             vec![
                 ("%1".to_owned(), "codex".to_owned()),
                 ("%3".to_owned(), "claude".to_owned())

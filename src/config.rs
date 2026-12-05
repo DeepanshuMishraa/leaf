@@ -1,5 +1,5 @@
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
@@ -29,6 +29,48 @@ pub struct Config {
     pub plan: PlanConfig,
     pub keys: KeysConfig,
     pub simulator: SimulatorConfig,
+    pub agents: Vec<AgentConfig>,
+}
+
+/// An agent CLI added or customized with `[[agents]]`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentConfig {
+    pub name: String,
+    pub start: Option<Vec<String>>,
+}
+
+fn check_agents(agents: &[AgentConfig]) -> Result<(), String> {
+    let mut names = std::collections::HashSet::new();
+    for (index, agent) in agents.iter().enumerate() {
+        let name = &agent.name;
+        if Path::new(name).file_name() != Some(name.as_ref())
+            || name.chars().any(|c| c.is_whitespace() || c.is_control())
+            || name.eq_ignore_ascii_case(crate::palette::ANY_AGENT)
+        {
+            return Err(format!(
+                "agents[{}].name must be an executable name such as fx. The name any is reserved.",
+                index + 1
+            ));
+        }
+        if !names.insert(crate::agent::agent_id(name).to_ascii_lowercase()) {
+            return Err(format!("Agent {name:?} is configured more than once."));
+        }
+        if let Some(start) = &agent.start {
+            let valid = start.split_first().is_some_and(|(program, args)| {
+                !program.trim().is_empty()
+                    && !program.contains("{prompt}")
+                    && args.iter().any(|arg| arg.contains("{prompt}"))
+                    && start.iter().all(|arg| !arg.contains('\0'))
+            });
+            if !valid {
+                return Err(format!(
+                    "Agent {name:?} needs a start array with an executable followed by arguments containing {{prompt}}."
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `[simulator]`: the iOS Simulator pane, on macOS. `leaf sim install`
@@ -364,6 +406,7 @@ pub fn load() -> Result<Config, ConfigFailed> {
         )));
     }
     config.keys.check_overlaps().map_err(failed)?;
+    check_agents(&config.agents).map_err(failed)?;
     Ok(config)
 }
 
@@ -394,6 +437,35 @@ impl KeysConfig {
 #[cfg(test)]
 mod tests {
     use super::{Config, simulator_enabled_in, table_name, with_simulator_enabled};
+
+    #[test]
+    fn custom_agents_validate_executable_names_and_prompt_arguments() {
+        let config: Config = toml::from_str(
+            r#"
+            [[agents]]
+            name = "fx"
+            start = ["fx", "{prompt}"]
+
+            [[agents]]
+            name = "other-agent"
+        "#,
+        )
+        .unwrap();
+        assert!(super::check_agents(&config.agents).is_ok());
+
+        for invalid in [
+            r#"{ name = "/opt/bin/fx" }"#,
+            r#"{ name = "any" }"#,
+            r#"{ name = "fx" }, { name = "FX" }"#,
+            r#"{ name = "agy" }, { name = "antigravity" }"#,
+            r#"{ name = "fx", start = [] }"#,
+            r#"{ name = "fx", start = ["fx", "--interactive"] }"#,
+            r#"{ name = "fx", start = ["{prompt}", "{prompt}"] }"#,
+        ] {
+            let parsed: Config = toml::from_str(&format!("agents = [{invalid}]")).unwrap();
+            assert!(super::check_agents(&parsed.agents).is_err(), "{invalid}");
+        }
+    }
 
     #[test]
     fn table_headers_are_read_however_written() {
