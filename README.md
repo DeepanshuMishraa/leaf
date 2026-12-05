@@ -36,6 +36,8 @@ cargo install leaf-reader
 
 ## Reading
 
+See the [terminal document reader guide](https://leaf.dipxsy.app/terminal-document-reader) for a walkthrough of opening PDFs, Markdown and arXiv papers.
+
 ```sh
 leaf open paper.pdf
 leaf open notes.md
@@ -217,6 +219,8 @@ leaf board [file.excalidraw]
 An Excalidraw-compatible board in the terminal. `@` asks your agent, which draws by editing the file; its changes appear live. `E` exports SVG and PNG. In Rex, **Leaf: Open Whiteboard** in the command palette starts one in the pane's folder.
 
 ## Margin: review your agent's plans and changes
+
+The [coding agent review guide](https://leaf.dipxsy.app/review-coding-agent-plans) walks through setting up plan hooks, sending a verdict and reviewing the resulting Git diff.
 
 ```sh
 leaf agent setup           # install skills and plan hooks for agents found here
