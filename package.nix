@@ -9,6 +9,8 @@
   sqlite,
   alsa-lib,
   zlib,
+  apple-sdk_26,
+  swiftPackages,
   ...
 }:
 let
@@ -29,7 +31,9 @@ rustPlatform.buildRustPackage (finalAttrs: {
     rustPlatform.bindgenHook
     installShellFiles
     cmake
-  ];
+  ]
+  # build.rs compiles the native pane helpers with `xcrun swiftc`.
+  ++ lib.optionals stdenv.hostPlatform.isDarwin [ swiftPackages.swift ];
 
   dontUseCmakeConfigure = true;
 
@@ -37,7 +41,9 @@ rustPlatform.buildRustPackage (finalAttrs: {
     fontconfig
     sqlite
   ]
-  ++ lib.optionals stdenv.hostPlatform.isLinux [ alsa-lib zlib ];
+  ++ lib.optionals stdenv.hostPlatform.isLinux [ alsa-lib zlib ]
+  # The audio captions helper needs the macOS 26 SDK (SpeechAnalyzer).
+  ++ lib.optionals stdenv.hostPlatform.isDarwin [ apple-sdk_26 ];
 
   postInstall = ''
     installShellCompletion           \
