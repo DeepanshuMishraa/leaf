@@ -32,6 +32,8 @@ const AGENTS: &[&str] = &[
     "auggie",
     "grok",
     "pi",
+    "agy",
+    "antigravity",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -41,7 +43,7 @@ pub enum AgentFailed {
     )]
     NoTmux,
     #[error(
-        "No agent pane (claude, codex, opencode, grok, pi, cursor-agent…) is open here. The text was copied to the clipboard instead. Set LEAF_AGENT_PANE to the agent's pane id."
+        "No agent pane (claude, codex, opencode, grok, pi, agy, cursor-agent…) is open here. The text was copied to the clipboard instead. Set LEAF_AGENT_PANE to the agent's pane id."
     )]
     NoAgent,
     #[error(
@@ -68,6 +70,7 @@ const PICKABLE: &[&str] = &[
     "codex",
     "opencode",
     "gemini",
+    "agy",
     "cursor-agent",
     "grok",
     "pi",
@@ -88,7 +91,7 @@ const PICKABLE: &[&str] = &[
 fn start_command(agent: &str, prompt: &str) -> Option<Vec<String>> {
     let flag = match agent {
         "claude" | "codex" | "cursor-agent" | "grok" => None,
-        "gemini" | "qwen" | "copilot" => Some("-i"),
+        "gemini" | "agy" | "qwen" | "copilot" => Some("-i"),
         "opencode" => Some("--prompt"),
         // `--` ends pi's options, so a prompt starting with `-` stays a message.
         "pi" => Some("--"),
@@ -1071,6 +1074,8 @@ mod tests {
         assert_eq!(agent_name("/usr/local/bin/codex"), Some("codex"));
         assert_eq!(agent_name("opencode.exe"), Some("opencode"));
         assert_eq!(agent_name("/opt/homebrew/bin/pi"), Some("pi"));
+        assert_eq!(agent_name("/Users/me/.local/bin/agy"), Some("agy"));
+        assert_eq!(agent_name("antigravity"), Some("antigravity"));
         assert_eq!(agent_name("node"), None);
         assert_eq!(agent_name("vim"), None);
     }
@@ -1279,6 +1284,10 @@ mod tests {
         assert_eq!(
             start_command("gemini", "why?"),
             Some(vec!["gemini".into(), "-i".into(), "why?".into()])
+        );
+        assert_eq!(
+            start_command("agy", "why?"),
+            Some(vec!["agy".into(), "-i".into(), "why?".into()])
         );
         assert_eq!(
             start_command("opencode", "why?"),
