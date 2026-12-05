@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The Nix package on Apple silicon includes `leaf browser`, the simulator pane, the 3D model viewer and audio captions. The iPhone Duo's hinge still needs a build with Xcode (#133).
+
 ## 0.20.3
 
 - Inline figures and equations can be taller than 28 rows. Set `[reader] max_image_rows` to the tallest they may get, in rows. The default stays 28 (#130).
