@@ -9,32 +9,139 @@ use std::path::{Path, PathBuf};
 use base64::Engine;
 use std::process::{Command, Stdio};
 
-/// Commands that are agent CLIs, even when launched through a runtime.
-const AGENTS: &[&str] = &[
-    "claude",
-    "claude-code",
-    "codex",
-    "opencode",
-    "open-code",
-    "gemini",
-    "aider",
-    "cursor-agent",
-    "amp",
-    "goose",
-    "crush",
-    "droid",
-    "qwen",
-    "kilo",
-    "cline",
-    "roo",
-    "windsurf",
-    "copilot",
-    "auggie",
-    "grok",
-    "pi",
-    "agy",
-    "antigravity",
+use crate::config::{self, AgentConfig};
+
+struct BuiltIn {
+    name: &'static str,
+    aliases: &'static [&'static str],
+    pickable: bool,
+    /// Arguments between the executable and the first prompt.
+    prompt_options: Option<&'static [&'static str]>,
+}
+
+impl BuiltIn {
+    const fn pick(name: &'static str, prompt_options: Option<&'static [&'static str]>) -> Self {
+        Self {
+            name,
+            aliases: &[],
+            pickable: true,
+            prompt_options,
+        }
+    }
+
+    const fn detect(name: &'static str) -> Self {
+        Self {
+            pickable: false,
+            ..Self::pick(name, None)
+        }
+    }
+
+    const fn aliases(mut self, aliases: &'static [&'static str]) -> Self {
+        self.aliases = aliases;
+        self
+    }
+}
+
+// Pickable agents appear in this order, followed by configured agents.
+const BUILT_INS: &[BuiltIn] = &[
+    BuiltIn::pick("claude", Some(&[])).aliases(&["claude-code"]),
+    BuiltIn::pick("codex", Some(&[])),
+    BuiltIn::pick("opencode", Some(&["--prompt"])).aliases(&["open-code"]),
+    BuiltIn::pick("gemini", Some(&["-i"])),
+    BuiltIn::pick("agy", Some(&["--prompt-interactive"])).aliases(&["antigravity"]),
+    BuiltIn::pick("cursor-agent", Some(&[])),
+    BuiltIn::pick("grok", Some(&[])),
+    // End pi's options so prompts beginning with a dash stay messages.
+    BuiltIn::pick("pi", Some(&["--"])),
+    BuiltIn::pick("copilot", Some(&["-i"])),
+    BuiltIn::pick("amp", None),
+    BuiltIn::pick("aider", None),
+    BuiltIn::pick("goose", None),
+    BuiltIn::pick("crush", None),
+    BuiltIn::pick("droid", None),
+    BuiltIn::pick("qwen", Some(&["-i"])),
+    BuiltIn::pick("kilo", None),
+    BuiltIn::pick("cline", None),
+    BuiltIn::pick("auggie", None),
+    BuiltIn::detect("roo"),
+    BuiltIn::detect("windsurf"),
 ];
+
+fn built_in(name: &str) -> Option<&'static BuiltIn> {
+    BUILT_INS.iter().find(|agent| {
+        agent.name.eq_ignore_ascii_case(name)
+            || agent
+                .aliases
+                .iter()
+                .any(|alias| alias.eq_ignore_ascii_case(name))
+    })
+}
+
+/// Canonical name for a built-in or its alias.
+pub(crate) fn agent_id(name: &str) -> &str {
+    built_in(name).map_or(name, |agent| agent.name)
+}
+
+/// The built-ins plus the agents in the user's config.
+#[derive(Default)]
+pub(crate) struct Agents<'a>(pub &'a [AgentConfig]);
+
+impl Agents<'_> {
+    fn configured(&self, name: &str) -> Option<&AgentConfig> {
+        self.0
+            .iter()
+            .find(|agent| agent_id(&agent.name).eq_ignore_ascii_case(agent_id(name)))
+    }
+
+    pub fn name(&self, word: &str) -> Option<&str> {
+        let name = Path::new(word).file_name()?.to_str()?;
+        let lookup = |name: &str| {
+            built_in(name)
+                .map(|agent| agent.name)
+                .or_else(|| self.configured(name).map(|agent| agent.name.as_str()))
+        };
+        lookup(name).or_else(|| {
+            let (stem, extension) = name.rsplit_once('.')?;
+            match extension.to_ascii_lowercase().as_str() {
+                "js" | "mjs" | "cjs" | "exe" => lookup(stem),
+                _ => None,
+            }
+        })
+    }
+
+    fn picker_names(&self) -> impl Iterator<Item = &str> {
+        BUILT_INS
+            .iter()
+            .filter(|agent| agent.pickable)
+            .map(|agent| agent.name)
+            .chain(self.0.iter().filter_map(|agent| {
+                (!built_in(&agent.name).is_some_and(|agent| agent.pickable))
+                    .then_some(agent.name.as_str())
+            }))
+    }
+
+    fn picked(&self) -> Option<String> {
+        let saved = crate::progress::Store::open(&crate::progress::default_path())
+            .and_then(|store| store.load_agent())
+            .ok()
+            .flatten()?;
+        self.name(&saved).map(str::to_owned)
+    }
+
+    fn start_command(&self, name: &str, prompt: &str) -> Option<Vec<String>> {
+        if let Some(start) = self.configured(name).and_then(|agent| agent.start.as_ref()) {
+            let (program, args) = start.split_first()?;
+            let mut command = vec![program.clone()];
+            command.extend(args.iter().map(|arg| arg.replace("{prompt}", prompt)));
+            return Some(command);
+        }
+        let agent = built_in(name)?;
+        let mut command = vec![agent.name.to_owned()];
+        command.extend(agent.prompt_options?.iter().map(|arg| (*arg).to_owned()));
+        command.push(prompt.to_owned());
+        Some(command)
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum AgentFailed {
@@ -42,6 +149,8 @@ pub enum AgentFailed {
         "leaf isn't running inside Rex, tmux or Herdr, so there's no agent pane to send to. The text was copied to the clipboard instead."
     )]
     NoTmux,
+    #[error(transparent)]
+    Config(#[from] config::ConfigFailed),
     #[error(
         "No agent pane (claude, codex, opencode, grok, pi, agy, cursor-agent…) is open here. The text was copied to the clipboard instead. Set LEAF_AGENT_PANE to the agent's pane id."
     )]
@@ -64,55 +173,14 @@ pub enum AgentFailed {
     StartFailed { agent: String, cause: String },
 }
 
-/// The agent CLIs the picker offers, in the order it lists them.
-const PICKABLE: &[&str] = &[
-    "claude",
-    "codex",
-    "opencode",
-    "gemini",
-    "agy",
-    "cursor-agent",
-    "grok",
-    "pi",
-    "copilot",
-    "amp",
-    "aider",
-    "goose",
-    "crush",
-    "droid",
-    "qwen",
-    "kilo",
-    "cline",
-    "auggie",
-];
-
-/// The command that starts `agent` already asked `prompt`, for the CLIs that
-/// take a first prompt and stay open; `None` for the others.
-fn start_command(agent: &str, prompt: &str) -> Option<Vec<String>> {
-    let flag = match agent {
-        "claude" | "codex" | "cursor-agent" | "grok" => None,
-        "gemini" | "qwen" | "copilot" => Some("-i"),
-        "agy" => Some("--prompt-interactive"),
-        "opencode" => Some("--prompt"),
-        // `--` ends pi's options, so a prompt starting with `-` stays a message.
-        "pi" => Some("--"),
-        _ => return None,
-    };
-    let mut command = vec![agent.to_owned()];
-    command.extend(flag.map(str::to_owned));
-    command.push(prompt.to_owned());
-    Some(command)
-}
-
 /// An agent CLI found on this machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installed {
-    pub name: &'static str,
+    pub name: String,
     pub path: PathBuf,
 }
 
-/// The agent CLIs on `PATH`, plus the folders their installers use.
-pub fn installed() -> Vec<Installed> {
+fn executable_dirs() -> Vec<PathBuf> {
     let home = std::env::var("HOME").unwrap_or_default();
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|path| std::env::split_paths(&path).collect())
@@ -128,33 +196,64 @@ pub fn installed() -> Vec<Installed> {
         dirs.push(Path::new(&home).join(extra));
     }
     dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
-    PICKABLE
-        .iter()
+    dirs
+}
+
+fn find_executable(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
+    let path = Path::new(name);
+    if path.components().count() != 1 || path.file_name() != Some(path.as_os_str()) {
+        return is_executable(path).then(|| path.to_owned());
+    }
+    dirs.iter()
+        .map(|dir| dir.join(path))
+        .find(|path| is_executable(path))
+}
+
+fn is_executable(path: &Path) -> bool {
+    path.metadata().is_ok_and(|meta| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            meta.is_file() && meta.permissions().mode() & 0o111 != 0
+        }
+        #[cfg(not(unix))]
+        meta.is_file()
+    })
+}
+
+/// The agent CLIs on `PATH`, plus the folders their installers use.
+pub fn installed() -> Result<Vec<Installed>, config::ConfigFailed> {
+    let config = config::load()?;
+    let dirs = executable_dirs();
+    Ok(Agents(&config.agents)
+        .picker_names()
         .filter_map(|name| {
-            dirs.iter()
-                .map(|dir| dir.join(name))
-                .find(|path| path.is_file())
-                .map(|path| Installed { name, path })
+            let path = find_executable(&dirs, name)?;
+            Some(Installed {
+                name: name.to_owned(),
+                path,
+            })
         })
-        .collect()
+        .collect())
 }
 
 /// The agent picked with `leaf agents`, when one was.
 pub fn default_agent() -> Option<String> {
-    crate::progress::Store::open(&crate::progress::default_path())
-        .and_then(|store| store.load_agent())
-        .ok()
-        .flatten()
+    let config = config::load().ok()?;
+    Agents(&config.agents).picked()
 }
 
 /// The agent a question from this Rex pane would go to now: the one picked
 /// with Leaf: Choose Agent…, else the one already open in a pane here.
 pub fn current() -> Option<String> {
-    if let Some(picked) = default_agent() {
-        return Some(picked);
-    }
-    let session = rex_session()?;
-    find_rex(&session, None).ok().map(|agent| agent.command)
+    let config = config::load().ok()?;
+    let agents = Agents(&config.agents);
+    agents.picked().or_else(|| {
+        let session = rex_session()?;
+        find_rex(&session, None, &agents)
+            .ok()
+            .map(|agent| agent.command)
+    })
 }
 
 /// An agent pane the comment can go to.
@@ -178,14 +277,12 @@ pub fn deliver(text: &str) -> Result<Agent, AgentFailed> {
         None | Some(crate::host::Host::Rex) => return deliver_rex(text),
         Some(host) => host,
     };
-    let named = std::env::var("LEAF_AGENT_PANE")
-        .ok()
-        .map(|pane| pane.trim().to_owned())
-        .filter(|pane| !pane.is_empty());
-    let (pane, command) = match named {
+    let (pane, command) = match named_pane() {
         Some(pane) if host.is_open(&pane) => (pane, "agent".to_owned()),
         Some(pane) => return Err(AgentFailed::BadPane { pane }),
-        None => host.find_agent().ok_or(AgentFailed::NoAgent)?,
+        None => host
+            .find_agent(&Agents(&config::load()?.agents))
+            .ok_or(AgentFailed::NoAgent)?,
     };
     host.type_into(&pane, text)
         .map_err(|cause| AgentFailed::Tmux {
@@ -221,17 +318,6 @@ fn stderr(output: &std::process::Output) -> String {
     } else {
         text
     }
-}
-
-pub(crate) fn agent_name(word: &str) -> Option<&'static str> {
-    let name = Path::new(word).file_name()?.to_str()?.to_ascii_lowercase();
-    let name = name
-        .strip_suffix(".js")
-        .or_else(|| name.strip_suffix(".mjs"))
-        .or_else(|| name.strip_suffix(".cjs"))
-        .or_else(|| name.strip_suffix(".exe"))
-        .unwrap_or(&name);
-    AGENTS.iter().find(|agent| **agent == name).copied()
 }
 
 /// How many lines before and after the selection the agent also sees.
@@ -478,6 +564,10 @@ pub fn report_status(state: &str, msg: &str) {
     let _ = out.flush();
 }
 
+fn named_pane() -> Option<String> {
+    nonblank(std::env::var("LEAF_AGENT_PANE").ok())
+}
+
 fn rex_var(name: &str) -> Option<String> {
     nonblank(std::env::var(name).ok())
 }
@@ -677,14 +767,6 @@ struct Candidate {
     command: String,
 }
 
-fn same_agent(command: &str, picked: &str) -> bool {
-    command == picked
-        || matches!(
-            (command, picked),
-            ("antigravity", "agy") | ("agy", "antigravity")
-        )
-}
-
 /// Prefers the focused agent, then one in the same window as the document.
 /// With `picked`, only panes running that agent count.
 fn best_candidate<'a>(
@@ -696,7 +778,7 @@ fn best_candidate<'a>(
     let mut best: Option<(u8, &Candidate)> = None;
     for candidate in candidates
         .iter()
-        .filter(|candidate| picked.is_none_or(|name| same_agent(&candidate.command, name)))
+        .filter(|candidate| picked.is_none_or(|name| candidate.command == name))
     {
         let tier = if candidate.id == focused {
             3
@@ -716,26 +798,26 @@ fn best_candidate<'a>(
     best.map(|(_, candidate)| candidate)
 }
 
-fn agent_in_process_json(text: &str) -> Option<String> {
+fn agent_in_process_json(text: &str, agents: &Agents<'_>) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
     for key in ["foreground", "child"] {
-        if let Some(name) = agent_in_proc(&value[key]) {
+        if let Some(name) = agent_in_proc(&value[key], agents) {
             return Some(name);
         }
     }
     let ancestors = value.get("ancestors")?.as_array()?;
     for proc in ancestors {
-        if let Some(name) = agent_in_proc(proc) {
+        if let Some(name) = agent_in_proc(proc, agents) {
             return Some(name);
         }
     }
     None
 }
 
-fn agent_in_proc(proc: &serde_json::Value) -> Option<String> {
+fn agent_in_proc(proc: &serde_json::Value, agents: &Agents<'_>) -> Option<String> {
     for key in ["script", "argv0", "invoked_path", "path", "name"] {
         if let Some(word) = proc.get(key).and_then(|word| word.as_str())
-            && let Some(name) = agent_name(word)
+            && let Some(name) = agents.name(word)
         {
             return Some(name.to_owned());
         }
@@ -749,7 +831,11 @@ fn submission(text: &str) -> String {
     format!("\u{1b}[200~{text}\u{1b}[201~\r")
 }
 
-fn find_rex(session: &str, picked: Option<&str>) -> Result<Agent, AgentFailed> {
+fn find_rex(
+    session: &str,
+    picked: Option<&str>,
+    agents: &Agents<'_>,
+) -> Result<Agent, AgentFailed> {
     let listed = rex_cmd(
         &[
             "block".into(),
@@ -773,18 +859,15 @@ fn find_rex(session: &str, picked: Option<&str>) -> Result<Agent, AgentFailed> {
     }
     let blocks = parse_rex_blocks(&String::from_utf8_lossy(&listed.stdout));
     let own = std::env::var("REX_BLOCK").unwrap_or_default();
-    if let Some(named) = std::env::var("LEAF_AGENT_PANE")
-        .ok()
-        .map(|pane| pane.trim().to_owned())
-        .filter(|pane| !pane.is_empty())
-    {
+    if let Some(named) = named_pane() {
         let Some(block) = blocks
             .iter()
             .find(|block| block.id == named || block.id.ends_with(&named))
         else {
             return Err(AgentFailed::BadPane { pane: named });
         };
-        let command = agent_from_rex_process(session, &block.id).unwrap_or_else(|| "agent".into());
+        let command =
+            agent_from_rex_process(session, &block.id, agents).unwrap_or_else(|| "agent".into());
         return Ok(Agent {
             pane: block.id.clone(),
             command,
@@ -801,7 +884,7 @@ fn find_rex(session: &str, picked: Option<&str>) -> Result<Agent, AgentFailed> {
         if block.id == own || block.creator != "com.superlogical.terminal" {
             continue;
         }
-        let Some(command) = agent_from_rex_process(session, &block.id) else {
+        let Some(command) = agent_from_rex_process(session, &block.id, agents) else {
             continue;
         };
         candidates.push(Candidate {
@@ -819,8 +902,13 @@ fn find_rex(session: &str, picked: Option<&str>) -> Result<Agent, AgentFailed> {
 }
 
 /// Starts `agent` in a pane beside this one, already asked `text`.
-fn start_rex(session: &str, agent: &str, text: &str) -> Result<Agent, AgentFailed> {
-    let Some(command) = start_command(agent, text) else {
+fn start_rex(
+    session: &str,
+    agent: &str,
+    text: &str,
+    agents: &Agents<'_>,
+) -> Result<Agent, AgentFailed> {
+    let Some(mut command) = agents.start_command(agent, text) else {
         return Err(AgentFailed::CantStart {
             agent: agent.to_owned(),
         });
@@ -847,6 +935,14 @@ fn start_rex(session: &str, agent: &str, text: &str) -> Result<Agent, AgentFaile
         "--json".into(),
         "--".into(),
     ]);
+    // The Rex login shell may have a shorter PATH than the Leaf pane.
+    let program = find_executable(&executable_dirs(), &command[0])
+        .ok_or_else(|| failed(format!("executable {:?} wasn't found", command[0])))?;
+    command[0] = std::path::absolute(program)
+        .map_err(|error| failed(error.to_string()))?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| failed("the executable path isn't valid UTF-8".into()))?;
     args.extend(command);
     let printed = rex_output(&args).map_err(failed)?;
     let pane = serde_json::from_str::<serde_json::Value>(&printed)
@@ -859,7 +955,7 @@ fn start_rex(session: &str, agent: &str, text: &str) -> Result<Agent, AgentFaile
     })
 }
 
-fn agent_from_rex_process(session: &str, block: &str) -> Option<String> {
+fn agent_from_rex_process(session: &str, block: &str, agents: &Agents<'_>) -> Option<String> {
     let output = rex_cmd(
         &[
             "block".into(),
@@ -876,7 +972,7 @@ fn agent_from_rex_process(session: &str, block: &str) -> Option<String> {
     if !output.status.success() {
         return None;
     }
-    agent_in_process_json(&String::from_utf8_lossy(&output.stdout))
+    agent_in_process_json(&String::from_utf8_lossy(&output.stdout), agents)
 }
 
 fn rex_focus(session: &str) -> (String, String) {
@@ -925,9 +1021,20 @@ fn rex_focus(session: &str) -> (String, String) {
 /// counts, and with none open, leaf starts it in a new pane, already asked.
 fn deliver_rex(text: &str) -> Result<Agent, AgentFailed> {
     let session = rex_session().ok_or(AgentFailed::NoTmux)?;
-    let picked = default_agent();
-    let agent = match (find_rex(&session, picked.as_deref()), picked) {
-        (Err(AgentFailed::NoAgent), Some(agent)) => return start_rex(&session, &agent, text),
+    let config = match config::load() {
+        Ok(config) => config,
+        Err(_) if named_pane().is_some() => config::Config::default(),
+        Err(error) => return Err(error.into()),
+    };
+    let agents = Agents(&config.agents);
+    let picked = agents.picked();
+    let agent = match (
+        find_rex(&session, picked.as_deref(), &agents),
+        picked.as_deref(),
+    ) {
+        (Err(AgentFailed::NoAgent), Some(agent)) => {
+            return start_rex(&session, agent, text, &agents);
+        }
         (found, _) => found?,
     };
     write_agent(&session, &agent.pane, text)?;
@@ -969,7 +1076,9 @@ fn write_agent(session: &str, pane: &str, text: &str) -> Result<(), AgentFailed>
 pub fn deliver_to(pane: &str, text: &str) -> Result<Agent, AgentFailed> {
     let session = rex_session().ok_or(AgentFailed::NoTmux)?;
     write_agent(&session, pane, text)?;
-    let command = agent_from_rex_process(&session, pane).unwrap_or_else(|| "agent".into());
+    let config = config::load().unwrap_or_default();
+    let command = agent_from_rex_process(&session, pane, &Agents(&config.agents))
+        .unwrap_or_else(|| "agent".into());
     Ok(Agent {
         pane: pane.into(),
         command,
@@ -1080,13 +1189,78 @@ mod tests {
 
     #[test]
     fn command_names_lose_their_wrappers() {
-        assert_eq!(agent_name("/usr/local/bin/codex"), Some("codex"));
-        assert_eq!(agent_name("opencode.exe"), Some("opencode"));
-        assert_eq!(agent_name("/opt/homebrew/bin/pi"), Some("pi"));
-        assert_eq!(agent_name("/Users/me/.local/bin/agy"), Some("agy"));
-        assert_eq!(agent_name("antigravity"), Some("antigravity"));
-        assert_eq!(agent_name("node"), None);
-        assert_eq!(agent_name("vim"), None);
+        let agents = Agents::default();
+        assert_eq!(agents.name("/usr/local/bin/codex"), Some("codex"));
+        assert_eq!(agents.name("opencode.exe"), Some("opencode"));
+        assert_eq!(agents.name("/opt/homebrew/bin/pi"), Some("pi"));
+        assert_eq!(agents.name("/Users/me/.local/bin/agy"), Some("agy"));
+        assert_eq!(agents.name("antigravity"), Some("agy"));
+        assert_eq!(agents.name("node"), None);
+        assert_eq!(agents.name("vim"), None);
+    }
+
+    #[test]
+    fn configured_agents_join_the_picker_and_match_rex_processes() {
+        let entries = [
+            AgentConfig {
+                name: "fx".into(),
+                start: None,
+            },
+            AgentConfig {
+                name: "agy".into(),
+                start: None,
+            },
+        ];
+        let agents = Agents(&entries);
+        assert!(!Agents::default().picker_names().any(|name| name == "fx"));
+        assert_eq!(Agents::default().name("fx"), None);
+        assert_eq!(
+            agents.picker_names().filter(|&name| name == "agy").count(),
+            1
+        );
+        assert_eq!(agents.picker_names().last(), Some("fx"));
+        assert_eq!(
+            agent_in_process_json(r#"{"foreground":{"script":"/opt/bin/fx.mjs"}}"#, &agents)
+                .as_deref(),
+            Some("fx")
+        );
+        assert!(agents.start_command("fx", "hello").is_none());
+        assert_eq!(
+            agents.start_command("agy", "hello").unwrap()[1],
+            "--prompt-interactive"
+        );
+    }
+
+    #[test]
+    fn configured_start_replaces_the_prompt_inside_arguments() {
+        let entries = [
+            AgentConfig {
+                name: "fx".into(),
+                start: Some(
+                    ["/opt/Agent Tools/fx", "--", "{prompt}"]
+                        .map(str::to_owned)
+                        .to_vec(),
+                ),
+            },
+            AgentConfig {
+                name: "antigravity".into(),
+                start: Some(
+                    ["agy", "--prompt-interactive={prompt}"]
+                        .map(str::to_owned)
+                        .to_vec(),
+                ),
+            },
+        ];
+        let agents = Agents(&entries);
+        let prompt = "-first line\nsecond 'quoted' line `$literal` {prompt}";
+        assert_eq!(
+            agents.start_command("fx", prompt).unwrap(),
+            ["/opt/Agent Tools/fx", "--", prompt]
+        );
+        assert_eq!(
+            agents.start_command("agy", prompt).unwrap(),
+            ["agy".to_owned(), format!("--prompt-interactive={prompt}")]
+        );
     }
 
     #[test]
@@ -1237,9 +1411,13 @@ mod tests {
     #[test]
     fn a_rex_process_tree_names_the_agent_in_front() {
         let json = r#"{"foreground":{"name":"fish","path":"/opt/homebrew/bin/fish"},"child":{"name":"login","path":"/usr/bin/login"},"ancestors":[{"name":"node","script":"/usr/local/bin/claude"}]}"#;
-        assert_eq!(agent_in_process_json(json).as_deref(), Some("claude"));
         assert_eq!(
-            agent_in_process_json(r#"{"foreground":{"name":"fish"}}"#).as_deref(),
+            agent_in_process_json(json, &Agents::default()).as_deref(),
+            Some("claude")
+        );
+        assert_eq!(
+            agent_in_process_json(r#"{"foreground":{"name":"fish"}}"#, &Agents::default())
+                .as_deref(),
             None
         );
     }
@@ -1280,7 +1458,7 @@ mod tests {
             Candidate {
                 id: "block:agy".into(),
                 window: "window:z".into(),
-                command: "antigravity".into(),
+                command: Agents::default().name("antigravity").unwrap().into(),
             },
         ];
         let best =
@@ -1293,16 +1471,17 @@ mod tests {
 
     #[test]
     fn agents_that_take_a_first_prompt_start_already_asked() {
+        let agents = Agents::default();
         assert_eq!(
-            start_command("claude", "why?"),
+            agents.start_command("claude", "why?"),
             Some(vec!["claude".into(), "why?".into()])
         );
         assert_eq!(
-            start_command("gemini", "why?"),
+            agents.start_command("gemini", "why?"),
             Some(vec!["gemini".into(), "-i".into(), "why?".into()])
         );
         assert_eq!(
-            start_command("agy", "why?"),
+            agents.start_command("agy", "why?"),
             Some(vec![
                 "agy".into(),
                 "--prompt-interactive".into(),
@@ -1310,14 +1489,14 @@ mod tests {
             ])
         );
         assert_eq!(
-            start_command("opencode", "why?"),
+            agents.start_command("opencode", "why?"),
             Some(vec!["opencode".into(), "--prompt".into(), "why?".into()])
         );
         assert_eq!(
-            start_command("pi", "-why?"),
+            agents.start_command("pi", "-why?"),
             Some(vec!["pi".into(), "--".into(), "-why?".into()])
         );
-        assert_eq!(start_command("aider", "why?"), None);
+        assert_eq!(agents.start_command("aider", "why?"), None);
     }
 
     #[test]

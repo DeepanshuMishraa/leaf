@@ -619,15 +619,7 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
-        "agents" => match rest {
-            [] => agents_command(),
-            [flag] if flag == "--list" => list_agents(),
-            [flag, name] if flag == "--set" => set_agent(name),
-            _ => {
-                eprintln!("{USAGE}");
-                ExitCode::from(2)
-            }
-        },
+        "agents" => agents_command(rest),
         "plan" => margin::plan_command(rest),
         "review" => margin::review_command(rest),
         "agent" => hook::agent_command(rest),
@@ -861,41 +853,59 @@ fn list_voices() -> ExitCode {
     print_json(&palette::voices(&voices, &current))
 }
 
-/// `leaf agents --list`: the installed agents for Rex's palette.
-fn list_agents() -> ExitCode {
-    let current = Store::open(&progress::default_path())
-        .ok()
-        .and_then(|store| store.load_agent().ok().flatten());
-    print_json(&palette::agents(&agent::installed(), current.as_deref()))
-}
-
-/// `leaf agents --set NAME`: questions go to NAME from now on; `any` clears it.
-fn set_agent(name: &str) -> ExitCode {
-    let installed = agent::installed();
-    let pick = if name == palette::ANY_AGENT {
-        None
-    } else {
-        match installed.iter().find(|a| a.name == name) {
-            Some(agent) => Some(agent.name),
-            None => {
-                let names: Vec<_> = installed.iter().map(|a| a.name).collect();
+fn agents_command(args: &[String]) -> ExitCode {
+    let installed = match agent::installed() {
+        Ok(installed) => installed,
+        Err(error) => {
+            eprintln!("leaf: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let pick = match args {
+        [] => match agentpick::pick(&installed, agent::default_agent().as_deref()) {
+            Ok(Some(agentpick::Pick::Any)) => None,
+            Ok(Some(agentpick::Pick::Agent(name))) => Some(name),
+            Ok(None) => return ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("leaf: the terminal failed ({e}). The agent is unchanged.");
+                return ExitCode::FAILURE;
+            }
+        },
+        [flag] if flag == "--list" => {
+            return print_json(&palette::agents(
+                &installed,
+                agent::default_agent().as_deref(),
+            ));
+        }
+        [flag, name] if flag == "--set" => {
+            if name == palette::ANY_AGENT {
+                None
+            } else if installed.iter().any(|agent| agent.name == *name) {
+                Some(name.clone())
+            } else {
+                let names: Vec<_> = installed.iter().map(|agent| agent.name.as_str()).collect();
+                let found = if names.is_empty() {
+                    "none".into()
+                } else {
+                    names.join(", ")
+                };
                 eprintln!(
-                    "leaf: {name} isn't an installed agent here. Installed: {}. The agent is unchanged.",
-                    if names.is_empty() {
-                        "none".to_owned()
-                    } else {
-                        names.join(", ")
-                    }
+                    "leaf: {name} isn't an installed agent here. Installed: {found}. The agent is unchanged."
                 );
                 return ExitCode::from(2);
             }
         }
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
     };
-    match Store::open(&progress::default_path()).and_then(|store| store.save_agent(pick)) {
+    match Store::open(&progress::default_path()).and_then(|store| store.save_agent(pick.as_deref()))
+    {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("leaf: {e} Questions still go to the agent picked before.");
-            ExitCode::from(1)
+            ExitCode::FAILURE
         }
     }
 }
@@ -936,7 +946,6 @@ fn voices_command(reader: Option<&str>) -> ExitCode {
     }
 }
 
-/// Shows the installed agents; the one picked gets every question from now on.
 /// `leaf ui`: says which look is on, or switches it. Open readers, diffs and
 /// pull requests pick the change up within a second, and Rex's palette is
 /// refreshed so its Dither UI action shows the new state.
@@ -987,37 +996,6 @@ fn ui_command(args: &[String]) -> ExitCode {
         }
     );
     ExitCode::SUCCESS
-}
-
-fn agents_command() -> ExitCode {
-    let store = match Store::open(&progress::default_path()) {
-        Ok(store) => store,
-        Err(e) => {
-            eprintln!("leaf: {e}");
-            return ExitCode::from(1);
-        }
-    };
-    let current = store.load_agent().ok().flatten();
-    let installed = agent::installed();
-    let pick = match agentpick::pick(&installed, current.as_deref()) {
-        Ok(Some(pick)) => pick,
-        Ok(None) => return ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("leaf: the terminal failed ({e}). The agent is unchanged.");
-            return ExitCode::from(1);
-        }
-    };
-    let name = match pick {
-        agentpick::Pick::Any => None,
-        agentpick::Pick::Agent(name) => Some(name),
-    };
-    match store.save_agent(name) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("leaf: {e} Questions still go to the agent picked before.");
-            ExitCode::from(1)
-        }
-    }
 }
 
 fn is_type_flag(arg: &str) -> bool {

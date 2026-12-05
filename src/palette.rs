@@ -183,7 +183,7 @@ pub fn agents(installed: &[Installed], current: Option<&str>) -> Vec<Item> {
                 .map(|dir| picker::tilde(&dir.display().to_string()))
                 .unwrap_or_default(),
             icon: "terminal",
-            detail: mark(current == Some(agent.name)),
+            detail: mark(current == Some(agent.name.as_str())),
         }
     }))
     .collect()
@@ -355,7 +355,7 @@ mod tests {
         let installed: Vec<Installed> = ["claude", "codex"]
             .into_iter()
             .map(|name| Installed {
-                name,
+                name: name.to_owned(),
                 path: PathBuf::from(format!("/bin/{name}")),
             })
             .collect();

@@ -560,7 +560,7 @@ function M.setup(opts)
     name = "leaf_agent",
     title = "Leaf: Choose Agent…",
     description = "Pick which installed agent CLI gets questions about a selection in a Leaf"
-      .. " document or diff. Its open pane gets them; with none open, leaf starts it beside.",
+      .. " document or diff. If the agent can start with a question, Leaf can open it in a new split.",
     category = "Leaf",
     keywords = "leaf agent claude codex opencode gemini agy antigravity grok pi cursor default send ask picker",
     run = function(ctx)

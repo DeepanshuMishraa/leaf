@@ -13,7 +13,7 @@ use crate::popover::{self, Edit, Row, Section};
 pub enum Pick {
     /// The focused agent pane, else one in the same tab: no default.
     Any,
-    Agent(&'static str),
+    Agent(String),
 }
 
 fn listing(
@@ -35,8 +35,11 @@ fn listing(
         });
     }
     let mut rows = Vec::new();
-    for agent in installed.iter().filter(|a| a.name.contains(typed.as_str())) {
-        picks.push(Pick::Agent(agent.name));
+    for agent in installed
+        .iter()
+        .filter(|a| a.name.to_ascii_lowercase().contains(typed.as_str()))
+    {
+        picks.push(Pick::Agent(agent.name.clone()));
         rows.push(Row {
             icon: "",
             label: agent.name.to_owned(),
@@ -45,7 +48,7 @@ fn listing(
                 .parent()
                 .map(|dir| format!("{}  ", dir.display()))
                 .unwrap_or_default(),
-            checked: current == Some(agent.name),
+            checked: current == Some(agent.name.as_str()),
         });
     }
     let title = format!("{} installed", installed.len());
@@ -122,7 +125,7 @@ mod tests {
         ["claude", "codex", "gemini"]
             .into_iter()
             .map(|name| Installed {
-                name,
+                name: name.to_owned(),
                 path: PathBuf::from(format!("/bin/{name}")),
             })
             .collect()
@@ -141,7 +144,7 @@ mod tests {
             .collect();
         assert_eq!(checked, ["codex"]);
         let (_, picks) = listing(&installed(), "gem", None);
-        assert_eq!(picks, [Pick::Agent("gemini")]);
+        assert_eq!(picks, [Pick::Agent("gemini".to_owned())]);
     }
 
     #[test]
