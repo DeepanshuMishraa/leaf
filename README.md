@@ -232,9 +232,10 @@ name = "fx"
 start = ["fx", "{prompt}"]
 ```
 
-Leaf detects configured agents in open Rex, tmux and Herdr panes and lists
-them in the picker when installed. In Rex, if a selected agent has no open
-pane, Leaf can run its `start` command in a new split. The first item is the
+Leaf detects configured agents in open Rex, tmux and Herdr panes. The picker
+looks up the executable in `start` when configured and uses `name` for entries
+without `start`. In Rex, if a selected agent has no open pane, Leaf can run
+its `start` command in a new split. The first item is the
 executable. Leaf replaces `{prompt}` in the remaining arguments with the
 question and its context, keeping each argument intact. Leave out `start`
 to send only to an open pane for a custom agent. A built-in such as `agy`

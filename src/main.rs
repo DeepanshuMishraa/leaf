@@ -880,8 +880,11 @@ fn agents_command(args: &[String]) -> ExitCode {
         [flag, name] if flag == "--set" => {
             if name == palette::ANY_AGENT {
                 None
-            } else if installed.iter().any(|agent| agent.name == *name) {
-                Some(name.clone())
+            } else if let Some(agent) = installed
+                .iter()
+                .find(|agent| agent.name == agent::agent_id(name))
+            {
+                Some(agent.name.clone())
             } else {
                 let names: Vec<_> = installed.iter().map(|agent| agent.name.as_str()).collect();
                 let found = if names.is_empty() {

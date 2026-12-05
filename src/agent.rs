@@ -225,12 +225,18 @@ fn is_executable(path: &Path) -> bool {
 pub fn installed() -> Result<Vec<Installed>, config::ConfigFailed> {
     let config = config::load()?;
     let dirs = executable_dirs();
-    Ok(Agents(&config.agents)
+    let agents = Agents(&config.agents);
+    Ok(agents
         .picker_names()
         .filter_map(|name| {
-            let path = find_executable(&dirs, name)?;
+            let executable = agents
+                .configured(name)
+                .and_then(|agent| agent.start.as_ref())
+                .and_then(|start| start.first())
+                .map_or(name, String::as_str);
+            let path = find_executable(&dirs, executable)?;
             Some(Installed {
-                name: name.to_owned(),
+                name: agent_id(name).to_owned(),
                 path,
             })
         })

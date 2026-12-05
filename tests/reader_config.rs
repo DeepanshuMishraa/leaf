@@ -1,6 +1,7 @@
 #![cfg(unix)]
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -22,7 +23,7 @@ impl Fixture {
         Self(root)
     }
 
-    fn command(&self, target: &str) -> Command {
+    fn leaf(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_leaf"));
         command.current_dir(&self.0).env_clear();
         for (name, folder) in [
@@ -36,6 +37,11 @@ impl Fixture {
         ] {
             command.env(name, self.0.join(folder));
         }
+        command
+    }
+
+    fn command(&self, target: &str) -> Command {
+        let mut command = self.leaf();
         command.args(["open", target]);
         command
     }
@@ -128,4 +134,44 @@ fn a_sqlite_signature_takes_precedence_over_a_model_extension() {
     let error = String::from_utf8(output.stderr).unwrap();
     assert!(!output.status.success());
     assert!(error.contains("3D model"), "{error}");
+}
+
+#[test]
+fn configured_agent_executables_are_listed_and_their_selection_stays_current() {
+    let fixture = Fixture::new();
+    let roo = fixture.0.join("bin/Roo");
+    let fx = fixture.0.join("Agent Tools/fx");
+    for program in [&roo, &fx] {
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::write(program, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(program, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::write(
+        fixture.0.join("config/leaf/config.toml"),
+        format!("[[agents]]\nname = \"Roo\"\n[[agents]]\nname = \"fx\"\nstart = [{fx:?}, \"{{prompt}}\"]\n"),
+    )
+    .unwrap();
+
+    for (selection, id, path) in [("Roo", "roo", roo), ("fx", "fx", fx)] {
+        let selected = fixture
+            .leaf()
+            .args(["agents", "--set", selection])
+            .output()
+            .unwrap();
+        assert!(
+            selected.status.success(),
+            "{}",
+            String::from_utf8_lossy(&selected.stderr)
+        );
+        let listed = fixture.leaf().args(["agents", "--list"]).output().unwrap();
+        assert!(
+            listed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&listed.stderr)
+        );
+        let rows: Vec<serde_json::Value> = serde_json::from_slice(&listed.stdout).unwrap();
+        let row = rows.iter().find(|row| row["id"] == id).unwrap();
+        assert_eq!(row["detail"], "current");
+        assert_eq!(row["subtitle"].as_str(), path.parent().unwrap().to_str());
+    }
 }
