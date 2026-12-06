@@ -807,7 +807,7 @@ impl Page {
             self.focus = Some(next);
             self.reveal = true;
             self.cache = None;
-        } else {
+        } else if detail.inline_comments == pr::InlineComments::Complete {
             let note = if self.pr.read_only() {
                 "No comments yet"
             } else {
@@ -3272,7 +3272,14 @@ fn draw_page(
         None => Vec::new(),
     };
     header.push(spread(tabs, checks, w));
-    header.push(Line::default());
+    let inline_notice = match detail.inline_comments {
+        pr::InlineComments::Complete => None,
+        pr::InlineComments::Stale => Some("Line comments not refreshed. Showing saved results."),
+        pr::InlineComments::Unavailable => Some("Line comments unavailable"),
+    };
+    header.push(inline_notice.map_or_else(Line::default, |notice| {
+        Line::from(Span::styled(notice, Style::default().fg(YELLOW)))
+    }));
 
     let header_height = header.len() as u16;
     page.header_area = Rect::new(x, area.y, width, header_height.min(area.height));
@@ -4795,7 +4802,7 @@ fn comments(
         gallery,
         heading_color,
     );
-    if !listed.lines.is_empty() {
+    if !listed.lines.is_empty() || detail.inline_comments != pr::InlineComments::Complete {
         return listed;
     }
     let subject = match detail.kind {
@@ -5249,6 +5256,7 @@ mod tests {
             methods: vec![MergeMethod::Squash, MergeMethod::Merge],
             can_write: true,
             media: Default::default(),
+            inline_comments: pr::InlineComments::Complete,
             timeline: vec![
                 pr::Event {
                     id: None,
@@ -5831,6 +5839,43 @@ mod tests {
         )
         .lines;
         assert!(texts(&lines)[0].starts_with("No comments on this pull request yet"));
+    }
+
+    #[test]
+    fn line_comment_failures_stay_visible_in_comments_and_timeline() {
+        let mut d = detail(State::Open);
+        d.timeline.truncate(1);
+        let mut app = app_with_page(d);
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 20))
+            .expect("test terminal");
+
+        for (status, notice) in [
+            (pr::InlineComments::Unavailable, "Line comments unavailable"),
+            (pr::InlineComments::Stale, "Line comments not refreshed"),
+        ] {
+            let page = app.page.as_mut().unwrap();
+            let Load::Ready(detail) = &page.detail else {
+                unreachable!()
+            };
+            let mut next = detail.clone();
+            next.inline_comments = status;
+            page.refreshed(next);
+            for tab in [Tab::Comments, Tab::Timeline] {
+                app.page.as_mut().unwrap().show(tab);
+                terminal.draw(|f| app.draw(f)).expect("draws");
+                let buffer = terminal.backend().buffer();
+                let screen = (0..buffer.area.height)
+                    .map(|y| {
+                        (0..buffer.area.width)
+                            .map(|x| buffer[(x, y)].symbol())
+                            .collect::<String>()
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert!(screen.contains(notice), "{screen}");
+                assert!(!screen.contains("No comments"), "{screen}");
+            }
+        }
     }
 
     #[test]
