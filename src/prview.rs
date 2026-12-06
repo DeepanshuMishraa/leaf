@@ -1899,7 +1899,12 @@ impl App {
         let typing = !list.typed.is_empty()
             && matches!(key.code, KeyCode::Char(c) if c.is_alphanumeric())
             && !key.modifiers.contains(KeyModifiers::CONTROL);
-        let action = self.keys.pr_list.actions(&key).first().copied();
+        let action = self
+            .keys
+            .pr_list
+            .actions_while_typing(&key)
+            .first()
+            .copied();
         match action.filter(|_| !typing) {
             // Two tabs, so either arrow flips between them.
             Some(PrListAction::SwitchKind) => {
@@ -1974,7 +1979,12 @@ impl App {
             return Ok(true);
         };
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        if self.keys.pr.actions(&key).first() == Some(&PrAction::QuitNow) {
+        let actions = if matches!(&page.mode, Mode::Compose { .. }) {
+            self.keys.pr.actions_while_typing(&key)
+        } else {
+            self.keys.pr.actions(&key)
+        };
+        if actions.first() == Some(&PrAction::QuitNow) {
             return Ok(false);
         }
         page.toast = None;
@@ -2079,7 +2089,7 @@ impl App {
         let half = terminal.size().map(|s| s.height as usize / 2).unwrap_or(10);
         let read_only = page.pr.read_only();
         let mut refused = false;
-        for action in self.keys.pr.actions(&key) {
+        for action in actions {
             use PrAction as A;
             if read_only
                 && matches!(
@@ -5317,6 +5327,47 @@ mod tests {
         let page = app.page.as_ref().unwrap();
         assert!(matches!(page.mode, Mode::Normal));
         assert_eq!(page.toast.as_deref(), Some(crate::forgejo::READ_ONLY));
+    }
+
+    #[test]
+    fn composing_or_filtering_keeps_printable_layout_keys() {
+        let mut app = app_with_page(detail(State::Open));
+        app.keys = toml::from_str::<crate::config::Config>(
+            "[keys.layout]\n\"Ж?\" = \"j@\"\n[keys.pr]\nquit_now = \"j\"",
+        )
+        .unwrap()
+        .keys;
+        app.page.as_mut().unwrap().mode = Mode::Compose {
+            text: Vec::new(),
+            cursor: 0,
+            reply: None,
+            refused: None,
+        };
+        let backend = ratatui::backend::CrosstermBackend::new(io::stdout());
+        let options = ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Fixed(Rect::new(0, 0, 90, 30)),
+        };
+        let mut terminal = ratatui::Terminal::with_options(backend, options).unwrap();
+        let key = KeyEvent::new(KeyCode::Char('Ж'), KeyModifiers::SHIFT);
+        assert!(app.page_key(key, &mut terminal).unwrap());
+        assert!(matches!(
+            &app.page.as_ref().unwrap().mode,
+            Mode::Compose { text, .. } if text == &['Ж']
+        ));
+        assert!(
+            !app.page_key(KeyEvent::from(KeyCode::Char('j')), &mut terminal)
+                .unwrap()
+        );
+
+        app.page = None;
+        app.list = Some(list_of(Vec::new()));
+        assert!(
+            app.key(KeyEvent::from(KeyCode::Char('?')), &mut terminal)
+                .unwrap()
+        );
+        let list = app.list.unwrap();
+        assert_eq!(list.typed, "?");
+        assert_eq!(list.scope, Scope::All);
     }
 
     #[test]
