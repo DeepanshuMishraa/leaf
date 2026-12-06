@@ -1216,6 +1216,7 @@ impl Ctx<'_> {
             && !runs
                 .iter()
                 .any(|r| r.math.is_some() || r.style.add_modifier.contains(Modifier::UNDERLINED))
+            && font::covers(&text)
             && font::width(&text) <= width as usize
         {
             let w = font::width(&text) as u16;
@@ -2721,6 +2722,17 @@ mod tests {
             &no_images,
         );
         assert_eq!(laid.headings[0].title, "Title");
+    }
+
+    #[test]
+    fn a_title_the_big_letters_cant_spell_is_drawn_as_text() {
+        let rows = draw("# 示範 Demo\n\nAfter", 40);
+        // The test grid pads each wide character with a blank cell.
+        assert!(
+            rows.iter()
+                .any(|row| row.contains('示') && row.contains("Demo")),
+            "{rows:?}"
+        );
     }
 
     #[test]
