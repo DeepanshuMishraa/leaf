@@ -31,26 +31,44 @@ rex = {
 }
 dofile("lua/leaf/init.lua").setup({ bin = { "leaf-test" } })
 
-local open_android = assert(actions.leaf_android_simulator, "Run this test on macOS")
+local open = actions.leaf_simulator
+assert(open, "Run this test on macOS")
+assert(actions.leaf_android_simulator == nil, "One action asks for the platform")
 
-devices, choice = { iphone, pixel_9, pixel_8 }, pixel_8.id
-open_android({})
-assert(#picker.items == 2 and picker.items[1] == pixel_9 and picker.items[2] == pixel_8)
+-- Answers each palette question in turn.
+local answers, asked
+rex.ui.pick = function(spec)
+  asked[#asked + 1] = spec
+  local answer = table.remove(answers, 1)
+  if answer == nil then return nil, "cancelled" end
+  return answer
+end
+local function run(...)
+  command, asked, answers = nil, {}, { ... }
+  return pcall(open, {}, {})
+end
+
+devices = { iphone, pixel_9, pixel_8 }
+assert(run("android", pixel_8.id))
+assert(asked[1].items[1].id == "ios" and asked[1].items[2].id == "android")
+assert(asked[1].items[2].subtitle == "2 Android emulators")
+assert(#asked[2].items == 2 and asked[2].items[1] == pixel_9 and asked[2].items[2] == pixel_8)
 assert(command[#command] == pixel_8.id, "A running AVD must not override the selection")
 
-command, choice, dismissed = nil, nil, "cancelled"
-open_android({})
-assert(command == nil, "Cancelling must not open a pane")
+assert(run("ios"))
+assert(#asked == 1 and command[#command] == iphone.id, "A sole iPhone opens without a second question")
 
-devices, picker = { iphone, pixel_9 }, nil
-open_android({})
-assert(picker == nil and command[#command] == pixel_9.id)
+assert(run())
+assert(command == nil and #asked == 1, "Cancelling the platform must not open a pane")
+
+assert(run("android"))
+assert(command == nil and #asked == 2, "Cancelling the device must not open a pane")
 
 devices = { iphone }
-local ok, failure = pcall(open_android, {})
-assert(not ok and failure:find("no Android phone emulator", 1, true))
+local ok, failure = run("android")
+assert(not ok and failure:find("no Android emulator", 1, true))
 
 actions.leaf_simulator({}, { udid = iphone.id })
 assert(command[#command] == iphone.id)
 
-print("Rex chooses among Android devices, including running ones, and opens a sole device directly.")
+print("Rex asks for iOS or Android, then a device, and opens a sole device directly.")

@@ -358,84 +358,87 @@ exit "$status"
     open_pane(ctx, "simulator", command, cwd(ctx))
   end
 
+  -- What to create for each platform when none of its phones is installed.
+  local PLATFORMS = {
+    { id = "ios", title = "iOS", icon = "iphone", noun = "iPhone simulator",
+      missing = "Create an iPhone Duo, iPhone 18 Pro Max or iPhone 17 Pro Max in Xcode" },
+    { id = "android", title = "Android", icon = "smartphone", noun = "Android emulator",
+      missing = "Create a phone in Android Studio’s Device Manager" },
+  }
+
+  local function platform_of(item)
+    if type(item.id) == "string" and item.id:sub(1, 8) == "android-" then return "android" end
+    return "ios"
+  end
+
+  -- Asks for iOS or Android, then for one of that platform's phones. A sole
+  -- phone opens without the second question. The udid, or nil when the
+  -- person cancelled.
+  local function pick_simulator()
+    local fail = "Rex couldn't show the simulator picker. Run `leaf sim list`, then"
+      .. " `leaf sim open <udid>` in a pane."
+    if not can_ask() then
+      error("leaf: picking a simulator needs Rex 17 or later. Run `leaf sim list`, then"
+        .. " `leaf sim open <udid>` in a pane.", 0)
+    end
+    local items, err = leaf_json("sim", "--list")
+    if items == nil then error("leaf: couldn't list simulators: " .. tostring(err), 0) end
+    local by_platform = { ios = {}, android = {} }
+    for _, item in ipairs(items) do
+      local list = by_platform[platform_of(item)]
+      list[#list + 1] = item
+    end
+    local choices = {}
+    for _, platform in ipairs(PLATFORMS) do
+      local count = #by_platform[platform.id]
+      choices[#choices + 1] = {
+        id = platform.id,
+        title = platform.title,
+        icon = platform.icon,
+        subtitle = count == 1 and ("1 " .. platform.noun) or (count .. " " .. platform.noun .. "s"),
+      }
+    end
+    local chosen, reason = ask{ title = "Open simulator", placeholder = "Choose a platform", items = choices }
+    if reason == "fallback" then error("leaf: " .. fail, 0) end
+    if type(chosen) ~= "string" then return nil end
+    local platform
+    for _, candidate in ipairs(PLATFORMS) do
+      if candidate.id == chosen then platform = candidate end
+    end
+    if platform == nil then return nil end
+    local devices = by_platform[platform.id]
+    if #devices == 0 then
+      error("leaf: no " .. platform.noun .. " is installed. " .. platform.missing
+        .. ", then run Leaf: Open Simulator… again.", 0)
+    end
+    if #devices == 1 then return devices[1].id end
+    local picked
+    picked, reason = ask{
+      title = "Open " .. platform.title .. " simulator",
+      placeholder = "Search " .. platform.title .. " simulators",
+      items = devices,
+    }
+    if reason == "fallback" then error("leaf: " .. fail, 0) end
+    if type(picked) == "string" then return picked end
+    return nil
+  end
+
   if on_mac() and simulator_enabled() then
     rex.action{
       name = "leaf_simulator",
       title = "Leaf: Open Simulator…",
-      description = "Pick an installed iOS or Android simulator and open it on a 3D phone in a pane beside"
-        .. " this one. Your agent can tap, swipe and type on it with `leaf sim`.",
+      description = "Choose iOS or Android, then an installed simulator, and open it on a 3D phone in a pane"
+        .. " beside this one. Your agent can tap, swipe and type on it with `leaf sim`.",
       category = "Leaf",
-      keywords = "leaf simulator ios iphone xcode android emulator adb device app simctl 3d",
+      keywords = "leaf simulator ios iphone xcode android emulator adb pixel galaxy device app simctl 3d",
       args = { udid = "string?" },
       run = function(ctx, args)
         if ctx.server ~= nil then
           error("leaf: simulators run on this Mac, so they aren't available in a session on a remote host.", 0)
         end
         local udid = args and args.udid
-        if udid == nil or udid == "" then
-          if not can_ask() then
-            error("leaf: picking a simulator needs Rex 17 or later. Run `leaf sim list`, then"
-              .. " `leaf sim open <udid>` in a pane.", 0)
-          end
-          local items, err = leaf_json("sim", "--list")
-          if items == nil then error("leaf: couldn't list simulators: " .. tostring(err), 0) end
-          if #items == 0 then
-            error("leaf: no supported simulators are installed. Create an iPhone Duo, iPhone 18 Pro Max"
-              .. " or iPhone 17 Pro Max in Xcode, or create an Android phone in Android Studio’s Device Manager.", 0)
-          end
-          local picked, reason = ask{
-            title = "Open simulator",
-            placeholder = "Search iOS and Android simulators",
-            items = items,
-          }
-          if reason == "fallback" then
-            error("leaf: Rex couldn't show the simulator picker. Run `leaf sim list`, then"
-              .. " `leaf sim open <udid>` in a pane.", 0)
-          end
-          if type(picked) ~= "string" then return end
-          udid = picked
-        end
-        open_simulator(ctx, udid)
-      end,
-    }
-
-    rex.action{
-      name = "leaf_android_simulator",
-      title = "Leaf: Open Android Simulator",
-      description = "Open an Android emulator on a 3D phone in a pane beside this one."
-        .. " Your agent can tap, swipe and type on it with `leaf sim`.",
-      category = "Leaf",
-      keywords = "leaf simulator android emulator adb pixel galaxy device app 3d",
-      run = function(ctx)
-        if ctx.server ~= nil then
-          error("leaf: simulators run on this Mac, so they aren't available in a session on a remote host.", 0)
-        end
-        local items, err = leaf_json("sim", "--list")
-        if items == nil then error("leaf: couldn't list simulators: " .. tostring(err), 0) end
-        local android = {}
-        for _, item in ipairs(items) do
-          if type(item.id) == "string" and item.id:sub(1, 8) == "android-" then
-            android[#android + 1] = item
-          end
-        end
-        if #android == 0 then
-          error("leaf: no Android phone emulator is installed. Create a phone in Android Studio’s Device Manager,"
-            .. " then run Leaf: Open Android Simulator again.", 0)
-        end
-        if #android == 1 then
-          open_simulator(ctx, android[1].id)
-          return
-        end
-        local picked, reason = ask{
-          title = "Open Android simulator",
-          placeholder = "Search Android simulators",
-          items = android,
-        }
-        if reason == "fallback" then
-          error("leaf: Rex couldn't show the Android simulator picker. Run `leaf sim list`, then"
-            .. " `leaf sim open <id>` in a pane.", 0)
-        end
-        if type(picked) == "string" then open_simulator(ctx, picked) end
+        if udid == nil or udid == "" then udid = pick_simulator() end
+        if udid ~= nil then open_simulator(ctx, udid) end
       end,
     }
   elseif on_mac() then

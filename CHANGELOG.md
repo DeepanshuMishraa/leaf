@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Leaf: Open Simulator…** in Rex asks for iOS or Android first, then lists that platform's devices. It replaces **Leaf: Open Android Simulator**.
+
 ## 0.20.4
 
 - **Leaf: Open Android Simulator** lets you choose which emulator to open when several are installed. Failed simulator launches leave the error visible in the pane until you dismiss it.
