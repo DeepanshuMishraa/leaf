@@ -251,7 +251,7 @@ impl Held {
     fn take(&mut self, bytes: usize) -> bool {
         let taken = self
             .budget
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
                 left.checked_sub(bytes)
             })
             .is_ok();
