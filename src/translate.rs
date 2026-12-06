@@ -384,60 +384,107 @@ impl Job {
         }
         let mut markdown = String::new();
         let mut parts = Vec::new();
-        let mut append = |text: &str, origin| {
+        let mut append = |text: &str, origins: &[(usize, Origin)]| {
             if !markdown.is_empty() {
                 markdown.push_str("\n\n");
             }
-            parts.push((markdown.len(), origin));
+            parts.extend(
+                origins
+                    .iter()
+                    .map(|&(byte, origin)| (markdown.len() + byte, origin)),
+            );
             markdown.push_str(text);
         };
         for (span, translated) in self.chunks.iter().zip(&self.translated) {
             let source = &page[span.clone()];
-            match translated.as_deref().map(str::trim) {
-                Some(answer) if source.trim() != answer => {
-                    let original = blocks(source);
-                    let translation = blocks(answer);
-                    if original.len() == translation.len() {
-                        for (a, b) in original.into_iter().zip(translation) {
-                            let source_start = span.start + slice_offset(source, a);
-                            let source_at = Origin::Source(source_start);
-                            if a.trim() == b.trim() {
-                                append(a, source_at);
-                            } else {
-                                if mode == Mode::Both {
-                                    append(a, source_at);
-                                }
-                                append(
-                                    b,
-                                    Origin::Translation {
-                                        source: source_start,
-                                        offset: 0,
-                                    },
-                                );
-                            }
-                        }
-                    } else {
-                        if mode == Mode::Both {
-                            append(source, Origin::Source(span.start));
-                            append(
-                                "---",
-                                Origin::Translation {
-                                    source: span.start,
-                                    offset: answer.len(),
-                                },
-                            );
-                        }
-                        append(
-                            answer,
-                            Origin::Translation {
-                                source: span.start,
-                                offset: 0,
-                            },
-                        );
+            let source_start = [(0, Origin::Source(span.start))];
+            let Some(answer) = translated
+                .as_deref()
+                .map(str::trim)
+                .filter(|&text| text != source.trim())
+            else {
+                append(source, &source_start);
+                continue;
+            };
+            let original = blocks(source);
+            let translation = blocks(answer);
+            let paired = original.len() == translation.len();
+            let source_at = |block| span.start + slice_offset(source, block);
+            let translated_at = |block, source| Origin::Translation {
+                source,
+                offset: slice_offset(answer, block),
+            };
+            if mode == Mode::Both && paired {
+                for (a, b) in original.into_iter().zip(translation) {
+                    append(a, &[(0, Origin::Source(source_at(a)))]);
+                    if a.trim() != b.trim() {
+                        append(b, &[(0, translated_at(b, source_at(a)))]);
                     }
                 }
-                _ => append(source, Origin::Source(span.start)),
+                continue;
             }
+            if mode == Mode::Both {
+                append(source, &source_start);
+                append(
+                    "---",
+                    &[(
+                        0,
+                        Origin::Translation {
+                            source: span.start,
+                            offset: answer.len(),
+                        },
+                    )],
+                );
+                append(
+                    answer,
+                    &[(
+                        0,
+                        Origin::Translation {
+                            source: span.start,
+                            offset: 0,
+                        },
+                    )],
+                );
+                continue;
+            }
+            // Keep the response's Markdown intact. Equal blocks keep their
+            // source positions even when the response inserts or drops a block.
+            let origins: Vec<_> = if paired {
+                original
+                    .into_iter()
+                    .zip(translation)
+                    .map(|(a, b)| {
+                        let byte = slice_offset(answer, b);
+                        let source = source_at(a);
+                        let origin = if a == b {
+                            Origin::Source(source)
+                        } else {
+                            translated_at(b, source)
+                        };
+                        (byte, origin)
+                    })
+                    .collect()
+            } else {
+                use similar::{Algorithm, DiffTag, capture_diff_slices};
+                let mut matched = vec![None; translation.len()];
+                for op in capture_diff_slices(Algorithm::Myers, &original, &translation) {
+                    if op.tag() == DiffTag::Equal {
+                        for (old, new) in op.old_range().zip(op.new_range()) {
+                            matched[new] = Some(source_at(original[old]));
+                        }
+                    }
+                }
+                translation
+                    .into_iter()
+                    .zip(matched)
+                    .map(|(b, source)| {
+                        let origin =
+                            source.map_or_else(|| translated_at(b, span.start), Origin::Source);
+                        (slice_offset(answer, b), origin)
+                    })
+                    .collect()
+            };
+            append(answer, &origins);
         }
         PageText {
             markdown: markdown.into(),
@@ -1178,7 +1225,6 @@ mod tests {
             head.starts_with("POST /v1/chat/completions?tenant=blue "),
             "{head}"
         );
-        assert!(head.starts_with("POST /v1/chat/completions "), "{head}");
         assert!(
             head.to_ascii_lowercase()
                 .contains("authorization: bearer secret"),
@@ -1213,7 +1259,7 @@ mod tests {
     #[test]
     fn empty_outputs_fail_only_the_page_that_requested_them() {
         let translator = Translator::new(sh(
-            r#"input=$(cat); case $input in blank) printf ' \\n';; *) printf %s "$input";; esac"#,
+            r#"input=$(cat); case $input in blank) printf ' \n';; *) printf %s "$input";; esac"#,
         ));
         translator.request(0, "blank");
         translator.request(1, "hello");

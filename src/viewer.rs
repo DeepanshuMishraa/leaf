@@ -4082,6 +4082,8 @@ impl App {
             self.narrator.stop();
             self.notice = Some("the page changed, so reading aloud stopped".into());
         }
+        let drag = std::mem::replace(&mut self.drag, Drag::Idle);
+        self.finish_ink_drag(drag);
         if look == crate::doc::Look::Original {
             self.set_translation(translate::Mode::Original);
         }
