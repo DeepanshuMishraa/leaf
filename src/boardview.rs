@@ -1187,6 +1187,9 @@ impl App {
                 self.keys.actions(&key).first(),
                 Some(BoardAction::Quit | BoardAction::QuitNow)
             ) {
+                if matches!(self.gesture, Gesture::Drawing { .. }) {
+                    self.release();
+                }
                 self.recover();
                 self.quit = !self.recovery_pending();
             }
@@ -1971,7 +1974,9 @@ impl App {
                 if self.tool != Tool::Pen {
                     self.tool = Tool::Select;
                 }
-                self.save();
+                if !self.recovery_pending() {
+                    self.save();
+                }
             }
         }
     }
@@ -3900,6 +3905,37 @@ mod tests {
             &on_disk(&app.path).elements[1].shape,
             Shape::Text { text, .. } if text == "keep this"
         ));
+    }
+
+    #[test]
+    fn draft_retry_on_quit_includes_an_active_drawing_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("boards");
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("board.excalidraw");
+        let (mut app, _) = app(&path);
+        boxed(&mut app);
+        press(&mut app, KeyCode::Char('o'));
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 40, 10);
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), 48, 14);
+
+        let external = Board::default().to_json();
+        std::fs::write(&path, &external).unwrap();
+        let offline = dir.path().join("offline");
+        std::fs::rename(&folder, &offline).unwrap();
+        press(&mut app, KeyCode::Char('2'));
+        assert!(app.recovery_pending());
+        press(&mut app, KeyCode::Char('q'));
+        assert!(!app.quit);
+
+        std::fs::rename(&offline, &folder).unwrap();
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 48, 14);
+        press(&mut app, KeyCode::Char('q'));
+        assert!(app.quit);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), external);
+        let draft = on_disk(&app.path);
+        assert_eq!(draft.elements.len(), 2);
+        assert!(matches!(draft.elements[1].shape, Shape::Ellipse { .. }));
     }
 
     #[test]

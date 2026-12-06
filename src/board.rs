@@ -1331,6 +1331,7 @@ impl Board {
 
     pub(crate) fn load_snapshot(path: &Path) -> Result<(Self, BoardVersion), BoardFailed> {
         match std::fs::read_to_string(path) {
+            Ok(text) if text.trim().is_empty() => Ok((Self::default(), BoardVersion::of(&text))),
             Ok(text) => Board::parse(&text)
                 .map(|board| (board, BoardVersion::of(&text)))
                 .map_err(|cause| BoardFailed::Parse {
@@ -1389,14 +1390,18 @@ impl Board {
         };
         let text = self.to_json();
         let staged = (|| -> io::Result<_> {
-            let mut file = tempfile::Builder::new()
-                .prefix(".leaf-board-saving-")
-                .permissions(std::fs::Permissions::from_mode(0o666))
-                .tempfile_in(board_folder(path))?;
+            let mut builder = tempfile::Builder::new();
+            builder.prefix(".leaf-board-saving-");
+            let permissions = if expected == BoardVersion::Missing {
+                builder.permissions(std::fs::Permissions::from_mode(0o666));
+                None
+            } else {
+                Some(std::fs::metadata(path)?.permissions())
+            };
+            let mut file = builder.tempfile_in(board_folder(path))?;
             file.write_all(text.as_bytes())?;
-            // A private board stays private.
-            if let Ok(meta) = std::fs::metadata(path) {
-                file.as_file().set_permissions(meta.permissions())?;
+            if let Some(permissions) = permissions {
+                file.as_file().set_permissions(permissions)?;
             }
             Ok(file)
         })();
@@ -2140,6 +2145,19 @@ mod tests {
             board.get("go").expect("arrow").path()[1],
             Pt::new(200.0, 50.0)
         );
+    }
+
+    #[test]
+    fn blank_boards_load_with_their_disk_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("blank.excalidraw");
+        for text in ["", "  \n\t"] {
+            std::fs::write(&path, text).unwrap();
+            let (board, version) = Board::load_snapshot(&path).unwrap();
+            assert!(board.elements.is_empty());
+            assert_eq!(version, BoardVersion::of(text));
+            assert!(board.save(&path, version).unwrap().is_some());
+        }
     }
 
     #[cfg(unix)]
