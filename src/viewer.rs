@@ -7144,7 +7144,10 @@ mod tests {
             Doc::whole("Notes", "Original text"),
             120,
             20,
-            translating(&format!("printf '![translated]({url})'"), true),
+            translating(
+                &format!("cat >/dev/null && printf '![translated]({url})'"),
+                true,
+            ),
         );
         s.press(KeyCode::Char('w'));
         finish_translating(&mut s);
