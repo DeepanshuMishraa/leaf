@@ -342,6 +342,22 @@ function M.setup(opts)
     return result ~= nil and result.ok and (result.stdout or ""):match("^%s*true") ~= nil
   end
 
+  local function open_simulator(ctx, udid)
+    -- Rex closes command panes when their program exits. Leave a failed
+    -- launch visible so the person can read the error before dismissing it.
+    local command = { "/bin/sh", "-c", [[
+"$@"
+status=$?
+if [ "$status" -ne 0 ]; then
+  printf '\nPress Enter to close.'
+  read -r _
+fi
+exit "$status"
+]], "leaf-sim-open" }
+    for _, word in ipairs(argv("sim", "open", udid)) do command[#command + 1] = word end
+    open_pane(ctx, "simulator", command, cwd(ctx))
+  end
+
   if on_mac() and simulator_enabled() then
     rex.action{
       name = "leaf_simulator",
@@ -379,16 +395,14 @@ function M.setup(opts)
           if type(picked) ~= "string" then return end
           udid = picked
         end
-        open_pane(ctx, "simulator", argv("sim", "open", udid), cwd(ctx))
+        open_simulator(ctx, udid)
       end,
     }
 
-    -- Android has one 3D model, so this skips the picker and opens the
-    -- first emulator leaf lists, which puts a booted one first.
     rex.action{
       name = "leaf_android_simulator",
       title = "Leaf: Open Android Simulator",
-      description = "Open your Android emulator on a 3D phone in a pane beside this one."
+      description = "Open an Android emulator on a 3D phone in a pane beside this one."
         .. " Your agent can tap, swipe and type on it with `leaf sim`.",
       category = "Leaf",
       keywords = "leaf simulator android emulator adb pixel galaxy device app 3d",
@@ -398,14 +412,30 @@ function M.setup(opts)
         end
         local items, err = leaf_json("sim", "--list")
         if items == nil then error("leaf: couldn't list simulators: " .. tostring(err), 0) end
+        local android = {}
         for _, item in ipairs(items) do
           if type(item.id) == "string" and item.id:sub(1, 8) == "android-" then
-            open_pane(ctx, "simulator", argv("sim", "open", item.id), cwd(ctx))
-            return
+            android[#android + 1] = item
           end
         end
-        error("leaf: no Android phone emulator is installed. Create a phone in Android Studio’s Device Manager,"
-          .. " then run Leaf: Open Android Simulator again.", 0)
+        if #android == 0 then
+          error("leaf: no Android phone emulator is installed. Create a phone in Android Studio’s Device Manager,"
+            .. " then run Leaf: Open Android Simulator again.", 0)
+        end
+        if #android == 1 then
+          open_simulator(ctx, android[1].id)
+          return
+        end
+        local picked, reason = ask{
+          title = "Open Android simulator",
+          placeholder = "Search Android simulators",
+          items = android,
+        }
+        if reason == "fallback" then
+          error("leaf: Rex couldn't show the Android simulator picker. Run `leaf sim list`, then"
+            .. " `leaf sim open <id>` in a pane.", 0)
+        end
+        if type(picked) == "string" then open_simulator(ctx, picked) end
       end,
     }
   elseif on_mac() then

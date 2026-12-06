@@ -1,7 +1,7 @@
 //! Android Emulator discovery, boot ownership and ADB input for `leaf sim`.
 
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -767,6 +767,26 @@ fn hierarchy(xml: &str, width: i64, height: i64) -> Result<Value, String> {
 /// emulator's own default.
 const GRPC_OFFSET: u16 = 3000;
 
+/// The emulator's log also contains boot properties and connection details.
+fn boot_error(log_path: &Path) -> Option<String> {
+    const TAIL: u64 = 8 * 1024;
+    let mut log = std::fs::File::open(log_path).ok()?;
+    log.seek(SeekFrom::Start(
+        log.metadata().ok()?.len().saturating_sub(TAIL),
+    ))
+    .ok()?;
+    let mut bytes = Vec::new();
+    log.take(TAIL).read_to_end(&mut bytes).ok()?;
+    let tail = String::from_utf8_lossy(&bytes);
+    ["FATAL", "ERROR"].into_iter().find_map(|level| {
+        tail.lines().rev().find_map(|line| {
+            let (prefix, message) = line.split_once('|')?;
+            let message = message.trim();
+            (prefix.trim() == level && !message.is_empty()).then(|| message.to_owned())
+        })
+    })
+}
+
 /// Only a process started by this invocation is stopped when the pane closes.
 pub struct Boot {
     pub target: Target,
@@ -814,8 +834,8 @@ impl Boot {
                 Some((port, file))
             })
             .ok_or("No Android Emulator ports are free.")?;
-        let log = std::fs::File::create(lock_dir.join(format!("{PREFIX}{name}.log")))
-            .map_err(|e| e.to_string())?;
+        let log_path = lock_dir.join(format!("{PREFIX}{name}.log"));
+        let log = std::fs::File::create(&log_path).map_err(|e| e.to_string())?;
         let err = log.try_clone().map_err(|e| e.to_string())?;
         let child = Command::new(emulator)
             // `-grpc` turns on the local service the pane streams frames
@@ -850,9 +870,11 @@ impl Boot {
                 .try_wait()
                 .map_err(|e| e.to_string())?
             {
+                let why = boot_error(&log_path)
+                    .unwrap_or_else(|| format!("Android Emulator stopped ({status})."));
                 break Err(format!(
-                    "Android Emulator stopped ({status}). See {}.",
-                    lock_dir.join(format!("{PREFIX}{name}.log")).display()
+                    "{name} couldn't start. {why}\nSee {}.",
+                    log_path.display()
                 ));
             }
             let live = running_by(&boot.target.adb, deadline);
@@ -865,7 +887,7 @@ impl Boot {
             if Instant::now() >= deadline {
                 break Err(format!(
                     "{name} didn't connect to ADB. See {}.",
-                    lock_dir.join(format!("{PREFIX}{name}.log")).display()
+                    log_path.display()
                 ));
             }
             live?;
@@ -997,6 +1019,33 @@ pub fn write_screenshot(id: &str, path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn emulator_startup_error_prefers_the_fatal_message_over_later_output() {
+        let log = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(
+            log.path(),
+            "INFO | Boot properties\nFATAL        | Not enough space to create userdata partition.\nERROR | Shutting down\n",
+        )
+        .unwrap();
+        assert_eq!(
+            boot_error(log.path()).as_deref(),
+            Some("Not enough space to create userdata partition.")
+        );
+    }
+
+    #[test]
+    fn emulator_startup_error_only_looks_at_recent_errors() {
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let contents = format!(
+            "FATAL | Old failure\n{}\nERROR | AVD is locked\nINFO | Details unneeded in the pane\n",
+            "x".repeat(9000)
+        );
+        std::fs::write(log.path(), contents).unwrap();
+        assert_eq!(boot_error(log.path()).as_deref(), Some("AVD is locked"));
+        std::fs::write(log.path(), "INFO | No errors\n").unwrap();
+        assert_eq!(boot_error(log.path()), None);
+    }
 
     #[test]
     fn accessibility_nodes_keep_roles_bounds_and_state_without_passwords() {

@@ -924,6 +924,10 @@ struct Orbit {
 
     static let pitchLimit: CGFloat = 1.25
 
+    mutating func magnify(by factor: CGFloat) {
+        zoom = min(3, max(0.5, zoom * factor))
+    }
+
     mutating func turn(by delta: CGPoint) {
         yaw += delta.x
         pitch = min(max(pitch + delta.y, -Orbit.pitchLimit), Orbit.pitchLimit)
@@ -1134,6 +1138,8 @@ final class AndroidDisplay {
     // Owned by the capture queue.
     private var stream: AndroidFrameStream?
     private var triedStreaming = false
+    private var decorationDeadline: TimeInterval?
+    private var nextDecorationCheck: TimeInterval = -.infinity
     private var lastADBFrameAt: TimeInterval = -.infinity
     private var lastFrame: MTLTexture?
     // Only the input queue reads or changes the shell.
@@ -1177,9 +1183,17 @@ final class AndroidDisplay {
     }
 
     func frame() -> MTLTexture? {
-        if !triedStreaming {
-            triedStreaming = true
-            stream = try? AndroidFrameStream(leaf: leaf, id: id)
+        let now = ProcessInfo.processInfo.systemUptime
+        if !triedStreaming, now >= nextDecorationCheck {
+            let deadline = decorationDeadline ?? now + 60
+            decorationDeadline = deadline
+            nextDecorationCheck = now + 1
+            if now >= deadline {
+                triedStreaming = true
+            } else if Self.makeScreenDecorationsTransparent(command: { run(adb, ["-s", serial, "shell", $0]) }) {
+                triedStreaming = true
+                stream = try? AndroidFrameStream(leaf: leaf, id: id)
+            }
         }
         if let stream {
             let (frame, active, alive) = stream.take()
@@ -1198,7 +1212,6 @@ final class AndroidDisplay {
                 self.stream = nil
             }
         }
-        let now = ProcessInfo.processInfo.systemUptime
         if now - lastADBFrameAt < 0.1 { return lastFrame }
         lastADBFrameAt = now
         lastFrame = adbFrame()
@@ -1244,15 +1257,13 @@ final class AndroidDisplay {
         return texture
     }
 
-    /// Android draws the emulated phone's rounded corners and camera hole
-    /// over its own picture, and they'd sit inside the 3D phone's glass
-    /// beside its own. SystemUI's debug mode draws them in a clear colour
-    /// instead, until the emulator restarts. Older Android has no such
-    /// command, so a failure keeps the picture as it was.
-    func hideScreenDecorations() {
-        input.async {
-            _ = self.run(self.adb, ["-s", self.serial, "shell", "cmd statusbar screen-decor --debug true --color '#00000000'"])
-        }
+    /// ADB capture omits the round-corner overlay. The gRPC stream includes
+    /// it, so make it transparent before switching to gRPC. SystemUI may
+    /// register the command after Android reports that boot is complete.
+    static func makeScreenDecorationsTransparent(command: (String) -> Data?) -> Bool {
+        guard let help = command("cmd statusbar screen-decor --help"),
+              String(decoding: help, as: UTF8.self).contains("--color") else { return false }
+        return command("cmd statusbar screen-decor --debug true --color '#00000000'") != nil
     }
 
     func booted() -> Bool {
@@ -1510,7 +1521,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
 
     /// Simulator shortcuts that stay here even when Rex binds them.
     static let reserved: Set<Chord> = Set([
-        "cmd+w", "cmd+q", "shift+cmd+h", "cmd+l", "cmd+v", "cmd+0", "cmd+=", "cmd+-", "cmd+f", "shift+cmd+a",
+        "cmd+w", "cmd+q", "shift+cmd+h", "cmd+l", "cmd+v", "cmd+0", "cmd+=", "shift+cmd++", "cmd+-", "cmd+f", "shift+cmd+a",
     ].compactMap(Chord.init))
 
     override var reservedKeys: Set<Chord> { Simulator.reserved }
@@ -1823,8 +1834,13 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         updateControls()
     }
 
-    @objc func zoomIn() { orbit.zoom = min(3, orbit.zoom * 1.15); frameCamera() }
-    @objc func zoomOut() { orbit.zoom = max(0.5, orbit.zoom / 1.15); frameCamera() }
+    private func magnify(by factor: CGFloat) {
+        orbit.magnify(by: factor)
+        frameCamera()
+    }
+
+    @objc func zoomIn() { magnify(by: 1.15) }
+    @objc func zoomOut() { magnify(by: 1 / 1.15) }
 
     @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
         guard item.action == #selector(toggleFold) else { return true }
@@ -1946,6 +1962,11 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     }
 
     func scrolled(_ event: NSEvent) {
+        if !event.modifierFlags.contains(.option) {
+            let scale: CGFloat = event.hasPreciseScrollingDeltas ? 0.01 : 0.14
+            magnify(by: exp(event.scrollingDeltaY * scale))
+            return
+        }
         guard !orbit.front else { return }
         let scale: CGFloat = event.hasPreciseScrollingDeltas ? 0.004 : 0.04
         orbit.turn(by: CGPoint(x: -event.scrollingDeltaX * scale, y: -event.scrollingDeltaY * scale))
@@ -1954,8 +1975,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     }
 
     func magnified(_ event: NSEvent) {
-        orbit.zoom = min(3, max(0.5, orbit.zoom * (1 + event.magnification)))
-        frameCamera()
+        magnify(by: 1 + event.magnification)
     }
 
     // MARK: Keys
@@ -2096,7 +2116,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
                             self.androidReady = true
                             self.updateControls()
                             self.fadeStatus()
-                            android.hideScreenDecorations()
                         }
                     } else if disconnected || !shouldCheckBoot && !ready {
                         self.androidFailedFrames += 1

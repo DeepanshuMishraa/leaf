@@ -67,3 +67,61 @@ for yaw: Float in [0, -0.7, 1.1, .pi] {
     }
 }
 print("Live screen visible from the front and both sides, hidden from the back.")
+
+// Feed the view real scroll events and check that the camera moves without
+// changing the phone's angle, even when the phone is locked facing forward.
+let _ = NSApplication.shared
+let pane = Simulator(session: "session:test", block: "block:test", udid: "test",
+                     name: "Test phone", runtime: "", developerDir: "")
+pane.phone = phone
+pane.phoneView.scene = phone.scene
+pane.phoneView.pointOfView = camera
+pane.phoneView.frame.size = CGSize(width: 320, height: 520)
+pane.orbit.front = true
+pane.frameCamera()
+let fitted = camera.simdPosition.z
+let yaw = pane.orbit.yaw
+let pitch = pane.orbit.pitch
+
+func scroll(_ amount: Int32, flags: CGEventFlags = []) {
+    let event = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
+                        wheel1: amount, wheel2: 0, wheel3: 0)!
+    event.flags = flags
+    pane.phoneView.scrollWheel(with: NSEvent(cgEvent: event)!)
+}
+
+scroll(1)
+precondition(camera.simdPosition.z < fitted && pane.orbit.zoom > 1)
+precondition(pane.orbit.yaw == yaw && pane.orbit.pitch == pitch)
+scroll(-1)
+precondition(abs(camera.simdPosition.z - fitted) < 0.001)
+scroll(-1)
+precondition(camera.simdPosition.z > fitted)
+pane.zoomIn()
+pane.zoomOut()
+scroll(100)
+precondition(pane.orbit.zoom == 3)
+scroll(-100)
+precondition(pane.orbit.zoom == 0.5)
+
+pane.orbit.front = false
+scroll(1, flags: .maskAlternate)
+precondition(pane.orbit.zoom == 0.5 && pane.orbit.pitch != pitch)
+print("Simulator wheel zoom changes camera distance and preserves Option-scroll orbit.")
+
+
+// Android can expose the boot-complete property before SystemUI accepts the
+// decoration command. In that interval the pane must keep using ADB frames.
+var commands: [String] = []
+func prepareAndroidStream(help: String, applySucceeded: Bool = true) -> Bool {
+    commands.removeAll()
+    return AndroidDisplay.makeScreenDecorationsTransparent { command in
+        commands.append(command)
+        if command.hasSuffix("--help") { return Data(help.utf8) }
+        return applySucceeded ? Data() : nil
+    }
+}
+precondition(!prepareAndroidStream(help: "Unknown command") && commands.count == 1)
+precondition(!prepareAndroidStream(help: "--color <arg>", applySucceeded: false) && commands.count == 2)
+precondition(prepareAndroidStream(help: "--color <arg>") && commands.last?.hasSuffix("'#00000000'") == true)
+print("Android prepares its screen decorations before switching from ADB to gRPC.")

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.20.4
+
+- **Leaf: Open Android Simulator** lets you choose which emulator to open when several are installed. Failed simulator launches leave the error visible in the pane until you dismiss it.
+- The Android display fills the Galaxy model’s rounded corners without drawing a second set of corners inside the glass.
+- Scroll or pinch to zoom the simulator phone. Use `cmd+=` and `cmd+-` to zoom with the keyboard, or Option-scroll to rotate the phone.
 - Press `m` to mark a paragraph in Markdown and web articles. Press `'` to return to a bookmark, even after reopening the document at a different terminal width (#140).
 - When another writer changes a whiteboard during your edit, leaf keeps the original file and saves your work in a separate `.excalidraw` draft (#139).
 - `leaf pr` shows all GitHub line comments in Comments and Timeline, not just the first 100. If a refresh fails, the pull request still opens and says whether it shows saved line comments or could not load them (#138).
