@@ -121,6 +121,14 @@ pub struct Heading {
     pub row: usize,
 }
 
+/// A decorative heading omitted from selectable text.
+#[derive(Debug)]
+pub(crate) struct BigHeading {
+    pub text_offset: usize,
+    pub text_len: usize,
+    pub rows: std::ops::Range<usize>,
+}
+
 /// A page laid out at one width.
 #[derive(Debug, Default)]
 pub struct Laid {
@@ -138,6 +146,7 @@ pub struct Laid {
     pub hidden_link_urls: Vec<std::ops::Range<usize>>,
     /// Numbered in the order they are drawn.
     pub headings: Vec<Heading>,
+    pub(crate) big_headings: Vec<BigHeading>,
     /// The start of each rendered block in page text and in Markdown bytes.
     pub(crate) markdown_blocks: Vec<(usize, usize)>,
 }
@@ -1236,6 +1245,12 @@ impl Ctx<'_> {
                 .iter()
                 .any(|r| r.math.is_some() || r.style.add_modifier.contains(Modifier::UNDERLINED))
             && font::width(&text) <= width as usize;
+        let start_row = self.laid.rows.len();
+        let style = if depth <= 3 {
+            accent.add_modifier(Modifier::BOLD)
+        } else {
+            accent.add_modifier(Modifier::BOLD | Modifier::ITALIC)
+        };
         if was_big && font::covers(&text) {
             let w = font::width(&text) as u16;
             let x = if align == Align::Center {
@@ -1253,37 +1268,37 @@ impl Ctx<'_> {
                     }],
                 });
             }
-            return;
-        }
-        let style = if depth <= 3 {
-            accent.add_modifier(Modifier::BOLD)
-        } else {
-            accent.add_modifier(Modifier::BOLD | Modifier::ITALIC)
-        };
-        let runs: Vec<Run> = runs
-            .iter()
-            .map(|r| Run {
-                style: style.patch(r.style),
-                // A regular heading's image markers previously occupied one
-                // text offset each. Keep those offsets as spaces.
-                text: if was_big {
-                    r.text.replace(IMAGE_MARK, "")
-                } else {
-                    r.text.replace(IMAGE_MARK, " ")
-                },
-                ..r.clone()
-            })
-            .collect();
-        if was_big {
-            // These headings were decorative before the fallback existed.
-            // Draw the words while keeping the original page's text offsets.
+        } else if was_big {
+            // Draw the title in regular letters while preserving its
+            // historical omission from selectable text.
             let cells: Vec<_> = runs
                 .iter()
-                .flat_map(|run| run.text.chars().map(|c| Cell::Text(c, run.style, None)))
+                .flat_map(|run| {
+                    run.text
+                        .chars()
+                        .filter(|&c| c != IMAGE_MARK)
+                        .map(|c| Cell::Text(c, style.patch(run.style), None))
+                })
                 .collect();
             self.flow(&cells, x, width, align, Wrap::Word, false);
         } else {
+            let runs: Vec<Run> = runs
+                .iter()
+                .map(|r| Run {
+                    style: style.patch(r.style),
+                    // Preserve the old offsets of image markers as spaces.
+                    text: r.text.replace(IMAGE_MARK, " "),
+                    ..r.clone()
+                })
+                .collect();
             self.flow_runs(&runs, x, width, align, Wrap::Word);
+        }
+        if was_big {
+            self.laid.big_headings.push(BigHeading {
+                text_offset: self.laid.text.len(),
+                text_len: text.chars().count() + 1,
+                rows: start_row..self.laid.rows.len(),
+            });
         }
     }
 

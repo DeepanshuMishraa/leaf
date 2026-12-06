@@ -165,6 +165,12 @@ CREATE TABLE IF NOT EXISTS bookmarks (
   label TEXT NOT NULL,
   PRIMARY KEY (key, page)
 );
+CREATE TABLE IF NOT EXISTS scroll_bookmarks (
+  key TEXT NOT NULL,
+  anchor INTEGER NOT NULL,
+  label TEXT NOT NULL,
+  PRIMARY KEY (key, anchor)
+);
 CREATE TABLE IF NOT EXISTS diff_comments (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   key TEXT NOT NULL,
@@ -178,11 +184,11 @@ CREATE TABLE IF NOT EXISTS diff_comments (
 );
 CREATE INDEX IF NOT EXISTS diff_comments_key ON diff_comments (key)";
 
-/// A page the reader marked to come back to. `page` is 0-based; `label` is
-/// the start of the page's text, so the list says what's there.
+/// A place the reader marked to come back to. `position` is a 0-based page
+/// or a text anchor, depending on whether the document has pages.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bookmark {
-    pub page: usize,
+    pub position: usize,
     pub label: String,
 }
 
@@ -706,26 +712,44 @@ impl Store {
         tx.commit().map_err(failed)
     }
 
-    pub fn load_bookmarks(&self, key: &str) -> Result<Vec<Bookmark>, StoreFailed> {
-        let mut query = self
-            .db
-            .prepare("SELECT page, label FROM bookmarks WHERE key = ? ORDER BY page")
-            .map_err(self.failed(Operation::Read))?;
+    pub fn load_bookmarks(&self, key: &str, paged: bool) -> Result<Vec<Bookmark>, StoreFailed> {
+        let sql = if paged {
+            "SELECT page, label FROM bookmarks WHERE key = ? ORDER BY page"
+        } else {
+            "SELECT anchor, label FROM scroll_bookmarks WHERE key = ? ORDER BY anchor"
+        };
+        let mut query = self.db.prepare(sql).map_err(self.failed(Operation::Read))?;
         let rows = query
             .query_map([key], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
             .map_err(self.failed(Operation::Read))?;
         let mut bookmarks = Vec::new();
         for row in rows {
-            let (page, label) = row.map_err(self.failed(Operation::Read))?;
-            if let Some(page) = count(page) {
-                bookmarks.push(Bookmark { page, label });
+            let (position, label) = row.map_err(self.failed(Operation::Read))?;
+            if let Some(position) = count(position) {
+                bookmarks.push(Bookmark { position, label });
             }
         }
         Ok(bookmarks)
     }
 
-    /// Replaces every bookmark of `key` with `bookmarks`.
-    pub fn save_bookmarks(&mut self, key: &str, bookmarks: &[Bookmark]) -> Result<(), StoreFailed> {
+    /// Replaces the bookmarks for this document and kind of position.
+    pub fn save_bookmarks(
+        &mut self,
+        key: &str,
+        paged: bool,
+        bookmarks: &[Bookmark],
+    ) -> Result<(), StoreFailed> {
+        let (delete, insert) = if paged {
+            (
+                "DELETE FROM bookmarks WHERE key = ?",
+                "INSERT OR REPLACE INTO bookmarks (key, page, label) VALUES (?, ?, ?)",
+            )
+        } else {
+            (
+                "DELETE FROM scroll_bookmarks WHERE key = ?",
+                "INSERT OR REPLACE INTO scroll_bookmarks (key, anchor, label) VALUES (?, ?, ?)",
+            )
+        };
         let path = self.path.clone();
         let failed = |e: rusqlite::Error| StoreFailed {
             operation: Operation::Save,
@@ -733,14 +757,10 @@ impl Store {
             cause: e.to_string(),
         };
         let tx = self.db.transaction().map_err(failed)?;
-        tx.execute("DELETE FROM bookmarks WHERE key = ?", [key])
-            .map_err(failed)?;
+        tx.execute(delete, [key]).map_err(failed)?;
         for b in bookmarks {
-            tx.execute(
-                "INSERT OR REPLACE INTO bookmarks (key, page, label) VALUES (?, ?, ?)",
-                params![key, b.page as i64, b.label],
-            )
-            .map_err(failed)?;
+            tx.execute(insert, params![key, b.position as i64, b.label])
+                .map_err(failed)?;
         }
         tx.commit().map_err(failed)
     }
@@ -1158,27 +1178,27 @@ mod tests {
         let mut store = memory();
         let (late, early) = (
             Bookmark {
-                page: 9,
+                position: 9,
                 label: "Chapter 2".into(),
             },
             Bookmark {
-                page: 1,
+                position: 1,
                 label: "Preface".into(),
             },
         );
         store
-            .save_bookmarks("/a.epub", &[late.clone(), early.clone()])
+            .save_bookmarks("/a.epub", true, &[late.clone(), early.clone()])
             .unwrap();
         store
-            .save_bookmarks("/b.epub", std::slice::from_ref(&late))
+            .save_bookmarks("/b.epub", true, std::slice::from_ref(&late))
             .unwrap();
         assert_eq!(
-            store.load_bookmarks("/a.epub").unwrap(),
+            store.load_bookmarks("/a.epub", true).unwrap(),
             vec![early.clone(), late.clone()]
         );
-        store.save_bookmarks("/a.epub", &[]).unwrap();
-        assert!(store.load_bookmarks("/a.epub").unwrap().is_empty());
-        assert_eq!(store.load_bookmarks("/b.epub").unwrap(), vec![late]);
+        store.save_bookmarks("/a.epub", true, &[]).unwrap();
+        assert!(store.load_bookmarks("/a.epub", true).unwrap().is_empty());
+        assert_eq!(store.load_bookmarks("/b.epub", true).unwrap(), vec![late]);
     }
 
     #[test]

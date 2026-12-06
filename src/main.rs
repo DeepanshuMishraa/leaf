@@ -364,14 +364,16 @@ fn resume(
         }
         Err(e) => record(Err(e)),
     }
-    if let Some(count) = page_count {
-        // A bookmark past the end was made in a longer copy of the file; it points nowhere now.
-        match store.borrow().load_bookmarks(&key) {
-            Ok(bookmarks) => {
-                options.bookmarks = bookmarks.into_iter().filter(|b| b.page < count).collect()
-            }
-            Err(e) => record(Err(e)),
+    let paged = page_count.is_some();
+    match store.borrow().load_bookmarks(&key, paged) {
+        // A page past the end was marked in a longer copy of the file.
+        Ok(bookmarks) => {
+            options.bookmarks = bookmarks
+                .into_iter()
+                .filter(|b| page_count.is_none_or(|count| b.position < count))
+                .collect()
         }
+        Err(e) => record(Err(e)),
     }
     if page_count.is_some() {
         match store.borrow().load(&key) {
@@ -411,7 +413,7 @@ fn resume(
     };
     options.on_bookmarks = {
         let (store, record, key) = (store.clone(), record.clone(), key.clone());
-        Box::new(move |bookmarks| record(store.borrow_mut().save_bookmarks(&key, bookmarks)))
+        Box::new(move |bookmarks| record(store.borrow_mut().save_bookmarks(&key, paged, bookmarks)))
     };
     match page_count {
         Some(_) => {
@@ -531,26 +533,18 @@ fn board_command(path: &Path) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let board = match board::Board::load(path) {
+    let snapshot = match board::Board::open(path) {
         Ok(board) => board,
         Err(e) => {
             eprintln!("leaf: {e}");
             return ExitCode::FAILURE;
         }
     };
-    // The file exists from the start, so an agent can be pointed at it
-    // before anything is drawn.
-    if !path.exists()
-        && let Err(e) = board.save(path)
-    {
-        eprintln!("leaf: {e}");
-        return ExitCode::FAILURE;
-    }
-    match boardview::run(path.to_owned(), board, keys) {
+    match boardview::run(path.to_owned(), snapshot, keys) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!(
-                "leaf: the board closed after a terminal error ({e}). Every change before it was saved to {}.",
+                "leaf: the board closed after a terminal error ({e}). Open {} with `leaf board` to see what's on disk.",
                 path.display()
             );
             ExitCode::FAILURE

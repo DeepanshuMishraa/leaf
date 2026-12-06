@@ -884,6 +884,7 @@ fn detail(
         can_write: false,
         media: Default::default(),
         timeline: events,
+        inline_comments: pr::InlineComments::Complete,
     }
 }
 

@@ -14,7 +14,7 @@ actions! {
         GoToPage = "go_to_page" [":"] "go to a page by number",
         Outline = "outline" ["t"] "outline beside the text",
         OutlineWindow = "outline_window" ["T"] "outline over the text",
-        Bookmark = "bookmark" ["m"] "bookmark this page, or remove it",
+        Bookmark = "bookmark" ["m"] "bookmark this spot, or remove it",
         Bookmarks = "bookmarks" ["'"] "list the bookmarks",
         Find = "find" ["f", "F"] "find text",
         NextMatch = "next_match" ["n"] "next match, while a search has one on the page",
