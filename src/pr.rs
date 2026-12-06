@@ -819,6 +819,13 @@ impl Event {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InlineComments {
+    Complete,
+    Stale,
+    Unavailable,
+}
+
 /// A pull request or issue read in full. An issue leaves the branch, size,
 /// reviewer, check and merge fields empty.
 #[derive(Debug, Clone)]
@@ -850,6 +857,7 @@ pub struct Detail {
     /// rendered body. They expire within minutes, so they are never cached.
     pub media: std::collections::HashMap<String, String>,
     pub timeline: Vec<Event>,
+    pub(crate) inline_comments: InlineComments,
 }
 
 /// Something done to a pull request or an issue.
@@ -965,7 +973,11 @@ fn gh(args: &[&str]) -> Result<String, PrFailed> {
     if !*GH {
         return Err(PrFailed::NoGh);
     }
-    let output = Command::new("gh")
+    run_gh(Command::new("gh"), args)
+}
+
+fn run_gh(mut command: Command, args: &[&str]) -> Result<String, PrFailed> {
+    let output = command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1524,7 +1536,7 @@ pub fn cached_view(pr: &PrRef, kind: Kind) -> Option<Detail> {
     }
     match kind {
         Kind::Pull => {
-            let saved: Value = serde_json::from_str(&load(&view_key(pr))?).ok()?;
+            let saved = load_pull(&view_key(pr))?;
             Some(parse_saved(pr.clone(), &saved))
         }
         Kind::Issue => {
@@ -1612,9 +1624,30 @@ fn parse_issue(issue: PrRef, page: &Value) -> Detail {
         can_write: true,
         media: std::collections::HashMap::new(),
         timeline: timeline(page, &Value::Null, &author, &created, state),
+        inline_comments: InlineComments::Complete,
         author,
         pr: issue,
     }
+}
+
+fn load_pull(key: &str) -> Option<Value> {
+    serde_json::from_str(&load(key)?).ok()
+}
+
+fn fetch_inline(
+    pr: &PrRef,
+    run: impl FnOnce(&[&str]) -> Result<String, PrFailed>,
+) -> Result<Vec<Value>, PrFailed> {
+    let path = format!(
+        "repos/{}/pulls/{}/comments?per_page=100",
+        pr.repo, pr.number
+    );
+    // gh follows the next links and joins REST array pages into one array.
+    let args = ["api", &path, "--paginate"];
+    serde_json::from_str(&run(&args)?).map_err(|e| PrFailed::Unreadable {
+        command: args.join(" "),
+        cause: e.to_string(),
+    })
 }
 
 /// Reads a pull request in full: its page, the repository's merge settings,
@@ -1633,11 +1666,8 @@ fn view_pull(pr: &PrRef) -> Result<Detail, PrFailed> {
         })
     };
     let inline = {
-        let path = format!(
-            "repos/{}/pulls/{}/comments?per_page=100",
-            pr.repo, pr.number
-        );
-        std::thread::spawn(move || gh_json(&["api", &path]))
+        let pr = pr.clone();
+        std::thread::spawn(move || fetch_inline(&pr, gh))
     };
     // The rendered body carries signed links to uploads, which work where
     // github.com wants a browser session (repositories enforcing SAML SSO).
@@ -1662,19 +1692,54 @@ fn view_pull(pr: &PrRef) -> Result<Detail, PrFailed> {
         .ok()
         .and_then(Result::ok)
         .unwrap_or(Value::Null);
-    let inline = inline
-        .join()
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or(Value::Null);
-    let saved = serde_json::json!({ "page": page, "settings": settings, "inline": inline });
-    store(&view_key(pr), &saved.to_string());
-    let mut detail = parse_saved(pr.clone(), &saved);
+    let inline = inline.join().ok().and_then(Result::ok);
+    let key = view_key(pr);
+    let mut detail = pull_detail(
+        pr.clone(),
+        page,
+        settings,
+        inline,
+        || load_pull(&key),
+        |saved| store(&key, &saved.to_string()),
+    );
     // Without the rendered body, uploads are signed through github.com instead.
     if let Some(html) = rendered.join().ok().and_then(Result::ok) {
         detail.media = crate::prmedia::signed_links(&html);
     }
     Ok(detail)
+}
+
+fn pull_detail(
+    pr: PrRef,
+    page: Value,
+    settings: Value,
+    inline: Option<Vec<Value>>,
+    load_saved: impl FnOnce() -> Option<Value>,
+    save: impl FnOnce(Value),
+) -> Detail {
+    let merge_settings = (!settings.is_null()).then_some(&settings);
+    if let Some(comments) = inline {
+        let inline = Value::Array(comments);
+        let detail = parse_detail(pr, &page, merge_settings, &inline);
+        save(Value::Object(serde_json::Map::from_iter([
+            ("page".into(), page),
+            ("settings".into(), settings),
+            ("inline".into(), inline),
+        ])));
+        detail
+    } else {
+        // The fresh page is useful now, but on disk keep the last complete answer.
+        let saved = load_saved();
+        let inline = saved
+            .as_ref()
+            .and_then(|saved| saved.get("inline"))
+            .unwrap_or(&Value::Null);
+        let mut detail = parse_detail(pr, &page, merge_settings, inline);
+        if inline.is_array() {
+            detail.inline_comments = InlineComments::Stale;
+        }
+        detail
+    }
 }
 
 fn patch_key(pr: &PrRef, head: &str) -> String {
@@ -1789,6 +1854,11 @@ fn parse_detail(pr: PrRef, page: &Value, settings: Option<&Value>, inline: &Valu
         can_write,
         media: std::collections::HashMap::new(),
         timeline: timeline(page, inline, &author, &created, state),
+        inline_comments: if inline.is_array() {
+            InlineComments::Complete
+        } else {
+            InlineComments::Unavailable
+        },
         author,
         pr,
     }
@@ -2281,6 +2351,130 @@ mod tests {
         assert_eq!(detail.title, "t");
         // No settings: every method is offered and GitHub decides.
         assert_eq!(detail.methods.len(), 3);
+    }
+
+    fn inline_pr() -> PrRef {
+        PrRef {
+            repo: "o/r".into(),
+            number: 7,
+            instance: None,
+        }
+    }
+
+    fn inline_comment(id: u64, body: &str) -> Value {
+        json!({"id": id, "user": {"login": "dee"}, "path": "src/find.rs", "body": body})
+    }
+
+    fn fake_inline_fetch(fail_second_page: bool) -> Result<Vec<Value>, PrFailed> {
+        let first_page = Value::Array((1..=100).map(|id| inline_comment(id, "page one")).collect());
+        let second_page = inline_comment(101, "On the second page");
+        fetch_inline(&inline_pr(), |args| {
+            let mut command = Command::new("/bin/sh");
+            command.args([
+                "-c",
+                r#"
+                    if [ "$6" != --paginate ]; then
+                        printf '%s\n' "$1"
+                    elif [ "$3" = fail ]; then
+                        printf '%s\n' "$1"
+                        printf 'could not fetch page 2\n' >&2
+                        exit 1
+                    else
+                        printf '%s,%s]\n' "${1%]}" "$2"
+                    fi
+                "#,
+                "fake-gh",
+                &first_page.to_string(),
+                &second_page.to_string(),
+                if fail_second_page { "fail" } else { "ok" },
+            ]);
+            run_gh(command, args)
+        })
+    }
+
+    #[test]
+    fn inline_comments_from_the_second_page_are_parsed_and_saved() {
+        let mut saved = None;
+        let detail = pull_detail(
+            inline_pr(),
+            json!({"title": "Fresh title"}),
+            Value::Null,
+            Some(fake_inline_fetch(false).unwrap()),
+            || None,
+            |value| saved = Some(value),
+        );
+        let cached = parse_saved(inline_pr(), &saved.unwrap());
+        for detail in [detail, cached] {
+            let inline: Vec<_> = detail
+                .timeline
+                .iter()
+                .filter(|e| matches!(e.kind, EventKind::Inline { .. }))
+                .collect();
+            assert_eq!(inline.len(), 101);
+            let last = inline
+                .iter()
+                .find(|e| e.id.as_deref() == Some("101"))
+                .unwrap();
+            assert_eq!(
+                last.kind,
+                EventKind::Inline {
+                    path: "src/find.rs".into(),
+                    body: "On the second page".into(),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_second_page_failure_keeps_the_saved_inline_result_and_fresh_page() {
+        let saved = std::cell::RefCell::new(json!({
+            "page": {"title": "Saved title"},
+            "settings": null,
+            "inline": [inline_comment(999, "Saved comment")],
+        }));
+        let detail = pull_detail(
+            inline_pr(),
+            json!({
+                "title": "New title",
+                "comments": [{"id": "ordinary", "body": "Fresh conversation"}],
+            }),
+            Value::Null,
+            fake_inline_fetch(true).ok(),
+            || Some(saved.borrow().clone()),
+            |value| *saved.borrow_mut() = value,
+        );
+        assert_eq!(detail.inline_comments, InlineComments::Stale);
+        assert_eq!(detail.title, "New title");
+        let ids: Vec<_> = detail
+            .timeline
+            .iter()
+            .filter_map(|e| e.id.as_deref())
+            .collect();
+        assert_eq!(ids, ["ordinary", "999"]);
+        let cached = parse_saved(inline_pr(), &saved.borrow());
+        assert_eq!(cached.title, "Saved title");
+        assert_eq!(cached.timeline[1].id.as_deref(), Some("999"));
+    }
+
+    #[test]
+    fn missing_inline_results_are_not_treated_as_an_empty_saved_page() {
+        for (saved, expected) in [
+            (None, InlineComments::Unavailable),
+            (Some(json!({"page": {}})), InlineComments::Unavailable),
+            (Some(json!({"inline": null})), InlineComments::Unavailable),
+            (Some(json!({"inline": []})), InlineComments::Stale),
+        ] {
+            let detail = pull_detail(
+                inline_pr(),
+                json!({"title": "Still opens"}),
+                Value::Null,
+                None,
+                || saved,
+                |_| panic!("a failed fetch must not save a snapshot"),
+            );
+            assert_eq!(detail.inline_comments, expected);
+            assert_eq!(detail.title, "Still opens");
+        }
     }
 
     #[test]
