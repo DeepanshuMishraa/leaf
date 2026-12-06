@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Press `m` to mark a paragraph in Markdown and web articles. Press `'` to return to a bookmark, even after reopening the document at a different terminal width (#140).
+- When another writer changes a whiteboard during your edit, leaf keeps the original file and saves your work in a separate `.excalidraw` draft (#139).
+- `leaf pr` shows all GitHub line comments in Comments and Timeline, not just the first 100. If a refresh fails, the pull request still opens and says whether it shows saved line comments or could not load them (#138).
 - Keys work while another keyboard layout is on. `[keys.layout]` in `config.toml` lists the characters the layout types and the Latin keys in the same places, such as `"йцукен" = "qwerty"`. A typed character that no action is bound to then acts as its Latin key in every view with a key table, and a letter's capital as the shifted key (#136).
 - Add custom agent CLIs with `[[agents]]` in `config.toml`. Leaf lists installed agents in the picker and finds their open panes in Rex, tmux and Herdr. In Rex, an optional `start` command can launch the selected agent with the first question (#135).
 - `leaf agents` and **Leaf: Choose Agent…** list the Antigravity CLI (`agy`) when installed. Panes running `agy` or `antigravity` count as agent panes, and in Rex when `agy` is selected with none open, leaf starts `agy --prompt-interactive <prompt>` in a new pane beside (#135).

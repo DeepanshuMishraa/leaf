@@ -524,26 +524,18 @@ fn board_command(path: &Path) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let board = match board::Board::load(path) {
+    let snapshot = match board::Board::open(path) {
         Ok(board) => board,
         Err(e) => {
             eprintln!("leaf: {e}");
             return ExitCode::FAILURE;
         }
     };
-    // The file exists from the start, so an agent can be pointed at it
-    // before anything is drawn.
-    if !path.exists()
-        && let Err(e) = board.save(path)
-    {
-        eprintln!("leaf: {e}");
-        return ExitCode::FAILURE;
-    }
-    match boardview::run(path.to_owned(), board, keys) {
+    match boardview::run(path.to_owned(), snapshot, keys) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!(
-                "leaf: the board closed after a terminal error ({e}). Every change before it was saved to {}.",
+                "leaf: the board closed after a terminal error ({e}). Open {} with `leaf board` to see what's on disk.",
                 path.display()
             );
             ExitCode::FAILURE
