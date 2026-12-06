@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.20.5
+
 - **Leaf: Open Simulator…** in Rex asks for iOS or Android first, then lists that platform's devices. It replaces **Leaf: Open Android Simulator**.
 
 ## 0.20.4
