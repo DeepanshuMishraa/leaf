@@ -2,6 +2,7 @@
 //! completions API. Translation runs in the background, one chunk at a time
 //! per worker, and stays in memory while the document is open.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -170,6 +171,8 @@ impl Api {
         static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
             ureq::Agent::config_builder()
                 .http_status_as_error(false)
+                // The destination shown to the reader must be the one we contact.
+                .max_redirects(0)
                 .timeout_global(Some(CHUNK_TIMEOUT))
                 .build()
                 .into()
@@ -224,7 +227,12 @@ impl Api {
         };
         let mut response = request.send(body.as_str()).map_err(network)?;
         let status = response.status();
-        let reply = response.body_mut().read_to_string().map_err(network)?;
+        let reply = response
+            .body_mut()
+            .with_config()
+            .limit(TRANSLATION_OUTPUT_LIMIT)
+            .read_to_string()
+            .map_err(network)?;
         if !status.is_success() {
             let detail = serde_json::from_str::<serde_json::Value>(&reply)
                 .ok()
@@ -270,8 +278,22 @@ impl Engine {
     pub fn destination(&self) -> String {
         match self {
             Engine::Command(command) => command[0].clone(),
-            Engine::Api(api) => api.host(),
+            Engine::Api(api) => url::Url::parse(&api.url)
+                .map(|url| url.origin().ascii_serialization())
+                .unwrap_or_else(|_| api.host()),
         }
+    }
+
+    /// Remember the effective destination without persisting command arguments or URLs.
+    pub fn notice_key(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let destination = match self {
+            Engine::Command(args) => serde_json::json!(["command", args]),
+            Engine::Api(api) => serde_json::json!(["api", api.url]),
+        };
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD_NO_PAD
+            .encode(Sha256::digest(destination.to_string().as_bytes()))
     }
 
     fn translate(&self, markdown: &str) -> Result<String, TranslateFailed> {
@@ -324,6 +346,8 @@ pub enum TranslateFailed {
     Timeout { program: String },
     #[error("the translator returned empty text")]
     Empty,
+    #[error("the translation changed the list's item structure")]
+    ListStructure,
     #[error("{program} answered with text that isn't UTF-8")]
     NotText { program: String },
 }
@@ -335,8 +359,8 @@ const CHUNK_CHARS: usize = 1200;
 /// Commands running at once, across every page, so a reader scrolling
 /// through many pages doesn't flood the service the command calls.
 const PARALLEL: usize = 4;
-/// Per stream, including diagnostics. A command translates one chunk at a time.
-const COMMAND_OUTPUT_LIMIT: u64 = 1024 * 1024;
+/// Bound each translation response and each command stream, including diagnostics.
+const TRANSLATION_OUTPUT_LIMIT: u64 = 1024 * 1024;
 
 /// Marks a position in the original page or in the response for one chunk.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -381,6 +405,7 @@ struct Task {
     page: PageKey,
     index: usize,
     text: String,
+    list_fragment: bool,
 }
 
 #[derive(Default)]
@@ -392,8 +417,13 @@ struct Queue {
 
 type Answer = (PageKey, usize, Result<String, TranslateFailed>);
 
+struct Chunk {
+    span: Range<usize>,
+    list: Option<Range<usize>>,
+}
+
 struct Job {
-    chunks: Vec<Range<usize>>,
+    chunks: Vec<Chunk>,
     translated: Vec<Option<String>>,
     asked: Vec<bool>,
     failed: Option<TranslateFailed>,
@@ -424,10 +454,33 @@ impl Job {
             );
             markdown.push_str(text);
         };
-        for (span, translated) in self.chunks.iter().zip(&self.translated) {
+        let mut next = 0;
+        for group in self
+            .chunks
+            .chunk_by(|a, b| a.list.is_some() && a.list == b.list)
+        {
+            let translated = &self.translated[next..next + group.len()];
+            next += group.len();
+            let span = group[0].list.as_ref().unwrap_or(&group[0].span);
             let source = &page[span.clone()];
             let source_start = [(0, Origin::Source(span.start))];
-            let Some(answer) = translated
+            let answer = if group.len() == 1 {
+                translated[0].as_deref().map(Cow::Borrowed)
+            } else if translated.iter().any(Option::is_some) {
+                let mut combined = String::new();
+                let mut end = span.start;
+                for (chunk, reply) in group.iter().zip(translated) {
+                    combined.push_str(&page[end..chunk.span.start]);
+                    let content = reply.as_deref().unwrap_or(&page[chunk.span.clone()]);
+                    combined.push_str(content.trim_matches(['\r', '\n']));
+                    end = chunk.span.end;
+                }
+                combined.push_str(&page[end..span.end]);
+                Some(Cow::Owned(combined))
+            } else {
+                None
+            };
+            let Some(answer) = answer
                 .as_deref()
                 .filter(|text| text.trim() != source.trim())
             else {
@@ -450,7 +503,10 @@ impl Job {
                         if contains_list(a) && contains_list(b) {
                             append("---", &[]);
                         }
-                        append(b, &[(0, translated_at(b, source_at(a)))]);
+                        let source = source_at(a);
+                        let mut origins = vec![(0, translated_at(b, source))];
+                        paired_items(a, b, source, slice_offset(answer, b), 0, &mut origins);
+                        append(b, &origins);
                     }
                 }
                 continue;
@@ -482,20 +538,18 @@ impl Job {
             // Keep the response's Markdown intact. Equal blocks keep their
             // source positions even when the response inserts or drops a block.
             let origins: Vec<_> = if paired {
-                original
-                    .into_iter()
-                    .zip(translation)
-                    .map(|(a, b)| {
-                        let byte = slice_offset(answer, b);
-                        let source = source_at(a);
-                        let origin = if a == b {
-                            Origin::Source(source)
-                        } else {
-                            translated_at(b, source)
-                        };
-                        (byte, origin)
-                    })
-                    .collect()
+                let mut origins = Vec::new();
+                for (a, b) in original.into_iter().zip(translation) {
+                    let byte = slice_offset(answer, b);
+                    let source = source_at(a);
+                    if a == b {
+                        origins.push((byte, Origin::Source(source)));
+                    } else {
+                        origins.push((byte, translated_at(b, source)));
+                        paired_items(a, b, source, byte, byte, &mut origins);
+                    }
+                }
+                origins
             } else {
                 use similar::{Algorithm, DiffTag, capture_diff_slices};
                 let mut matched = vec![None; translation.len()];
@@ -581,13 +635,14 @@ impl Translator {
             }
         });
         if job.failed.is_none() {
-            for (index, span) in job.chunks.iter().enumerate() {
+            for (index, chunk) in job.chunks.iter().enumerate() {
                 if job.translated[index].is_none() && !job.asked[index] {
                     job.asked[index] = true;
                     self.ask(Task {
                         page: key,
                         index,
-                        text: page[span.clone()].to_owned(),
+                        text: page[chunk.span.clone()].to_owned(),
+                        list_fragment: chunk.list.is_some(),
                     });
                 }
             }
@@ -685,7 +740,12 @@ fn work(queue: &Mutex<Queue>, tx: &Sender<Answer>, engine: &Engine) {
             };
             task
         };
-        let answer = engine.translate(&task.text);
+        let answer = engine.translate(&task.text).and_then(|answer| {
+            if task.list_fragment && !answer.trim().is_empty() {
+                return normalize_list_fragment(&task.text, answer);
+            }
+            Ok(answer)
+        });
         if tx.send((task.page, task.index, answer)).is_err() {
             if let Ok(mut queue) = queue.lock() {
                 queue.workers -= 1;
@@ -705,16 +765,160 @@ fn slice_offset(parent: &str, slice: &str) -> usize {
     slice.as_ptr() as usize - parent.as_ptr() as usize
 }
 
-/// The page cut into runs of whole blocks, each about `CHUNK_CHARS` long.
-fn chunks(page: &str) -> Vec<Range<usize>> {
-    let mut chunks: Vec<Range<usize>> = Vec::new();
-    for block in blocks(page) {
-        let start = slice_offset(page, block);
-        let end = start + block.len();
-        match chunks.last_mut() {
-            Some(last) if end - last.start < CHUNK_CHARS => last.end = end,
-            _ => chunks.push(start..end),
+/// Top-level lists that need more than one request, with their item starts.
+fn oversized_lists(markdown: &str) -> Vec<(Range<usize>, Vec<usize>)> {
+    use pulldown_cmark::{Event, Parser, Tag};
+    let mut lists = Vec::new();
+    let mut list: Option<(Range<usize>, Vec<usize>)> = None;
+    let mut depth = 0;
+    for (event, span) in Parser::new_ext(markdown, crate::render::MARKDOWN).into_offset_iter() {
+        match event {
+            Event::Start(tag) => {
+                if depth == 0 && matches!(tag, Tag::List(_)) && span.len() > CHUNK_CHARS {
+                    list = Some((span, Vec::new()));
+                } else if depth == 1
+                    && matches!(tag, Tag::Item)
+                    && let Some((_, items)) = &mut list
+                {
+                    let start = markdown[..span.start].rfind('\n').map_or(0, |at| at + 1);
+                    items.push(start);
+                }
+                depth += 1;
+            }
+            Event::End(_) => {
+                depth -= 1;
+                if depth == 0
+                    && let Some(list) = list.take()
+                {
+                    lists.push(list);
+                }
+            }
+            _ => {}
         }
+    }
+    lists
+}
+
+/// Independent replies must rejoin the same list. Different list markers
+/// split a CommonMark list, even when all corresponding items are present.
+fn normalize_list_fragment(source: &str, mut answer: String) -> Result<String, TranslateFailed> {
+    let (marker, original, _) = list_fragment(source).ok_or(TranslateFailed::ListStructure)?;
+    let (_, translated, markers) = list_fragment(&answer).ok_or(TranslateFailed::ListStructure)?;
+    if original != translated {
+        return Err(TranslateFailed::ListStructure);
+    }
+    for at in markers {
+        answer.replace_range(at..at + 1, marker);
+    }
+    Ok(answer)
+}
+
+fn list_fragment(markdown: &str) -> Option<(&str, Vec<(usize, bool)>, Vec<usize>)> {
+    use pulldown_cmark::{Event, Parser, Tag};
+    let mut lists = Vec::new();
+    let mut items = Vec::new();
+    let mut markers = Vec::new();
+    for (event, span) in Parser::new_ext(markdown, crate::render::MARKDOWN).into_offset_iter() {
+        if lists.is_empty() && (!markers.is_empty() || !matches!(event, Event::Start(Tag::List(_))))
+        {
+            return None;
+        }
+        match event {
+            Event::Start(Tag::List(start)) => lists.push(start.is_some()),
+            Event::End(pulldown_cmark::TagEnd::List(_)) => {
+                lists.pop();
+            }
+            Event::Start(Tag::Item) => {
+                let ordered = *lists.last()?;
+                items.push((lists.len(), ordered));
+                if lists.len() == 1 {
+                    // Parser positions begin at the item's marker. Skip the digits
+                    // in an ordered list, leaving the single delimiter byte.
+                    let token = markdown[span.start..].trim_start_matches([' ', '\t']);
+                    let start = slice_offset(markdown, token);
+                    let delimiter = token.bytes().take_while(u8::is_ascii_digit).count();
+                    markers.push(start + delimiter);
+                }
+            }
+            _ => {}
+        }
+    }
+    let at = *markers.first()?;
+    Some((markdown.get(at..at + 1)?, items, markers))
+}
+
+fn paired_items(
+    source: &str,
+    answer: &str,
+    source_start: usize,
+    answer_start: usize,
+    display_start: usize,
+    origins: &mut Vec<(usize, Origin)>,
+) {
+    use pulldown_cmark::{Event, Parser, Tag};
+    let items = |markdown: &str| {
+        let mut depth = 0;
+        Parser::new_ext(markdown, crate::render::MARKDOWN)
+            .into_offset_iter()
+            .filter_map(|(event, span)| match event {
+                Event::Start(tag) => {
+                    depth += 1;
+                    matches!(tag, Tag::Item).then_some((span.start, depth))
+                }
+                Event::End(_) => {
+                    depth -= 1;
+                    None
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let (a, b) = (items(source), items(answer));
+    if a.iter()
+        .map(|&(_, depth)| depth)
+        .eq(b.iter().map(|&(_, depth)| depth))
+    {
+        origins.extend(a.into_iter().zip(b).map(|((source, _), (answer, _))| {
+            (
+                display_start + answer,
+                Origin::Translation {
+                    source: source_start + source,
+                    offset: answer_start + answer,
+                },
+            )
+        }));
+    }
+}
+
+/// Request boundaries leave nested lists, code blocks and individual items intact.
+fn chunks(page: &str) -> Vec<Chunk> {
+    let mut chunks: Vec<Chunk> = Vec::new();
+    let mut push = |span: Range<usize>, list: Option<Range<usize>>| match chunks.last_mut() {
+        Some(last) if last.list == list && span.end - last.span.start < CHUNK_CHARS => {
+            last.span.end = span.end;
+        }
+        _ => chunks.push(Chunk { span, list }),
+    };
+    let mut end = 0;
+    for (list, items) in oversized_lists(page) {
+        for block in blocks(&page[end..list.start]) {
+            let start = slice_offset(page, block);
+            push(start..start + block.len(), None);
+        }
+        let starts =
+            std::iter::once(list.start).chain(items.into_iter().filter(|&item| item > list.start));
+        let mut starts = starts.chain(std::iter::once(list.end)).peekable();
+        while let Some(start) = starts.next() {
+            if let Some(&next) = starts.peek() {
+                let end = start + page[start..next].trim_end().len();
+                push(start..end, Some(list.clone()));
+            }
+        }
+        end = list.end;
+    }
+    for block in blocks(&page[end..]) {
+        let start = slice_offset(page, block);
+        push(start..start + block.len(), None);
     }
     chunks
 }
@@ -814,7 +1018,7 @@ async fn command_output(
 ) -> Result<Vec<u8>, TranslateFailed> {
     let mut output = Vec::new();
     let read = pipe
-        .take(COMMAND_OUTPUT_LIMIT + 1)
+        .take(TRANSLATION_OUTPUT_LIMIT + 1)
         .read_to_end(&mut output)
         .await
         .map_err(|source| TranslateFailed::Output {
@@ -822,11 +1026,11 @@ async fn command_output(
             stream,
             source,
         })?;
-    if read as u64 > COMMAND_OUTPUT_LIMIT {
+    if read as u64 > TRANSLATION_OUTPUT_LIMIT {
         return Err(TranslateFailed::OutputLimit {
             program: program.to_owned(),
             stream,
-            limit: COMMAND_OUTPUT_LIMIT,
+            limit: TRANSLATION_OUTPUT_LIMIT,
         });
     }
     Ok(output)
@@ -999,7 +1203,10 @@ mod tests {
 
     fn both(original: &str, answer: &str) -> Rc<str> {
         let job = Job {
-            chunks: std::iter::once(0..original.len()).collect(),
+            chunks: vec![Chunk {
+                span: 0..original.len(),
+                list: None,
+            }],
             translated: vec![Some(answer.into())],
             asked: vec![false],
             failed: None,
@@ -1151,11 +1358,11 @@ mod tests {
         let page = [block.as_str(); 5].join("\n\n");
         let chunks = chunks(&page);
         assert_eq!(chunks.len(), 3);
-        assert!(chunks.iter().all(|c| c.len() < CHUNK_CHARS));
+        assert!(chunks.iter().all(|c| c.span.len() < CHUNK_CHARS));
         assert_eq!(
             chunks
                 .into_iter()
-                .map(|span| &page[span])
+                .map(|chunk| &page[chunk.span])
                 .collect::<Vec<_>>()
                 .join("\n\n"),
             page
@@ -1267,7 +1474,7 @@ mod tests {
     fn the_destination_is_the_program_or_the_api_host() {
         assert_eq!(
             Engine::Api(api("https://api.openai.com/v1")).destination(),
-            "api.openai.com"
+            "https://api.openai.com"
         );
         assert_eq!(sh("cat").destination(), "sh");
     }
@@ -1343,6 +1550,75 @@ mod tests {
     }
 
     #[test]
+    fn large_lists_are_requested_by_whole_items_and_reassembled() {
+        let list = (7..30)
+            .map(|i| format!("{i}. {}", "word ".repeat(80)))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let planned = chunks(&list);
+        assert!(planned.len() > 1);
+        assert!(planned.iter().all(|chunk| chunk.span.len() <= CHUNK_CHARS));
+        let translator = Translator::new(sh("sed 's/word/translated/g; s/\\./)/'"));
+        let result = text(settle(&translator, Mode::Translated, &list));
+        for i in 7..30 {
+            assert!(result.contains(&format!("{i}. translated")));
+        }
+        let both = text(settle(&translator, Mode::Both, &list));
+        assert_eq!(both.matches("\n\n---\n\n").count(), 1);
+        assert!(both.contains("29. word") && both.contains("29. translated"));
+    }
+
+    #[test]
+    fn a_reply_that_drops_a_list_item_is_retryable() {
+        assert!(matches!(
+            normalize_list_fragment("1. First\n2. Second", "1. Only one".into()),
+            Err(TranslateFailed::ListStructure),
+        ));
+    }
+
+    #[test]
+    fn changing_a_command_or_api_destination_changes_the_notice_key() {
+        assert_ne!(sh("one").notice_key(), sh("two").notice_key());
+        assert_ne!(
+            Engine::Api(api("https://example.com/v1")).notice_key(),
+            Engine::Api(api("https://example.com/other")).notice_key()
+        );
+    }
+
+    #[test]
+    fn the_api_does_not_follow_redirects() {
+        use std::io::{BufRead, BufReader};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let destination = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        destination.set_nonblocking(true).unwrap();
+        let redirect = destination.local_addr().unwrap();
+        let serving = std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line.trim().is_empty() {
+                    break;
+                }
+            }
+            write!(stream, "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{redirect}/other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        let mut api = api(&format!("http://127.0.0.1:{port}/v1"));
+        api.key_env = None;
+        assert!(matches!(
+            api.ask("private text"),
+            Err(TranslateFailed::Api { status: 307, .. })
+        ));
+        serving.join().unwrap();
+        assert_eq!(
+            destination.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
     fn incomplete_api_replies_keep_the_chunk_retryable() {
         for reason in ["length", "content_filter"] {
             let reply = serde_json::json!({"choices": [
@@ -1385,7 +1661,10 @@ mod tests {
     #[test]
     fn both_command_output_streams_have_a_limit() {
         for (stream, redirect) in [("stdout", ""), ("stderr", " >&2")] {
-            let script = format!("head -c {} /dev/zero{redirect}", COMMAND_OUTPUT_LIMIT + 1);
+            let script = format!(
+                "head -c {} /dev/zero{redirect}",
+                TRANSLATION_OUTPUT_LIMIT + 1
+            );
             let Engine::Command(command) = sh(&script) else {
                 unreachable!()
             };

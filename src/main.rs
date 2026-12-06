@@ -308,12 +308,21 @@ fn resume(
     target: &str,
     page_count: Option<usize>,
     failure: &Rc<RefCell<Option<String>>>,
+    engine: Option<translate::Engine>,
 ) -> ViewerOptions {
+    let mut options = ViewerOptions {
+        translate: engine,
+        ..ViewerOptions::default()
+    };
+    let destination = options
+        .translate
+        .as_ref()
+        .map(translate::Engine::notice_key);
     let store = match Store::open(&progress::default_path()) {
         Ok(store) => Rc::new(RefCell::new(store)),
         Err(e) => {
             eprintln!("leaf: {e}");
-            return ViewerOptions::default();
+            return options;
         }
     };
     let record = {
@@ -332,7 +341,6 @@ fn resume(
             .unwrap_or_else(|_| target.to_owned())
     };
 
-    let mut options = ViewerOptions::default();
     options.source = Some(key.clone());
     match store.borrow().load_image_mode() {
         Ok(mode) => options.image_mode = mode.unwrap_or(options.image_mode),
@@ -346,9 +354,11 @@ fn resume(
         Ok(speed) => options.speed = speed.unwrap_or(options.speed),
         Err(e) => record(Err(e)),
     }
-    match store.borrow().load_translate_noted() {
-        Ok(noted) => options.translate_noted = noted,
-        Err(e) => record(Err(e)),
+    if let Some(destination) = &destination {
+        match store.borrow().load_translate_noted(destination) {
+            Ok(noted) => options.translate_noted = noted,
+            Err(e) => record(Err(e)),
+        }
     }
     match store.borrow().load_highlights(&key) {
         Ok(highlights) => options.highlights = highlights,
@@ -395,10 +405,11 @@ fn resume(
         let (store, record) = (store.clone(), record.clone());
         Box::new(move |voice| record(store.borrow().save_voice(voice)))
     };
-    options.on_translate_noted = {
+    if let Some(destination) = destination {
         let (store, record) = (store.clone(), record.clone());
-        Box::new(move || record(store.borrow().save_translate_noted()))
-    };
+        options.on_translate_noted =
+            Box::new(move || record(store.borrow().save_translate_noted(&destination)));
+    }
     options.on_speed = {
         let (store, record) = (store.clone(), record.clone());
         Box::new(move |speed| record(store.borrow().save_speed(speed)))
@@ -1189,12 +1200,16 @@ fn open(first: &str, format: Option<format::Format>) -> ExitCode {
         };
         let failure = Rc::new(RefCell::new(None));
         seen.insert(source_path.clone());
-        let mut options = resume(&target, doc.page_count, &failure);
+        let mut options = resume(
+            &target,
+            doc.page_count,
+            &failure,
+            config.translate_engine().ok().flatten(),
+        );
         options.max_text_width = config.reader.max_width;
         options.max_image_rows = config.reader.max_image_rows;
         options.colorful_markdown = config.reader.colorful_markdown;
         options.hide_link_urls = config.reader.hide_link_urls;
-        options.translate = config.translate_engine().ok().flatten();
         options.keys = config.keys.clone();
         options.outline_width = config.outline.width;
         options.picture_path = watch.as_ref().map(|_| source_path);

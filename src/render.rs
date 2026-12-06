@@ -258,6 +258,12 @@ struct Image {
     link: Option<Link>,
 }
 
+#[derive(Debug, Clone, Default)]
+struct ListItem {
+    start: Option<usize>,
+    blocks: Vec<Node>,
+}
+
 #[derive(Debug, Clone)]
 enum Node {
     Paragraph(Inlines),
@@ -273,7 +279,7 @@ enum Node {
     },
     List {
         start: Option<u64>,
-        items: Vec<Vec<Node>>,
+        items: Vec<ListItem>,
         tight: bool,
     },
     Table {
@@ -328,10 +334,10 @@ enum Frame {
     Quote(Option<BlockQuoteKind>, Vec<Node>),
     List {
         start: Option<u64>,
-        items: Vec<Vec<Node>>,
+        items: Vec<ListItem>,
         tight: bool,
     },
-    Item(Vec<Node>),
+    Item(ListItem),
     Footnote(String, Vec<Node>),
     Definitions(Vec<Node>),
     Definition(Vec<Node>),
@@ -342,15 +348,15 @@ impl Frame {
         match self {
             Frame::Root(b)
             | Frame::Quote(_, b)
-            | Frame::Item(b)
             | Frame::Footnote(_, b)
             | Frame::Definitions(b)
             | Frame::Definition(b) => b,
+            Frame::Item(item) => &mut item.blocks,
             Frame::List { items, .. } => {
                 if items.is_empty() {
-                    items.push(Vec::new());
+                    items.push(ListItem::default());
                 }
-                items.last_mut().expect("an item exists")
+                &mut items.last_mut().expect("an item exists").blocks
             }
         }
     }
@@ -577,7 +583,11 @@ fn parse_with_offsets(
                 }
                 Tag::Item => {
                     b.flush_paragraph();
-                    b.stack.push(Frame::Item(Vec::new()));
+                    b.stack.push(Frame::Item(ListItem {
+                        // Converted HTML does not have list offsets in the original Markdown.
+                        start: read_html.then_some(span.start),
+                        blocks: Vec::new(),
+                    }));
                 }
                 Tag::Table(_) => {
                     b.flush_paragraph();
@@ -876,6 +886,38 @@ fn parse_with_offsets(
         _ => Vec::new(),
     };
     blocks.into_iter().zip(b.root_offsets)
+}
+
+/// Image destinations present in the source, before translated Markdown is read.
+pub(crate) fn image_destinations(markdown: &str) -> std::collections::HashSet<String> {
+    fn walk(node: Node, destinations: &mut std::collections::HashSet<String>) {
+        match node {
+            Node::Figures(images) => {
+                destinations.extend(images.into_iter().map(|image| image.href))
+            }
+            Node::Quote(_, children)
+            | Node::Footnote(_, children)
+            | Node::Definitions(children)
+            | Node::Definition(children) => {
+                for child in children {
+                    walk(child, destinations);
+                }
+            }
+            Node::List { items, .. } => {
+                for item in items {
+                    for child in item.blocks {
+                        walk(child, destinations);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut destinations = std::collections::HashSet::new();
+    for node in parse(markdown, true) {
+        walk(node, &mut destinations);
+    }
+    destinations
 }
 
 // ---------------------------------------------------------------------------
@@ -1500,7 +1542,21 @@ impl Ctx<'_> {
         self.grid_rows(first_row);
     }
 
-    fn list(&mut self, start: Option<u64>, items: &[Vec<Node>], tight: bool, x: u16, width: u16) {
+    fn record_markdown_block(&mut self, index: usize, start: usize, byte: usize) {
+        let blocks = &mut self.laid.markdown_blocks;
+        // An item may start directly with a nested item. The innermost
+        // position describes the text at that offset more precisely.
+        if self.laid.text.len() > start
+            && blocks.get(index).is_none_or(|&(first, _)| first > start)
+            && blocks[..index]
+                .last()
+                .is_none_or(|&(_, previous)| previous != byte)
+        {
+            blocks.insert(index, (start, byte));
+        }
+    }
+
+    fn list(&mut self, start: Option<u64>, items: &[ListItem], tight: bool, x: u16, width: u16) {
         let markers: Vec<String> = (0..items.len())
             .map(|i| match start {
                 Some(n) => format!("{}.", n + i as u64),
@@ -1512,7 +1568,12 @@ impl Ctx<'_> {
             if i > 0 && !tight {
                 self.blank();
             }
-            self.hanging(marker, marker_width, item, x, width, !tight);
+            let before = self.laid.text.len();
+            let index = self.laid.markdown_blocks.len();
+            self.hanging(marker, marker_width, &item.blocks, x, width, !tight);
+            if let Some(byte) = item.start {
+                self.record_markdown_block(index, before, byte);
+            }
         }
     }
 
@@ -2074,19 +2135,12 @@ pub fn layout_reader(
     };
     for (node, byte) in parse_with_offsets(markdown, true) {
         let start = ctx.laid.text.len();
+        let index = ctx.laid.markdown_blocks.len();
         if spaced_above(&node) {
             ctx.blank();
         }
         ctx.block(&node, 0, width);
-        if ctx.laid.text.len() > start
-            && ctx
-                .laid
-                .markdown_blocks
-                .last()
-                .is_none_or(|&(_, last)| last != byte)
-        {
-            ctx.laid.markdown_blocks.push((start, byte));
-        }
+        ctx.record_markdown_block(index, start, byte);
         ctx.blank();
     }
     ctx.laid

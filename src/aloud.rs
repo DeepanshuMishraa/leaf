@@ -772,6 +772,14 @@ impl Narrator {
             .or(session.next)
     }
 
+    /// Whether an already prepared passage would use obsolete page text.
+    pub fn has_pending_passage(&self, on_page: impl Fn(usize) -> bool) -> bool {
+        self.session.as_ref().is_some_and(|session| {
+            session.passages.iter().any(|passage| on_page(passage.page))
+                || session.said.is_some_and(|said| on_page(said.page))
+        })
+    }
+
     /// Stops reading, remembering where.
     pub fn stop(&mut self) {
         self.resume = self.here().or(self.resume);
