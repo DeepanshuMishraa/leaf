@@ -491,6 +491,15 @@ impl Store {
         self.save_setting("voice", voice)
     }
 
+    /// Whether the note that the translate command may send text out has been shown.
+    pub fn load_translate_noted(&self) -> Result<bool, StoreFailed> {
+        Ok(self.setting("translate_noted")?.is_some())
+    }
+
+    pub fn save_translate_noted(&self) -> Result<(), StoreFailed> {
+        self.save_setting("translate_noted", "1")
+    }
+
     /// The unsent Margin notes on the plan `key`, as the review screen saved them.
     pub fn load_margin_draft(&self, key: &str) -> Result<Option<String>, StoreFailed> {
         Ok(self
@@ -1204,6 +1213,14 @@ mod tests {
         );
         assert_eq!(store.load_speed().unwrap(), Some(1.5));
         assert_eq!(store.load_image_mode().unwrap(), None);
+    }
+
+    #[test]
+    fn the_translate_note_is_shown_once() {
+        let store = memory();
+        assert!(!store.load_translate_noted().unwrap());
+        store.save_translate_noted().unwrap();
+        assert!(store.load_translate_noted().unwrap());
     }
 
     #[test]

@@ -31,6 +31,18 @@ pub struct Config {
     pub keys: KeysConfig,
     pub simulator: SimulatorConfig,
     pub agents: Vec<AgentConfig>,
+    /// What translates a page; left out, nothing does.
+    pub translate: Option<crate::translate::Settings>,
+}
+
+impl Config {
+    /// What translates a page, or `None` when `[translate]` isn't set.
+    pub fn translate_engine(&self) -> Result<Option<crate::translate::Engine>, String> {
+        self.translate
+            .as_ref()
+            .map(crate::translate::Settings::engine)
+            .transpose()
+    }
 }
 
 /// An agent CLI added or customized with `[[agents]]`.
@@ -412,6 +424,7 @@ pub fn load() -> Result<Config, ConfigFailed> {
     };
     let config: Config = toml::from_str(&text).map_err(|error| failed(error.to_string()))?;
     config.reader.check().map_err(failed)?;
+    config.translate_engine().map_err(failed)?;
     if !(outline::SIDEBAR_MIN..=outline::SIDEBAR_MAX).contains(&config.outline.width) {
         return Err(failed(format!(
             "outline.width must be from {} through {} columns; it is {}",
@@ -718,6 +731,19 @@ mod tests {
         );
         let config: Config = toml::from_str("[reader]\nmax_image_rows = 40").unwrap();
         assert_eq!(config.reader.max_image_rows, 40);
+    }
+
+    #[test]
+    fn translate_is_off_until_its_table_is_set_and_a_bad_one_is_refused() {
+        let none: Config = toml::from_str("").unwrap();
+        assert_eq!(none.translate_engine(), Ok(None));
+        let set: Config = toml::from_str("[translate]\ncommand = [\"trans\"]").unwrap();
+        assert!(matches!(
+            set.translate_engine(),
+            Ok(Some(crate::translate::Engine::Command(_)))
+        ));
+        let bad: Config = toml::from_str("[translate]\nengine = \"openai-compatible\"").unwrap();
+        assert!(bad.translate_engine().is_err());
     }
 
     #[test]
