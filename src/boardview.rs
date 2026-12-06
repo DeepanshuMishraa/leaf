@@ -2,10 +2,9 @@
 //! draw boxes, ellipses, diamonds, arrows, lines, ink and frames, write text
 //! on the board or inside shapes, move, resize and turn things, and pan and
 //! zoom an endless board. Terminals that show pictures get the board painted
-//! by hand-drawn SVG; the rest get Braille dots. Every change is saved to
-//! the board's file at once, and the board redraws when someone else (an
-//! agent, or excalidraw.com) changes the file, so asking the agent to draw
-//! is a matter of telling it where the file is.
+//! by hand-drawn SVG; the rest get Braille dots. The board saves edits as
+//! they finish and redraws when someone else (an agent, or excalidraw.com)
+//! changes the file. To ask an agent to draw, tell it where the file is.
 
 use std::collections::HashMap;
 use std::io::{self, Write as _};
@@ -34,7 +33,8 @@ use ratatui_image::{Image, Resize};
 use serde_json::{Value, json};
 
 use crate::board::{
-    Board, Dash, Element, End, Fill, FillStyle, Frame, INK, Order, Pt, Shape, text_size,
+    Board, BoardVersion, Dash, Element, End, Fill, FillStyle, Frame, INK, Order, Pt, Shape,
+    text_size,
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -346,6 +346,12 @@ enum Mode {
     Help,
 }
 
+enum Recovery {
+    Normal,
+    Draft,
+    Pending(io::Error),
+}
+
 /// What a plain scroll does. Terminals keep trackpad pinches to themselves,
 /// so zooming by scroll stands in for pinching.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -379,6 +385,8 @@ struct App {
     path: PathBuf,
     board: Board,
     watch: Watch,
+    version: BoardVersion,
+    recovery: Recovery,
     /// The keys it answers to, as `[keys.board]` sets them.
     keys: Keymap<BoardAction>,
     view: View,
@@ -472,13 +480,25 @@ fn picture_mime(path: &Path) -> Option<&'static str> {
 }
 
 impl App {
-    fn new(path: PathBuf, board: Board, paint: Paint, pixels: Option<Pixels>, send: Send) -> Self {
+    fn new(
+        path: PathBuf,
+        (board, version): (Board, BoardVersion),
+        paint: Paint,
+        pixels: Option<Pixels>,
+        send: Send,
+    ) -> Self {
         let aspect = pixels.as_ref().map_or(2.0, |p| {
             let font = p.picker.font_size();
             f64::from(font.height.max(1)) / f64::from(font.width.max(1))
         });
+        let mut watch = Watch::live(path.clone());
+        // The board was read before the watcher opened. Take a fresh look
+        // in case a writer changed it in between.
+        watch.saved();
         App {
-            watch: Watch::live(path.clone()),
+            watch,
+            version,
+            recovery: Recovery::Normal,
             keys: Keymap::default(),
             path,
             board,
@@ -539,28 +559,58 @@ impl App {
     }
 
     fn save(&mut self) {
-        match self.board.save(&self.path) {
-            Ok(()) => self.watch.saved(),
+        match self.board.save(&self.path, self.version) {
+            Ok(Some(version)) => {
+                self.version = version;
+                self.watch.saved();
+            }
+            Ok(None) => self.recover(),
             Err(e) => self.message = Some(e.to_string()),
+        }
+    }
+
+    fn recovery_pending(&self) -> bool {
+        matches!(self.recovery, Recovery::Pending(_))
+    }
+
+    fn recover(&mut self) {
+        match self.board.save_draft(&self.path) {
+            Ok((path, version)) => {
+                self.watch = Watch::live(path.clone());
+                self.watch.saved();
+                self.path = path;
+                self.version = version;
+                self.recovery = Recovery::Draft;
+                self.message = None;
+            }
+            Err(e) => {
+                self.recovery = Recovery::Pending(e);
+            }
         }
     }
 
     /// Picks up the board from disk when someone else changed it, and says
     /// whether it did.
     fn reload(&mut self) -> bool {
-        if !matches!(self.gesture, Gesture::Idle) || matches!(self.mode, Mode::Typing(_)) {
+        if self.recovery_pending()
+            || !matches!(self.gesture, Gesture::Idle)
+            || matches!(self.mode, Mode::Typing(_))
+        {
             return false;
         }
-        // An empty file is one being written, not a board wiped clean: an
-        // agent that clears the board still writes its JSON.
-        let written = |path: &Path| match std::fs::read_to_string(path) {
-            Ok(text) if text.trim().is_empty() => Err("still being written".to_owned()),
-            Ok(text) => Board::parse(&text),
-            Err(e) => Err(e.to_string()),
+        let expected = self.version;
+        let written = |path: &Path| {
+            let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+            let version = BoardVersion::of(&text);
+            if version == expected {
+                return Ok(None);
+            }
+            Board::parse(&text).map(|board| Some((board, version)))
         };
-        let Some(board) = self.watch.read(written) else {
+        let Some(Some((board, version))) = self.watch.read(written) else {
             return false;
         };
+        self.version = version;
         if board.to_json() == self.board.to_json() {
             return false;
         }
@@ -1132,13 +1182,23 @@ impl App {
         if key.kind == KeyEventKind::Release {
             return;
         }
+        if self.recovery_pending() {
+            if matches!(
+                self.keys.actions(&key).first(),
+                Some(BoardAction::Quit | BoardAction::QuitNow)
+            ) {
+                self.recover();
+                self.quit = !self.recovery_pending();
+            }
+            return;
+        }
         self.active = Instant::now();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match &mut self.mode {
             Mode::Typing(typing) => match key.code {
                 KeyCode::Char('c') if ctrl => {
                     self.finish_typing();
-                    self.quit = true;
+                    self.quit = !self.recovery_pending();
                 }
                 KeyCode::Esc => self.finish_typing(),
                 KeyCode::Enter if ctrl || key.modifiers.contains(KeyModifiers::ALT) => {
@@ -1341,6 +1401,9 @@ impl App {
     }
 
     fn paste(&mut self, text: &str) {
+        if self.recovery_pending() {
+            return;
+        }
         match &mut self.mode {
             Mode::Typing(typing) => typing.text.push_str(&text.replace('\r', "")),
             Mode::Asking(draft) => draft.push_str(&text.replace(['\r', '\n'], " ")),
@@ -1432,6 +1495,9 @@ impl App {
     }
 
     fn mouse(&mut self, mouse: MouseEvent) {
+        if self.recovery_pending() {
+            return;
+        }
         let area = self.canvas;
         let (column, row) = (mouse.column, mouse.row);
         let on_canvas = column >= area.x
@@ -1529,6 +1595,9 @@ impl App {
     /// A double click edits text, writes inside a shape, or starts new text.
     fn double_click(&mut self, p: Pt, column: u16, row: u16) {
         self.finish_typing();
+        if self.recovery_pending() {
+            return;
+        }
         self.gesture = Gesture::Idle;
         match self.board.hit(p, self.view.scale / 2.0) {
             Some(index) => match self.board.elements[index].shape {
@@ -1568,6 +1637,9 @@ impl App {
     fn press(&mut self, p: Pt, column: u16, row: u16, shift: bool) {
         self.message = None;
         self.finish_typing();
+        if self.recovery_pending() {
+            return;
+        }
         let slack = self.view.scale / 2.0;
         self.gesture = match self.tool {
             Tool::Select => {
@@ -2373,6 +2445,14 @@ impl App {
     }
 
     fn draw_status(&self, f: &mut Screen, area: Rect) {
+        if let Recovery::Pending(error) = &self.recovery {
+            let quit = self.keys.pair(BoardAction::Quit, BoardAction::QuitNow);
+            let message = format!(
+                "Draft not saved. Fix the board folder and press {quit} to retry and quit: {error}"
+            );
+            f.render_widget(Paragraph::new(message), area);
+            return;
+        }
         let dim = Style::new().add_modifier(Modifier::DIM);
         let accent = Color::Rgb(
             self.paint.accent[0],
@@ -2392,6 +2472,10 @@ impl App {
             Mode::Help => Line::styled("Any key closes the keys.", dim),
             Mode::Board => match &self.message {
                 Some(message) => Line::raw(message.clone()),
+                None if matches!(self.recovery, Recovery::Draft) => Line::raw(format!(
+                    "Original board kept. Editing draft {}.",
+                    self.path.file_name().unwrap_or_default().to_string_lossy()
+                )),
                 None => {
                     let keys = &self.keys;
                     Line::styled(
@@ -2877,8 +2961,12 @@ fn query_paint() -> Paint {
     }
 }
 
-/// Opens the board at `path` until it's closed. Changes are already saved.
-pub fn run(path: PathBuf, board: Board, keys: Keymap<BoardAction>) -> io::Result<()> {
+/// Opens the board at `path` until it's closed.
+pub(crate) fn run(
+    path: PathBuf,
+    snapshot: (Board, BoardVersion),
+    keys: Keymap<BoardAction>,
+) -> io::Result<()> {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste);
@@ -2918,7 +3006,7 @@ pub fn run(path: PathBuf, board: Board, keys: Keymap<BoardAction>) -> io::Result
             .map(|agent| agent.describe())
             .map_err(|e| e.to_string())
     });
-    let mut app = App::new(path, board, paint, pixels, send);
+    let mut app = App::new(path, snapshot, paint, pixels, send);
     app.keys = keys;
     let result = setup.and_then(|()| event_loop(&mut app, &mut terminal));
     if let Some(Pixels {
@@ -2929,6 +3017,16 @@ pub fn run(path: PathBuf, board: Board, keys: Keymap<BoardAction>) -> io::Result
     }
     let _ = execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste);
     ratatui::restore();
+    match app.recovery {
+        Recovery::Normal => {}
+        Recovery::Draft => eprintln!(
+            "leaf: the original board was left untouched. Open the draft at {} with `leaf board`.",
+            app.path.display()
+        ),
+        Recovery::Pending(e) => {
+            eprintln!("leaf: the board was not replaced, but the draft could not be saved ({e}).")
+        }
+    }
     result
 }
 
@@ -3021,10 +3119,10 @@ mod tests {
     fn app(path: &Path) -> (App, Rc<RefCell<Vec<String>>>) {
         let sent = Rc::new(RefCell::new(Vec::new()));
         let sink = sent.clone();
-        let board = Board::load(path).expect("loads");
+        let snapshot = Board::load_snapshot(path).expect("loads");
         let mut app = App::new(
             path.to_owned(),
-            board,
+            snapshot,
             PAINT,
             None,
             Box::new(move |text| {
@@ -3715,6 +3813,93 @@ mod tests {
         assert!(draw(&mut app).contains("from the agent"));
         press(&mut app, KeyCode::Char('u'));
         assert_eq!(on_disk(&path).elements.len(), 1);
+    }
+
+    #[test]
+    fn a_drag_conflict_preserves_the_agent_file_and_saves_a_draft() {
+        let dir = tempfile::tempdir().expect("board folder");
+        let path = dir.path().join("board.excalidraw");
+        let (mut app, _) = app(&path);
+        boxed(&mut app);
+        press(&mut app, KeyCode::Char('o'));
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 40, 10);
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), 48, 14);
+
+        let mut agent = on_disk(&path);
+        agent.elements.push(Element::new(
+            Shape::Text {
+                text: "from the agent".into(),
+                size: 20.0,
+            },
+            Pt::new(75.0, 80.0),
+            INK,
+        ));
+        let external = agent.to_json();
+        std::fs::write(&path, &external).expect("agent writes during the drag");
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 48, 14);
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), external);
+        assert_ne!(app.path, path);
+        let screen = draw(&mut app);
+        assert!(screen.contains("Editing draft"));
+        assert!(screen.contains(app.path.file_name().unwrap().to_str().unwrap()));
+        let draft = on_disk(&app.path);
+        assert_eq!(draft.elements.len(), 2);
+        assert!(matches!(draft.elements[1].shape, Shape::Ellipse { .. }));
+
+        press(&mut app, KeyCode::Char('u'));
+        assert_eq!(on_disk(&app.path).elements.len(), 1);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), external);
+    }
+
+    #[test]
+    fn finishing_text_does_not_replace_an_empty_external_write() {
+        let dir = tempfile::tempdir().expect("board folder");
+        let path = dir.path().join("board.excalidraw");
+        let (mut app, _) = app(&path);
+        boxed(&mut app);
+        press(&mut app, KeyCode::Enter);
+        type_text(&mut app, "local label");
+        std::fs::write(&path, "").expect("agent truncates the file");
+        press(&mut app, KeyCode::Esc);
+
+        assert!(std::fs::read(&path).unwrap().is_empty());
+        assert_ne!(app.path, path);
+        assert!(matches!(
+            &on_disk(&app.path).elements[1].shape,
+            Shape::Text { text, .. } if text == "local label"
+        ));
+    }
+
+    #[test]
+    fn a_failed_draft_write_keeps_the_edit_and_retries_on_quit() {
+        let dir = tempfile::tempdir().expect("temp folder");
+        let folder = dir.path().join("boards");
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("board.excalidraw");
+        let (mut app, _) = app(&path);
+        boxed(&mut app);
+        press(&mut app, KeyCode::Enter);
+        type_text(&mut app, "keep this");
+        let external = Board::default().to_json();
+        std::fs::write(&path, &external).expect("agent writes during typing");
+
+        let offline = dir.path().join("offline");
+        std::fs::rename(&folder, &offline).unwrap();
+        press(&mut app, KeyCode::Esc);
+        assert!(draw(&mut app).contains("Draft not saved"));
+        press(&mut app, KeyCode::Char('u'));
+        press(&mut app, KeyCode::Char('q'));
+        assert!(!app.quit, "quitting would lose the only draft");
+
+        std::fs::rename(&offline, &folder).unwrap();
+        press(&mut app, KeyCode::Char('q'));
+        assert!(app.quit);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), external);
+        assert!(matches!(
+            &on_disk(&app.path).elements[1].shape,
+            Shape::Text { text, .. } if text == "keep this"
+        ));
     }
 
     #[test]

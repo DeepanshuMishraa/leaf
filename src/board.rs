@@ -5,11 +5,14 @@
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
+use std::io::{self, Read as _, Write as _};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 /// The ink a new element gets when no color is picked: Excalidraw's own.
 pub const INK: &str = "#1e1e1e";
@@ -30,6 +33,56 @@ pub enum BoardFailed {
         "Couldn't start a new board at {path} ({cause}). Check that the folder can be written, or name a board file to open."
     )]
     Create { path: String, cause: std::io::Error },
+}
+
+/// The bytes a board edit is based on, not a later observation of its path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BoardVersion {
+    Missing,
+    Contents([u8; 32]),
+}
+
+impl BoardVersion {
+    pub(crate) fn of(text: &str) -> Self {
+        Self::Contents(Sha256::digest(text.as_bytes()).into())
+    }
+
+    fn read(path: &Path) -> io::Result<Self> {
+        let mut file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(cause) if cause.kind() == io::ErrorKind::NotFound => return Ok(Self::Missing),
+            Err(cause) => return Err(cause),
+        };
+        let before = file.metadata()?;
+        let mut hash = Sha256::new();
+        let mut bytes = [0; 8192];
+        loop {
+            match file.read(&mut bytes) {
+                Ok(0) => break,
+                Ok(n) => hash.update(&bytes[..n]),
+                Err(cause) if cause.kind() == io::ErrorKind::Interrupted => continue,
+                Err(cause) => return Err(cause),
+            }
+        }
+        let after = std::fs::metadata(path)?;
+        let stamp = |meta: &std::fs::Metadata| {
+            (
+                meta.dev(),
+                meta.ino(),
+                meta.size(),
+                meta.mtime(),
+                meta.mtime_nsec(),
+                meta.ctime(),
+                meta.ctime_nsec(),
+            )
+        };
+        if stamp(&before) != stamp(&after) {
+            return Err(io::Error::other(
+                "the board changed while it was being checked",
+            ));
+        }
+        Ok(Self::Contents(hash.finalize().into()))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1214,6 +1267,12 @@ pub fn fresh_path(dir: &Path) -> Result<PathBuf, BoardFailed> {
     }
 }
 
+fn board_folder(path: &Path) -> &Path {
+    path.parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
 /// Which way `reorder` moves elements in the stack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Order {
@@ -1267,17 +1326,37 @@ impl Board {
 
     /// The board at `path`; empty when there's no file yet.
     pub fn load(path: &Path) -> Result<Board, BoardFailed> {
+        Self::load_snapshot(path).map(|(board, _)| board)
+    }
+
+    pub(crate) fn load_snapshot(path: &Path) -> Result<(Self, BoardVersion), BoardFailed> {
         match std::fs::read_to_string(path) {
-            Ok(text) if text.trim().is_empty() => Ok(Board::default()),
-            Ok(text) => Board::parse(&text).map_err(|cause| BoardFailed::Parse {
-                path: path.display().to_string(),
-                cause,
-            }),
-            Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => Ok(Board::default()),
+            Ok(text) => Board::parse(&text)
+                .map(|board| (board, BoardVersion::of(&text)))
+                .map_err(|cause| BoardFailed::Parse {
+                    path: path.display().to_string(),
+                    cause,
+                }),
+            Err(cause) if cause.kind() == io::ErrorKind::NotFound => {
+                Ok((Board::default(), BoardVersion::Missing))
+            }
             Err(cause) => Err(BoardFailed::Read {
                 path: path.display().to_string(),
                 cause,
             }),
+        }
+    }
+
+    /// The file exists from the start, so an agent can be pointed at it
+    /// before anything is drawn.
+    pub(crate) fn open(path: &Path) -> Result<(Self, BoardVersion), BoardFailed> {
+        let (board, version) = Self::load_snapshot(path)?;
+        if version != BoardVersion::Missing {
+            return Ok((board, version));
+        }
+        match board.save(path, version)? {
+            Some(written) => Ok((board, written)),
+            None => Self::load_snapshot(path),
         }
     }
 
@@ -1297,24 +1376,57 @@ impl Board {
         serde_json::to_string_pretty(&Value::Object(out)).unwrap_or_default()
     }
 
-    /// Writes the board beside `path` and moves it into place, so a reader
-    /// never sees half a file.
-    pub fn save(&self, path: &Path) -> Result<(), BoardFailed> {
+    /// Stages the board beside `path`, then replaces it only if it still
+    /// holds the expected bytes. An outside writer can still race the rename.
+    pub(crate) fn save(
+        &self,
+        path: &Path,
+        expected: BoardVersion,
+    ) -> Result<Option<BoardVersion>, BoardFailed> {
         let failed = |cause| BoardFailed::Write {
             path: path.display().to_string(),
             cause,
         };
-        let name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let staging = path.with_file_name(format!(".{name}.leaf-saving"));
-        std::fs::write(&staging, self.to_json()).map_err(failed)?;
-        // The new file takes the old one's permissions, so a private board stays private.
-        if let Ok(meta) = std::fs::metadata(path) {
-            std::fs::set_permissions(&staging, meta.permissions()).map_err(failed)?;
+        let text = self.to_json();
+        let staged = (|| -> io::Result<_> {
+            let mut file = tempfile::Builder::new()
+                .prefix(".leaf-board-saving-")
+                .permissions(std::fs::Permissions::from_mode(0o666))
+                .tempfile_in(board_folder(path))?;
+            file.write_all(text.as_bytes())?;
+            // A private board stays private.
+            if let Ok(meta) = std::fs::metadata(path) {
+                file.as_file().set_permissions(meta.permissions())?;
+            }
+            Ok(file)
+        })();
+        // Check even if staging failed, so the view can keep a conflicting
+        // edit in memory instead of reloading over it.
+        if !BoardVersion::read(path).is_ok_and(|version| version == expected) {
+            return Ok(None);
         }
-        std::fs::rename(&staging, path).map_err(failed)
+        let staged = staged.map_err(failed)?;
+        if expected == BoardVersion::Missing {
+            match staged.persist_noclobber(path) {
+                Ok(_) => {}
+                Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => return Ok(None),
+                Err(e) => return Err(failed(e.error)),
+            }
+        } else {
+            staged.persist(path).map_err(|e| failed(e.error))?;
+        }
+        Ok(Some(BoardVersion::of(&text)))
+    }
+
+    pub(crate) fn save_draft(&self, path: &Path) -> io::Result<(PathBuf, BoardVersion)> {
+        let mut file = tempfile::Builder::new()
+            .prefix("board-draft-")
+            .suffix(".excalidraw")
+            .tempfile_in(board_folder(path))?;
+        let text = self.to_json();
+        file.write_all(text.as_bytes())?;
+        let (_, path) = file.keep().map_err(|e| e.error)?;
+        Ok((path, BoardVersion::of(&text)))
     }
 
     /// Keeps a picture's bytes in the file and returns its file id, the
@@ -2037,9 +2149,15 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("leaf-board-mode-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("private.excalidraw");
-        Board::default().save(&path).expect("first save");
+        let version = Board::default()
+            .save(&path, BoardVersion::Missing)
+            .expect("first save")
+            .expect("nothing replaced");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
-        board().save(&path).expect("second save");
+        board()
+            .save(&path, version)
+            .expect("second save")
+            .expect("the board was replaced");
         let mode = std::fs::metadata(&path)
             .expect("saved")
             .permissions()
