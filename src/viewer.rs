@@ -2870,13 +2870,35 @@ impl App {
             return Some(self.reading());
         }
         let anchor = self.first_anchor()?;
+        let laid = self.laid(0);
         // Soft wraps move with the window; the start of the text block doesn't.
+        let start = laid.text[..anchor]
+            .iter()
+            .rposition(|&ch| ch == '\n')
+            .map_or(0, |at| at + 1);
+        // Large headings occupy rows but are omitted from selectable text.
+        // Count their characters so bookmarks use the same offsets at every width.
         Some(
-            self.laid(0).text[..anchor]
+            start + laid.big_headings
                 .iter()
-                .rposition(|&ch| ch == '\n')
-                .map_or(0, |at| at + 1),
+                .take_while(|heading| heading.text_offset <= start)
+                .map(|heading| heading.text_len)
+                .sum::<usize>(),
         )
+    }
+
+    /// Resolves a bookmark to a text offset, or the row of a large heading.
+    fn bookmark_destination(&mut self, mut position: usize) -> Result<usize, usize> {
+        for heading in &self.laid(0).big_headings {
+            if position < heading.text_offset {
+                break;
+            }
+            if position < heading.text_offset + heading.text_len {
+                return Err(heading.row);
+            }
+            position -= heading.text_len;
+        }
+        Ok(position)
     }
 
     fn bookmarked(&self, position: usize) -> bool {
@@ -2889,7 +2911,7 @@ impl App {
         let (page, start) = if self.doc.page_count.is_some() {
             (position, 0)
         } else {
-            (0, position)
+            (0, self.bookmark_destination(position).unwrap_or_default())
         };
         let laid = self.laid(page);
         let mut line = laid.text[start..]
@@ -2947,7 +2969,10 @@ impl App {
                         self.go_to_page(position, false);
                     } else {
                         self.anchor = None;
-                        self.scroll_to_anchor(position);
+                        match self.bookmark_destination(position) {
+                            Ok(anchor) => self.scroll_to_anchor(anchor),
+                            Err(row) => self.offset = row + self.prefix(0),
+                        }
                     }
                 }
             }
@@ -6281,6 +6306,44 @@ mod tests {
         reopened.press(KeyCode::Char('j'));
         let frame = reopened.press(KeyCode::Enter);
         assert!(frame.lines().next().unwrap().contains(second), "{frame}");
+    }
+
+    #[test]
+    fn text_bookmarks_survive_a_heading_switching_to_large_letters() {
+        let text = format!(
+            "# HHHHHHHHHH\n\nTarget.\n\nNext paragraph.\n\n{}",
+            "More text.\n\n".repeat(20)
+        );
+        let url = "https://example.com/article".parse().unwrap();
+        let article = || crate::markdown::from_url("Article".into(), &text, &url);
+        // The reader reserves four terminal columns for its margins.
+        for (before, after) in [(42, 44), (44, 42)] {
+            let mut screen = Screen::new(article(), before, 12, ViewerOptions::default());
+            let laid = screen.app.laid(0);
+            assert_eq!(laid.big_headings.len(), usize::from(before == 44));
+            let target: Vec<char> = "Target.".chars().collect();
+            let offset = laid
+                .text
+                .windows(target.len())
+                .position(|w| w == target)
+                .unwrap();
+            screen.app.scroll_to_anchor(offset);
+            screen.press(KeyCode::Char('m'));
+            assert_eq!(screen.app.bookmarks[0].label, "Target.");
+
+            let mut reopened = Screen::new(
+                article(),
+                after,
+                12,
+                ViewerOptions {
+                    bookmarks: screen.app.bookmarks,
+                    ..ViewerOptions::default()
+                },
+            );
+            reopened.press(KeyCode::Char('\''));
+            let frame = reopened.press(KeyCode::Enter);
+            assert!(frame.lines().next().unwrap().contains("Target."), "{frame}");
+        }
     }
 
     #[test]

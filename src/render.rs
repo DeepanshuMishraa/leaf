@@ -122,6 +122,13 @@ pub struct Heading {
 }
 
 /// A page laid out at one width.
+#[derive(Debug)]
+pub(crate) struct BigHeading {
+    pub text_offset: usize,
+    pub text_len: usize,
+    pub row: usize,
+}
+
 #[derive(Debug, Default)]
 pub struct Laid {
     pub rows: Vec<Row>,
@@ -138,6 +145,7 @@ pub struct Laid {
     pub hidden_link_urls: Vec<std::ops::Range<usize>>,
     /// Numbered in the order they are drawn.
     pub headings: Vec<Heading>,
+    pub(crate) big_headings: Vec<BigHeading>,
 }
 
 impl Laid {
@@ -1218,6 +1226,11 @@ impl Ctx<'_> {
                 .any(|r| r.math.is_some() || r.style.add_modifier.contains(Modifier::UNDERLINED))
             && font::width(&text) <= width as usize
         {
+            self.laid.big_headings.push(BigHeading {
+                text_offset: self.laid.text.len(),
+                text_len: text.chars().count() + 1,
+                row: self.laid.rows.len(),
+            });
             let w = font::width(&text) as u16;
             let x = if align == Align::Center {
                 x + (width - w) / 2
