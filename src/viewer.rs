@@ -1200,14 +1200,21 @@ impl App {
 
     fn first_anchor(&mut self) -> Option<usize> {
         let laid = self.laid(self.current);
-        let top = self
-            .offset
-            .saturating_sub(self.prefix(self.current))
-            .min(laid.rows.len());
-        laid.rows[top..]
+        let top = self.offset.saturating_sub(self.prefix(self.current));
+        Self::first_text_anchor(&laid, top).map(|(_, offset)| offset)
+    }
+
+    fn first_text_anchor(laid: &Laid, top: usize) -> Option<(usize, usize)> {
+        laid.rows
             .iter()
-            .flat_map(|row| &row.segs)
-            .find_map(|seg| seg.offset)
+            .enumerate()
+            .skip(top)
+            .find_map(|(row, line)| {
+                line.segs
+                    .iter()
+                    .find_map(|seg| seg.offset)
+                    .map(|offset| (row, offset))
+            })
     }
 
     fn top_anchor(&mut self) -> usize {
@@ -2869,8 +2876,19 @@ impl App {
         if self.doc.page_count.is_some() {
             return Some(self.reading());
         }
-        let anchor = self.first_anchor()?;
         let laid = self.laid(0);
+        let top = self.offset.saturating_sub(self.prefix(0));
+        let first_text = Self::first_text_anchor(&laid, top);
+        let mut omitted = 0;
+        for heading in &laid.big_headings {
+            // The viewport may start in padding, or above the heading after clamping.
+            if top < heading.rows.end && first_text.is_none_or(|(row, _)| heading.rows.start < row)
+            {
+                return Some(heading.text_offset + omitted);
+            }
+            omitted += heading.text_len;
+        }
+        let (_, anchor) = first_text?;
         // Soft wraps move with the window; the start of the text block doesn't.
         let start = laid.text[..anchor]
             .iter()
@@ -2879,11 +2897,13 @@ impl App {
         // Large headings occupy rows but are omitted from selectable text.
         // Count their characters so bookmarks use the same offsets at every width.
         Some(
-            start + laid.big_headings
-                .iter()
-                .take_while(|heading| heading.text_offset <= start)
-                .map(|heading| heading.text_len)
-                .sum::<usize>(),
+            start
+                + laid
+                    .big_headings
+                    .iter()
+                    .take_while(|heading| heading.text_offset <= start)
+                    .map(|heading| heading.text_len)
+                    .sum::<usize>(),
         )
     }
 
@@ -2894,7 +2914,7 @@ impl App {
                 break;
             }
             if position < heading.text_offset + heading.text_len {
-                return Err(heading.row);
+                return Err(heading.rows.start);
             }
             position -= heading.text_len;
         }
@@ -2908,15 +2928,23 @@ impl App {
     }
 
     fn bookmark_label(&mut self, position: usize) -> String {
-        let (page, start) = if self.doc.page_count.is_some() {
-            (position, 0)
-        } else {
-            (0, self.bookmark_destination(position).unwrap_or_default())
-        };
-        let laid = self.laid(page);
-        let mut line = laid.text[start..]
-            .iter()
-            .copied()
+        if self.doc.page_count.is_some() {
+            return Self::short_bookmark_label(self.laid(position).text.iter().copied());
+        }
+        let laid = self.laid(0);
+        match self.bookmark_destination(position) {
+            Ok(start) => Self::short_bookmark_label(laid.text[start..].iter().copied()),
+            Err(row) => laid
+                .headings
+                .iter()
+                .find(|heading| heading.row == row)
+                .map(|heading| Self::short_bookmark_label(heading.title.chars()))
+                .unwrap_or_default(),
+        }
+    }
+
+    fn short_bookmark_label(text: impl Iterator<Item = char>) -> String {
+        let mut line = text
             .skip_while(|ch| ch.is_whitespace())
             .take_while(|&ch| ch != '\n');
         let mut label: String = line.by_ref().take(BOOKMARK_LABEL_CHARS).collect();
@@ -6344,6 +6372,35 @@ mod tests {
             let frame = reopened.press(KeyCode::Enter);
             assert!(frame.lines().next().unwrap().contains("Target."), "{frame}");
         }
+    }
+
+    #[test]
+    fn a_heading_bookmark_can_be_toggled_after_it_becomes_large() {
+        let text = "# HHHHHHHHHH\n\nTarget.\n\nNext paragraph.";
+        let url = "https://example.com/article".parse().unwrap();
+        let article = || crate::markdown::from_url("Article".into(), text, &url);
+
+        let mut narrow = Screen::new(article(), 42, 12, ViewerOptions::default());
+        narrow.press(KeyCode::Char('m'));
+        assert_eq!(narrow.app.bookmarks[0].position, 0);
+
+        let mut wide = Screen::new(
+            article(),
+            44,
+            12,
+            ViewerOptions {
+                bookmarks: narrow.app.bookmarks,
+                ..ViewerOptions::default()
+            },
+        );
+        wide.press(KeyCode::Char('\''));
+        assert!(wide.press(KeyCode::Enter).contains("bookmarked"));
+        wide.press(KeyCode::Char('m'));
+        assert!(wide.app.bookmarks.is_empty());
+
+        wide.press(KeyCode::Char('m'));
+        assert_eq!(wide.app.bookmarks[0].position, 0);
+        assert_eq!(wide.app.bookmarks[0].label, "HHHHHHHHHH");
     }
 
     #[test]

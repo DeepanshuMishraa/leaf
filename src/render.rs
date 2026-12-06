@@ -121,14 +121,15 @@ pub struct Heading {
     pub row: usize,
 }
 
-/// A page laid out at one width.
+/// A heading drawn as large letters and omitted from selectable text.
 #[derive(Debug)]
 pub(crate) struct BigHeading {
     pub text_offset: usize,
     pub text_len: usize,
-    pub row: usize,
+    pub rows: std::ops::Range<usize>,
 }
 
+/// A page laid out at one width.
 #[derive(Debug, Default)]
 pub struct Laid {
     pub rows: Vec<Row>,
@@ -1226,11 +1227,7 @@ impl Ctx<'_> {
                 .any(|r| r.math.is_some() || r.style.add_modifier.contains(Modifier::UNDERLINED))
             && font::width(&text) <= width as usize
         {
-            self.laid.big_headings.push(BigHeading {
-                text_offset: self.laid.text.len(),
-                text_len: text.chars().count() + 1,
-                row: self.laid.rows.len(),
-            });
+            let start_row = self.laid.rows.len();
             let w = font::width(&text) as u16;
             let x = if align == Align::Center {
                 x + (width - w) / 2
@@ -1247,6 +1244,11 @@ impl Ctx<'_> {
                     }],
                 });
             }
+            self.laid.big_headings.push(BigHeading {
+                text_offset: self.laid.text.len(),
+                text_len: text.chars().count() + 1,
+                rows: start_row..self.laid.rows.len(),
+            });
             return;
         }
         let style = if depth <= 3 {
