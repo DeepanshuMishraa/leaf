@@ -1125,7 +1125,9 @@ impl App {
         if let Some(container) = &typing.container {
             self.board.recenter(container);
         }
-        self.save();
+        if !self.recovery_pending() {
+            self.save();
+        }
     }
 
     fn erase(&mut self, p: Pt, erased: bool) -> bool {
@@ -1190,6 +1192,7 @@ impl App {
                 if matches!(self.gesture, Gesture::Drawing { .. }) {
                     self.release();
                 }
+                self.finish_typing();
                 self.recover();
                 self.quit = !self.recovery_pending();
             }
@@ -3936,6 +3939,43 @@ mod tests {
         let draft = on_disk(&app.path);
         assert_eq!(draft.elements.len(), 2);
         assert!(matches!(draft.elements[1].shape, Shape::Ellipse { .. }));
+    }
+
+    #[test]
+    fn draft_retry_on_quit_keeps_a_pen_stroke_and_its_pending_label() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("boards");
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("board.excalidraw");
+        let (mut app, _) = app(&path);
+        boxed(&mut app);
+        press(&mut app, KeyCode::Char('p'));
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 40, 10);
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), 48, 14);
+        press(&mut app, KeyCode::Enter);
+        type_text(&mut app, "keep this label");
+
+        let external = Board::default().to_json();
+        std::fs::write(&path, &external).unwrap();
+        let offline = dir.path().join("offline");
+        std::fs::rename(&folder, &offline).unwrap();
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 48, 14);
+        assert!(app.recovery_pending());
+        assert!(matches!(app.mode, Mode::Typing(_)));
+
+        ctrl(&mut app, 'c');
+        assert!(!app.quit);
+        std::fs::rename(&offline, &folder).unwrap();
+        ctrl(&mut app, 'c');
+        assert!(app.quit);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), external);
+        let draft = on_disk(&app.path);
+        assert_eq!(draft.elements.len(), 3);
+        assert!(matches!(draft.elements[1].shape, Shape::Draw { .. }));
+        assert!(matches!(
+            &draft.elements[2].shape,
+            Shape::Text { text, .. } if text == "keep this label"
+        ));
     }
 
     #[test]
