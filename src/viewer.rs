@@ -25,7 +25,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use ratatui_image::picker::{Picker, ProtocolType};
 use ratatui_image::protocol::Protocol;
 use ratatui_image::{Image, Resize};
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::agent::{self, Agent, AgentFailed};
 use crate::aloud::{self, Backend, Cut, Narrator, Said, Spot, Status};
@@ -50,6 +50,7 @@ use crate::readertext::{self, Paint};
 use crate::remote::{self, Command};
 use crate::render::{self, DIM, Laid};
 use crate::stroke::{self, Cells, Corner, FRAME_PAD, Point, Stroke, Trace};
+use crate::translate;
 use crate::usage;
 
 const SPEECH_SENTENCE_REWIND: usize = 76;
@@ -127,6 +128,172 @@ enum Mode {
     Scroll,
 }
 
+struct PageLayout {
+    laid: Rc<Laid>,
+    text: translate::PageText,
+    source_images: Option<HashSet<String>>,
+}
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+struct BlockId {
+    origin: translate::Origin,
+    offset: usize,
+}
+
+impl BlockId {
+    fn source(self) -> usize {
+        match self.origin {
+            translate::Origin::Source(byte) => byte,
+            translate::Origin::Translation { source, .. } => source,
+        }
+    }
+}
+
+struct TextAnchor {
+    id: BlockId,
+    text: Vec<char>,
+    within: usize,
+    old_offset: usize,
+    old_len: usize,
+}
+
+impl TextAnchor {
+    fn resolve(&self, page: &PageLayout) -> usize {
+        let (mut paired, mut root) = (None, None);
+        for (id, start, text) in page.text_blocks() {
+            if id == self.id && self.text == text {
+                return start + self.within.min(text.len());
+            }
+            if id.source() == self.id.source() {
+                root.get_or_insert(start);
+                if id.offset == self.id.offset {
+                    paired.get_or_insert(start);
+                }
+            }
+        }
+        paired
+            .or(root)
+            .unwrap_or(self.old_offset * page.laid.text.len() / self.old_len)
+    }
+}
+
+struct Place {
+    blocks: Vec<(BlockId, Vec<char>, isize)>,
+    offset: usize,
+    rows: usize,
+}
+
+impl PageLayout {
+    fn text_blocks(&self) -> impl Iterator<Item = (BlockId, usize, &[char])> {
+        let mut start = 0;
+        let (mut previous, mut ordinal) = (None, 0);
+        self.laid
+            .text
+            .split(|c| *c == '\n')
+            .filter_map(move |text| {
+                let offset = start;
+                start += text.len() + 1;
+                let roots = &self.laid.markdown_blocks;
+                let root = roots.partition_point(|&(first, _)| first <= offset);
+                let &(first, byte) = roots.get(root.checked_sub(1)?)?;
+                if text.is_empty() {
+                    return None;
+                }
+                if previous == Some(first) {
+                    ordinal += 1;
+                } else {
+                    (previous, ordinal) = (Some(first), 0);
+                }
+                let id = BlockId {
+                    origin: self.text.origin(byte),
+                    offset: ordinal,
+                };
+                Some((id, offset, text))
+            })
+    }
+
+    fn anchor(&self, offset: usize) -> Option<TextAnchor> {
+        let (id, start, text) = self
+            .text_blocks()
+            .take_while(|&(_, start, _)| start <= offset)
+            .last()?;
+        Some(TextAnchor {
+            id,
+            text: text.to_vec(),
+            within: offset - start,
+            old_offset: offset,
+            old_len: self.laid.text.len(),
+        })
+    }
+
+    /// Rows containing text ranges, indexed once for the blocks on this page.
+    fn blocks(&self) -> impl Iterator<Item = (BlockId, &[char], usize)> {
+        let mut segments: Vec<_> = self
+            .laid
+            .rows
+            .iter()
+            .enumerate()
+            .flat_map(|(row, line)| {
+                line.segs.iter().filter_map(move |seg| {
+                    seg.offset
+                        .map(|offset| (offset + seg.text.chars().count(), row))
+                })
+            })
+            .collect();
+        segments.sort_unstable();
+        self.text_blocks().filter_map(move |(id, offset, text)| {
+            let &(_, row) = segments.get(segments.partition_point(|&(end, _)| end <= offset))?;
+            Some((id, text, row))
+        })
+    }
+}
+
+impl Place {
+    fn offset_in(&self, page: &PageLayout, prefix: usize) -> usize {
+        let blocks: Vec<_> = page.blocks().collect();
+        let by_id: HashMap<_, _> = blocks
+            .iter()
+            .map(|&(id, text, row)| (id, (text, row)))
+            .collect();
+        for (id, text, screen) in &self.blocks {
+            if let Some(&(found, row)) = by_id.get(id)
+                && found == text
+            {
+                return ((row + prefix) as isize - screen).max(0) as usize;
+            }
+        }
+        let (mut by_source, mut by_root) = (HashMap::new(), HashMap::new());
+        for &(id, _, row) in &blocks {
+            by_source.entry((id.source(), id.offset)).or_insert(row);
+            by_root.entry(id.source()).or_insert(row);
+        }
+        for (id, _, screen) in &self.blocks {
+            if let Some(&row) = by_source.get(&(id.source(), id.offset)) {
+                return ((row + prefix) as isize - screen).max(0) as usize;
+            }
+        }
+        for (id, _, screen) in &self.blocks {
+            if let Some(&row) = by_root.get(&id.source()) {
+                return ((row + prefix) as isize - screen).max(0) as usize;
+            }
+        }
+        // If the structure changed, use text that occurs exactly once.
+        let mut unique = HashMap::new();
+        for (_, text, row) in blocks {
+            unique
+                .entry(text)
+                .and_modify(|match_| *match_ = None)
+                .or_insert(Some(row));
+        }
+        for (_, text, screen) in &self.blocks {
+            if let Some(&Some(row)) = unique.get(text.as_slice()) {
+                return ((row + prefix) as isize - screen).max(0) as usize;
+            }
+        }
+        self.offset * page.laid.rows.len() / self.rows
+    }
+}
+
 /// A place in a document, with a text anchor in case the page changes or reflows.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Viewport {
@@ -193,6 +360,8 @@ enum Dialog {
     Ask {
         typed: String,
         passage: String,
+        context: String,
+        persist: bool,
     },
     Bookmarks {
         selected: usize,
@@ -458,6 +627,8 @@ pub struct ViewerOptions {
     pub max_image_rows: u16,
     pub colorful_markdown: bool,
     pub hide_link_urls: bool,
+    /// The engine from `[translate]`, if configured.
+    pub translate: Option<translate::Engine>,
     /// The keys the reader answers to, as `[keys.reader]` sets them.
     pub keys: KeysConfig,
     /// The outline sidebar's width when it first opens, as `[outline] width` sets it.
@@ -492,6 +663,9 @@ pub struct ViewerOptions {
     pub speed: f32,
     pub on_voice: Box<dyn FnMut(&str)>,
     pub on_speed: Box<dyn FnMut(f32)>,
+    /// Whether the note that the translate command may send text out was shown before.
+    pub translate_noted: bool,
+    pub on_translate_noted: Box<dyn FnMut()>,
     /// Where speech comes from and goes.
     pub speech: Backend,
     /// Path or URL this document was opened from, when leaf knows it.
@@ -508,6 +682,7 @@ impl Default for ViewerOptions {
             max_image_rows: crate::config::DEFAULT_MAX_IMAGE_ROWS,
             colorful_markdown: false,
             hide_link_urls: false,
+            translate: None,
             keys: KeysConfig::default(),
             outline_width: outline::SIDEBAR_COLUMNS,
             start_page: None,
@@ -528,6 +703,8 @@ impl Default for ViewerOptions {
             speed: 1.0,
             on_voice: Box::new(|_| {}),
             on_speed: Box::new(|_| {}),
+            translate_noted: false,
+            on_translate_noted: Box::new(|| {}),
             speech: Backend::Edge,
             source: None,
             picture_path: None,
@@ -556,7 +733,7 @@ pub struct App {
     beside: u16,
     /// The terminal's width, from the last frame or a resize since; unbounded before either.
     screen_width: u16,
-    laid: HashMap<usize, (Rc<Laid>, bool)>,
+    laid: HashMap<usize, PageLayout>,
     mode: Mode,
     /// The page being read: in paged mode the one shown, when scrolling the one at the top.
     current: usize,
@@ -567,6 +744,13 @@ pub struct App {
     image_mode: ImageMode,
     /// How an office document is shown (`o` switches); `None` for other documents.
     shown_as: Option<crate::doc::Look>,
+    /// Original, translated or both (`w` goes round).
+    translation: translate::Mode,
+    translator: Option<translate::Translator>,
+    translation_notice: Option<String>,
+    translation_notice_drawn: bool,
+    translation_status: Option<String>,
+    pending_narration: Option<(Spot, TextAnchor)>,
     ink: Option<Rgb>,
     paper: Option<Rgb>,
     /// The theme and the UI setting, followed while the document is open.
@@ -715,6 +899,12 @@ impl App {
             ink_drawn: HashMap::new(),
             image_mode: options.image_mode,
             shown_as: doc.source.look(),
+            translation: translate::Mode::Original,
+            translator: options.translate.clone().map(translate::Translator::new),
+            translation_notice: None,
+            translation_notice_drawn: false,
+            translation_status: None,
+            pending_narration: None,
             highlights: options.highlights.clone(),
             hue: Hue::default(),
             notice,
@@ -863,6 +1053,9 @@ impl App {
             self.notice = Some("the file changed, so reading aloud stopped".into());
         }
         self.hold_anchor();
+        if let Some(translator) = &self.translator {
+            translator.cancel();
+        }
         self.doc = doc;
         if let Some(look) = self.shown_as {
             self.doc.source.set_look(look);
@@ -914,12 +1107,46 @@ impl App {
     }
 
     fn laid(&mut self, page: usize) -> Rc<Laid> {
-        if let Some((laid, _)) = self.laid.get(&page) {
-            return laid.clone();
+        if let Some(layout) = self.laid.get(&page) {
+            return layout.laid.clone();
         }
-        let markdown = self.doc.source.page(page);
+        let source = self.doc.source.page(page);
+        let text = match &self.translator {
+            Some(translator) => translator.display(self.translation, page, source.clone()),
+            None => translate::PageText::source(source.clone()),
+        };
+        let source_images =
+            (!Rc::ptr_eq(&source, &text.markdown)).then(|| render::image_destinations(&source));
+        let layout = self.layout_page(text, source_images);
+        let laid = layout.laid.clone();
+        self.laid.insert(page, layout);
+        laid
+    }
+
+    fn original_layout(&self, page: usize) -> PageLayout {
+        self.layout_page(
+            translate::PageText::source(self.doc.source.page(page)),
+            None,
+        )
+    }
+
+    fn layout_page(
+        &self,
+        text: translate::PageText,
+        source_images: Option<HashSet<String>>,
+    ) -> PageLayout {
         let font = self.picker.font_size();
-        let sizes = |href: &str| self.image_size(href);
+        let sizes = |href: &str| {
+            if matches!(Doc::image_ref(href), ImageRef::Remote(_))
+                && source_images
+                    .as_ref()
+                    .is_some_and(|images| !images.contains(href))
+            {
+                Some(render::ImageSize::from((8, 8)))
+            } else {
+                self.image_size(href)
+            }
+        };
         let link_urls = if self.options.hide_link_urls {
             render::LinkUrls::Hide
         } else {
@@ -936,7 +1163,7 @@ impl App {
             (font.width, font.height)
         };
         let laid = Rc::new(render::layout_reader(
-            &markdown,
+            &text.markdown,
             self.width,
             cell,
             &sizes,
@@ -945,8 +1172,11 @@ impl App {
             family,
             self.options.max_image_rows,
         ));
-        self.laid.insert(page, (laid.clone(), markdown.is_empty()));
-        laid
+        PageLayout {
+            laid,
+            text,
+            source_images,
+        }
     }
 
     /// Rows above a page's text: top padding, or the page number between pages when scrolling.
@@ -966,7 +1196,7 @@ impl App {
 
     fn blank(&mut self, page: usize) -> bool {
         self.laid(page);
-        self.laid[&page].1
+        self.laid[&page].text.markdown.is_empty()
     }
 
     fn view(&self) -> usize {
@@ -1122,6 +1352,21 @@ impl App {
                 crate::doc::Look::Terminal => format!("{footer} · o original look"),
             };
         }
+        let mode = match self.translation {
+            translate::Mode::Original => None,
+            translate::Mode::Translated => Some(("translated", "both")),
+            translate::Mode::Both => Some(("both languages", "original")),
+        };
+        if let Some((mode, next)) = mode {
+            footer = format!("{footer} · {mode}");
+            let key = keys.reader.first(ReaderAction::Translate);
+            if !key.is_empty() {
+                footer = format!("{footer} · {key} {next}");
+            }
+        }
+        if let Some(status) = &self.translation_status {
+            footer = format!("{status} · {footer}");
+        }
         if let Some(notice) = &self.notice {
             format!("{footer} · {notice}")
         } else {
@@ -1222,10 +1467,23 @@ impl App {
             .unwrap_or_else(|| self.laid(self.current).text.len())
     }
 
+    /// Current viewport measured in the source layout for persisted locations.
+    fn source_viewport(&mut self) -> (Rc<Laid>, usize) {
+        if self.translation == translate::Mode::Original {
+            return (self.laid(self.current), self.offset);
+        }
+        let source = self.original_layout(self.current);
+        let offset = self.note_place().map_or(0, |place| {
+            place.offset_in(&source, self.prefix(self.current))
+        });
+        (source.laid, offset)
+    }
+
     fn reading_location(&mut self) -> Option<ReadingLocation> {
         let path = std::path::absolute(self.options.picture_path.as_deref()?).ok()?;
-        let anchor = self.first_anchor().map(|offset| {
-            let laid = self.laid(self.current);
+        let (laid, offset) = self.source_viewport();
+        let top = offset.saturating_sub(self.prefix(self.current));
+        let anchor = Self::first_text_anchor(&laid, top).map(|(_, offset)| {
             let end = (offset + HISTORY_ANCHOR_CHARS).min(laid.text.len());
             HistoryAnchor {
                 offset,
@@ -1237,7 +1495,7 @@ impl App {
             path,
             viewport: Viewport {
                 page: self.current,
-                offset: self.offset,
+                offset,
                 anchor,
                 width: self.width,
                 mode: self.mode,
@@ -1325,6 +1583,10 @@ impl App {
     /// Reports the place in a page-less document when its percent changes, or
     /// on `settling` (quitting) whenever it moved at all.
     fn report_scroll(&mut self, settling: bool) {
+        // The place is saved as an offset into the document's own text, which a translation isn't.
+        if self.translation != translate::Mode::Original {
+            return;
+        }
         let scroll = Scroll {
             anchor: self.top_anchor(),
             percent: self.scrolled(),
@@ -1340,6 +1602,9 @@ impl App {
     }
 
     fn report_page(&mut self) {
+        if self.translation != translate::Mode::Original {
+            return;
+        }
         let Some(count) = self.doc.page_count else {
             return self.report_scroll(false);
         };
@@ -1359,7 +1624,7 @@ impl App {
         self.laid.retain(|page, _| (from..=to).contains(page));
     }
 
-    fn receive_images(&mut self) {
+    fn receive_images(&mut self) -> bool {
         let mut arrived = false;
         while let Ok((url, image)) = self.fetched_rx.try_recv() {
             self.remote.insert(
@@ -1368,15 +1633,137 @@ impl App {
             );
             arrived = true;
         }
-        // A remote image's size is known once it arrives, so pages lay out again.
-        if arrived {
-            self.hold_anchor();
-            self.laid.clear();
+        arrived
+    }
+
+    /// The highlights to paint: none while a translation is shown.
+    fn shown_highlights(&self) -> &[Highlight] {
+        match self.translation {
+            translate::Mode::Original => &self.highlights,
+            _ => &[],
         }
     }
 
     fn loading(&self) -> bool {
         self.remote.values().any(|r| matches!(r, Remote::Loading))
+            || self.translator.as_ref().is_some_and(|t| t.busy())
+    }
+
+    /// Images and translations can arrive on the same tick. Capture the
+    /// viewport from the cached layout before invalidating it for either.
+    fn receive_layout_updates(&mut self) -> bool {
+        let images = self.receive_images();
+        let mut pages = self
+            .translator
+            .as_ref()
+            .map_or_else(HashSet::new, |t| t.receive());
+        if self.translation == translate::Mode::Original {
+            pages.clear();
+        }
+        if !images && pages.is_empty() {
+            return false;
+        }
+        self.refresh_translation_layout(&pages, images);
+        true
+    }
+
+    fn refresh_translation_layout(&mut self, pages: &HashSet<usize>, images: bool) {
+        if self
+            .narrator
+            .has_pending_passage(|page| pages.contains(&page))
+        {
+            self.narrator.reset_position();
+            self.pending_narration = None;
+            self.notice = Some("the translation changed, so reading aloud stopped".into());
+        }
+        let found = self
+            .found_here()
+            .filter(|found| pages.contains(&found.page));
+        let match_anchor = found.and_then(|found| self.laid.get(&found.page)?.anchor(found.start));
+        let translated_here = pages.contains(&self.current);
+        let place = if translated_here {
+            self.note_place()
+        } else {
+            if images {
+                self.hold_anchor();
+            }
+            None
+        };
+        self.laid.retain(|page, _| !images && !pages.contains(page));
+        if !pages.is_empty() {
+            self.retain_protocols(|_| false);
+        }
+        // An open Ask already owns its exact selection and context.
+        if self.selection.is_some_and(|selection| {
+            let (start, end) = selection.range();
+            pages
+                .iter()
+                .any(|page| (start.page..=end.page).contains(page))
+        }) {
+            self.selection = None;
+            self.drag = Drag::Idle;
+        }
+        if self
+            .anchor
+            .is_some_and(|anchor| pages.contains(&anchor.page))
+        {
+            self.anchor = None;
+        }
+        if let Some(place) = place {
+            self.restore_place(place);
+        }
+        if let Some(found) = found
+            && let Some(mut search) = self.search.take()
+        {
+            let laid = self.laid(found.page);
+            let near = match_anchor.map_or(found.start, |anchor| {
+                anchor.resolve(&self.laid[&found.page])
+            });
+            search.seek = page_matches(&search.query, &laid)
+                .into_iter()
+                .min_by_key(|&(start, _)| start.abs_diff(near))
+                .map_or(Seek::Missing, |(start, end)| {
+                    Seek::Found(Match {
+                        page: found.page,
+                        start,
+                        end,
+                    })
+                });
+            self.search = Some(search);
+        } else {
+            self.restart_changed_search(pages);
+        }
+    }
+
+    fn restart_changed_search(&mut self, pages: &HashSet<usize>) {
+        if pages.is_empty() {
+            return;
+        }
+        let Some(seek) = self.search.as_ref().map(|search| search.seek) else {
+            return;
+        };
+        let (direction, mut from) = match seek {
+            Seek::Seeking {
+                direction, from, ..
+            } => (direction, from),
+            _ => return,
+        };
+        if pages.contains(&from.page) {
+            from.offset = if from.page == self.current {
+                self.first_anchor().unwrap_or(0)
+            } else if direction == Direction::Backward {
+                self.laid(from.page).text.len()
+            } else {
+                0
+            };
+        }
+        if let Some(search) = &mut self.search {
+            search.seek = Seek::Seeking {
+                direction,
+                from,
+                step: 0,
+            };
+        }
     }
 
     fn ink(&mut self) -> Rgb {
@@ -1516,22 +1903,9 @@ impl App {
             height: self.view_height,
         };
 
-        // What each row of the screen shows.
-        let mut screen = Vec::with_capacity(self.view());
-        let (mut page, mut row) = (self.current, self.offset);
-        while screen.len() < self.view() && page < self.pages() {
-            if row < self.height(page) {
-                screen.push(Some(ScreenRow { page, row }));
-                row += 1;
-            } else if self.mode == Mode::Paged {
-                break;
-            } else {
-                page += 1;
-                row = 0;
-            }
-        }
-        screen.resize(self.view(), None);
+        let screen = self.visible_rows();
         self.screen = screen;
+        self.request_visible_translations();
         // The text also moves without a key: by a reload, or a followed link.
         self.sync_outline();
         let ink = self.look.ink();
@@ -1598,7 +1972,7 @@ impl App {
                 Some(self.draw_goto(f, area, &digits, page_count))
             }
             Dialog::Find { typed } => Some(self.draw_find(f, area, &typed)),
-            Dialog::Ask { typed, passage } => Some(self.draw_ask(f, area, &typed, &passage)),
+            Dialog::Ask { typed, passage, .. } => Some(self.draw_ask(f, area, &typed, &passage)),
             Dialog::Bookmarks { selected } => Some(self.draw_bookmarks(f, area, selected)),
             Dialog::Voices { typed, selected } => Some(self.draw_voices(f, area, &typed, selected)),
             Dialog::Outline => self.draw_outline_window(f, area),
@@ -1618,6 +1992,39 @@ impl App {
         if !cuts.is_empty() {
             self.placements
                 .retain(|(_, rect)| !cuts.iter().any(|cut| rect.intersects(*cut)));
+        }
+        self.translation_notice_drawn = false;
+        if let Some(destination) = &self.translation_notice
+            && panel.is_none()
+            && news.is_none()
+            && area.height >= FOOTER_ROWS
+        {
+            let area = Rect {
+                height: FOOTER_ROWS,
+                y: area.bottom().saturating_sub(FOOTER_ROWS),
+                ..footer_area
+            };
+            self.translation_notice_drawn = destination.width() <= usize::from(area.width)
+                && "Send text to".width() <= usize::from(area.width);
+            let notice = if self.translation_notice_drawn {
+                let key = self.options.keys.reader.first(ReaderAction::Translate);
+                let hint = if key.is_empty() {
+                    String::new()
+                } else {
+                    format!("Press {key} again to translate")
+                };
+                format!("Send text to\n{destination}\n{hint}")
+            } else {
+                "Widen the terminal to show the translation destination".into()
+            };
+            f.render_widget(ratatui::widgets::Clear, area);
+            f.render_widget(
+                Paragraph::new(notice)
+                    .style(Style::default().fg(DIM))
+                    .alignment(Alignment::Center)
+                    .wrap(ratatui::widgets::Wrap { trim: false }),
+                area,
+            );
         }
         self.draw_font_rows(&screen, selection, &found, &cuts);
         if let Some(kitty) = &mut self.kitty {
@@ -1705,7 +2112,7 @@ impl App {
                 if x < column.right() {
                     let style = marks.style(
                         seg.style,
-                        &self.highlights,
+                        self.shown_highlights(),
                         page,
                         seg.offset.map(|o| o + i..o + i + 1),
                     );
@@ -1776,7 +2183,7 @@ impl App {
             .map(|cluster| {
                 let style = marks.style(
                     cluster.style,
-                    &self.highlights,
+                    self.shown_highlights(),
                     page,
                     cluster.source.clone(),
                 );
@@ -1854,6 +2261,25 @@ impl App {
                 };
                 let from = (screen[first_y].map_or(top, |s| s.row) - top) as u16;
                 let to = from + (last_y - first_y + 1) as u16;
+                if matches!(Doc::image_ref(&figure.href), ImageRef::Remote(_))
+                    && self.laid[&page]
+                        .source_images
+                        .as_ref()
+                        .is_some_and(|images| !images.contains(&figure.href))
+                {
+                    let rect = Rect::new(
+                        self.column.x,
+                        first_y as u16 + self.column.y,
+                        self.column.width,
+                        1,
+                    );
+                    f.render_widget(
+                        Paragraph::new("[image from translation omitted]")
+                            .style(Style::default().fg(DIM)),
+                        rect,
+                    );
+                    continue;
+                }
                 let pixels = self.figure_pixels(&figure.href, figure.cols);
                 pixels_used.insert((figure.href.clone(), self.image_mode));
                 let Some(pixels) = pixels else {
@@ -2155,6 +2581,9 @@ impl App {
                     crate::doc::Look::Terminal => "show as designed",
                 },
             ));
+        }
+        if self.translator.is_some() {
+            rows.push((keys(&[A::Translate]), "translated / both / original"));
         }
         rows.push((
             keys(&[A::Images]),
@@ -2741,6 +3170,13 @@ impl App {
                 _ => self.screen_top(),
             },
         };
+        self.pending_narration = None;
+        if !self.request_narration_page(from.page) {
+            self.laid(from.page);
+            self.pending_narration = self.laid[&from.page]
+                .anchor(from.offset)
+                .map(|anchor| (from, anchor));
+        }
         self.narrator.start(from);
     }
 
@@ -2750,6 +3186,9 @@ impl App {
         let Some(here) = self.narrator.here() else {
             return;
         };
+        if !self.request_narration_page(here.page) {
+            return;
+        }
         let laid = self.laid(here.page);
         let text = &laid.text;
         let target = match direction {
@@ -2794,6 +3233,9 @@ impl App {
                         offset: aloud::sentence_start(text, before.saturating_sub(1)),
                     }
                 } else if here.page > 0 {
+                    if !self.request_narration_page(here.page - 1) {
+                        return;
+                    }
                     let previous = self.laid(here.page - 1);
                     let last = previous.text.len().saturating_sub(2);
                     Spot {
@@ -2823,9 +3265,24 @@ impl App {
         self.notice = Some(format!("speed {}", aloud::speed_label(speed)));
     }
 
+    /// Narration can turn a page even when the screen has never shown it.
+    fn request_narration_page(&self, page: usize) -> bool {
+        if self.translation != translate::Mode::Original
+            && let Some(translator) = &self.translator
+        {
+            let source = self.doc.source.page(page);
+            let (done, total) = translator.request(page, &source);
+            return done == total || translator.has_failure(page, &source);
+        }
+        true
+    }
+
     /// Feeds the narrator text, takes in its speech, and keeps the word being
     /// read in view. True when the screen should be drawn again.
     fn narrate(&mut self) -> bool {
+        if !self.narrator.active() {
+            self.pending_narration = None;
+        }
         let pages = self.pages();
         // A run of empty pages is crossed a few at a time, between keys.
         for _ in 0..8 {
@@ -2835,8 +3292,15 @@ impl App {
             let cut = if from.page >= pages {
                 Cut::End
             } else {
+                if !self.request_narration_page(from.page) {
+                    break;
+                }
                 let laid = self.laid(from.page);
-                match aloud::cut(&laid.text, from.offset, budget) {
+                let offset = match self.pending_narration.take() {
+                    Some((spot, anchor)) if spot == from => anchor.resolve(&self.laid[&from.page]),
+                    _ => from.offset,
+                };
+                match aloud::cut(&laid.text, offset, budget) {
                     Some((start, end)) => Cut::Passage {
                         page: from.page,
                         start,
@@ -2874,10 +3338,14 @@ impl App {
 
     fn bookmark_position(&mut self) -> Option<usize> {
         if self.doc.page_count.is_some() {
-            return Some(self.reading());
+            return Some(if self.translation == translate::Mode::Original {
+                self.reading()
+            } else {
+                self.current
+            });
         }
-        let laid = self.laid(0);
-        let top = self.offset.saturating_sub(self.prefix(0));
+        let (laid, offset) = self.source_viewport();
+        let top = offset.saturating_sub(self.prefix(0));
         let first_text = Self::first_text_anchor(&laid, top);
         let mut omitted = 0;
         for heading in &laid.big_headings {
@@ -2908,8 +3376,8 @@ impl App {
     }
 
     /// Resolves a bookmark to a text offset, or the row of a large heading.
-    fn bookmark_destination(&mut self, mut position: usize) -> Result<usize, usize> {
-        for heading in &self.laid(0).big_headings {
+    fn bookmark_destination(laid: &Laid, mut position: usize) -> Result<usize, usize> {
+        for heading in &laid.big_headings {
             if position < heading.text_offset {
                 break;
             }
@@ -2928,11 +3396,17 @@ impl App {
     }
 
     fn bookmark_label(&mut self, position: usize) -> String {
-        if self.doc.page_count.is_some() {
-            return Self::short_bookmark_label(self.laid(position).text.iter().copied());
+        let paged = self.doc.page_count.is_some();
+        let page = if paged { position } else { 0 };
+        let laid = if self.translation == translate::Mode::Original {
+            self.laid(page)
+        } else {
+            self.original_layout(page).laid
+        };
+        if paged {
+            return Self::short_bookmark_label(laid.text.iter().copied());
         }
-        let laid = self.laid(0);
-        match self.bookmark_destination(position) {
+        match Self::bookmark_destination(&laid, position) {
             Ok(start) => Self::short_bookmark_label(laid.text[start..].iter().copied()),
             Err(row) => laid
                 .headings
@@ -2996,8 +3470,9 @@ impl App {
                     if self.doc.page_count.is_some() {
                         self.go_to_page(position, false);
                     } else {
+                        self.set_translation(translate::Mode::Original);
                         self.anchor = None;
-                        match self.bookmark_destination(position) {
+                        match Self::bookmark_destination(&self.laid(0), position) {
                             Ok(anchor) => self.scroll_to_anchor(anchor),
                             Err(row) => self.offset = row + self.prefix(0),
                         }
@@ -3408,49 +3883,66 @@ impl App {
         }
         self.dialog = Dialog::Ask {
             typed: String::new(),
+            context: self.selection_context(&passage),
+            persist: self.translation == translate::Mode::Original,
             passage,
         };
         agent::report_status("blocked", "Question about the selection");
     }
 
-    fn ask_key(&mut self, key: &KeyEvent, mut typed: String, passage: String) {
+    fn ask_key(
+        &mut self,
+        key: &KeyEvent,
+        mut typed: String,
+        passage: String,
+        context: String,
+        persist: bool,
+    ) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
             KeyCode::Esc => {
                 self.dialog = Dialog::None;
                 agent::report_status("idle", "Reading");
+                return;
             }
-            KeyCode::Enter if key.modifiers.contains(KeyModifiers::ALT) => {
-                typed.push('\n');
-                self.dialog = Dialog::Ask { typed, passage };
+            KeyCode::Enter if key.modifiers.contains(KeyModifiers::ALT) => typed.push('\n'),
+            KeyCode::Enter if typed.trim().is_empty() => {
+                self.notice = Some("type a question".into());
             }
             KeyCode::Enter => {
-                if typed.trim().is_empty() {
-                    self.notice = Some("type a question".into());
-                    self.dialog = Dialog::Ask { typed, passage };
-                    return;
-                }
                 self.dialog = Dialog::None;
-                self.submit_ask(&passage, &typed);
+                return self.send_question(&passage, &context, &typed, persist);
             }
             KeyCode::Backspace => {
                 typed.pop();
-                self.dialog = Dialog::Ask { typed, passage };
             }
-            KeyCode::Char(c) if !ctrl => {
-                typed.push(c);
-                self.dialog = Dialog::Ask { typed, passage };
-            }
+            KeyCode::Char(c) if !ctrl => typed.push(c),
             _ => {}
         }
+        self.dialog = Dialog::Ask {
+            typed,
+            passage,
+            context,
+            persist,
+        };
     }
 
-    /// Sends `passage`, the lines around it and `question` to the agent pane.
-    /// When no agent takes it, the whole prompt is copied instead.
+    /// Sends the selection, the lines around it and the question to the agent.
     fn submit_ask(&mut self, passage: &str, question: &str) {
         let context = self.selection_context(passage);
-        agent::remember(passage, &context);
-        let prompt = agent::with_question(&context, question);
+        self.send_question(
+            passage,
+            &context,
+            question,
+            self.translation == translate::Mode::Original,
+        );
+    }
+
+    fn send_question(&mut self, passage: &str, context: &str, question: &str, persist: bool) {
+        if persist {
+            agent::remember(passage, context);
+        }
+        let prompt = agent::with_question(context, question);
         match self.send_ask(&prompt) {
             Ok(found) => {
                 self.notice = Some(format!("sent to {}", found.command));
@@ -3557,7 +4049,14 @@ impl App {
         match self.dialog.clone() {
             Dialog::Goto { digits, page_count } => return self.goto_key(&key, digits, page_count),
             Dialog::Find { typed } => return self.find_key(&key, typed),
-            Dialog::Ask { typed, passage } => return self.ask_key(&key, typed, passage),
+            Dialog::Ask {
+                typed,
+                passage,
+                context,
+                persist,
+            } => {
+                return self.ask_key(&key, typed, passage, context, persist);
+            }
             Dialog::Bookmarks { selected } => return self.bookmarks_key(&key, selected),
             Dialog::Voices { typed, selected } => return self.voices_key(&key, typed, selected),
             // Every key is the window's.
@@ -3612,6 +4111,8 @@ impl App {
         } else if self.selection.take().is_none() && self.search.take().is_none() {
             if self.narrator.active() {
                 self.narrator.stop();
+            } else if self.translation != translate::Mode::Original {
+                self.set_translation(translate::Mode::Original);
             } else {
                 self.quit = true;
             }
@@ -3676,6 +4177,11 @@ impl App {
             ReaderAction::Last => self.go_to_page(self.last(), !paged),
             ReaderAction::Images => self.toggle_images(),
             ReaderAction::Look => self.toggle_look(),
+            ReaderAction::Translate => {
+                if pressed {
+                    self.next_translation();
+                }
+            }
             ReaderAction::Pen => self.take_tool(Tool::Pen),
             ReaderAction::Eraser => self.take_tool(Tool::Eraser),
             ReaderAction::MoveInk => self.take_tool(Tool::Move),
@@ -3767,6 +4273,11 @@ impl App {
             self.narrator.stop();
             self.notice = Some("the page changed, so reading aloud stopped".into());
         }
+        let drag = std::mem::replace(&mut self.drag, Drag::Idle);
+        self.finish_ink_drag(drag);
+        if look == crate::doc::Look::Original {
+            self.set_translation(translate::Mode::Original);
+        }
         self.shown_as = Some(look);
         self.doc.source.set_look(look);
         self.laid.clear();
@@ -3776,6 +4287,198 @@ impl App {
         self.search = None;
         self.anchor = None;
         self.offset = 0;
+    }
+
+    fn visible_rows(&mut self) -> Vec<Option<ScreenRow>> {
+        // What each row of the screen shows.
+        let mut screen = Vec::with_capacity(self.view());
+        let (mut page, mut row) = (self.current, self.offset);
+        while screen.len() < self.view() && page < self.pages() {
+            if row < self.height(page) {
+                screen.push(Some(ScreenRow { page, row }));
+                row += 1;
+            } else if self.mode == Mode::Paged {
+                break;
+            } else {
+                page += 1;
+                row = 0;
+            }
+        }
+        screen.resize(self.view(), None);
+        screen
+    }
+
+    fn retry_visible_failures(&mut self) -> bool {
+        let visible = self.visible_rows();
+        let Some(translator) = &self.translator else {
+            return false;
+        };
+        let mut retried = HashSet::new();
+        let mut previous = None;
+        for page in visible.iter().flatten().map(|row| row.page) {
+            if previous.replace(page) == Some(page) {
+                continue;
+            }
+            let source = self.doc.source.page(page);
+            if translator.take_failure(page, &source).is_some() {
+                retried.insert(page);
+                translator.request(page, &source);
+            }
+        }
+        if retried.is_empty() {
+            return false;
+        }
+        self.refresh_translation_layout(&retried, false);
+        true
+    }
+
+    fn request_visible_translations(&mut self) {
+        self.translation_status = None;
+        if self.translation == translate::Mode::Original {
+            return;
+        }
+        let Some(translator) = &self.translator else {
+            return;
+        };
+        let mut pages = HashSet::new();
+        let mut errors = Vec::new();
+        let (mut done, mut total) = (0, 0);
+        for page in self.screen.iter().flatten().map(|row| row.page) {
+            if !pages.insert(page) {
+                continue;
+            }
+            let source = self.doc.source.page(page);
+            if let Some(error) = translator.failure_message(page, &source) {
+                errors.push((page + 1, error));
+            } else {
+                let (ready, chunks) = translator.request(page, &source);
+                done += ready;
+                total += chunks;
+            }
+        }
+        self.translation_status = match errors.as_slice() {
+            [] => (done < total).then(|| format!("translating {done}/{total}…")),
+            [(page, error)] => Some(format!("Translation failed on page {page} · {error}")),
+            errors => {
+                let failed = errors
+                    .iter()
+                    .map(|(page, _)| page.to_string())
+                    .collect::<Vec<_>>();
+                let details = errors
+                    .iter()
+                    .map(|(page, error)| format!("{page}: {error}"))
+                    .collect::<Vec<_>>();
+                Some(format!(
+                    "Translation failed on pages {} · {}",
+                    failed.join(", "),
+                    details.join(" · ")
+                ))
+            }
+        };
+    }
+
+    /// Goes round original, translated and both, staying on the same page.
+    fn next_translation(&mut self) {
+        let Some(translator) = &self.translator else {
+            self.notice = Some("set [translate] in config.toml to translate".into());
+            return;
+        };
+        if !self.options.translate_noted {
+            if !self.translation_notice_drawn {
+                self.translation_notice = Some(translator.destination().escape_debug().to_string());
+                return;
+            }
+            self.options.translate_noted = true;
+            (self.options.on_translate_noted)();
+        }
+        self.translation_notice = None;
+        if self.shown_as == Some(crate::doc::Look::Original) {
+            self.toggle_look();
+        }
+        if self.translation != translate::Mode::Original && self.retry_visible_failures() {
+            return;
+        }
+        let next = self.translation.next();
+        self.set_translation(next);
+        if next != translate::Mode::Original {
+            self.retry_visible_failures();
+        }
+    }
+
+    fn set_translation(&mut self, mode: translate::Mode) {
+        if self.translation == mode {
+            return;
+        }
+        let reading = self.narrator.active();
+        self.narrator.reset_position();
+        self.pending_narration = None;
+        if reading {
+            self.notice = Some("the page changed, so reading aloud stopped".into());
+        }
+        let drag = std::mem::replace(&mut self.drag, Drag::Idle);
+        self.finish_ink_drag(drag);
+        let place = self.note_place();
+        self.translation = mode;
+        if mode == translate::Mode::Original {
+            if let Some(translator) = &self.translator {
+                translator.cancel();
+            }
+        } else {
+            self.tool = Tool::Select;
+            self.picked = None;
+        }
+        self.laid.clear();
+        self.retain_protocols(|_| false);
+        self.selection = None;
+        self.search = None;
+        self.anchor = None;
+        if let Some(place) = place {
+            self.restore_place(place);
+        }
+    }
+
+    /// Records the blocks from the top edge down, before their page reflows.
+    fn note_place(&self) -> Option<Place> {
+        if self.width == 0 {
+            return None;
+        }
+        let page = self.laid.get(&self.current)?;
+        let prefix = self.prefix(self.current) as isize;
+        let (top, view) = (self.offset as isize, self.view() as isize);
+        let (mut shown, mut above) = (Vec::new(), None);
+        for (id, text, row) in page.blocks() {
+            let row = row as isize + prefix;
+            let screen = row - top;
+            if screen < 0 {
+                above = Some((id, text, screen));
+            } else if screen < view {
+                shown.push((id, text, screen));
+            }
+        }
+        shown.extend(above);
+        Some(Place {
+            blocks: shown
+                .into_iter()
+                .map(|(id, text, screen)| (id, text.to_vec(), screen))
+                .collect(),
+            offset: self.offset,
+            rows: page.laid.rows.len().max(1),
+        })
+    }
+
+    fn restore_place(&mut self, place: Place) {
+        self.laid(self.current);
+        self.offset = place.offset_in(&self.laid[&self.current], self.prefix(self.current));
+    }
+
+    /// Highlights and ink are placed in the original's text, so while a
+    /// translation is shown they are hidden and can't be added.
+    fn marks_hidden(&mut self) -> bool {
+        let hidden = self.translation != translate::Mode::Original;
+        if hidden {
+            self.notice = Some("highlights and ink go on the original; press w to show it".into());
+        }
+        hidden
     }
 
     fn toggle_images(&mut self) {
@@ -4070,31 +4773,14 @@ impl App {
                             }
                         } else {
                             // Taking over the mouse turns off the terminal's own selection, so copy here.
-                            let context = self.selection_context(&text);
-                            agent::remember(&text, &context);
+                            if self.translation == translate::Mode::Original {
+                                let context = self.selection_context(&text);
+                                agent::remember(&text, &context);
+                            }
                             self.copy = Some(text);
                         }
                     }
-                    Drag::Inking(inked) => {
-                        let font = self.picker.font_size();
-                        let stroke = inked.stroke.tidied((font.width, font.height));
-                        // A tidied stroke is drawn afresh, not from the images of it being drawn.
-                        let serial = if stroke.trace == Trace::Shape {
-                            self.next_serial += 1;
-                            self.next_serial - 1
-                        } else {
-                            inked.serial
-                        };
-                        self.strokes.push(Inked { serial, stroke });
-                        self.report_strokes();
-                    }
-                    Drag::Erasing { erased: true } => self.report_strokes(),
-                    Drag::Moving { original, .. } | Drag::Resizing { original, .. } => {
-                        if self.picked_stroke() != Some(&original) {
-                            self.reanchor_picked();
-                            self.report_strokes();
-                        }
-                    }
+                    drag => self.finish_ink_drag(drag),
                 }
             }
             (MouseEventKind::ScrollDown, _) => {
@@ -4104,6 +4790,32 @@ impl App {
             (MouseEventKind::ScrollUp, _) => {
                 self.follow = false;
                 self.wheel(-WHEEL_STEP)
+            }
+            _ => {}
+        }
+    }
+
+    fn finish_ink_drag(&mut self, drag: Drag) {
+        match drag {
+            Drag::Inking(inked) => {
+                let font = self.picker.font_size();
+                let stroke = inked.stroke.tidied((font.width, font.height));
+                // A tidied stroke is drawn afresh, not from the images of it being drawn.
+                let serial = if stroke.trace == Trace::Shape {
+                    self.next_serial += 1;
+                    self.next_serial - 1
+                } else {
+                    inked.serial
+                };
+                self.strokes.push(Inked { serial, stroke });
+                self.report_strokes();
+            }
+            Drag::Erasing { erased: true } => self.report_strokes(),
+            Drag::Moving { original, .. } | Drag::Resizing { original, .. } => {
+                if self.picked_stroke() != Some(&original) {
+                    self.reanchor_picked();
+                    self.report_strokes();
+                }
             }
             _ => {}
         }
@@ -4317,6 +5029,9 @@ impl App {
             self.notice = Some(reason.to_owned());
             return;
         }
+        if self.marks_hidden() {
+            return;
+        }
         self.selection = None;
         self.picked = None;
         self.tool = tool;
@@ -4358,7 +5073,11 @@ impl App {
             _ => None,
         };
         let mut used = HashSet::new();
-        for inked in self.strokes.iter().chain(live) {
+        let strokes = match self.translation {
+            translate::Mode::Original => &self.strokes[..],
+            _ => &[],
+        };
+        for inked in strokes.iter().chain(live) {
             let stroke = &inked.stroke;
             let Some(&(ox, oy)) = origins.get(&(stroke.page, stroke.anchor)) else {
                 continue;
@@ -4482,7 +5201,7 @@ impl App {
 
     /// Highlights the selection, or clears highlights it touches.
     fn toggle_highlight(&mut self) {
-        if self.selection.is_none() {
+        if self.selection.is_none() || self.marks_hidden() {
             return;
         }
         let ranges = highlight::merge(self.selected_ranges());
@@ -4497,7 +5216,7 @@ impl App {
     fn pick_hue(&mut self, hue: Hue) {
         self.hue = hue;
         self.notice = Some(format!("{} picked", hue.name()));
-        if self.selection.is_none() {
+        if self.selection.is_none() || self.marks_hidden() {
             return;
         }
         let ranges = highlight::merge(self.selected_ranges());
@@ -4514,8 +5233,8 @@ impl App {
         // Set when the loop woke only to follow the narration.
         let mut quiet = false;
         loop {
-            self.receive_images();
-            if self.reload() {
+            let reloaded = self.reload();
+            if self.receive_layout_updates() || reloaded {
                 quiet = false;
             }
             self.advance_search(SEARCH_SLICE);
@@ -6190,6 +6909,464 @@ mod tests {
             assert!(s.app.laid(anchor.page).rows.len() > rows);
             assert_eq!(s.app.screen_row(anchor.page, anchor.offset), Some(0));
         }
+    }
+
+    fn translating(script: &str, noted: bool) -> ViewerOptions {
+        ViewerOptions {
+            translate: Some(translate::Engine::Command(vec![
+                "sh".into(),
+                "-c".into(),
+                script.into(),
+            ])),
+            translate_noted: noted,
+            ..ViewerOptions::default()
+        }
+    }
+
+    /// The offset of the first block of the page's text that reads `words`.
+    fn block_at(s: &mut Screen, words: &str) -> usize {
+        let laid = s.app.laid(s.app.current);
+        let text: String = laid.text.iter().collect();
+        text.find(words)
+            .map(|byte| text[..byte].chars().count())
+            .expect(words)
+    }
+
+    #[test]
+    fn a_translation_that_comes_in_above_the_screen_keeps_the_block_read() {
+        // The long first block is a chunk of its own; its translation is twice as long.
+        let top = "top ".repeat(300).trim_end().to_owned();
+        let lines: String = (1..=40).map(|i| format!("\n\nLine {i}")).collect();
+        let script = r#"input=$(cat); case "$input" in top*) sleep 1; printf '%s\n\n%s' "$input" "$input";; *) printf %s "$input";; esac"#;
+        let mut s = Screen::new(
+            Doc::whole("Notes", format!("{top}{lines}")),
+            120,
+            30,
+            translating(script, true),
+        );
+        s.press(KeyCode::Char('w'));
+        s.app.offset = s.app.laid(0).locate(block_at(&mut s, "Line 20")).0 + 1 - 3;
+        s.draw();
+        let at = block_at(&mut s, "Line 20");
+        let before = s.app.screen_row(0, at).expect("the block is on screen");
+        let rows = s.app.laid(0).rows.len();
+        // The lines come back first and the long block after.
+        while s.app.translator.as_ref().is_some_and(|t| t.busy()) {
+            s.app.receive_layout_updates();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        s.draw();
+        assert!(
+            s.app.laid(0).rows.len() > rows,
+            "the translation should be longer"
+        );
+        let at = block_at(&mut s, "Line 20");
+        assert_eq!(s.app.screen_row(0, at), Some(before));
+    }
+
+    #[test]
+    fn switching_the_translation_keeps_the_block_read() {
+        let text: String = (1..=60).map(|i| format!("Line {i}\n\n")).collect();
+        let mut s = Screen::new(Doc::whole("Notes", text), 120, 30, translating("cat", true));
+        s.app.offset = s.app.laid(0).locate(block_at(&mut s, "Line 30")).0 + 1;
+        s.draw();
+        let at = block_at(&mut s, "Line 30");
+        let before = s.app.screen_row(0, at).expect("the block is on screen");
+        s.press(KeyCode::Char('w'));
+        s.press(KeyCode::Char('w'));
+        assert_eq!(s.app.translation, translate::Mode::Both);
+        let at = block_at(&mut s, "Line 30");
+        assert_eq!(s.app.screen_row(0, at), Some(before));
+    }
+
+    #[test]
+    fn the_first_w_says_where_the_text_goes_and_translates_on_the_next() {
+        let noted = Rc::new(RefCell::new(0));
+        let heard = noted.clone();
+        let mut options = translating("cat", false);
+        options.on_translate_noted = Box::new(move || *heard.borrow_mut() += 1);
+        let mut s = Screen::new(Doc::whole("Notes", "hello"), 120, 30, options);
+        let key = KeyEvent::new(KeyCode::Char('w'), KeyModifiers::NONE);
+        s.app.key(key, &mut s.history);
+        s.app.key(key, &mut s.history);
+        assert_eq!(*noted.borrow(), 0);
+        assert_eq!(s.app.translation, translate::Mode::Original);
+        let frame = s.draw();
+        assert!(
+            frame.contains("Send text to") && frame.contains("sh"),
+            "{frame}"
+        );
+        s.app.key(
+            KeyEvent {
+                kind: KeyEventKind::Repeat,
+                ..key
+            },
+            &mut s.history,
+        );
+        assert_eq!(s.app.translation, translate::Mode::Original);
+        s.press(KeyCode::Char('w'));
+        assert_eq!(s.app.translation, translate::Mode::Translated);
+        assert_eq!(*noted.borrow(), 1);
+    }
+
+    fn finish_translating(s: &mut Screen) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while s.app.translator.as_ref().unwrap().busy() {
+            assert!(Instant::now() < deadline, "translation did not finish");
+            s.app.receive_layout_updates();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn find_does_not_translate_pages_it_only_scans() {
+        let mut s = Screen::new(
+            book(&["First page", "Second page", "Third page"]),
+            120,
+            30,
+            translating("tr a-z A-Z", true),
+        );
+        s.press(KeyCode::Char('w'));
+        finish_translating(&mut s);
+        search(&mut s, "missing word");
+        assert!(!s.app.translator.as_ref().unwrap().busy());
+        assert_eq!(
+            s.app.laid(1).text.iter().collect::<String>(),
+            "Second page\n"
+        );
+        assert_eq!(s.app.bookmark_label(0), "First page");
+    }
+
+    #[test]
+    fn narration_waits_for_the_next_pages_translation() {
+        let mut s = Screen::new(
+            book(&["First page", "Second page"]),
+            120,
+            30,
+            aloud(translating("tr a-z A-Z", true)),
+        );
+        s.press(KeyCode::Char('w'));
+        finish_translating(&mut s);
+        // Simulate the narrator requesting its next page before the reader turns.
+        let next = Spot { page: 1, offset: 0 };
+        s.app.narrator.start(next);
+        s.app.narrate();
+        assert_eq!(s.app.narrator.wants().unwrap().0, next);
+        finish_translating(&mut s);
+        s.app.narrate();
+        assert_ne!(s.app.narrator.wants().map(|(spot, _)| spot), Some(next));
+        assert_eq!(
+            s.app.laid(1).text.iter().collect::<String>(),
+            "SECOND PAGE\n"
+        );
+    }
+
+    #[test]
+    fn a_clipped_translation_destination_cannot_be_confirmed() {
+        let mut options = translating("cat", false);
+        options.translate = Some(translate::Engine::Command(vec![
+            "/example/long-translation-program".into(),
+        ]));
+        let mut s = Screen::new(Doc::whole("Notes", "hello"), 12, 16, options);
+        s.press(KeyCode::Char('w'));
+        s.press(KeyCode::Char('w'));
+        assert!(!s.app.options.translate_noted);
+        assert_eq!(s.app.translation, translate::Mode::Original);
+        s.terminal.backend_mut().resize(100, 20);
+        let frame = s.draw();
+        assert!(
+            frame.contains("/example/long-translation-program"),
+            "{frame}"
+        );
+        assert!(!s.app.options.translate_noted);
+        s.press(KeyCode::Char('w'));
+        assert!(s.app.options.translate_noted);
+    }
+
+    #[test]
+    fn scrolling_reports_and_retries_a_failed_second_visible_page() {
+        let mut s = Screen::new(
+            book(&["first page", "second page"]),
+            80,
+            20,
+            translating(
+                r#"input=$(cat); case "$input" in second*) exit 1;; *) printf %s "$input" | tr a-z A-Z;; esac"#,
+                true,
+            ),
+        );
+        s.press(KeyCode::Char('w'));
+        finish_translating(&mut s);
+        let frame = s.draw();
+        assert_eq!(s.app.current, 0);
+        assert!(
+            frame.contains("page 2") && frame.contains("FIRST PAGE"),
+            "{frame}"
+        );
+        assert!(frame.contains("second page"), "{frame}");
+        assert!(!s.app.translator.as_ref().unwrap().busy());
+        s.press(KeyCode::Char('w'));
+        let translator = s.app.translator.as_ref().unwrap();
+        assert!(translator.busy());
+        assert_eq!(translator.request(0, "first page"), (1, 1));
+        assert!(!translator.has_failure(1, "second page"));
+    }
+
+    #[test]
+    fn find_refreshes_without_jumping_to_an_old_match() {
+        let body = format!(
+            "needle\n\n{}\n\nMarker\n\n{}",
+            "first ".repeat(300),
+            "tail ".repeat(400)
+        );
+        let mut s = Screen::new(
+            Doc::whole("Notes", body),
+            120,
+            20,
+            translating("tr a-z A-Z", true),
+        );
+        s.press(KeyCode::Char('w'));
+        search(&mut s, "needle");
+        let at = block_at(&mut s, "Marker");
+        s.app.offset = s.app.laid(0).locate(at).0 + s.app.prefix(0);
+        s.draw();
+        finish_translating(&mut s);
+        s.app.advance_search(Duration::from_secs(1));
+        s.draw();
+        let marker = block_at(&mut s, "MARKER");
+        assert_eq!(s.app.screen_row(0, marker), Some(0));
+        assert!(s.app.found_here().is_some());
+    }
+
+    #[test]
+    fn translation_only_images_are_never_fetched_by_a_draw() {
+        let url = "http://127.0.0.1:1/from-translation.png";
+        let mut s = Screen::new(
+            Doc::whole("Notes", "Original text"),
+            120,
+            20,
+            translating(&format!("printf '![translated]({url})'"), true),
+        );
+        s.press(KeyCode::Char('w'));
+        finish_translating(&mut s);
+        let frame = s.draw();
+        assert!(frame.contains("image from translation omitted"), "{frame}");
+        assert!(!s.app.remote.contains_key(url));
+    }
+
+    #[test]
+    fn a_failed_bilingual_page_retries_before_narration_can_read_source() {
+        let mut s = Screen::new(
+            Doc::whole("Notes", "Page text"),
+            120,
+            20,
+            aloud(translating("sleep .1; exit 1", true)),
+        );
+        s.press(KeyCode::Char('w'));
+        s.press(KeyCode::Char('w'));
+        finish_translating(&mut s);
+        assert_eq!(s.app.translation, translate::Mode::Both);
+        let translate = KeyEvent::new(KeyCode::Char('w'), KeyModifiers::NONE);
+        let narrate = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE);
+        s.app.key(translate, &mut s.history);
+        s.app.key(narrate, &mut s.history);
+        s.app.narrate();
+        assert_eq!(s.app.translation, translate::Mode::Both);
+        assert!(s.app.pending_narration.is_some());
+        assert!(!s.app.narrator.has_pending_passage(|_| true));
+    }
+
+    #[test]
+    fn a_translated_list_preserves_the_selected_item_and_viewport() {
+        let source = (1..=18)
+            .map(|i| format!("{i}. Item {i} {}", "short ".repeat(18)))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let mut s = Screen::new(
+            Doc::whole("Notes", source),
+            120,
+            12,
+            aloud(translating(
+                "sed 's/Item/Translated/;s/short/longer/g'",
+                true,
+            )),
+        );
+        let selected = block_at(&mut s, "Item 8 ");
+        s.app.offset = s.app.laid(0).locate(selected).0 + s.app.prefix(0);
+        s.draw();
+        s.press(KeyCode::Char('w'));
+        s.app.selection = Some(Selection {
+            anchor: TextPos {
+                page: 0,
+                offset: selected,
+            },
+            head: TextPos {
+                page: 0,
+                offset: selected + 4,
+            },
+        });
+        s.press(KeyCode::Char('a'));
+        assert!(s.app.pending_narration.is_some());
+        finish_translating(&mut s);
+        s.draw();
+        let translated = block_at(&mut s, "Translated 8 ");
+        assert_eq!(s.app.screen_row(0, translated), Some(0));
+        s.app.narrate();
+        assert_eq!(s.app.narrator.here().unwrap().offset, translated);
+    }
+
+    #[test]
+    fn find_keeps_its_query_when_a_translation_arrives_mid_search() {
+        let mut s = Screen::new(
+            book(&["uno", "dos", "Buscar"]),
+            120,
+            30,
+            translating("tr a-z A-Z", true),
+        );
+        s.press(KeyCode::Char('w'));
+        s.app.search = Some(Search {
+            query: Query::new("Buscar").unwrap(),
+            seek: Seek::Seeking {
+                direction: Direction::Forward,
+                from: TextPos { page: 1, offset: 0 },
+                step: 1,
+            },
+        });
+        finish_translating(&mut s);
+        assert!(matches!(
+            s.app.search.as_ref().map(|search| search.seek),
+            Some(Seek::Seeking { step: 0, .. })
+        ));
+        s.app.advance_search(Duration::from_secs(1));
+        assert_eq!(s.app.found_here().unwrap().page, 2);
+    }
+
+    #[test]
+    fn narration_waits_at_the_selected_paragraph_and_uses_its_translation() {
+        let mut s = Screen::new(
+            Doc::whole("Notes", "Beginning.\n\nSelected paragraph."),
+            120,
+            30,
+            aloud(translating("tr a-z A-Z", true)),
+        );
+        s.press(KeyCode::Char('w'));
+        let start = block_at(&mut s, "Selected paragraph.");
+        s.app.selection = Some(Selection {
+            anchor: TextPos {
+                page: 0,
+                offset: start,
+            },
+            head: TextPos {
+                page: 0,
+                offset: start + 8,
+            },
+        });
+        s.press(KeyCode::Char('a'));
+        assert!(s.app.pending_narration.is_some());
+        finish_translating(&mut s);
+        listen(&mut s, 0.0);
+        assert_eq!(marked(&mut s), "SELECTED");
+    }
+
+    #[test]
+    fn an_image_and_translation_arriving_together_keep_the_paired_paragraph() {
+        let url = "https://example.invalid/image.png";
+        let body = format!(
+            "![image]({url})\n\n{}\n\nSecond paragraph\n\n{}",
+            "middle ".repeat(200),
+            "tail ".repeat(800)
+        );
+        let mut app = App::new(
+            Doc::whole("Notes", body),
+            translating(
+                "sed 's/middle/middle middle middle/g; s/Second paragraph/Translated paragraph/; s/tail/end/g'",
+                true,
+            ),
+            Picker::halfblocks(),
+        );
+        app.remote.insert(url.to_owned(), Remote::Loading);
+        let mut s = Screen {
+            app,
+            terminal: Terminal::new(TestBackend::new(120, 20)).unwrap(),
+            history: ReaderHistory::default(),
+        };
+        s.draw();
+        let at = block_at(&mut s, "Second paragraph");
+        s.app.offset = s.app.laid(0).locate(at).0 + s.app.prefix(0);
+        s.draw();
+        s.press(KeyCode::Char('w'));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while s.app.translator.as_ref().unwrap().busy() {
+            assert!(Instant::now() < deadline);
+            // Supply an image on every tick so it coincides with a chunk answer.
+            s.app
+                .fetched_tx
+                .send((url.to_owned(), Some(RgbaImage::new(4, 80))))
+                .unwrap();
+            s.app.receive_layout_updates();
+            s.draw();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        s.draw();
+        let translated = block_at(&mut s, "Translated paragraph");
+        let row = s.app.laid(0).locate(translated).0 + s.app.prefix(0);
+        assert_eq!(
+            s.app.screen_row(0, translated),
+            Some(0),
+            "viewport starts at row {}, translated paragraph is at row {}",
+            s.app.offset,
+            row,
+        );
+    }
+
+    #[test]
+    fn a_repeated_paragraph_keeps_its_source_occurrence_and_history_position() {
+        let middle = "middle ".repeat(190);
+        let tail = "End paragraph. ".repeat(350);
+        let markdown = format!("Repeated\n\n{middle}\n\nRepeated\n\n{tail}");
+        let mut options = translating(
+            r#"input=$(cat); case "$input" in middle*) sleep .2; printf '%s %s %s' "$input" "$input" "$input";; *) printf %s "$input";; esac"#,
+            true,
+        );
+        options.picture_path = Some("reading.md".into());
+        let mut s = Screen::new(Doc::whole("Notes", markdown), 120, 15, options);
+        let row = |s: &Screen| {
+            s.app.laid[&0]
+                .blocks()
+                .filter(|(_, text, _)| text.iter().collect::<String>() == "Repeated")
+                .last()
+                .unwrap()
+                .2
+        };
+        let source_row = row(&s);
+        s.app.offset = source_row + s.app.prefix(0);
+        s.draw();
+        s.press(KeyCode::Char('w'));
+        finish_translating(&mut s);
+        s.draw();
+        assert!(row(&s) > source_row);
+        assert_eq!(s.app.offset, row(&s) + s.app.prefix(0));
+        let viewport = s.app.reading_location().unwrap().viewport;
+        assert_eq!(viewport.offset, source_row + s.app.prefix(0));
+        assert!(
+            viewport
+                .anchor
+                .unwrap()
+                .excerpt
+                .starts_with(&"Repeated".chars().collect::<Vec<_>>())
+        );
+    }
+
+    #[test]
+    fn a_translation_is_off_until_w_is_pressed() {
+        let mut s = Screen::new(
+            Doc::whole("Notes", "hello"),
+            120,
+            30,
+            translating("exit 1", true),
+        );
+        assert_eq!(s.app.translation, translate::Mode::Original);
+        assert!(!s.app.translator.as_ref().unwrap().busy());
+        assert!(s.draw().contains("hello"));
     }
 
     #[test]

@@ -121,7 +121,7 @@ pub struct Heading {
     pub row: usize,
 }
 
-/// A heading drawn as large letters and omitted from selectable text.
+/// A decorative heading omitted from selectable text.
 #[derive(Debug)]
 pub(crate) struct BigHeading {
     pub text_offset: usize,
@@ -147,6 +147,8 @@ pub struct Laid {
     /// Numbered in the order they are drawn.
     pub headings: Vec<Heading>,
     pub(crate) big_headings: Vec<BigHeading>,
+    /// The start of each rendered block in page text and in Markdown bytes.
+    pub(crate) markdown_blocks: Vec<(usize, usize)>,
 }
 
 impl Laid {
@@ -256,6 +258,12 @@ struct Image {
     link: Option<Link>,
 }
 
+#[derive(Debug, Clone, Default)]
+struct ListItem {
+    start: Option<usize>,
+    blocks: Vec<Node>,
+}
+
 #[derive(Debug, Clone)]
 enum Node {
     Paragraph(Inlines),
@@ -271,7 +279,7 @@ enum Node {
     },
     List {
         start: Option<u64>,
-        items: Vec<Vec<Node>>,
+        items: Vec<ListItem>,
         tight: bool,
     },
     Table {
@@ -308,6 +316,9 @@ struct Builder {
     /// Whether HTML blocks are converted to markdown and read; off while reading a converted block.
     read_html: bool,
     in_heading: bool,
+    event_start: usize,
+    inline_start: Option<usize>,
+    root_offsets: Vec<usize>,
 }
 
 /// A table being read: its head, the rows so far, and the cells of the row in progress.
@@ -323,10 +334,10 @@ enum Frame {
     Quote(Option<BlockQuoteKind>, Vec<Node>),
     List {
         start: Option<u64>,
-        items: Vec<Vec<Node>>,
+        items: Vec<ListItem>,
         tight: bool,
     },
-    Item(Vec<Node>),
+    Item(ListItem),
     Footnote(String, Vec<Node>),
     Definitions(Vec<Node>),
     Definition(Vec<Node>),
@@ -337,15 +348,15 @@ impl Frame {
         match self {
             Frame::Root(b)
             | Frame::Quote(_, b)
-            | Frame::Item(b)
             | Frame::Footnote(_, b)
             | Frame::Definitions(b)
             | Frame::Definition(b) => b,
+            Frame::Item(item) => &mut item.blocks,
             Frame::List { items, .. } => {
                 if items.is_empty() {
-                    items.push(Vec::new());
+                    items.push(ListItem::default());
                 }
-                items.last_mut().expect("an item exists")
+                &mut items.last_mut().expect("an item exists").blocks
             }
         }
     }
@@ -361,6 +372,7 @@ impl Builder {
     }
 
     fn text(&mut self, text: &str) {
+        self.inline_start.get_or_insert(self.event_start);
         let style = self.style();
         let link = self.links.last().cloned();
         match self.inlines.last_mut() {
@@ -394,11 +406,19 @@ impl Builder {
             self.flush_paragraph();
             self.emit(Node::DisplayMath(run));
         } else {
+            self.inline_start.get_or_insert(self.event_start);
             self.inlines.push(run);
         }
     }
 
     fn emit(&mut self, node: Node) {
+        self.emit_at(node, self.event_start);
+    }
+
+    fn emit_at(&mut self, node: Node, start: usize) {
+        if self.stack.len() == 1 {
+            self.root_offsets.push(start);
+        }
         if let Some(frame) = self.stack.last_mut() {
             frame.blocks().push(node);
         }
@@ -414,6 +434,7 @@ impl Builder {
 
     /// Ends the inline text gathered so far as a paragraph (or figures).
     fn flush_paragraph(&mut self) {
+        let start = self.inline_start.take().unwrap_or(self.event_start);
         let inlines = std::mem::take(&mut self.inlines);
         let images = std::mem::take(&mut self.images);
         let only_images = !images.is_empty()
@@ -425,7 +446,7 @@ impl Builder {
                         .all(|c| c == IMAGE_MARK || c.is_whitespace())
             });
         if only_images {
-            self.emit(Node::Figures(images));
+            self.emit_at(Node::Figures(images), start);
         } else if inlines.iter().any(|r| !r.text.trim().is_empty()) {
             let inlines = if images.is_empty() {
                 inlines
@@ -438,7 +459,7 @@ impl Builder {
                     })
                     .collect()
             };
-            self.emit(Node::Paragraph(inlines));
+            self.emit_at(Node::Paragraph(inlines), start);
         }
     }
 }
@@ -482,7 +503,14 @@ pub(crate) fn code_style(kind: syntax::Kind) -> Style {
     }
 }
 
-fn parse(markdown: &str, read_html: bool) -> Vec<Node> {
+fn parse(markdown: &str, read_html: bool) -> impl Iterator<Item = Node> + use<> {
+    parse_with_offsets(markdown, read_html).map(|(node, _)| node)
+}
+
+fn parse_with_offsets(
+    markdown: &str,
+    read_html: bool,
+) -> impl Iterator<Item = (Node, usize)> + use<> {
     let mut b = Builder {
         stack: vec![Frame::Root(Vec::new())],
         styles: Vec::new(),
@@ -494,16 +522,24 @@ fn parse(markdown: &str, read_html: bool) -> Vec<Node> {
         table: None,
         read_html,
         in_heading: false,
+        event_start: 0,
+        inline_start: None,
+        root_offsets: Vec::new(),
     };
     let mut image_depth = 0usize;
     let mut image_kinds = Vec::new();
     // Keep wikilink embeds out of the image loader, which uses MARKDOWN.
-    let mut events =
-        Parser::new_ext(markdown, MARKDOWN.union(Options::ENABLE_WIKILINKS)).peekable();
-    while let Some(event) = events.next() {
+    let mut events = Parser::new_ext(markdown, MARKDOWN.union(Options::ENABLE_WIKILINKS))
+        .into_offset_iter()
+        .peekable();
+    while let Some((event, span)) = events.next() {
+        b.event_start = span.start;
         match event {
             Event::Start(tag) => match tag {
-                Tag::Paragraph => b.flush_paragraph(),
+                Tag::Paragraph => {
+                    b.flush_paragraph();
+                    b.inline_start = Some(span.start);
+                }
                 Tag::Heading { .. } => {
                     b.flush_paragraph();
                     b.in_heading = true;
@@ -547,14 +583,21 @@ fn parse(markdown: &str, read_html: bool) -> Vec<Node> {
                 }
                 Tag::Item => {
                     b.flush_paragraph();
-                    b.stack.push(Frame::Item(Vec::new()));
+                    b.stack.push(Frame::Item(ListItem {
+                        // Converted HTML does not have list offsets in the original Markdown.
+                        start: read_html.then_some(span.start),
+                        blocks: Vec::new(),
+                    }));
                 }
                 Tag::Table(_) => {
                     b.flush_paragraph();
                     b.table = Some(TableParts::default());
                 }
                 Tag::TableHead | Tag::TableRow => {}
-                Tag::TableCell => b.inlines.clear(),
+                Tag::TableCell => {
+                    b.inlines.clear();
+                    b.inline_start = None;
+                }
                 Tag::Emphasis => b.push_style(|s| s.add_modifier(Modifier::ITALIC)),
                 Tag::Strong => b.push_style(|s| s.add_modifier(Modifier::BOLD)),
                 Tag::Strikethrough => {
@@ -608,6 +651,7 @@ fn parse(markdown: &str, read_html: bool) -> Vec<Node> {
                         HeadingLevel::H6 => 6,
                     };
                     let inlines = std::mem::take(&mut b.inlines);
+                    b.inline_start = None;
                     b.images.clear();
                     b.emit(Node::Heading(depth, inlines));
                 }
@@ -663,7 +707,7 @@ fn parse(markdown: &str, read_html: bool) -> Vec<Node> {
                         // Other HTML (a README's centered logo, <details>) is read as the markdown it stands for.
                         _ if b.read_html => {
                             for node in htmd::convert(&html)
-                                .map(|md| parse(&md, false))
+                                .map(|md| parse(&md, false).collect::<Vec<_>>())
                                 .unwrap_or_default()
                             {
                                 b.emit(node);
@@ -697,6 +741,7 @@ fn parse(markdown: &str, read_html: bool) -> Vec<Node> {
                 }
                 TagEnd::TableCell => {
                     let cell = std::mem::take(&mut b.inlines);
+                    b.inline_start = None;
                     if let Some(table) = b.table.as_mut() {
                         table.row.push(cell);
                     }
@@ -790,9 +835,9 @@ fn parse(markdown: &str, read_html: bool) -> Vec<Node> {
                     // Convert them together so the image keeps its link.
                     let mut html = html.into_string();
                     let mut has_image = HTML_IMAGE.is_match(&html);
-                    while matches!(events.peek(), Some(Event::InlineHtml(tag)) if !LINE_BREAK.is_match(tag))
+                    while matches!(events.peek(), Some((Event::InlineHtml(tag), _)) if !LINE_BREAK.is_match(tag))
                     {
-                        let Some(Event::InlineHtml(tag)) = events.next() else {
+                        let Some((Event::InlineHtml(tag), _)) = events.next() else {
                             break;
                         };
                         has_image |= HTML_IMAGE.is_match(&tag);
@@ -836,10 +881,43 @@ fn parse(markdown: &str, read_html: bool) -> Vec<Node> {
         }
     }
     b.flush_paragraph();
-    match b.stack.into_iter().next() {
+    let blocks = match b.stack.into_iter().next() {
         Some(Frame::Root(blocks)) => blocks,
         _ => Vec::new(),
+    };
+    blocks.into_iter().zip(b.root_offsets)
+}
+
+/// Image destinations present in the source, before translated Markdown is read.
+pub(crate) fn image_destinations(markdown: &str) -> std::collections::HashSet<String> {
+    fn walk(node: Node, destinations: &mut std::collections::HashSet<String>) {
+        match node {
+            Node::Figures(images) => {
+                destinations.extend(images.into_iter().map(|image| image.href))
+            }
+            Node::Quote(_, children)
+            | Node::Footnote(_, children)
+            | Node::Definitions(children)
+            | Node::Definition(children) => {
+                for child in children {
+                    walk(child, destinations);
+                }
+            }
+            Node::List { items, .. } => {
+                for item in items {
+                    for child in item.blocks {
+                        walk(child, destinations);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
+    let mut destinations = std::collections::HashSet::new();
+    for node in parse(markdown, true) {
+        walk(node, &mut destinations);
+    }
+    destinations
 }
 
 // ---------------------------------------------------------------------------
@@ -1220,14 +1298,19 @@ impl Ctx<'_> {
         // stay in regular text so their underline and label are readable.
         // Custom reader fonts draw headings with the same proportional layout at
         // every width, so their source offsets never shift across this threshold.
-        if self.family.is_none()
+        let was_big = self.family.is_none()
             && depth == 1
             && !runs
                 .iter()
                 .any(|r| r.math.is_some() || r.style.add_modifier.contains(Modifier::UNDERLINED))
-            && font::width(&text) <= width as usize
-        {
-            let start_row = self.laid.rows.len();
+            && font::width(&text) <= width as usize;
+        let start_row = self.laid.rows.len();
+        let style = if depth <= 3 {
+            accent.add_modifier(Modifier::BOLD)
+        } else {
+            accent.add_modifier(Modifier::BOLD | Modifier::ITALIC)
+        };
+        if was_big && font::covers(&text) {
             let w = font::width(&text) as u16;
             let x = if align == Align::Center {
                 x + (width - w) / 2
@@ -1244,26 +1327,38 @@ impl Ctx<'_> {
                     }],
                 });
             }
+        } else if was_big {
+            // Draw the title in regular letters while preserving its
+            // historical omission from selectable text.
+            let cells: Vec<_> = runs
+                .iter()
+                .flat_map(|run| {
+                    run.text
+                        .chars()
+                        .filter(|&c| c != IMAGE_MARK)
+                        .map(|c| Cell::Text(c, style.patch(run.style), None))
+                })
+                .collect();
+            self.flow(&cells, x, width, align, Wrap::Word, false);
+        } else {
+            let runs: Vec<Run> = runs
+                .iter()
+                .map(|r| Run {
+                    style: style.patch(r.style),
+                    // Preserve the old offsets of image markers as spaces.
+                    text: r.text.replace(IMAGE_MARK, " "),
+                    ..r.clone()
+                })
+                .collect();
+            self.flow_runs(&runs, x, width, align, Wrap::Word);
+        }
+        if was_big {
             self.laid.big_headings.push(BigHeading {
                 text_offset: self.laid.text.len(),
                 text_len: text.chars().count() + 1,
                 rows: start_row..self.laid.rows.len(),
             });
-            return;
         }
-        let style = if depth <= 3 {
-            accent.add_modifier(Modifier::BOLD)
-        } else {
-            accent.add_modifier(Modifier::BOLD | Modifier::ITALIC)
-        };
-        let runs: Vec<Run> = runs
-            .iter()
-            .map(|r| Run {
-                style: style.patch(r.style),
-                ..r.clone()
-            })
-            .collect();
-        self.flow_runs(&runs, x, width, align, Wrap::Word);
     }
 
     fn figures(&mut self, images: &[Image], x: u16, width: u16) {
@@ -1447,7 +1542,21 @@ impl Ctx<'_> {
         self.grid_rows(first_row);
     }
 
-    fn list(&mut self, start: Option<u64>, items: &[Vec<Node>], tight: bool, x: u16, width: u16) {
+    fn record_markdown_block(&mut self, index: usize, start: usize, byte: usize) {
+        let blocks = &mut self.laid.markdown_blocks;
+        // An item may start directly with a nested item. The innermost
+        // position describes the text at that offset more precisely.
+        if self.laid.text.len() > start
+            && blocks.get(index).is_none_or(|&(first, _)| first > start)
+            && blocks[..index]
+                .last()
+                .is_none_or(|&(_, previous)| previous != byte)
+        {
+            blocks.insert(index, (start, byte));
+        }
+    }
+
+    fn list(&mut self, start: Option<u64>, items: &[ListItem], tight: bool, x: u16, width: u16) {
         let markers: Vec<String> = (0..items.len())
             .map(|i| match start {
                 Some(n) => format!("{}.", n + i as u64),
@@ -1459,7 +1568,12 @@ impl Ctx<'_> {
             if i > 0 && !tight {
                 self.blank();
             }
-            self.hanging(marker, marker_width, item, x, width, !tight);
+            let before = self.laid.text.len();
+            let index = self.laid.markdown_blocks.len();
+            self.hanging(marker, marker_width, &item.blocks, x, width, !tight);
+            if let Some(byte) = item.start {
+                self.record_markdown_block(index, before, byte);
+            }
         }
     }
 
@@ -2019,11 +2133,14 @@ pub fn layout_reader(
         quote_depth: 0,
         grid_size: None,
     };
-    for node in parse(markdown, true) {
+    for (node, byte) in parse_with_offsets(markdown, true) {
+        let start = ctx.laid.text.len();
+        let index = ctx.laid.markdown_blocks.len();
         if spaced_above(&node) {
             ctx.blank();
         }
         ctx.block(&node, 0, width);
+        ctx.record_markdown_block(index, start, byte);
         ctx.blank();
     }
     ctx.laid
@@ -2736,6 +2853,44 @@ mod tests {
             &no_images,
         );
         assert_eq!(laid.headings[0].title, "Title");
+    }
+
+    #[test]
+    fn buffered_text_has_its_own_markdown_position_around_display_math() {
+        let source = "Before $$x$$ after";
+        let laid = layout(source, 60, (8, 16), &|_| None);
+        let starts: Vec<_> = laid.markdown_blocks.iter().map(|&(_, byte)| byte).collect();
+        assert_eq!(starts.len(), 3, "{starts:?}");
+        assert_eq!(starts[0], 0);
+        assert!(source[starts[1]..].starts_with("$$x$$"));
+        assert_eq!(source[starts[2]..].trim(), "after");
+    }
+
+    #[test]
+    fn a_title_the_big_letters_cant_spell_is_drawn_as_text() {
+        let rows = draw("# 示範 Demo\n\nAfter", 40);
+        // The test grid pads each wide character with a blank cell.
+        assert!(
+            rows.iter()
+                .any(|row| row.contains('示') && row.contains("Demo")),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn short_fallback_headings_preserve_existing_text_offsets() {
+        for heading in ["示範", "Straße", "![icon](icon.png) Title"] {
+            let markdown = format!("# {heading}\n\nAfter");
+            let laid = layout(&markdown, 60, (8, 16), &|_| None);
+            assert_eq!(laid.text.iter().collect::<String>(), "After\n");
+            assert!(
+                laid.rows
+                    .iter()
+                    .flat_map(|row| &row.segs)
+                    .all(|seg| !seg.text.contains(IMAGE_MARK))
+            );
+            assert!(laid.locate(0).0 > laid.headings[0].row);
+        }
     }
 
     #[test]

@@ -772,6 +772,14 @@ impl Narrator {
             .or(session.next)
     }
 
+    /// Whether an already prepared passage would use obsolete page text.
+    pub fn has_pending_passage(&self, on_page: impl Fn(usize) -> bool) -> bool {
+        self.session.as_ref().is_some_and(|session| {
+            session.passages.iter().any(|passage| on_page(passage.page))
+                || session.said.is_some_and(|said| on_page(said.page))
+        })
+    }
+
     /// Stops reading, remembering where.
     pub fn stop(&mut self) {
         self.resume = self.here().or(self.resume);
@@ -780,6 +788,14 @@ impl Narrator {
         self.with_deck(Deck::clear);
         // Let go of the device, so the system isn't kept awake by silence.
         self.output = None;
+    }
+
+    /// Discards offsets into a layout that has been replaced.
+    pub fn reset_position(&mut self) {
+        if self.active() {
+            self.stop();
+        }
+        self.resume = None;
     }
 
     pub fn set_speed(&mut self, speed: f32) {

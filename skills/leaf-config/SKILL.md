@@ -26,6 +26,11 @@ max_image_rows = 60        # tallest an inline figure or equation gets, in rows,
 colorful_markdown = true   # heading and link colors from the terminal palette, default false
 hide_link_urls = true      # no URL after a link's label, default false
 
+[translate]               # `w` translates the page; off until this table is set. Either engine sends the page's text out
+to = "zh-TW"              # the language, as a code or in words; a command takes it as {to}
+command = ["trans", "-b", ":{to}"]   # engine "cmd" (default): markdown on stdin, translation on stdout
+# engine = "openai-compatible" with model, url, key_env (the env var's name, not the key) calls a chat completions API instead
+
 [diff]
 layout = "inline"          # "split" or "inline"; left out, a diff opens in the layout last used
 
@@ -44,7 +49,7 @@ pen = []                   # an empty list unbinds the action
 next_file = ["]", "n", "tab"]
 ```
 
-Every table is optional, and so is every line in it. An action you leave out keeps its default keys. Unknown tables, settings or action names are errors, not ignored.
+Every table is optional. The default translation engine, `cmd`, requires `command` and needs `to` if an argument contains `{to}`. The `openai-compatible` engine requires `to` and `model`. The API URL defaults to `https://api.openai.com/v1`. Leave out `key_env` for servers that require no API key. An action you leave out keeps its default keys. Unknown tables, settings or action names are errors, not ignored.
 
 ## Key tables
 

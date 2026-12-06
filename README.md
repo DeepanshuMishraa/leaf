@@ -136,6 +136,14 @@ max_image_rows = 60   # tallest an inline figure or equation gets, in rows, defa
 colorful_markdown = true   # terminal palette colors for heading levels and links, default false
 hide_link_urls = true   # hide URLs printed after clickable link labels, default false
 
+[translate]   # `w` shows the page translated, both languages, or the original. Off until this table is set and `w` is pressed; the first press says where the text goes before sending anything
+to = "zh-TW"   # the language, as a code or in words. Shared: a command takes it as {to}
+command = ["trans", "-b", ":{to}"]   # engine = "cmd", the default: markdown on stdin, translation on stdout
+# engine = "openai-compatible"   # or a chat completions API instead of a command:
+# model = "gpt-4o-mini"
+# url = "https://api.openai.com/v1"   # the default; `/chat/completions` is added. Ollama: "http://localhost:11434/v1"
+# key_env = "OPENAI_API_KEY"   # the name of the environment variable holding the key, never the key; leave it out for a server that needs none
+
 [diff]
 layout = "inline"   # "split" or "inline"; left out, a diff opens in the layout last used
 wrap = false        # wrap long code lines when a diff opens, default false

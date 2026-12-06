@@ -36,6 +36,7 @@ actions! {
         Last = "last" ["G", "end"] "last page, or the bottom",
         Images = "images" ["i"] "original or painted images",
         Look = "look" ["o"] "office documents: as designed or in the terminal's font",
+        Translate = "translate" ["w"] "show the page translated, both languages, or the original",
         Pen = "pen" ["d", "D"] "take the pen",
         Eraser = "eraser" ["e", "E"] "take the eraser",
         MoveInk = "move_ink" ["v", "V"] "take the move tool, to pick and move ink",

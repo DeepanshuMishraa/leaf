@@ -68,6 +68,16 @@ fn glyph(c: char) -> Option<[&'static str; 2]> {
         .map(|(_, rows)| *rows)
 }
 
+/// Whether the font has a letter for every character of `text`, so none
+/// would show as a gap.
+pub fn covers(text: &str) -> bool {
+    text.chars().all(|c| {
+        let mut upper = c.to_uppercase();
+        upper.next();
+        upper.next().is_none() && glyph(c).is_some()
+    })
+}
+
 /// Width in columns of `text` set in the font. Letters are a column apart;
 /// a character the font lacks takes a space's width.
 pub fn width(text: &str) -> usize {
@@ -107,5 +117,12 @@ mod tests {
         assert_eq!(top, "█ █ █");
         assert_eq!(bottom, "█▀█ █");
         assert_eq!(width("hi"), 5);
+    }
+
+    #[test]
+    fn only_text_with_a_letter_for_every_character_is_covered() {
+        assert!(covers("Hi there"));
+        assert!(!covers("示範"));
+        assert!(!covers("Straße"));
     }
 }
