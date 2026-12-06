@@ -311,6 +311,7 @@ struct Builder {
     read_html: bool,
     in_heading: bool,
     event_start: usize,
+    inline_start: Option<usize>,
     root_offsets: Vec<usize>,
 }
 
@@ -365,6 +366,7 @@ impl Builder {
     }
 
     fn text(&mut self, text: &str) {
+        self.inline_start.get_or_insert(self.event_start);
         let style = self.style();
         let link = self.links.last().cloned();
         match self.inlines.last_mut() {
@@ -398,13 +400,18 @@ impl Builder {
             self.flush_paragraph();
             self.emit(Node::DisplayMath(run));
         } else {
+            self.inline_start.get_or_insert(self.event_start);
             self.inlines.push(run);
         }
     }
 
     fn emit(&mut self, node: Node) {
+        self.emit_at(node, self.event_start);
+    }
+
+    fn emit_at(&mut self, node: Node, start: usize) {
         if self.stack.len() == 1 {
-            self.root_offsets.push(self.event_start);
+            self.root_offsets.push(start);
         }
         if let Some(frame) = self.stack.last_mut() {
             frame.blocks().push(node);
@@ -421,6 +428,7 @@ impl Builder {
 
     /// Ends the inline text gathered so far as a paragraph (or figures).
     fn flush_paragraph(&mut self) {
+        let start = self.inline_start.take().unwrap_or(self.event_start);
         let inlines = std::mem::take(&mut self.inlines);
         let images = std::mem::take(&mut self.images);
         let only_images = !images.is_empty()
@@ -432,7 +440,7 @@ impl Builder {
                         .all(|c| c == IMAGE_MARK || c.is_whitespace())
             });
         if only_images {
-            self.emit(Node::Figures(images));
+            self.emit_at(Node::Figures(images), start);
         } else if inlines.iter().any(|r| !r.text.trim().is_empty()) {
             let inlines = if images.is_empty() {
                 inlines
@@ -445,7 +453,7 @@ impl Builder {
                     })
                     .collect()
             };
-            self.emit(Node::Paragraph(inlines));
+            self.emit_at(Node::Paragraph(inlines), start);
         }
     }
 }
@@ -509,6 +517,7 @@ fn parse_with_offsets(
         read_html,
         in_heading: false,
         event_start: 0,
+        inline_start: None,
         root_offsets: Vec::new(),
     };
     let mut image_depth = 0usize;
@@ -521,7 +530,10 @@ fn parse_with_offsets(
         b.event_start = span.start;
         match event {
             Event::Start(tag) => match tag {
-                Tag::Paragraph => b.flush_paragraph(),
+                Tag::Paragraph => {
+                    b.flush_paragraph();
+                    b.inline_start = Some(span.start);
+                }
                 Tag::Heading { .. } => {
                     b.flush_paragraph();
                     b.in_heading = true;
@@ -572,7 +584,10 @@ fn parse_with_offsets(
                     b.table = Some(TableParts::default());
                 }
                 Tag::TableHead | Tag::TableRow => {}
-                Tag::TableCell => b.inlines.clear(),
+                Tag::TableCell => {
+                    b.inlines.clear();
+                    b.inline_start = None;
+                }
                 Tag::Emphasis => b.push_style(|s| s.add_modifier(Modifier::ITALIC)),
                 Tag::Strong => b.push_style(|s| s.add_modifier(Modifier::BOLD)),
                 Tag::Strikethrough => {
@@ -626,6 +641,7 @@ fn parse_with_offsets(
                         HeadingLevel::H6 => 6,
                     };
                     let inlines = std::mem::take(&mut b.inlines);
+                    b.inline_start = None;
                     b.images.clear();
                     b.emit(Node::Heading(depth, inlines));
                 }
@@ -715,6 +731,7 @@ fn parse_with_offsets(
                 }
                 TagEnd::TableCell => {
                     let cell = std::mem::take(&mut b.inlines);
+                    b.inline_start = None;
                     if let Some(table) = b.table.as_mut() {
                         table.row.push(cell);
                     }
@@ -2782,6 +2799,17 @@ mod tests {
             &no_images,
         );
         assert_eq!(laid.headings[0].title, "Title");
+    }
+
+    #[test]
+    fn buffered_text_has_its_own_markdown_position_around_display_math() {
+        let source = "Before $$x$$ after";
+        let laid = layout(source, 60, (8, 16), &|_| None);
+        let starts: Vec<_> = laid.markdown_blocks.iter().map(|&(_, byte)| byte).collect();
+        assert_eq!(starts.len(), 3, "{starts:?}");
+        assert_eq!(starts[0], 0);
+        assert!(source[starts[1]..].starts_with("$$x$$"));
+        assert_eq!(source[starts[2]..].trim(), "after");
     }
 
     #[test]

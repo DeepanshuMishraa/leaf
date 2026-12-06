@@ -236,15 +236,26 @@ impl Api {
                 detail: detail.trim().to_owned(),
             });
         }
-        serde_json::from_str::<serde_json::Value>(&reply)
-            .ok()
-            .and_then(|json| {
-                json["choices"][0]["message"]["content"]
-                    .as_str()
-                    .map(str::to_owned)
-            })
-            .ok_or(TranslateFailed::Reply { host })
+        completion(&host, &reply)
     }
+}
+
+fn completion(host: &str, reply: &str) -> Result<String, TranslateFailed> {
+    let invalid = || TranslateFailed::Reply {
+        host: host.to_owned(),
+    };
+    let json: serde_json::Value = serde_json::from_str(reply).map_err(|_| invalid())?;
+    let choice = &json["choices"][0];
+    if let Some(reason @ ("length" | "content_filter")) = choice["finish_reason"].as_str() {
+        return Err(TranslateFailed::Incomplete {
+            host: host.to_owned(),
+            reason: reason.to_owned(),
+        });
+    }
+    choice["message"]["content"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(invalid)
 }
 
 /// What translates a page, as the settings resolve it.
@@ -285,6 +296,22 @@ pub enum TranslateFailed {
     Network { host: String, cause: String },
     #[error("{host} answered with something that isn't a chat completion")]
     Reply { host: String },
+    #[error("{host} returned an incomplete translation ({reason})")]
+    Incomplete { host: String, reason: String },
+    #[error("could not send the full chunk to {program}: {source}")]
+    Input { program: String, source: io::Error },
+    #[error("could not read {stream} from {program}: {source}")]
+    Output {
+        program: String,
+        stream: &'static str,
+        source: io::Error,
+    },
+    #[error("{program} exceeded the {limit} byte limit on {stream}")]
+    OutputLimit {
+        program: String,
+        stream: &'static str,
+        limit: u64,
+    },
     #[error("could not start {program}: {source}")]
     Start { program: String, source: io::Error },
     #[error("{program} failed ({status}): {stderr}")]
@@ -308,6 +335,8 @@ const CHUNK_CHARS: usize = 1200;
 /// Commands running at once, across every page, so a reader scrolling
 /// through many pages doesn't flood the service the command calls.
 const PARALLEL: usize = 4;
+/// Per stream, including diagnostics. A command translates one chunk at a time.
+const COMMAND_OUTPUT_LIMIT: u64 = 1024 * 1024;
 
 /// Marks a position in the original page or in the response for one chunk.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -400,8 +429,7 @@ impl Job {
             let source_start = [(0, Origin::Source(span.start))];
             let Some(answer) = translated
                 .as_deref()
-                .map(str::trim)
-                .filter(|&text| text != source.trim())
+                .filter(|text| text.trim() != source.trim())
             else {
                 append(source, &source_start);
                 continue;
@@ -418,6 +446,10 @@ impl Job {
                 for (a, b) in original.into_iter().zip(translation) {
                     append(a, &[(0, Origin::Source(source_at(a)))]);
                     if a.trim() != b.trim() {
+                        // Blank lines alone join consecutive Markdown lists.
+                        if contains_list(a) && contains_list(b) {
+                            append("---", &[]);
+                        }
                         append(b, &[(0, translated_at(b, source_at(a)))]);
                     }
                 }
@@ -719,43 +751,45 @@ fn run_with_deadline(
         let mut child = process.spawn().map_err(start_error)?;
         let group = child.id();
         let mut stdin = child.stdin.take().expect("stdin is piped");
-        let mut stdout = child.stdout.take().expect("stdout is piped");
-        let mut stderr = child.stderr.take().expect("stderr is piped");
+        let stdout = child.stdout.take().expect("stdout is piped");
+        let stderr = child.stderr.take().expect("stderr is piped");
         let output = async {
             let write = async {
-                let _ = stdin.write_all(input.as_bytes()).await;
+                let result = stdin.write_all(input.as_bytes()).await;
                 drop(stdin);
-                Ok(())
+                // Keep the exit diagnostic if the command failed too.
+                Ok(result)
             };
-            let (mut out, mut err) = (Vec::new(), Vec::new());
-            futures_util::future::try_join3(
+            let (input_result, out, err) = futures_util::future::try_join3(
                 write,
-                stdout.read_to_end(&mut out),
-                stderr.read_to_end(&mut err),
+                command_output(stdout, &program, "stdout"),
+                command_output(stderr, &program, "stderr"),
             )
             .await?;
             // Keep the leader unreaped until the pipes close. Its descendants
             // can inherit them, even if the command itself has already exited.
-            Ok::<_, io::Error>((child.wait().await?, out, err))
+            let status = child.wait().await.map_err(start_error)?;
+            Ok::<_, TranslateFailed>((status, input_result, out, err))
         };
-        let (status, stdout, stderr) = match tokio::time::timeout(deadline, output).await {
-            Ok(Ok(output)) => output,
-            failure => {
-                #[cfg(unix)]
-                if let Some(group) = group {
-                    // The child started a process group whose leader is this PID.
-                    unsafe { libc::kill(-(group as libc::pid_t), libc::SIGKILL) };
+        let (status, input_result, stdout, stderr) =
+            match tokio::time::timeout(deadline, output).await {
+                Ok(Ok(output)) => output,
+                failure => {
+                    #[cfg(unix)]
+                    if let Some(group) = group {
+                        // The child started a process group whose leader is this PID.
+                        unsafe { libc::kill(-(group as libc::pid_t), libc::SIGKILL) };
+                    }
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    return Err(match failure {
+                        Ok(Err(error)) => error,
+                        _ => TranslateFailed::Timeout {
+                            program: program.clone(),
+                        },
+                    });
                 }
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                return Err(match failure {
-                    Ok(Err(error)) => start_error(error),
-                    _ => TranslateFailed::Timeout {
-                        program: program.clone(),
-                    },
-                });
-            }
-        };
+            };
         if !status.success() {
             return Err(TranslateFailed::Exit {
                 program: program.clone(),
@@ -763,10 +797,62 @@ fn run_with_deadline(
                 stderr: String::from_utf8_lossy(&stderr).trim().to_owned(),
             });
         }
+        input_result.map_err(|source| TranslateFailed::Input {
+            program: program.clone(),
+            source,
+        })?;
         String::from_utf8(stdout).map_err(|_| TranslateFailed::NotText {
             program: program.clone(),
         })
     })
+}
+
+async fn command_output(
+    pipe: impl tokio::io::AsyncRead + Unpin,
+    program: &str,
+    stream: &'static str,
+) -> Result<Vec<u8>, TranslateFailed> {
+    let mut output = Vec::new();
+    let read = pipe
+        .take(COMMAND_OUTPUT_LIMIT + 1)
+        .read_to_end(&mut output)
+        .await
+        .map_err(|source| TranslateFailed::Output {
+            program: program.to_owned(),
+            stream,
+            source,
+        })?;
+    if read as u64 > COMMAND_OUTPUT_LIMIT {
+        return Err(TranslateFailed::OutputLimit {
+            program: program.to_owned(),
+            stream,
+            limit: COMMAND_OUTPUT_LIMIT,
+        });
+    }
+    Ok(output)
+}
+
+fn contains_list(markdown: &str) -> bool {
+    pulldown_cmark::Parser::new_ext(markdown, crate::render::MARKDOWN).any(|event| {
+        matches!(
+            event,
+            pulldown_cmark::Event::Start(pulldown_cmark::Tag::List(_))
+        )
+    })
+}
+
+/// Ranges whose internal blank lines belong to the same Markdown block.
+fn unsplittable_blocks(markdown: &str) -> Vec<Range<usize>> {
+    use pulldown_cmark::{Event, Parser, Tag};
+    let mut ranges: Vec<Range<usize>> = Vec::new();
+    for (event, span) in Parser::new_ext(markdown, crate::render::MARKDOWN).into_offset_iter() {
+        if matches!(event, Event::Start(Tag::List(_) | Tag::CodeBlock(_)))
+            && ranges.last().is_none_or(|range| span.start >= range.end)
+        {
+            ranges.push(span);
+        }
+    }
+    ranges
 }
 
 /// Markdown cut at blank lines, keeping a fenced block whole even when it
@@ -776,9 +862,20 @@ fn blocks(markdown: &str) -> Vec<&str> {
     let mut start: Option<usize> = None;
     let mut fence: Option<(char, usize)> = None;
     let mut at = 0;
+    let mut grouped = unsplittable_blocks(markdown).into_iter().peekable();
     for line in markdown.split_inclusive('\n') {
         let trimmed = line.trim();
-        if let Some((marker, opening_len)) = fence {
+        while grouped.peek().is_some_and(|span| span.end <= at) {
+            grouped.next();
+        }
+        let inside_group = grouped
+            .peek()
+            .is_some_and(|span| span.start < at + line.len());
+        if inside_group {
+            if !trimmed.is_empty() {
+                start.get_or_insert(at);
+            }
+        } else if let Some((marker, opening_len)) = fence {
             let closing_len = trimmed.chars().take_while(|c| *c == marker).count();
             if closing_len >= opening_len && trimmed[closing_len..].trim().is_empty() {
                 fence = None;
@@ -1243,6 +1340,76 @@ mod tests {
         let mut api = api(&url);
         api.key_env = Some("LEAF_TEST_TRANSLATE_KEY".into());
         assert_eq!(Engine::Api(api).translate("hello").unwrap(), "你好");
+    }
+
+    #[test]
+    fn incomplete_api_replies_keep_the_chunk_retryable() {
+        for reason in ["length", "content_filter"] {
+            let reply = serde_json::json!({"choices": [
+                {"finish_reason": reason, "message": {"content": "partial"}}
+            ]});
+            assert!(matches!(
+                completion("example", &reply.to_string()),
+                Err(TranslateFailed::Incomplete { .. })
+            ));
+        }
+        for reason in [serde_json::Value::Null, "stop".into()] {
+            let reply = serde_json::json!({"choices": [
+                {"finish_reason": reason, "message": {"content": "complete"}}
+            ]});
+            assert_eq!(
+                completion("example", &reply.to_string()).unwrap(),
+                "complete"
+            );
+        }
+    }
+
+    #[test]
+    fn an_early_stdin_close_rejects_success_but_preserves_exit_errors() {
+        let input = "x".repeat(512 * 1024);
+        let Engine::Command(command) = sh("exec 0<&-; printf partial") else {
+            unreachable!()
+        };
+        assert!(matches!(
+            run(&command, &input),
+            Err(TranslateFailed::Input { .. })
+        ));
+        let Engine::Command(command) = sh("exec 0<&-; echo diagnostic >&2; exit 1") else {
+            unreachable!()
+        };
+        assert!(
+            matches!(run(&command, &input), Err(TranslateFailed::Exit { stderr, .. }) if stderr == "diagnostic")
+        );
+    }
+
+    #[test]
+    fn both_command_output_streams_have_a_limit() {
+        for (stream, redirect) in [("stdout", ""), ("stderr", " >&2")] {
+            let script = format!("head -c {} /dev/zero{redirect}", COMMAND_OUTPUT_LIMIT + 1);
+            let Engine::Command(command) = sh(&script) else {
+                unreachable!()
+            };
+            assert!(
+                matches!(run(&command, ""), Err(TranslateFailed::OutputLimit { stream: actual, .. }) if actual == stream)
+            );
+        }
+    }
+
+    #[test]
+    fn translated_code_keeps_its_leading_spaces_and_loose_lists_stay_separate() {
+        let source = "    original";
+        let translator = Translator::new(sh("sed s/original/translated/"));
+        assert_eq!(
+            text(settle(&translator, Mode::Translated, source)),
+            "    translated"
+        );
+        let original = "1. First\n\n2. Second";
+        let answer = "1. Uno\n\n2. Dos";
+        assert_eq!(blocks(original), [original]);
+        assert_eq!(
+            &*both(original, answer),
+            "1. First\n\n2. Second\n\n---\n\n1. Uno\n\n2. Dos"
+        );
     }
 
     #[test]
