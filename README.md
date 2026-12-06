@@ -52,6 +52,7 @@ Supports PDF, EPUB, Markdown (GitHub extensions, wikilinks, Mermaid, LaTeX math)
 Leaf renders TeX math offline in Markdown. Use `$…$`, `\(…\)`, or GitHub's `` $`…`$ `` for inline math. Use `$$…$$`, `\[…\]`, or a `math`, `latex`, `tex`, or `katex` fence for a display equation. Try `leaf open examples/math.md`.
 
 - `←/→` page, `j/k` scroll, `g/G` first/last, `f` find, `?` all keys, `q` quit
+- `m` marks a page or paragraph, and `'` lists bookmarks
 - Drag to select and copy; `y` highlights, `d` draws, `@` asks your agent about the selection
 - `a` reads aloud with Microsoft Edge's online voices; `s` picks a voice
 - `<`/`>` narrow or widen the column, `i` toggles painted images
@@ -60,7 +61,7 @@ Spreadsheets and CSV files open in a grid of cells, with column letters, row num
 
 CSV and TSV files can be edited. `e` (or `f2`) edits the cell and `enter` keeps it, `x` empties the selected cells, `o`/`O` add a row below or above, `D` deletes the selected rows, `I` adds a column and `X` deletes the selected columns. `u` undoes and `U` redoes. Nothing is written until `ctrl+s` saves, which keeps the file's delimiter, line endings and quoting; quitting with unsaved edits asks first. Excel and OpenDocument files are only read.
 
-Images use the Kitty, iTerm2 or Sixel protocol, falling back to half blocks. Reading place, highlights and drawings are saved in `~/.local/share/leaf/leaf.db`. Local files reload when they change.
+Images use the Kitty, iTerm2 or Sixel protocol, falling back to half blocks. Reading place, bookmarks, highlights and drawings are saved in `~/.local/share/leaf/leaf.db`. Local files reload when they change.
 
 ### Audio
 

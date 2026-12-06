@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Press `m` to mark a paragraph in Markdown and web articles. Press `'` to return to a bookmark, even after reopening the document at a different terminal width (#140).
 - When another writer changes a whiteboard during your edit, leaf keeps the original file and saves your work in a separate `.excalidraw` draft (#139).
 - `leaf pr` shows all GitHub line comments in Comments and Timeline, not just the first 100. If a refresh fails, the pull request still opens and says whether it shows saved line comments or could not load them (#138).
 - Keys work while another keyboard layout is on. `[keys.layout]` in `config.toml` lists the characters the layout types and the Latin keys in the same places, such as `"йцукен" = "qwerty"`. A typed character that no action is bound to then acts as its Latin key in every view with a key table, and a letter's capital as the shifted key (#136).

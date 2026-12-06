@@ -478,7 +478,7 @@ pub struct ViewerOptions {
     pub on_image_mode: Box<dyn FnMut(ImageMode)>,
     /// Hears every highlight there is, each time one is added or cleared.
     pub on_highlights: HighlightsListener,
-    /// For paged documents, the pages marked to come back to, in page order.
+    /// Marked pages or text positions, in document order.
     pub bookmarks: Vec<Bookmark>,
     /// Hears every bookmark there is, each time one is added or removed.
     pub on_bookmarks: BookmarksListener,
@@ -1160,10 +1160,22 @@ impl App {
     /// Where the reader is: the page and how far through, or how far down a page-less document.
     fn place(&mut self) -> String {
         match self.doc.page_count {
-            None => match self.folder {
-                Some((here, all)) => format!("{here} / {all} · {}%", self.scrolled()),
-                None => format!("{}%", self.scrolled()),
-            },
+            None => {
+                let marked = if !self.bookmarks.is_empty()
+                    && self
+                        .bookmark_position()
+                        .is_some_and(|at| self.bookmarked(at))
+                {
+                    " · bookmarked"
+                } else {
+                    ""
+                };
+                let percent = self.scrolled();
+                match self.folder {
+                    Some((here, all)) => format!("{here} / {all} · {percent}%{marked}"),
+                    None => format!("{percent}%{marked}"),
+                }
+            }
             Some(count) => {
                 let reading = self.reading();
                 let progress = Progress::of(reading + 1, count);
@@ -1188,14 +1200,21 @@ impl App {
 
     fn first_anchor(&mut self) -> Option<usize> {
         let laid = self.laid(self.current);
-        let top = self
-            .offset
-            .saturating_sub(self.prefix(self.current))
-            .min(laid.rows.len());
-        laid.rows[top..]
+        let top = self.offset.saturating_sub(self.prefix(self.current));
+        Self::first_text_anchor(&laid, top).map(|(_, offset)| offset)
+    }
+
+    fn first_text_anchor(laid: &Laid, top: usize) -> Option<(usize, usize)> {
+        laid.rows
             .iter()
-            .flat_map(|row| &row.segs)
-            .find_map(|seg| seg.offset)
+            .enumerate()
+            .skip(top)
+            .find_map(|(row, line)| {
+                line.segs
+                    .iter()
+                    .find_map(|seg| seg.offset)
+                    .map(|offset| (row, offset))
+            })
     }
 
     fn top_anchor(&mut self) -> usize {
@@ -2088,14 +2107,10 @@ impl App {
             },
         ));
         if paged {
-            rows.extend([
-                (
-                    keys(&[A::GoToPage, A::Outline, A::OutlineWindow]),
-                    "go to page / outline beside or over the text",
-                ),
-                (keys(&[A::Bookmark]), "bookmark this page, or remove it"),
-                (keys(&[A::Bookmarks]), "bookmarks"),
-            ]);
+            rows.push((
+                keys(&[A::GoToPage, A::Outline, A::OutlineWindow]),
+                "go to page / outline beside or over the text",
+            ));
         } else {
             rows.push((
                 keys(&[A::Outline, A::OutlineWindow]),
@@ -2112,6 +2127,8 @@ impl App {
             ));
         }
         rows.extend([
+            (keys(&[A::Bookmark]), "bookmark this spot, or remove it"),
+            (keys(&[A::Bookmarks]), "bookmarks"),
             (keys(&[A::Find]), "find text"),
             (
                 keys(&[A::NextMatch, A::PreviousMatch]),
@@ -2342,7 +2359,7 @@ impl App {
             let lines = vec![
                 Line::from(Span::styled(
                     format!(
-                        "No bookmarks yet. Press {} to mark a page.",
+                        "No bookmarks yet. Press {} to mark this spot.",
                         self.options.keys.reader.first(ReaderAction::Bookmark)
                     ),
                     Style::default().fg(DIM),
@@ -2356,7 +2373,7 @@ impl App {
         let first = selected
             .saturating_sub(room - 1)
             .min(self.bookmarks.len().saturating_sub(room));
-        let number_width = self.pages().to_string().len();
+        let number_width = self.doc.page_count.map(|pages| pages.to_string().len());
         let mut lines: Vec<Line> = self.bookmarks[first..]
             .iter()
             .take(room)
@@ -2368,14 +2385,20 @@ impl App {
                 } else {
                     Style::default().fg(DIM)
                 };
-                Line::from(vec![
-                    Span::styled(if picked { "› " } else { "  " }, style),
-                    Span::styled(
-                        format!("{:>number_width$}  ", b.page + 1),
-                        Style::default().fg(DIM),
-                    ),
-                    Span::styled(b.label.clone(), style),
-                ])
+                let pointer = Span::styled(if picked { "› " } else { "  " }, style);
+                let label = Span::styled(b.label.as_str(), style);
+                if let Some(number_width) = number_width {
+                    Line::from(vec![
+                        pointer,
+                        Span::styled(
+                            format!("{:>number_width$}  ", b.position + 1),
+                            Style::default().fg(DIM),
+                        ),
+                        label,
+                    ])
+                } else {
+                    Line::from(vec![pointer, label])
+                }
             })
             .collect();
         let width = lines
@@ -2849,42 +2872,110 @@ impl App {
     // -----------------------------------------------------------------------
     // Bookmarks.
 
-    fn bookmarked(&self, page: usize) -> bool {
-        self.bookmarks.iter().any(|b| b.page == page)
+    fn bookmark_position(&mut self) -> Option<usize> {
+        if self.doc.page_count.is_some() {
+            return Some(self.reading());
+        }
+        let laid = self.laid(0);
+        let top = self.offset.saturating_sub(self.prefix(0));
+        let first_text = Self::first_text_anchor(&laid, top);
+        let mut omitted = 0;
+        for heading in &laid.big_headings {
+            // The viewport may start in padding, or above the heading after clamping.
+            if top < heading.rows.end && first_text.is_none_or(|(row, _)| heading.rows.start < row)
+            {
+                return Some(heading.text_offset + omitted);
+            }
+            omitted += heading.text_len;
+        }
+        let (_, anchor) = first_text?;
+        // Soft wraps move with the window; the start of the text block doesn't.
+        let start = laid.text[..anchor]
+            .iter()
+            .rposition(|&ch| ch == '\n')
+            .map_or(0, |at| at + 1);
+        // Large headings occupy rows but are omitted from selectable text.
+        // Count their characters so bookmarks use the same offsets at every width.
+        Some(
+            start
+                + laid
+                    .big_headings
+                    .iter()
+                    .take_while(|heading| heading.text_offset <= start)
+                    .map(|heading| heading.text_len)
+                    .sum::<usize>(),
+        )
     }
 
-    /// The start of a page's text, for the bookmark list.
-    fn page_label(&mut self, page: usize) -> String {
-        let text: String = self.laid(page).text.iter().collect();
-        let line = text
-            .lines()
-            .map(str::trim)
-            .find(|l| !l.is_empty())
-            .unwrap_or("");
-        let mut label: String = line.chars().take(BOOKMARK_LABEL_CHARS).collect();
-        if line.chars().count() > BOOKMARK_LABEL_CHARS {
+    /// Resolves a bookmark to a text offset, or the row of a large heading.
+    fn bookmark_destination(&mut self, mut position: usize) -> Result<usize, usize> {
+        for heading in &self.laid(0).big_headings {
+            if position < heading.text_offset {
+                break;
+            }
+            if position < heading.text_offset + heading.text_len {
+                return Err(heading.rows.start);
+            }
+            position -= heading.text_len;
+        }
+        Ok(position)
+    }
+
+    fn bookmarked(&self, position: usize) -> bool {
+        self.bookmarks
+            .binary_search_by_key(&position, |b| b.position)
+            .is_ok()
+    }
+
+    fn bookmark_label(&mut self, position: usize) -> String {
+        if self.doc.page_count.is_some() {
+            return Self::short_bookmark_label(self.laid(position).text.iter().copied());
+        }
+        let laid = self.laid(0);
+        match self.bookmark_destination(position) {
+            Ok(start) => Self::short_bookmark_label(laid.text[start..].iter().copied()),
+            Err(row) => laid
+                .headings
+                .iter()
+                .find(|heading| heading.row == row)
+                .map(|heading| Self::short_bookmark_label(heading.title.chars()))
+                .unwrap_or_default(),
+        }
+    }
+
+    fn short_bookmark_label(text: impl Iterator<Item = char>) -> String {
+        let mut line = text
+            .skip_while(|ch| ch.is_whitespace())
+            .take_while(|&ch| ch != '\n');
+        let mut label: String = line.by_ref().take(BOOKMARK_LABEL_CHARS).collect();
+        if line.any(|ch| !ch.is_whitespace()) {
             label.push('…');
+        } else {
+            label.truncate(label.trim_end().len());
         }
         label
     }
 
-    /// Bookmarks the page being read, or removes its bookmark.
     fn toggle_bookmark(&mut self) {
-        if self.doc.page_count.is_none() {
+        let Some(position) = self.bookmark_position() else {
             return;
-        }
-        let page = self.reading();
-        if self.bookmarked(page) {
-            self.bookmarks.retain(|b| b.page != page);
-        } else {
-            let label = self.page_label(page);
-            let at = self.bookmarks.partition_point(|b| b.page < page);
-            self.bookmarks.insert(at, Bookmark { page, label });
+        };
+        match self
+            .bookmarks
+            .binary_search_by_key(&position, |b| b.position)
+        {
+            Ok(at) => {
+                self.bookmarks.remove(at);
+            }
+            Err(at) => {
+                let label = self.bookmark_label(position);
+                self.bookmarks.insert(at, Bookmark { position, label });
+            }
         }
         (self.options.on_bookmarks)(&self.bookmarks);
     }
 
-    /// Moving through the bookmark list; enter turns to the picked page.
+    /// Moving through the list; enter returns to the picked place.
     fn bookmarks_key(&mut self, key: &KeyEvent, selected: usize) {
         let last = self.bookmarks.len().saturating_sub(1);
         match self.options.keys.bookmarks.actions(key).first() {
@@ -2901,8 +2992,16 @@ impl App {
             }
             Some(BookmarksAction::Open) => {
                 self.dialog = Dialog::None;
-                if let Some(page) = self.bookmarks.get(selected).map(|b| b.page) {
-                    self.go_to_page(page, false);
+                if let Some(position) = self.bookmarks.get(selected).map(|b| b.position) {
+                    if self.doc.page_count.is_some() {
+                        self.go_to_page(position, false);
+                    } else {
+                        self.anchor = None;
+                        match self.bookmark_destination(position) {
+                            Ok(anchor) => self.scroll_to_anchor(anchor),
+                            Err(row) => self.offset = row + self.prefix(0),
+                        }
+                    }
                 }
             }
             // A held key would remove one bookmark after another.
@@ -3543,13 +3642,12 @@ impl App {
             ReaderAction::Outline => self.toggle_outline(OutlineForm::Sidebar),
             ReaderAction::OutlineWindow => self.toggle_outline(OutlineForm::Window),
             ReaderAction::Bookmark if pressed => self.toggle_bookmark(),
-            ReaderAction::Bookmarks if self.doc.page_count.is_some() => {
-                // Opens on the bookmark at or before the page being read.
-                let reading = self.reading();
-                let selected = self
-                    .bookmarks
-                    .partition_point(|b| b.page <= reading)
-                    .saturating_sub(1);
+            ReaderAction::Bookmarks => {
+                let selected = self.bookmark_position().map_or(0, |position| {
+                    self.bookmarks
+                        .partition_point(|b| b.position <= position)
+                        .saturating_sub(1)
+                });
                 self.dialog = Dialog::Bookmarks { selected };
             }
             ReaderAction::Find => {
@@ -3616,7 +3714,6 @@ impl App {
                 None => return false,
             },
             ReaderAction::Bookmark
-            | ReaderAction::Bookmarks
             | ReaderAction::NextMatch
             | ReaderAction::Ask
             | ReaderAction::ReadAloud
@@ -6166,7 +6263,7 @@ mod tests {
         assert_eq!(
             *saved.borrow(),
             vec![Bookmark {
-                page: 1,
+                position: 1,
                 label: "Bravo text".into()
             }]
         );
@@ -6186,17 +6283,138 @@ mod tests {
     }
 
     #[test]
+    fn text_bookmarks_reopen_at_their_paragraphs_after_reflow() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("leaf.db");
+        let mut store = crate::progress::Store::open(&path).unwrap();
+        let key = "https://example.com/article";
+        let url = key.parse().unwrap();
+        let (first, second) = ("First marked paragraph", "Second marked paragraph");
+        let filler = "A few words to wrap across the screen. ".repeat(20);
+        let text = format!("{filler}\n\n{first}. {filler}\n\n{second}. {filler}\n\n{filler}");
+        let article = || crate::markdown::from_url("Article".into(), &text, &url);
+        let mut screen = Screen::new(
+            article(),
+            44,
+            12,
+            ViewerOptions {
+                on_bookmarks: Box::new(move |b| store.save_bookmarks(key, false, b).unwrap()),
+                ..ViewerOptions::default()
+            },
+        );
+        for title in [first, second] {
+            let title: Vec<char> = title.chars().collect();
+            let laid = screen.app.laid(0);
+            let anchor = laid
+                .text
+                .windows(title.len())
+                .position(|text| text == title.as_slice())
+                .unwrap();
+            screen.app.scroll_to_anchor(anchor);
+            screen.app.scroll_by(2);
+            assert!(screen.press(KeyCode::Char('m')).contains("bookmarked"));
+        }
+        drop(screen);
+
+        let store = crate::progress::Store::open(&path).unwrap();
+        let mut reopened = Screen::new(
+            article(),
+            90,
+            12,
+            ViewerOptions {
+                bookmarks: store.load_bookmarks(key, false).unwrap(),
+                ..ViewerOptions::default()
+            },
+        );
+        let list = reopened.press(KeyCode::Char('\''));
+        assert!(list.contains(first) && list.contains(second), "{list}");
+        let frame = reopened.press(KeyCode::Enter);
+        assert!(frame.lines().next().unwrap().contains(first), "{frame}");
+        reopened.press(KeyCode::Char('\''));
+        reopened.press(KeyCode::Char('j'));
+        let frame = reopened.press(KeyCode::Enter);
+        assert!(frame.lines().next().unwrap().contains(second), "{frame}");
+    }
+
+    #[test]
+    fn text_bookmarks_survive_a_heading_switching_to_large_letters() {
+        let text = format!(
+            "# HHHHHHHHHH\n\nTarget.\n\nNext paragraph.\n\n{}",
+            "More text.\n\n".repeat(20)
+        );
+        let url = "https://example.com/article".parse().unwrap();
+        let article = || crate::markdown::from_url("Article".into(), &text, &url);
+        // The reader reserves four terminal columns for its margins.
+        for (before, after) in [(42, 44), (44, 42)] {
+            let mut screen = Screen::new(article(), before, 12, ViewerOptions::default());
+            let laid = screen.app.laid(0);
+            assert_eq!(laid.big_headings.len(), usize::from(before == 44));
+            let target: Vec<char> = "Target.".chars().collect();
+            let offset = laid
+                .text
+                .windows(target.len())
+                .position(|w| w == target)
+                .unwrap();
+            screen.app.scroll_to_anchor(offset);
+            screen.press(KeyCode::Char('m'));
+            assert_eq!(screen.app.bookmarks[0].label, "Target.");
+
+            let mut reopened = Screen::new(
+                article(),
+                after,
+                12,
+                ViewerOptions {
+                    bookmarks: screen.app.bookmarks,
+                    ..ViewerOptions::default()
+                },
+            );
+            reopened.press(KeyCode::Char('\''));
+            let frame = reopened.press(KeyCode::Enter);
+            assert!(frame.lines().next().unwrap().contains("Target."), "{frame}");
+        }
+    }
+
+    #[test]
+    fn a_heading_bookmark_can_be_toggled_after_it_becomes_large() {
+        let text = "# HHHHHHHHHH\n\nTarget.\n\nNext paragraph.";
+        let url = "https://example.com/article".parse().unwrap();
+        let article = || crate::markdown::from_url("Article".into(), text, &url);
+
+        let mut narrow = Screen::new(article(), 42, 12, ViewerOptions::default());
+        narrow.press(KeyCode::Char('m'));
+        assert_eq!(narrow.app.bookmarks[0].position, 0);
+
+        let mut wide = Screen::new(
+            article(),
+            44,
+            12,
+            ViewerOptions {
+                bookmarks: narrow.app.bookmarks,
+                ..ViewerOptions::default()
+            },
+        );
+        wide.press(KeyCode::Char('\''));
+        assert!(wide.press(KeyCode::Enter).contains("bookmarked"));
+        wide.press(KeyCode::Char('m'));
+        assert!(wide.app.bookmarks.is_empty());
+
+        wide.press(KeyCode::Char('m'));
+        assert_eq!(wide.app.bookmarks[0].position, 0);
+        assert_eq!(wide.app.bookmarks[0].label, "HHHHHHHHHH");
+    }
+
+    #[test]
     fn a_bookmark_is_removed_from_the_list_with_x() {
         let saved = Rc::new(RefCell::new(Vec::new()));
         let heard = saved.clone();
         let options = ViewerOptions {
             bookmarks: vec![
                 Bookmark {
-                    page: 0,
+                    position: 0,
                     label: "Alpha".into(),
                 },
                 Bookmark {
-                    page: 2,
+                    position: 2,
                     label: "Charlie".into(),
                 },
             ],
@@ -6211,7 +6429,7 @@ mod tests {
         assert_eq!(
             *saved.borrow(),
             vec![Bookmark {
-                page: 0,
+                position: 0,
                 label: "Alpha".into()
             }]
         );
@@ -6289,11 +6507,11 @@ mod tests {
         let options = ViewerOptions {
             bookmarks: vec![
                 Bookmark {
-                    page: 0,
+                    position: 0,
                     label: "Alpha".into(),
                 },
                 Bookmark {
-                    page: 2,
+                    position: 2,
                     label: "Charlie".into(),
                 },
             ],
@@ -6313,7 +6531,7 @@ mod tests {
         assert_eq!(
             *saved.borrow(),
             vec![Bookmark {
-                page: 2,
+                position: 2,
                 label: "Charlie".into()
             }]
         );
