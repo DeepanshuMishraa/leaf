@@ -389,33 +389,59 @@ impl<A: Action> Keymap<A> {
     /// answers to `ctrl+j` when nothing else takes it. A character bound to
     /// nothing acts as the Latin key `[keys.layout]` places it on.
     pub fn actions(&self, key: &KeyEvent) -> Vec<A> {
+        self.actions_for(Chord::of(key))
+    }
+
+    /// Text fields keep printable characters unless bound directly. Control
+    /// chords still use the layout so shortcuts such as `ctrl+r` work.
+    pub fn actions_while_typing(&self, key: &KeyEvent) -> Vec<A> {
         let pressed = Chord::of(key);
-        match self.placed(pressed, key.modifiers) {
-            Some(latin) => self.bound(latin),
-            None => self.bound(pressed),
+        if matches!(key.code, KeyCode::Char(c) if !c.is_control())
+            && !key.modifiers.contains(KeyModifiers::CONTROL)
+        {
+            self.bound(pressed)
+        } else {
+            self.actions_for(pressed)
         }
     }
 
-    /// The Latin key the layout hears `pressed` as, when it is a character
-    /// bound to nothing here. The layout already says whether the key is
-    /// shifted, so a terminal that reports shift finds the same key as one
-    /// that doesn't.
-    fn placed(&self, pressed: Chord, mods: KeyModifiers) -> Option<Chord> {
-        let KeyCode::Char(typed) = pressed.code else {
-            return None;
-        };
-        if !self.bound(pressed).is_empty() {
-            return None;
+    fn actions_for(&self, pressed: Chord) -> Vec<A> {
+        let direct = self.bound(pressed);
+        if direct.is_empty()
+            && let KeyCode::Char(typed) = pressed.code
+            && let Some(latin) = self.layout.latin(typed)
+        {
+            // The layout already says which character is shifted. Terminals
+            // may report Shift along with that character or leave it off.
+            return self.bound(Chord::new(KeyCode::Char(latin), pressed.mods & HELD));
         }
-        let latin = self.layout.latin(typed)?;
-        Some(Chord::new(KeyCode::Char(latin), mods - KeyModifiers::SHIFT))
+        direct
     }
 
-    /// Whether `chord`, a key of another table, reaches `action` here
-    /// through the layout.
-    pub fn hears(&self, chord: &Chord, action: A) -> bool {
-        self.placed(*chord, chord.mods)
-            .is_some_and(|latin| self.chords(action).contains(&latin))
+    /// A binding's own keys and the aliases that still reach it after direct
+    /// bindings have taken precedence.
+    pub fn effective_chords(&self, action: A) -> impl Iterator<Item = Chord> + '_ {
+        self.chords(action).iter().flat_map(move |&chord| {
+            let aliases = self
+                .layout
+                .places
+                .iter()
+                .filter(move |(_, latin)| chord.code == KeyCode::Char(*latin))
+                .flat_map(move |&(typed, _)| {
+                    let code = KeyCode::Char(typed);
+                    let plain = Chord::new(code, chord.mods);
+                    let shifted = Chord::new(code, chord.mods | KeyModifiers::SHIFT);
+                    // Terminals may report a shifted symbol with or without Shift.
+                    std::iter::once(plain).chain((plain != shifted).then_some(shifted))
+                })
+                .filter(move |alias| self.hears(*alias, action));
+            std::iter::once(chord).chain(aliases)
+        })
+    }
+
+    /// Whether a key of another table also reaches this action.
+    pub fn hears(&self, chord: Chord, action: A) -> bool {
+        self.actions_for(chord).contains(&action)
     }
 
     fn bound(&self, pressed: Chord) -> Vec<A> {
@@ -741,6 +767,10 @@ mod tests {
             keys.actions(&press(KeyCode::Char('в'), KeyModifiers::CONTROL)),
             vec![Test::HalfDown, Test::Turn]
         );
+        let chord = Chord::parse("ctrl+в").unwrap();
+        assert!(keys.hears(chord, Test::HalfDown));
+        assert!(keys.hears(chord, Test::Turn));
+        assert!(!keys.hears(chord, Test::Quit));
         assert!(keys.actions(&char('ё')).is_empty());
     }
 

@@ -168,7 +168,7 @@ tool_box = "R"
 "ячсмитьбю" = "zxcvbnm,."
 ```
 
-Every view has its own key table: `reader`, `ink`, `bookmarks`, `outline`, `diff`, `diff_comments`, `diff_overview`, `confirm_post`, `verdict`, `plan`, `plan_notes`, `plan_quit`, `board`, `browser`, `pr_list`, `pr` and `sheet`. `leaf config keys` prints them all with every action, its default keys and what it does, ready to copy. Text you type, such as comments, find and filters, keeps its own keys.
+`leaf config keys` prints each view's configurable actions and default keys, ready to copy. Text fields keep the characters you type unless you bind them directly to a shortcut.
 
 Keys are written as `q`, `G`, `ctrl+d`, `alt+enter`, `shift+tab`, `space`, `enter`, `esc`, `tab`, `up`, `pagedown`, `home`, `f1` and so on. A key an action didn't have before is taken from any other action that had it, so each key does one thing; restating an action's defaults changes nothing. A reader color can't share a key with a `[keys.ink]` action, since ink keys come first while a stroke is picked. `?` lists the keys as you set them.
 

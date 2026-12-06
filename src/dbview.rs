@@ -526,10 +526,9 @@ impl Browser {
         if key.kind == KeyEventKind::Release {
             return;
         }
-        let actions = self.keys.actions(&key);
         if self.help {
             let last = (A::TABLE.len() + Input::TABLE.len() + 1) as u16;
-            match actions.first() {
+            match self.keys.actions(&key).first() {
                 Some(A::Down) => self.help_top = (self.help_top + 1).min(last),
                 Some(A::Up) => self.help_top = self.help_top.saturating_sub(1),
                 Some(A::ScreenDown) => self.help_top = (self.help_top + 8).min(last),
@@ -539,12 +538,14 @@ impl Browser {
             return;
         }
         if self.editor.open {
+            let actions = self.keys.actions_while_typing(&key);
+            let input = self.input.actions_while_typing(&key);
             if let Some(completion) = &mut self.editor.completion {
                 if actions.contains(&A::Back) {
                     self.editor.completion = None;
                     return;
                 }
-                match self.input.actions(&key).first() {
+                match input.first() {
                     Some(Input::Up) => return completion.step(false),
                     Some(Input::Down) => return completion.step(true),
                     Some(Input::Accept | Input::Indent) => return self.editor.complete(),
@@ -577,7 +578,7 @@ impl Browser {
                     }
                     _ => {}
                 }
-            } else if let Some(action) = self.input.actions(&key).first().copied() {
+            } else if let Some(action) = input.first().copied() {
                 if action == Input::Quit {
                     self.grid.quit = true;
                 } else {
@@ -601,10 +602,10 @@ impl Browser {
             return;
         }
         if self.grid.prompt.is_some() {
-            if actions.contains(&A::Back) {
+            if self.keys.actions_while_typing(&key).contains(&A::Back) {
                 self.grid.prompt = None;
             } else {
-                match self.input.actions(&key).first() {
+                match self.input.actions_while_typing(&key).first() {
                     Some(Input::Quit) => self.grid.quit = true,
                     Some(Input::Accept) => {
                         if let Some(prompt) = self.grid.prompt.take() {
@@ -630,7 +631,7 @@ impl Browser {
         }
 
         self.grid.notice = None;
-        for action in actions {
+        for action in self.keys.actions(&key) {
             match action {
                 A::Quit => self.grid.quit = true,
                 A::Help => {
@@ -1315,6 +1316,41 @@ mod tests {
         assert!(visible(&buf).contains("SELECT *"));
         app.key(KeyEvent::from(KeyCode::Esc));
         assert!(!app.editor.open);
+    }
+
+    #[test]
+    fn layout_aliases_leave_database_text_as_typed() {
+        let mut app = browser();
+        let config: crate::config::Config = toml::from_str(
+            "[keys.layout]\n\"Жфп\" = \"jxr\"\n[keys.db_input]\nbackspace = \"j\"\n[keys.db]\nback = \"x\"",
+        )
+        .unwrap();
+        app.keys = config.keys.db;
+        app.input = config.keys.db_input;
+        let capital = KeyEvent::new(KeyCode::Char('Ж'), KeyModifiers::SHIFT);
+        let aliased_back = KeyEvent::from(KeyCode::Char('ф'));
+        let direct_backspace = KeyEvent::from(KeyCode::Char('j'));
+
+        app.key(KeyEvent::from(KeyCode::Char('/')));
+        app.key(capital);
+        app.key(aliased_back);
+        assert_eq!(app.grid.prompt.as_mut().unwrap().text(), "Жф");
+        app.key(direct_backspace);
+        assert_eq!(app.grid.prompt.as_mut().unwrap().text(), "Ж");
+        app.key(KeyEvent::from(KeyCode::Char('x')));
+        assert!(app.grid.prompt.is_none());
+
+        app.key(KeyEvent::from(KeyCode::Char('X')));
+        assert!(app.editor.open);
+        app.editor.text.clear();
+        app.editor.cursor = 0;
+        app.key(capital);
+        app.key(aliased_back);
+        assert_eq!(app.editor.text, "Жф");
+        app.key(direct_backspace);
+        assert_eq!(app.editor.text, "Ж");
+        app.key(KeyEvent::new(KeyCode::Char('п'), KeyModifiers::CONTROL));
+        assert!(app.pending.is_some());
     }
 
     #[test]

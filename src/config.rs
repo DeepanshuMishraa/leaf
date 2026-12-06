@@ -436,14 +436,10 @@ impl KeysConfig {
             .filter(|(_, action, _)| action.hue().is_some());
         for ((ink_name, ink, _), what) in InkAction::TABLE.iter().zip(InkAction::ABOUT) {
             for (color_name, color, _) in colors.clone() {
-                let theirs = self.reader.chords(*color);
-                // The layout can make a color's key one of ink's too.
                 let shared = self
-                    .ink
-                    .chords(*ink)
-                    .iter()
-                    .find(|c| theirs.contains(c))
-                    .or_else(|| theirs.iter().find(|c| self.ink.hears(c, *ink)));
+                    .reader
+                    .effective_chords(*color)
+                    .find(|&chord| self.ink.hears(chord, *ink));
                 if let Some(chord) = shared {
                     return Err(format!(
                         "keys.ink.{ink_name} and keys.reader.{color_name} both use `{}`, so with a stroke picked that key would only {what}. Give one of them another key.",
@@ -643,12 +639,37 @@ mod tests {
 
     #[test]
     fn a_color_the_layout_places_on_an_ink_key_is_refused() {
-        let config: Config =
-            toml::from_str("[keys.reader]\ncolor_1 = \"р\"\n\n[keys.layout]\n\"р\" = \"h\"")
-                .unwrap();
+        for binding in ["р", "alt+р"] {
+            let config: Config = toml::from_str(&format!(
+                "[keys.reader]\ncolor_1 = \"{binding}\"\n[keys.layout]\n\"р\" = \"h\""
+            ))
+            .unwrap();
+            let error = config.keys.check_overlaps().unwrap_err();
+            assert!(
+                error.contains("keys.ink.left") && error.contains("keys.reader.color_1"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_ink_key_cannot_take_a_color_alias() {
+        let layout_and_ink = "[keys.layout]\n\"р\" = \"1\"\n[keys.ink]\nleft = \"р\"";
+        let config: Config = toml::from_str(layout_and_ink).unwrap();
         let error = config.keys.check_overlaps().unwrap_err();
         assert!(
             error.contains("keys.ink.left") && error.contains("keys.reader.color_1"),
+            "{error}"
+        );
+        let shadowed: Config =
+            toml::from_str(&format!("{layout_and_ink}\n[keys.reader]\nquit = \"р\"")).unwrap();
+        assert!(shadowed.keys.check_overlaps().is_ok());
+
+        let shifted: Config =
+            toml::from_str("[keys.layout]\n\"%\" = \"1\"\n[keys.ink]\nleft = \"shift+%\"").unwrap();
+        let error = shifted.keys.check_overlaps().unwrap_err();
+        assert!(
+            error.contains("keys.ink.left") && error.contains("`⇧%`"),
             "{error}"
         );
     }

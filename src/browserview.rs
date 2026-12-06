@@ -717,7 +717,13 @@ impl App {
             }
             return;
         }
-        match self.keys.actions(&key).first().copied() {
+        // Plain text goes to the page. Option can name a browser shortcut.
+        let actions = if key.modifiers.contains(KeyModifiers::ALT) {
+            self.keys.actions(&key)
+        } else {
+            self.keys.actions_while_typing(&key)
+        };
+        match actions.first().copied() {
             Some(BrowserAction::Quit) => self.quit = true,
             Some(action) => {
                 if let Some(command) = shortcut(action) {
