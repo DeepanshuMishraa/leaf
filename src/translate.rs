@@ -1,22 +1,20 @@
-//! Reading a page in another language. `[reader] translate_engine` picks what
-//! translates: a command (`cmd`, set in `[reader] translate`) that gets the
-//! page's markdown on stdin and answers with its translation on stdout, so
-//! any tool can translate; or a chat completions API (`openai-compatible`,
-//! set in `[translate]`), which OpenAI, Ollama and others speak. The reader
-//! shows the translation in place of the page, or block by block under the
-//! original.
+//! Reader translation. The `[translate]` table selects a command or a chat
+//! completions API. Translation runs in the background, one chunk at a time
+//! per worker, and stays in memory while the document is open.
 
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
-use std::io::{self, Write};
-use std::process::{Command, Stdio};
+use std::io;
+use std::ops::Range;
+use std::process::Stdio;
 use std::rc::Rc;
 use std::sync::LazyLock;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// How the reader shows a page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -42,7 +40,7 @@ impl Mode {
 
 const DEFAULT_URL: &str = "https://api.openai.com/v1";
 /// A chunk is short, so a reply that takes longer than this has stalled.
-const API_TIMEOUT: Duration = Duration::from_secs(120);
+const CHUNK_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// What does the translating: `[translate] engine`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
@@ -172,7 +170,7 @@ impl Api {
         static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
             ureq::Agent::config_builder()
                 .http_status_as_error(false)
-                .timeout_global(Some(API_TIMEOUT))
+                .timeout_global(Some(CHUNK_TIMEOUT))
                 .build()
                 .into()
         });
@@ -200,9 +198,21 @@ impl Api {
             ],
         })
         .to_string();
-        let url = format!("{}/chat/completions", self.url.trim_end_matches('/'));
+        let mut url = url::Url::parse(&self.url).map_err(|error| TranslateFailed::Network {
+            host: host.clone(),
+            cause: error.to_string(),
+        })?;
+        let mut segments = url
+            .path_segments_mut()
+            .map_err(|()| TranslateFailed::Network {
+                host: host.clone(),
+                cause: "the URL has no path".into(),
+            })?;
+        segments.pop_if_empty().extend(["chat", "completions"]);
+        drop(segments);
+        url.set_fragment(None);
         let mut request = AGENT
-            .post(&url)
+            .post(url.as_str())
             .header("user-agent", "leaf-reader (translate)")
             .header("content-type", "application/json");
         if let Some(key) = &key {
@@ -263,9 +273,7 @@ impl Engine {
 
 #[derive(Debug, thiserror::Error)]
 pub enum TranslateFailed {
-    #[error(
-        "{name} isn't set, so the key for the translate API is missing. Export it, then press w again"
-    )]
+    #[error("{name} isn't set, so the key for the translate API is missing")]
     NoKey { name: String },
     #[error("{host} answered HTTP {status}: {detail}")]
     Api {
@@ -285,6 +293,10 @@ pub enum TranslateFailed {
         status: std::process::ExitStatus,
         stderr: String,
     },
+    #[error("{program} timed out")]
+    Timeout { program: String },
+    #[error("the translator returned empty text")]
+    Empty,
     #[error("{program} answered with text that isn't UTF-8")]
     NotText { program: String },
 }
@@ -297,71 +309,158 @@ const CHUNK_CHARS: usize = 1200;
 /// through many pages doesn't flood the service the command calls.
 const PARALLEL: usize = 4;
 
-/// What a page looks like in a mode right now.
-pub enum Shown {
-    Ready(Rc<str>),
-    /// Some chunks are translated; the rest still show the original.
-    Partial {
-        text: Rc<str>,
-        done: usize,
-        total: usize,
-    },
-    Failed(TranslateFailed),
+/// Marks a position in the original page or in the response for one chunk.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum Origin {
+    Source(usize),
+    Translation { source: usize, offset: usize },
 }
 
-/// A chunk waiting for a free command.
+pub(crate) struct PageText {
+    pub markdown: Rc<str>,
+    /// Byte positions in the displayed Markdown and their stable origins.
+    parts: Vec<(usize, Origin)>,
+}
+
+impl PageText {
+    pub fn source(markdown: Rc<str>) -> Self {
+        Self {
+            markdown,
+            parts: Vec::new(),
+        }
+    }
+
+    pub fn origin(&self, byte: usize) -> Origin {
+        let after = self.parts.partition_point(|&(start, _)| start <= byte);
+        let Some(&(start, origin)) = after.checked_sub(1).and_then(|index| self.parts.get(index))
+        else {
+            return Origin::Source(byte);
+        };
+        match origin {
+            Origin::Source(offset) => Origin::Source(offset + byte - start),
+            Origin::Translation { source, offset } => Origin::Translation {
+                source,
+                offset: offset + byte - start,
+            },
+        }
+    }
+}
+
+type PageKey = (usize, u64);
+
 struct Task {
-    page: u64,
+    page: PageKey,
     index: usize,
     text: String,
 }
 
-/// The chunks waiting, and how many workers are taking them.
 #[derive(Default)]
 struct Queue {
     tasks: VecDeque<Task>,
     workers: usize,
+    closed: bool,
 }
 
-type Answer = (u64, usize, Result<String, TranslateFailed>);
+type Answer = (PageKey, usize, Result<String, TranslateFailed>);
 
-/// One page's chunks and the translations that came back.
 struct Job {
-    chunks: Vec<String>,
+    chunks: Vec<Range<usize>>,
     translated: Vec<Option<String>>,
-    /// Queued or running, so not to be asked for again.
     asked: Vec<bool>,
+    failed: Option<TranslateFailed>,
 }
 
 impl Job {
-    fn done(&self) -> usize {
-        self.translated.iter().filter(|t| t.is_some()).count()
+    fn progress(&self) -> (usize, usize) {
+        (
+            self.translated.iter().filter(|t| t.is_some()).count(),
+            self.chunks.len(),
+        )
     }
 
-    fn show(&self, mode: Mode) -> String {
-        let parts = self
-            .chunks
-            .iter()
-            .zip(&self.translated)
-            .map(|(chunk, t)| match (t, mode) {
-                (Some(t), Mode::Both) => interleave(chunk, t),
-                (Some(t), _) => t.trim().to_owned(),
-                (None, _) => chunk.clone(),
-            });
-        parts.collect::<Vec<_>>().join("\n\n")
+    fn show(&self, mode: Mode, page: Rc<str>) -> PageText {
+        if self.failed.is_some() || self.progress().0 == 0 {
+            return PageText::source(page);
+        }
+        let mut markdown = String::new();
+        let mut parts = Vec::new();
+        let mut append = |text: &str, origin| {
+            if !markdown.is_empty() {
+                markdown.push_str("\n\n");
+            }
+            parts.push((markdown.len(), origin));
+            markdown.push_str(text);
+        };
+        for (span, translated) in self.chunks.iter().zip(&self.translated) {
+            let source = &page[span.clone()];
+            match translated.as_deref().map(str::trim) {
+                Some(answer) if source.trim() != answer => {
+                    let original = blocks(source);
+                    let translation = blocks(answer);
+                    if original.len() == translation.len() {
+                        for (a, b) in original.into_iter().zip(translation) {
+                            let source_start = span.start + slice_offset(source, a);
+                            let source_at = Origin::Source(source_start);
+                            if a.trim() == b.trim() {
+                                append(a, source_at);
+                            } else {
+                                if mode == Mode::Both {
+                                    append(a, source_at);
+                                }
+                                append(
+                                    b,
+                                    Origin::Translation {
+                                        source: source_start,
+                                        offset: 0,
+                                    },
+                                );
+                            }
+                        }
+                    } else {
+                        if mode == Mode::Both {
+                            append(source, Origin::Source(span.start));
+                            append(
+                                "---",
+                                Origin::Translation {
+                                    source: span.start,
+                                    offset: answer.len(),
+                                },
+                            );
+                        }
+                        append(
+                            answer,
+                            Origin::Translation {
+                                source: span.start,
+                                offset: 0,
+                            },
+                        );
+                    }
+                }
+                _ => append(source, Origin::Source(span.start)),
+            }
+        }
+        PageText {
+            markdown: markdown.into(),
+            parts,
+        }
     }
 }
 
-/// Runs the translate command off the main thread, at most `PARALLEL` at
-/// once, so the reader keeps answering keys and shows each chunk as it
-/// comes back. A chunk is only sent once while the document is open.
+/// Runs up to four translation workers across the open document.
 pub struct Translator {
     engine: Engine,
     queue: Arc<Mutex<Queue>>,
     tx: Sender<Answer>,
     answers: Receiver<Answer>,
-    jobs: RefCell<HashMap<u64, Job>>,
-    failed: RefCell<Option<TranslateFailed>>,
+    jobs: RefCell<HashMap<PageKey, Job>>,
+}
+
+impl Drop for Translator {
+    fn drop(&mut self) {
+        let mut queue = self.queue.lock().expect("translation queue");
+        queue.closed = true;
+        queue.tasks.clear();
+    }
 }
 
 impl Translator {
@@ -373,51 +472,68 @@ impl Translator {
             tx,
             answers,
             jobs: RefCell::default(),
-            failed: RefCell::default(),
         }
     }
 
-    /// Where the page's text goes, for telling the reader.
     pub fn destination(&self) -> String {
         self.engine.destination()
     }
 
-    /// The page as `mode` shows it, asking for the chunks not yet translated.
-    /// A failed chunk is told once; asking again tries it again.
-    pub fn show(&self, mode: Mode, page: Rc<str>) -> Shown {
-        if mode == Mode::Original {
-            return Shown::Ready(page);
+    /// Laying out a page never starts a request.
+    pub fn display(&self, mode: Mode, number: usize, page: Rc<str>) -> PageText {
+        if mode != Mode::Original
+            && let Some(job) = self.jobs.borrow().get(&key(number, &page))
+        {
+            return job.show(mode, page);
         }
-        if let Some(error) = self.failed.borrow_mut().take() {
-            return Shown::Failed(error);
-        }
-        let key = key(&page);
+        PageText::source(page)
+    }
+
+    pub fn request(&self, number: usize, page: &str) -> (usize, usize) {
+        let key = key(number, page);
         let mut jobs = self.jobs.borrow_mut();
         let job = jobs.entry(key).or_insert_with(|| {
-            let chunks = chunks(&page);
+            let chunks = chunks(page);
             Job {
                 translated: vec![None; chunks.len()],
                 asked: vec![false; chunks.len()],
                 chunks,
+                failed: None,
             }
         });
-        for index in 0..job.chunks.len() {
-            if job.translated[index].is_none() && !job.asked[index] {
-                job.asked[index] = true;
-                self.ask(Task {
-                    page: key,
-                    index,
-                    text: job.chunks[index].clone(),
-                });
+        if job.failed.is_none() {
+            for (index, span) in job.chunks.iter().enumerate() {
+                if job.translated[index].is_none() && !job.asked[index] {
+                    job.asked[index] = true;
+                    self.ask(Task {
+                        page: key,
+                        index,
+                        text: page[span.clone()].to_owned(),
+                    });
+                }
             }
         }
-        let (done, total) = (job.done(), job.chunks.len());
-        let text: Rc<str> = job.show(mode).into();
-        if done == total {
-            Shown::Ready(text)
-        } else {
-            Shown::Partial { text, done, total }
-        }
+        job.progress()
+    }
+
+    pub fn has_failure(&self, number: usize, page: &str) -> bool {
+        self.jobs
+            .borrow()
+            .get(&key(number, page))
+            .is_some_and(|job| job.failed.is_some())
+    }
+
+    pub fn failure_message(&self, number: usize, page: &str) -> Option<String> {
+        let jobs = self.jobs.borrow();
+        Some(jobs.get(&key(number, page))?.failed.as_ref()?.to_string())
+    }
+
+    pub fn take_failure(&self, number: usize, page: &str) -> Option<TranslateFailed> {
+        self.jobs
+            .borrow_mut()
+            .get_mut(&key(number, page))?
+            .failed
+            .take()
     }
 
     fn ask(&self, task: Task) {
@@ -432,8 +548,7 @@ impl Translator {
         }
     }
 
-    /// Drops the chunks still waiting for a command. Those already running
-    /// finish and are kept.
+    /// Drops waiting chunks. Those already running finish and are kept.
     pub fn cancel(&self) {
         let Ok(mut queue) = self.queue.lock() else {
             return;
@@ -446,53 +561,50 @@ impl Translator {
         }
     }
 
-    /// Whether a chunk is queued or running.
     pub fn busy(&self) -> bool {
-        let jobs = self.jobs.borrow();
-        jobs.values().any(|job| {
-            job.asked
-                .iter()
-                .zip(&job.translated)
-                .any(|(asked, t)| *asked && t.is_none())
-        })
+        self.jobs
+            .borrow()
+            .values()
+            .any(|job| job.asked.iter().any(|asked| *asked))
     }
 
-    /// Collects the chunks that came back. True when one did, so the page
-    /// should be laid out again.
-    pub fn receive(&self) -> bool {
-        let mut arrived = false;
+    /// Collects answers and returns the pages whose layouts may have changed.
+    pub fn receive(&self) -> HashSet<usize> {
+        let mut changed = HashSet::new();
         let mut jobs = self.jobs.borrow_mut();
         while let Ok((page, index, answer)) = self.answers.try_recv() {
-            arrived = true;
             let Some(job) = jobs.get_mut(&page) else {
                 continue;
             };
             job.asked[index] = false;
             match answer {
-                Ok(text) => job.translated[index] = Some(text),
-                Err(error) => *self.failed.borrow_mut() = Some(error),
+                Ok(text) if !text.trim().is_empty() => job.translated[index] = Some(text),
+                Ok(_) => job.failed = Some(TranslateFailed::Empty),
+                Err(error) => job.failed = Some(error),
             }
+            changed.insert(page.0);
         }
-        arrived
+        changed
     }
 }
 
-/// Takes chunks from the queue until it's empty. The worker count drops
-/// under the same lock that finds the queue empty, so a chunk queued just
-/// then starts a new worker instead of waiting for this one.
+/// Drops the worker count under the same lock that finds the queue empty.
 fn work(queue: &Mutex<Queue>, tx: &Sender<Answer>, engine: &Engine) {
     loop {
         let task = {
             let Ok(mut queue) = queue.lock() else {
                 return;
             };
-            match queue.tasks.pop_front() {
-                Some(task) => task,
-                None => {
-                    queue.workers -= 1;
-                    return;
-                }
-            }
+            let task = if queue.closed {
+                None
+            } else {
+                queue.tasks.pop_front()
+            };
+            let Some(task) = task else {
+                queue.workers -= 1;
+                return;
+            };
+            task
         };
         let answer = engine.translate(&task.text);
         if tx.send((task.page, task.index, answer)).is_err() {
@@ -504,22 +616,25 @@ fn work(queue: &Mutex<Queue>, tx: &Sender<Answer>, engine: &Engine) {
     }
 }
 
-fn key(page: &str) -> u64 {
+fn key(number: usize, page: &str) -> PageKey {
     let mut hasher = DefaultHasher::new();
     page.hash(&mut hasher);
-    hasher.finish()
+    (number, hasher.finish())
+}
+
+fn slice_offset(parent: &str, slice: &str) -> usize {
+    slice.as_ptr() as usize - parent.as_ptr() as usize
 }
 
 /// The page cut into runs of whole blocks, each about `CHUNK_CHARS` long.
-fn chunks(page: &str) -> Vec<String> {
-    let mut chunks: Vec<String> = Vec::new();
+fn chunks(page: &str) -> Vec<Range<usize>> {
+    let mut chunks: Vec<Range<usize>> = Vec::new();
     for block in blocks(page) {
+        let start = slice_offset(page, block);
+        let end = start + block.len();
         match chunks.last_mut() {
-            Some(last) if last.len() + block.len() < CHUNK_CHARS => {
-                last.push_str("\n\n");
-                last.push_str(block);
-            }
-            _ => chunks.push(block.to_owned()),
+            Some(last) if end - last.start < CHUNK_CHARS => last.end = end,
+            _ => chunks.push(start..end),
         }
     }
     chunks
@@ -527,59 +642,84 @@ fn chunks(page: &str) -> Vec<String> {
 
 /// Sends `input` to `command` on stdin and returns what it prints.
 fn run(command: &[String], input: &str) -> Result<String, TranslateFailed> {
-    let program = command[0].clone();
-    let mut child = Command::new(&program)
-        .args(&command[1..])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|source| TranslateFailed::Start {
-            program: program.clone(),
-            source,
-        })?;
-    // Written from another thread, so a command that prints before it has
-    // read everything can't leave both sides waiting on a full pipe.
-    let mut stdin = child.stdin.take().expect("stdin is piped");
-    let input = input.to_owned();
-    let writer = std::thread::spawn(move || {
-        let _ = stdin.write_all(input.as_bytes());
-    });
-    let output = child
-        .wait_with_output()
-        .map_err(|source| TranslateFailed::Start {
-            program: program.clone(),
-            source,
-        })?;
-    let _ = writer.join();
-    if !output.status.success() {
-        return Err(TranslateFailed::Exit {
-            program,
-            status: output.status,
-            stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-        });
-    }
-    String::from_utf8(output.stdout).map_err(|_| TranslateFailed::NotText { program })
+    run_with_deadline(command, input, CHUNK_TIMEOUT)
 }
 
-/// Each block of `original` followed by the matching block of `translated`.
-/// A block the translation left as it was, such as code, shows once. When
-/// the two don't have the same number of blocks they can't be paired, so the
-/// whole translation follows the whole original.
-pub fn interleave(original: &str, translated: &str) -> String {
-    let left = blocks(original);
-    let right = blocks(translated);
-    if left.len() != right.len() {
-        return format!("{}\n\n---\n\n{}", original.trim_end(), translated.trim());
-    }
-    let mut out = Vec::new();
-    for (a, b) in left.into_iter().zip(right) {
-        out.push(a);
-        if a.trim() != b.trim() {
-            out.push(b);
+fn run_with_deadline(
+    command: &[String],
+    input: &str,
+    deadline: Duration,
+) -> Result<String, TranslateFailed> {
+    let program = command[0].clone();
+    let start_error = |source| TranslateFailed::Start {
+        program: program.clone(),
+        source,
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(start_error)?;
+    runtime.block_on(async {
+        let mut process = tokio::process::Command::new(&program);
+        process
+            .args(&command[1..])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        process.process_group(0);
+        let mut child = process.spawn().map_err(start_error)?;
+        let group = child.id();
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        let mut stdout = child.stdout.take().expect("stdout is piped");
+        let mut stderr = child.stderr.take().expect("stderr is piped");
+        let output = async {
+            let write = async {
+                let _ = stdin.write_all(input.as_bytes()).await;
+                drop(stdin);
+                Ok(())
+            };
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            futures_util::future::try_join3(
+                write,
+                stdout.read_to_end(&mut out),
+                stderr.read_to_end(&mut err),
+            )
+            .await?;
+            // Keep the leader unreaped until the pipes close. Its descendants
+            // can inherit them, even if the command itself has already exited.
+            Ok::<_, io::Error>((child.wait().await?, out, err))
+        };
+        let (status, stdout, stderr) = match tokio::time::timeout(deadline, output).await {
+            Ok(Ok(output)) => output,
+            failure => {
+                #[cfg(unix)]
+                if let Some(group) = group {
+                    // The child started a process group whose leader is this PID.
+                    unsafe { libc::kill(-(group as libc::pid_t), libc::SIGKILL) };
+                }
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                return Err(match failure {
+                    Ok(Err(error)) => start_error(error),
+                    _ => TranslateFailed::Timeout {
+                        program: program.clone(),
+                    },
+                });
+            }
+        };
+        if !status.success() {
+            return Err(TranslateFailed::Exit {
+                program: program.clone(),
+                status,
+                stderr: String::from_utf8_lossy(&stderr).trim().to_owned(),
+            });
         }
-    }
-    out.join("\n\n")
+        String::from_utf8(stdout).map_err(|_| TranslateFailed::NotText {
+            program: program.clone(),
+        })
+    })
 }
 
 /// Markdown cut at blank lines, keeping a fenced block whole even when it
@@ -587,12 +727,13 @@ pub fn interleave(original: &str, translated: &str) -> String {
 fn blocks(markdown: &str) -> Vec<&str> {
     let mut blocks = Vec::new();
     let mut start: Option<usize> = None;
-    let mut fence: Option<&str> = None;
+    let mut fence: Option<(char, usize)> = None;
     let mut at = 0;
     for line in markdown.split_inclusive('\n') {
         let trimmed = line.trim();
-        if let Some(open) = fence {
-            if trimmed.starts_with(open) {
+        if let Some((marker, opening_len)) = fence {
+            let closing_len = trimmed.chars().take_while(|c| *c == marker).count();
+            if closing_len >= opening_len && trimmed[closing_len..].trim().is_empty() {
                 fence = None;
             }
         } else if trimmed.is_empty() {
@@ -601,12 +742,15 @@ fn blocks(markdown: &str) -> Vec<&str> {
             }
         } else {
             start.get_or_insert(at);
-            for marker in ["```", "~~~", "$$"] {
-                if trimmed.starts_with(marker)
-                    && !(marker == "$$" && trimmed.len() > 2 && trimmed.ends_with("$$"))
-                {
-                    fence = Some(marker);
-                    break;
+            if let Some(marker @ ('`' | '~' | '$')) = trimmed.chars().next() {
+                let length = trimmed.chars().take_while(|c| *c == marker).count();
+                let opening = if marker == '$' {
+                    length == 2 && !(trimmed.len() > 2 && trimmed.ends_with("$$"))
+                } else {
+                    length >= 3 && (marker != '`' || !trimmed[length..].contains('`'))
+                };
+                if opening {
+                    fence = Some((marker, length));
                 }
             }
         }
@@ -621,6 +765,36 @@ fn blocks(markdown: &str) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+    use std::process::Command;
+
+    enum Shown {
+        Ready(Rc<str>),
+        Partial {
+            text: Rc<str>,
+            done: usize,
+            total: usize,
+        },
+        Failed(TranslateFailed),
+    }
+
+    impl Translator {
+        fn show(&self, mode: Mode, page: Rc<str>) -> Shown {
+            if mode == Mode::Original {
+                return Shown::Ready(page);
+            }
+            if let Some(error) = self.take_failure(0, &page) {
+                return Shown::Failed(error);
+            }
+            let (done, total) = self.request(0, &page);
+            let text = self.display(mode, 0, page).markdown;
+            if done == total {
+                Shown::Ready(text)
+            } else {
+                Shown::Partial { text, done, total }
+            }
+        }
+    }
 
     fn sh(script: &str) -> Engine {
         Engine::Command(vec!["sh".into(), "-c".into(), script.into()])
@@ -631,7 +805,7 @@ mod tests {
         loop {
             match translator.show(mode, page.into()) {
                 Shown::Partial { .. } => {
-                    while !translator.receive() {
+                    while translator.receive().is_empty() {
                         std::thread::sleep(std::time::Duration::from_millis(5));
                     }
                 }
@@ -669,7 +843,7 @@ mod tests {
         ));
         assert!(asked.elapsed() < std::time::Duration::from_millis(500));
         assert!(translator.busy());
-        assert!(!translator.receive());
+        assert!(translator.receive().is_empty());
     }
 
     #[test]
@@ -679,19 +853,29 @@ mod tests {
         assert_eq!(shown, "one\n\nONE\n\ntwo\n\nTWO");
     }
 
+    fn both(original: &str, answer: &str) -> Rc<str> {
+        let job = Job {
+            chunks: std::iter::once(0..original.len()).collect(),
+            translated: vec![Some(answer.into())],
+            asked: vec![false],
+            failed: None,
+        };
+        job.show(Mode::Both, original.into()).markdown
+    }
+
     #[test]
     fn both_shows_each_block_under_its_translation_and_code_once() {
-        let shown = interleave(
+        let shown = both(
             "one\n\n```\nx\n\ny\n```\n\ntwo",
             "uno\n\n```\nx\n\ny\n```\n\ndos",
         );
-        assert_eq!(shown, "one\n\nuno\n\n```\nx\n\ny\n```\n\ntwo\n\ndos");
+        assert_eq!(&*shown, "one\n\nuno\n\n```\nx\n\ny\n```\n\ntwo\n\ndos");
     }
 
     #[test]
     fn blocks_that_dont_pair_up_show_the_whole_translation_after_the_original() {
-        let shown = interleave("one\n\ntwo", "uno dos");
-        assert_eq!(shown, "one\n\ntwo\n\n---\n\nuno dos");
+        let shown = both("one\n\ntwo", "uno dos");
+        assert_eq!(&*shown, "one\n\ntwo\n\n---\n\nuno dos");
     }
 
     #[test]
@@ -824,7 +1008,14 @@ mod tests {
         let chunks = chunks(&page);
         assert_eq!(chunks.len(), 3);
         assert!(chunks.iter().all(|c| c.len() < CHUNK_CHARS));
-        assert_eq!(chunks.join("\n\n"), page);
+        assert_eq!(
+            chunks
+                .into_iter()
+                .map(|span| &page[span])
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+            page
+        );
     }
 
     #[test]
@@ -841,7 +1032,7 @@ mod tests {
                 ..
             }
         ));
-        while !translator.receive() {
+        while translator.receive().is_empty() {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let Shown::Partial {
@@ -968,13 +1159,25 @@ mod tests {
             .unwrap();
             (head, String::from_utf8(body).unwrap())
         });
-        // Set for this test only; no other test reads it.
-        unsafe { std::env::set_var("LEAF_TEST_TRANSLATE_KEY", "secret") };
-        let mut api = api(&format!("http://127.0.0.1:{port}/v1/"));
-        api.key_env = Some("LEAF_TEST_TRANSLATE_KEY".into());
-        let translated = Engine::Api(api).translate("hello").unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "translate::tests::authenticated_request_child"])
+            .env(
+                "LEAF_TEST_TRANSLATE_URL",
+                format!("http://127.0.0.1:{port}/v1/?tenant=blue"),
+            )
+            .env("LEAF_TEST_TRANSLATE_KEY", "secret")
+            .output()
+            .unwrap();
+        let report = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && report.contains("1 passed"),
+            "{report}"
+        );
         let (head, body) = seen.join().unwrap();
-        assert_eq!(translated, "你好");
+        assert!(
+            head.starts_with("POST /v1/chat/completions?tenant=blue "),
+            "{head}"
+        );
         assert!(head.starts_with("POST /v1/chat/completions "), "{head}");
         assert!(
             head.to_ascii_lowercase()
@@ -984,6 +1187,53 @@ mod tests {
         let body: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(body["model"], "gpt-4o-mini");
         assert_eq!(body["messages"][1]["content"], "hello");
+    }
+
+    #[test]
+    fn authenticated_request_child() {
+        let Ok(url) = std::env::var("LEAF_TEST_TRANSLATE_URL") else {
+            return;
+        };
+        let mut api = api(&url);
+        api.key_env = Some("LEAF_TEST_TRANSLATE_KEY".into());
+        assert_eq!(Engine::Api(api).translate("hello").unwrap(), "你好");
+    }
+
+    #[test]
+    fn a_command_with_inherited_pipes_still_times_out() {
+        let Engine::Command(command) = sh("sleep 30 &") else {
+            unreachable!()
+        };
+        let started = std::time::Instant::now();
+        let error = run_with_deadline(&command, "hello", Duration::from_millis(100)).unwrap_err();
+        assert!(matches!(error, TranslateFailed::Timeout { .. }));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn empty_outputs_fail_only_the_page_that_requested_them() {
+        let translator = Translator::new(sh(
+            r#"input=$(cat); case $input in blank) printf ' \\n';; *) printf %s "$input";; esac"#,
+        ));
+        translator.request(0, "blank");
+        translator.request(1, "hello");
+        wait_idle(&translator);
+        assert!(translator.take_failure(1, "hello").is_none());
+        assert!(matches!(
+            translator.take_failure(0, "blank"),
+            Some(TranslateFailed::Empty)
+        ));
+        assert_eq!(translator.request(0, "blank"), (0, 1));
+        assert_eq!(translator.request(2, ""), (0, 0));
+    }
+
+    #[test]
+    fn a_short_or_annotated_fence_does_not_close_a_code_block() {
+        let page = "````md\n```\n\n````not a close\n\ninside\n````\n\noutside";
+        let blocks = blocks(page);
+        assert_eq!(blocks.len(), 2);
+        assert!(blocks[0].contains("inside"));
+        assert_eq!(blocks[1], "outside");
     }
 
     #[test]

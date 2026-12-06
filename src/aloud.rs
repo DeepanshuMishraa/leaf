@@ -782,6 +782,14 @@ impl Narrator {
         self.output = None;
     }
 
+    /// Discards offsets into a layout that has been replaced.
+    pub fn reset_position(&mut self) {
+        if self.active() {
+            self.stop();
+        }
+        self.resume = None;
+    }
+
     pub fn set_speed(&mut self, speed: f32) {
         self.speed = speed;
         self.with_deck(|deck| deck.speed = speed);

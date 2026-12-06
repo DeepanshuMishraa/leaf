@@ -49,7 +49,7 @@ pen = []                   # an empty list unbinds the action
 next_file = ["]", "n", "tab"]
 ```
 
-Every table is optional, and so is every line in it. An action you leave out keeps its default keys. Unknown tables, settings or action names are errors, not ignored.
+Every table is optional. The default translation engine, `cmd`, requires `command` and needs `to` if an argument contains `{to}`. The `openai-compatible` engine requires `to` and `model`. The API URL defaults to `https://api.openai.com/v1`. Leave out `key_env` for servers that require no API key. An action you leave out keeps its default keys. Unknown tables, settings or action names are errors, not ignored.
 
 ## Key tables
 
