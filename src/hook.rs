@@ -208,7 +208,7 @@ fn hook_command(exe: &Path, agent: Agent) -> String {
     format!("{} hook {} # {MARK}", shell_quote(exe), agent.word())
 }
 
-fn shell_quote(path: &Path) -> String {
+pub(crate) fn shell_quote(path: &Path) -> String {
     format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
 }
 

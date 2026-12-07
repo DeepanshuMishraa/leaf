@@ -195,6 +195,14 @@ main() {
   fi
 
   say "Installed leaf $version to $dest"
+  case "$target" in
+    *-apple-darwin)
+      if ! LEAF_PREPARE_REX_LINKS=1 "$dest" version >/dev/null; then
+        quoted=$(printf '%s' "$dest" | sed "s/'/'\\\\''/g")
+        printf "leaf: Leaf Links setup failed. Retry with: LEAF_PREPARE_REX_LINKS=1 '%s' version\n" "$quoted" >&2
+      fi
+      ;;
+  esac
   case ":$PATH:" in
     *":$dir:"*)
       found=$(command -v leaf 2>/dev/null || true)

@@ -637,6 +637,7 @@ pub struct ViewerOptions {
     pub start_page: Option<usize>,
     pub image_mode: ImageMode,
     pub highlights: Vec<Highlight>,
+    pub(crate) on_first_draw: Option<Box<dyn FnOnce() -> io::Result<()>>>,
     /// Hears each page the reader settles on (1-based).
     pub on_page: Box<dyn FnMut(Progress)>,
     /// For documents without pages, where reading resumes: a place in the page text.
@@ -688,6 +689,7 @@ impl Default for ViewerOptions {
             start_page: None,
             image_mode: ImageMode::Color,
             highlights: Vec::new(),
+            on_first_draw: None,
             on_page: Box::new(|_| {}),
             start_anchor: None,
             start_viewport: None,
@@ -5264,6 +5266,9 @@ impl App {
                 terminal.draw(|f| self.draw(f))?;
                 if let Some(kitty) = &mut self.kitty {
                     kitty.flush(&mut io::stdout(), &self.placements)?;
+                }
+                if let Some(first_draw) = self.options.on_first_draw.take() {
+                    first_draw()?;
                 }
             }
             if let Some(text) = self.copy.take() {

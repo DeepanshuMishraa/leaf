@@ -143,7 +143,11 @@ _leaf() {
         '--question[question to send with the selection]:question:'
       ;;
     rex | plugin)
-      _values 'action' install uninstall
+      if (( CURRENT == 2 )); then
+        _values 'action' install uninstall links
+      elif [[ $words[2] == links ]]; then
+        _values 'links' on off
+      fi
       ;;
     voice)
       _values 'voice' \

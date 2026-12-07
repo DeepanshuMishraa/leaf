@@ -47,6 +47,7 @@ mod hue;
 mod keymap;
 mod kitty;
 mod linediff;
+mod links;
 mod look;
 mod margin;
 mod markdown;
@@ -158,6 +159,7 @@ macro_rules! usage {
        leaf comments [--json]
        leaf ask --title <name> [--question <text>]   (selection on stdin)
        leaf rex install | uninstall   add leaf to Rex's command palette
+       leaf rex links on | off  open Markdown cmd-clicked in Rex in a Leaf pane beside, on macOS
        leaf voice [name]        show or set the voice that reads aloud
        leaf voices              pick a voice from every voice there is
        leaf font list           list installed reader fonts
@@ -566,6 +568,19 @@ fn board_command(path: &Path) -> ExitCode {
 fn main() -> ExitCode {
     memory::without_large_cache();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(target_os = "macos")]
+    if let [mode, path, signal] = args.as_slice()
+        && mode == "--rex-link-preview"
+    {
+        let signal = Path::new(signal);
+        let result = open_with_ready(
+            path,
+            Some(format::Format::Markdown),
+            Some(signal.join("ready")),
+        );
+        let _ = std::fs::create_dir(signal.join("finished"));
+        return result;
+    }
     #[cfg(target_os = "linux")]
     if let [mode, path, terminal] = args.as_slice()
         && mode == "--model-render-helper"
@@ -587,6 +602,14 @@ fn main() -> ExitCode {
     if !installing {
         let _ = plugin::refresh();
         skills::refresh();
+    }
+    #[cfg(target_os = "macos")]
+    if !matches!(
+        args.first().map(String::as_str),
+        Some("version" | "--version" | "-V" | "upgrade" | "update")
+    ) && !matches!(args.as_slice(), [rex, links, ..] if matches!(rex.as_str(), "rex" | "plugin") && links == "links")
+    {
+        let _ = links::prepare(false);
     }
     let Some((command, rest)) = args.split_first() else {
         if std::io::stdout().is_terminal() {
@@ -697,6 +720,13 @@ fn main() -> ExitCode {
         }
         "rex" | "plugin" => plugin_command(rest),
         "version" | "--version" | "-V" => {
+            #[cfg(target_os = "macos")]
+            if std::env::var_os("LEAF_PREPARE_REX_LINKS").is_some_and(|value| value == "1")
+                && let Err(error) = links::prepare(true)
+            {
+                eprintln!("leaf: {error}");
+                return ExitCode::FAILURE;
+            }
             println!("leaf {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
@@ -1089,6 +1119,14 @@ fn typed_open_command(args: &[String]) -> ExitCode {
 /// Reads `first`, in `format` when `--type` named one. Documents reached
 /// from it (links, neighbouring pictures) go by their own extensions.
 fn open(first: &str, format: Option<format::Format>) -> ExitCode {
+    open_with_ready(first, format, None)
+}
+
+fn open_with_ready(
+    first: &str,
+    format: Option<format::Format>,
+    mut ready: Option<PathBuf>,
+) -> ExitCode {
     let mut format = format;
     let config = match config::load() {
         Ok(config) => config,
@@ -1216,6 +1254,9 @@ fn open(first: &str, format: Option<format::Format>) -> ExitCode {
         options.watch = watch;
         options.start_viewport = viewport;
         options.start_notice = notice;
+        if let Some(ready) = ready.take() {
+            options.on_first_draw = Some(Box::new(move || std::fs::create_dir(ready)));
+        }
         let result = viewer::run(doc, options, &mut history);
         if let Some(message) = failure.borrow().as_ref() {
             eprintln!("leaf: {message}");
@@ -1496,6 +1537,9 @@ fn plugin_command(args: &[String]) -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        // leaf rex links on|off: a Markdown path cmd-clicked in Rex opens
+        // beside the focused pane.
+        Some("links") => links::command(&args[1..]),
         Some("install") => match plugin::install() {
             Ok(message) => {
                 println!("{message}");
@@ -1521,7 +1565,9 @@ fn plugin_command(args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
         Some(other) => {
-            eprintln!("leaf: unknown command {other}. Use leaf rex install or leaf rex uninstall.");
+            eprintln!(
+                "leaf: unknown command {other}. Use leaf rex install, leaf rex uninstall or leaf rex links on."
+            );
             ExitCode::from(2)
         }
     }
