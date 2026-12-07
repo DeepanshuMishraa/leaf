@@ -145,6 +145,12 @@ fn focused_pane(view: &Value) -> Option<&str> {
     window["focused_block_id"].as_str()
 }
 
+fn rex_session_id(session: &str) -> Option<&str> {
+    // The Mac app can qualify a local session ID with the Rex server's ID.
+    let id = session.rsplit('/').next()?;
+    (!id.strip_prefix("session:")?.is_empty()).then_some(id)
+}
+
 fn previous_previews<'a>(listed: &'a Value, pane: &str) -> Vec<&'a str> {
     let Some(blocks) = listed["blocks"].as_array() else {
         return Vec::new();
@@ -451,6 +457,7 @@ fn rex_request(args: &[&str], deadline: std::time::Instant) -> Result<String, St
 fn open(session: &str, path: &str) -> Result<String, String> {
     use std::time::{Duration, Instant};
 
+    let session = rex_session_id(session).ok_or("Rex didn't report a local session ID")?;
     let deadline = Instant::now() + Duration::from_secs(15);
     let rex = |args: &[&str]| rex_request(args, deadline);
     let view = rex(&["session", "inspect", "--json", "--", session])?;
@@ -598,6 +605,17 @@ mod tests {
         );
         assert_eq!(fallback("", None), TEXTEDIT);
         assert_eq!(fallback("app.dipxsy.leaf.links", None), TEXTEDIT);
+    }
+
+    #[test]
+    fn the_cli_gets_the_session_id_without_its_server_prefix() {
+        assert_eq!(
+            rex_session_id("A4D68E7A-8A6E-4C39-9D9D-CFFEA559A42C/session:01a2"),
+            Some("session:01a2")
+        );
+        assert_eq!(rex_session_id("session:01a2"), Some("session:01a2"));
+        assert_eq!(rex_session_id("server/session:"), None);
+        assert_eq!(rex_session_id("server/"), None);
     }
 
     #[test]
