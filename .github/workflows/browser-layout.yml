@@ -6,8 +6,11 @@ on:
       - .github/workflows/browser-layout.yml
       - build.rs
       - src/browser.swift
+      - src/pane.swift
+      - src/rex-layout.swift
       - src/browser/**
       - tests/browser_layout/**
+      - tests/simulator_session/**
 
 permissions:
   contents: read
@@ -22,6 +25,11 @@ jobs:
         run: |
           # The helper's own sources and target, as build.rs compiles them.
           xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macos13.0" \
-            src/browser.swift src/browser/surface.swift tests/browser_layout/main.swift -o "$RUNNER_TEMP/leaf-layout"
+            src/browser.swift src/rex-layout.swift src/browser/surface.swift tests/browser_layout/main.swift -o "$RUNNER_TEMP/leaf-layout"
           "$RUNNER_TEMP/leaf-layout"
           "$RUNNER_TEMP/leaf-layout" --context-menu -AppleLanguages '(en)' > "$RUNNER_TEMP/leaf-context-events"
+      - name: Compile and run the simulator overlay tests
+        run: |
+          xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macos13.0" \
+            src/pane.swift src/rex-layout.swift tests/simulator_session/main.swift -o "$RUNNER_TEMP/leaf-session"
+          "$RUNNER_TEMP/leaf-session"

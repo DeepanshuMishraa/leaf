@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.21.0
+
+- The iOS and Android simulator panes stay visible when you float, resize, or retile them in Rex.
+- Simulator panes give the Rex command palette and dialogs the keyboard and hide when you switch tabs or sessions. They reappear without a click when you dismiss the palette or return to the pane's tab or session.
 - On macOS, Leaf includes the Leaf Links helper. `leaf rex links on` opens Markdown paths you `cmd`-click in Rex beside the focused pane. A new preview replaces the previous one after it opens. `leaf rex links off` restores the previous default Markdown app (#142).
 
 ## 0.20.5

@@ -28,6 +28,7 @@ const HELPERS: [Helper; 5] = [
         name: "leaf-webkit-host",
         sources: &[
             "src/browser.swift",
+            "src/rex-layout.swift",
             "src/browser/surface.swift",
             "src/browser/main.swift",
         ],
@@ -38,6 +39,7 @@ const HELPERS: [Helper; 5] = [
         name: "leaf-sim-host",
         sources: &[
             "src/pane.swift",
+            "src/rex-layout.swift",
             "src/simulator.swift",
             "src/simagent.swift",
         ],
@@ -48,6 +50,7 @@ const HELPERS: [Helper; 5] = [
         name: "leaf-model-host",
         sources: &[
             "src/pane.swift",
+            "src/rex-layout.swift",
             "src/model.swift",
             "src/model-surface.swift",
         ],

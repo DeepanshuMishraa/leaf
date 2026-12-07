@@ -50,162 +50,6 @@ enum Rex {
     static func background(_ work: @escaping () -> Void) { queue.async(execute: work) }
 }
 
-/// Where a block sits in the active window, as fractions of the pane area.
-struct Placement: Equatable {
-    let rect: CGRect
-    let focused: Bool
-}
-
-enum SessionView {
-    static func rect(_ value: Any?) -> CGRect? {
-        guard let numbers = value as? [NSNumber], numbers.count == 4 else { return nil }
-        return CGRect(x: numbers[0].doubleValue, y: numbers[1].doubleValue,
-                      width: numbers[2].doubleValue, height: numbers[3].doubleValue)
-    }
-
-    static func find(_ block: String, in node: Any?) -> CGRect? {
-        if let object = node as? [String: Any] {
-            if object["block_id"] as? String == block { return rect(object["rect"]) }
-            for child in object.values { if let found = find(block, in: child) { return found } }
-        } else if let array = node as? [Any] {
-            for child in array { if let found = find(block, in: child) { return found } }
-        }
-        return nil
-    }
-
-    static func contains(_ view: [String: Any], block: String) -> Bool {
-        for window in view["windows"] as? [[String: Any]] ?? [] {
-            for layer in window["layers"] as? [[String: Any]] ?? [] {
-                for item in layer["blocks"] as? [[String: Any]] ?? [] where item["block_id"] as? String == block {
-                    return true
-                }
-                // The layout tree names every placed block too; checked as
-                // well so a view without `blocks` never closes the pane.
-                if find(block, in: layer["layout"]) != nil { return true }
-            }
-        }
-        return false
-    }
-
-    /// The block's place when it's drawn in a tiled layout of the active
-    /// window; nil when another tab is showing, another block is zoomed, or
-    /// the block floats (Leaf opens its panes as splits).
-    static func placement(_ view: [String: Any], block: String) -> Placement? {
-        guard let active = view["active_window_id"] as? String,
-              let window = (view["windows"] as? [[String: Any]])?.first(where: { $0["window_id"] as? String == active })
-        else { return nil }
-        let focused = window["focused_block_id"] as? String == block
-        if let zoomed = window["zoomed_block_id"] as? String, !zoomed.isEmpty {
-            return zoomed == block ? Placement(rect: CGRect(x: 0, y: 0, width: 1, height: 1), focused: focused) : nil
-        }
-        for layer in window["layers"] as? [[String: Any]] ?? [] where layer["kind"] as? String == "tiled" {
-            if let rect = find(block, in: layer["layout"]) { return Placement(rect: rect, focused: focused) }
-        }
-        return nil
-    }
-}
-
-/// The space Rex's window chrome takes around and between tiled panes, read
-/// from Rex's own preferences so it tracks the person's settings.
-struct Chrome: Equatable {
-    var top: CGFloat, left: CGFloat, right: CGFloat, bottom: CGFloat
-    var gap: CGFloat, header: CGFloat, radius: CGFloat
-
-    static let domain = "com.superlogical.rex" as CFString
-
-    static func setting(_ key: String) -> Any? {
-        CFPreferencesCopyAppValue("Workspace.\(key)" as CFString, domain)
-    }
-
-    /// Rex keeps a layout for every session, including sessions behind the visible one.
-    static func showsSession(_ session: String, selection: Any? = setting("lastFocusedSession")) -> Bool {
-        guard let data = selection as? Data,
-              let selection = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let selected = selection["sessionID"] as? String, !selected.isEmpty else { return true }
-        return selected == session
-    }
-
-    static func current() -> Chrome {
-        CFPreferencesAppSynchronize(domain)
-        let compact = setting("paneDensity") as? String == "compact"
-        let edge: CGFloat = compact ? 0 : 8
-        var chrome = Chrome(top: compact ? 41 : 46, left: edge, right: edge, bottom: edge,
-                            gap: compact ? 2 : 8, header: compact ? 35 : 36, radius: compact ? 0 : 10)
-        let headers = setting("paneHeaderVisibility") as? String
-            ?? (((setting("showsPaneHeaders") as? NSNumber)?.boolValue ?? true) ? "always" : "never")
-        if headers != "always" { chrome.header = 0 }
-        let vertical = setting("tabStyle") as? String == "vertical"
-        let toolbar = setting("toolbarBehavior") as? String ?? "alwaysShow"
-        if vertical || toolbar != "alwaysShow" { chrome.top = edge }
-        if vertical, !((setting("sidebarCollapsed") as? NSNumber)?.boolValue ?? false) {
-            let width = CGFloat((setting("sidebarWidth") as? NSNumber)?.doubleValue ?? 240)
-            if setting("sidebarPosition") as? String == "right" { chrome.right = width } else { chrome.left = width }
-        }
-        return chrome
-    }
-
-    /// Rex's light or dark choice; nil when it follows macOS.
-    static func appearance() -> NSAppearance? {
-        CFPreferencesAppSynchronize(domain)
-        switch setting("appearance") as? String {
-        case "light": return NSAppearance(named: .aqua)
-        case "dark": return NSAppearance(named: .darkAqua)
-        default: return nil
-        }
-    }
-
-    /// The block's body in screen points (top-left origin), inside `window`.
-    func body(_ fraction: CGRect, in window: CGRect) -> CGRect {
-        let area = CGRect(x: window.minX + left, y: window.minY + top,
-                          width: window.width - left - right, height: window.height - top - bottom)
-        var card = CGRect(x: area.minX + fraction.minX * area.width, y: area.minY + fraction.minY * area.height,
-                          width: fraction.width * area.width, height: fraction.height * area.height)
-        let half = gap / 2, edge = 0.001
-        if fraction.minX > edge { card.origin.x += half; card.size.width -= half }
-        if fraction.maxX < 1 - edge { card.size.width -= half }
-        if fraction.minY > edge { card.origin.y += half; card.size.height -= half }
-        if fraction.maxY < 1 - edge { card.size.height -= half }
-        card.origin.y += header
-        card.size.height -= header
-        return card
-    }
-}
-
-struct RexWindow {
-    let number: CGWindowID
-    let pid: pid_t
-    let bounds: CGRect
-}
-
-enum WindowServer {
-    /// On-screen windows front to back.
-    static func list() -> [[String: Any]] {
-        CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-    }
-
-    static func rexWindows(_ list: [[String: Any]]) -> [RexWindow] {
-        list.compactMap { item in
-            guard let owner = item[kCGWindowOwnerName as String] as? String,
-                  owner == "Rex" || owner.hasPrefix("Rex "),
-                  item[kCGWindowLayer as String] as? Int == 0,
-                  let number = item[kCGWindowNumber as String] as? CGWindowID,
-                  let pid = item[kCGWindowOwnerPID as String] as? pid_t,
-                  let dictionary = item[kCGWindowBounds as String] as? NSDictionary,
-                  let bounds = CGRect(dictionaryRepresentation: dictionary),
-                  bounds.width > 200, bounds.height > 150 else { return nil }
-            return RexWindow(number: number, pid: pid, bounds: bounds)
-        }
-    }
-
-    /// One window's current bounds, if it's still on screen.
-    static func bounds(of number: CGWindowID) -> CGRect? {
-        let info = CGWindowListCopyWindowInfo([.optionIncludingWindow], number) as? [[String: Any]] ?? []
-        guard let item = info.first, (item[kCGWindowIsOnscreen as String] as? Bool) ?? false,
-              let dictionary = item[kCGWindowBounds as String] as? NSDictionary else { return nil }
-        return CGRect(dictionaryRepresentation: dictionary)
-    }
-}
-
 // MARK: - Rex key bindings
 
 /// A key chord as Rex writes it, such as "shift+cmd+p".
@@ -349,11 +193,11 @@ class PaneController: NSObject {
     var placement: Placement?
     var rex: RexWindow?
     var shown = false
-    var lastFrame = NSRect.zero
     var settleUntil = Date.distantPast
     var missing = 0
     var refreshing = false
     var refreshAgain = false
+    private var discardView = false
     var events: Process?
     let parent = getppid()
 
@@ -365,12 +209,11 @@ class PaneController: NSObject {
     /// earlier load found (or none), and keys try loading again.
     var keymapFailed = false
     var pendingPrefix: [Chord] = []
-    var forwardedAt = Date.distantPast
-    /// Focus asked for before the window was first placed.
+    /// Rex focused the block, but the overlay hasn't drawn the new layout yet.
     var focusWhenShown = false
     var ticks = 0
     private var sessionVisible = false
-    var displaysSession: Bool { Chrome.showsSession(session) }
+    var displaysSession: Bool { Chrome.shownSession().map { $0 == session } ?? true }
     /// Rex's palette or another of its windows is over the pane.
     var coveredByRex = false
     /// The last mouse or key event delivered to this window.
@@ -417,18 +260,22 @@ class PaneController: NSObject {
     // MARK: Following the pane
 
     func start() {
-        Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in self?.follow() }
-            .tolerance = 0.002
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in self?.follow() }
+        timer.tolerance = 0.002
+        RunLoop.main.add(timer, forMode: .common)
         Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self else { return }
             if getppid() != self.parent { self.shutDown() }
-            self.chrome = Chrome.current()
+            self.refreshChrome()
             self.followRexAppearance()
             self.refresh()
         }
         let center = NSWorkspace.shared.notificationCenter
         center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) {
             [weak self] note in self?.applicationActivated(note)
+        }
+        center.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) {
+            [weak self] _ in self?.refreshChrome()
         }
         followRexAppearance()
         watchEvents()
@@ -454,12 +301,21 @@ class PaneController: NSObject {
             if chunk.isEmpty { return }
             pending.append(chunk)
             var relevant = false
+            var tabChanged = false
             while let end = pending.firstIndex(of: UInt8(ascii: "\n")) {
                 let line = pending[pending.startIndex..<end]
                 pending.removeSubrange(pending.startIndex...end)
-                if PaneController.changesLayout(line) { relevant = true }
+                switch PaneController.eventType(line) {
+                case "client_connected", "client_disconnected": break
+                case "active_window_changed": tabChanged = true
+                default: relevant = true
+                }
             }
-            if relevant { DispatchQueue.main.async { self?.refresh() } }
+            if tabChanged {
+                DispatchQueue.main.async { self?.activeTabChanged() }
+            } else if relevant {
+                DispatchQueue.main.async { self?.refresh() }
+            }
         }
         task.terminationHandler = { [weak self] _ in
             pipe.fileHandleForReading.readabilityHandler = nil
@@ -472,12 +328,19 @@ class PaneController: NSObject {
 
     /// Every `rex` command, this helper's own included, connects as a client;
     /// refreshing on those events would refresh forever.
-    static func changesLayout(_ line: Data) -> Bool {
+    static func eventType(_ line: Data) -> String? {
         guard let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
               let payload = object["payload"] as? [String: Any],
-              let event = payload["event"] as? [String: Any],
-              let type = event["type"] as? String else { return true }
-        return type != "client_connected" && type != "client_disconnected"
+              let event = payload["event"] as? [String: Any] else { return nil }
+        return event["type"] as? String
+    }
+
+    func activeTabChanged() {
+        placement = nil
+        hideForRex()
+        // An in-flight snapshot may still describe the tab Rex just left.
+        discardView = refreshing
+        refresh()
     }
 
     /// Fetches the session layout, one request at a time.
@@ -493,7 +356,9 @@ class PaneController: NSObject {
 
     func apply(_ view: [String: Any]?) {
         refreshing = false
-        if let view {
+        if discardView {
+            discardView = false
+        } else if let view {
             self.view = view
             if SessionView.contains(view, block: block) {
                 missing = 0
@@ -505,7 +370,8 @@ class PaneController: NSObject {
             let next = SessionView.placement(view, block: block)
             // Rex animates panes into place. Following that animation would
             // lag it, so step out of the way and come back once it settles.
-            if next?.rect != placement?.rect {
+            if next?.followsLayer(from: placement) != true,
+               next?.rect != placement?.rect || next?.floating != placement?.floating || next?.gapOffset != placement?.gapOffset {
                 settleUntil = Date().addingTimeInterval(0.28)
                 hide()
             }
@@ -515,10 +381,20 @@ class PaneController: NSObject {
         if refreshAgain { refreshAgain = false; refresh() }
     }
 
-    func pickRexWindow() -> RexWindow? {
-        let windows = WindowServer.rexWindows(WindowServer.list())
+    func pickRexWindow(_ windows: [RexWindow] = WindowServer.rexWindows(WindowServer.list())) -> RexWindow? {
         if let current = rex, let same = windows.first(where: { $0.number == current.number }) { return same }
-        return windows.first
+        guard let front = windows.first else { return nil }
+        // A palette can be the first normal-level Rex window when Leaf opens.
+        // Attach to the workspace behind it so the palette still blocks us.
+        return windows.first { $0.pid == front.pid && $0.bounds != front.bounds && $0.bounds.contains(front.bounds) }
+            ?? front
+    }
+
+    func refreshChrome() {
+        let fullScreen = rex.map { WindowServer.isFullScreen($0.number) } ?? false
+        chrome = Chrome.current(fullScreen: fullScreen)
+        if fullScreen { window.collectionBehavior.insert(.canJoinAllSpaces) }
+        else { window.collectionBehavior.remove(.canJoinAllSpaces) }
     }
 
     func follow() {
@@ -527,71 +403,94 @@ class PaneController: NSObject {
         // otherwise a few checks a second are enough.
         let watching = NSApp.isActive || rexIsActive
         if !watching && ticks % 10 != 0 { return }
-        if !watching || ticks % 6 == 1 {
+        if !watching || ticks % 3 == 1 {
             sessionVisible = displaysSession
         }
         guard sessionVisible else {
-            focusWhenShown = false
-            hide()
+            hideForRex()
             return
         }
         guard let placement, Date() >= settleUntil else { hide(); return }
         var bounds = rex.flatMap { WindowServer.bounds(of: $0.number) }
         if bounds == nil {
             rex = pickRexWindow()
+            if rex != nil { refreshChrome() }
             bounds = rex.flatMap { WindowServer.bounds(of: $0.number) }
         }
         guard let target = rex, let bounds,
-              let primary = NSScreen.screens.first?.frame.height else { hide(); return }
-        let body = chrome.body(placement.rect, in: bounds)
-        guard body.width > 80, body.height > 60 else { hide(); return }
+              let primary = NSScreen.screens.first?.frame.height,
+              let body = chrome.body(placement, in: bounds) else { hide(); return }
         // Rex's palette and dialogs are windows of their own over the pane;
         // they must stay on top and keep the keyboard, so give way to them.
-        if !watching || ticks % 3 == 0 {
-            let covered = rexOverlay(covering: body, of: target)
-            if !covered && coveredByRex && placement.focused && rexIsActive { focusWhenShown = true }
-            coveredByRex = covered
+        if !shown || !watching || ticks % 3 == 0 || ticks % 10 == 0 {
+            let windows = WindowServer.list()
+            coveredByRex = rexOverlay(covering: body, of: target, windows: windows)
+            if NSApp.isActive, !coveredByRex, rexOverlay(covering: nil, of: target, windows: windows) {
+                focusWhenShown = false
+                activateRex()
+            }
         }
-        if coveredByRex { hide(); return }
+        if coveredByRex {
+            hideForRex()
+            return
+        }
         let frame = NSRect(x: body.minX.rounded(), y: (primary - body.maxY).rounded(),
                            width: body.width.rounded(), height: body.height.rounded())
-        if frame != lastFrame {
+        if frame != window.frame {
             window.setFrame(frame, display: true)
-            lastFrame = frame
         }
-        if root.layer?.cornerRadius != chrome.radius { root.layer?.cornerRadius = chrome.radius }
-        if !shown {
-            window.alphaValue = 0
-            window.order(.above, relativeTo: Int(target.number))
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.12
-                window.animator().alphaValue = 1
-            }
-        } else if ticks % 10 == 0 && !directlyAbove(target.number) {
+        let radius = placement.floating ? Chrome.cardRadius : chrome.radius
+        if root.layer?.cornerRadius != radius { root.layer?.cornerRadius = radius }
+        if !shown || ticks % 10 == 0 { syncPresentation(above: target) }
+        if focusWhenShown {
+            focusWhenShown = false
+            takeFocus()
+        }
+    }
+
+    func syncPresentation(above target: RexWindow) {
+        // AppKit can order a transient window out without changing Leaf's state.
+        let onScreen = shown && CGWindowID(exactly: window.windowNumber)
+            .flatMap { WindowServer.bounds(of: $0) } != nil
+        let previousLevel = window.level
+        if let app = NSWorkspace.shared.frontmostApplication { updateLevel(for: app.processIdentifier) }
+        if !onScreen || previousLevel != window.level {
+            window.alphaValue = 1
+            if window.level == .floating { window.orderFrontRegardless() }
+            else { window.order(.above, relativeTo: Int(target.number)) }
+            root.needsDisplay = true
+            focusTarget?.needsDisplay = true
+            window.displayIfNeeded()
+        } else if window.level == .normal && !directlyAbove(target.number) {
             window.order(.above, relativeTo: Int(target.number))
         }
         shown = true
-        if focusWhenShown {
-            focusWhenShown = false
-            // Only if the block still has Rex's focus and Rex is still in
-            // front: the person may have moved on while the pane was hidden.
-            if placement.focused, rexIsActive || NSApp.isActive { takeFocus() }
+    }
+
+    func updateLevel(for pid: pid_t) {
+        let level: NSWindow.Level = pid == rex?.pid || pid == getpid() ? .floating : .normal
+        guard window.level != level else { return }
+        window.level = level
+        if level == .normal, shown, let rex {
+            window.order(.above, relativeTo: Int(rex.number))
         }
     }
 
     /// Whether another window of Rex's, in front of its main window, overlaps
-    /// `body` (screen points, top-left origin): the palette, a dialog, or a
-    /// second Rex window.
-    func rexOverlay(covering body: CGRect, of rex: RexWindow) -> Bool {
-        for item in WindowServer.list() {
+    /// `body` (screen points, top-left origin). For keyboard focus, any
+    /// window in front of Rex can be taking input, even outside the pane.
+    func rexOverlay(covering body: CGRect?, of rex: RexWindow, windows: [[String: Any]] = WindowServer.list()) -> Bool {
+        for item in windows {
             guard let number = item[kCGWindowNumber as String] as? CGWindowID else { continue }
             // The list runs front to back: past Rex's window, nothing covers it.
             if number == rex.number { return false }
             guard item[kCGWindowOwnerPID as String] as? pid_t == rex.pid,
-                  item[kCGWindowLayer as String] as? Int == 0,
+                  let layer = item[kCGWindowLayer as String] as? Int,
+                  layer == NSWindow.Level.normal.rawValue || layer == NSWindow.Level.floating.rawValue
+                    || layer == NSWindow.Level.modalPanel.rawValue,
                   let dictionary = item[kCGWindowBounds as String] as? NSDictionary,
                   let bounds = CGRect(dictionaryRepresentation: dictionary) else { continue }
-            if bounds.intersects(body) { return true }
+            if body.map(bounds.intersects) ?? true { return true }
         }
         return false
     }
@@ -626,6 +525,12 @@ class PaneController: NSObject {
         shown = false
     }
 
+    func hideForRex() {
+        focusWhenShown = false
+        if NSApp.isActive { activateRex() }
+        hide()
+    }
+
     // MARK: Focus
 
     var rexIsActive: Bool {
@@ -639,8 +544,8 @@ class PaneController: NSObject {
         // A focus request kept for when the pane shows again is stale once
         // another block has focus.
         if !focused { focusWhenShown = false }
-        if focused && !wasFocusedInRex && rexIsActive {
-            takeFocus()
+        if focused && !wasFocusedInRex {
+            focusWhenShown = true
         } else if !focused && wasFocusedInRex && NSApp.isActive {
             // Rex moved focus to another pane, by a forwarded key or its API.
             activateRex()
@@ -648,17 +553,20 @@ class PaneController: NSObject {
     }
 
     func applicationActivated(_ note: Notification) {
-        guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-              app.processIdentifier == rex?.pid else { return }
-        // Rex raised its windows over this one; go back on top at once.
+        guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+        if app.processIdentifier != rex?.pid && app.processIdentifier != getpid() { updateLevel(for: app.processIdentifier) }
+        guard app.processIdentifier == rex?.pid else { return }
+        // Rex may have activated to open a palette or switch tabs. Leave the
+        // keyboard with Rex until it actually focuses this block again.
+        focusWhenShown = false
         guard displaysSession else { hide(); return }
-        if shown, let number = rex?.number { window.order(.above, relativeTo: Int(number)) }
-        if placement?.focused == true && Date().timeIntervalSince(forwardedAt) > 1 { takeFocus() }
+        refresh()
     }
 
     func takeFocus() {
-        guard displaysSession else { return }
-        guard shown else { focusWhenShown = true; return }
+        guard shown, placement?.focused == true, displaysSession, let rex,
+              rexIsActive || NSApp.isActive,
+              !rexOverlay(covering: nil, of: rex) else { return }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKey()
         if window.firstResponder == nil || window.firstResponder === window { window.makeFirstResponder(focusTarget) }
@@ -760,13 +668,15 @@ class PaneController: NSObject {
 
     func perform(_ binding: Binding) {
         guard let client = appClient else { return }
-        forwardedAt = Date()
         var input: [String: Any] = ["client_id": client, "action": binding.action, "session_id": session,
                                     "block_id": block, "origin": "key"]
         if let args = binding.args, !(args is NSNull) { input["args"] = args }
         // Actions that open Rex UI need Rex in front to take the typing.
         let staysHere = binding.action.hasPrefix("pane.resize") || binding.action == "pane.zoom"
-        if !staysHere { activateRex() }
+        if !staysHere {
+            focusWhenShown = false
+            activateRex()
+        }
         Rex.background { _ = Rex.call("client.perform", input) }
     }
 }

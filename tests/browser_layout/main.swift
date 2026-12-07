@@ -1,4 +1,4 @@
-// On macOS: xcrun swiftc src/browser.swift src/browser/surface.swift tests/browser_layout/main.swift -o /tmp/leaf-layout
+// On macOS: xcrun swiftc src/browser.swift src/rex-layout.swift src/browser/surface.swift tests/browser_layout/main.swift -o /tmp/leaf-layout
 import AppKit
 
 typealias Object = [String: Any]

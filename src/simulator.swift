@@ -3160,7 +3160,6 @@ final class SimulatorDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             return self.simulator.handleRexKey(event) ? nil : event
         }
         simulator.start()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.simulator.takeFocus() }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
