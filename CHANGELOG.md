@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `leaf rex links on` opens a Markdown path you `cmd`-click in Rex in a Leaf pane beside the pane you clicked in, on macOS. The next click replaces that pane. A small helper app becomes the default for Markdown and hands a file to the earlier default app when Rex isn't in front. `leaf rex links off` gives Markdown back to that app (#142).
+
 ## 0.20.5
 
 - **Leaf: Open Simulator…** in Rex asks for iOS or Android first, then lists that platform's devices. It replaces **Leaf: Open Android Simulator**.

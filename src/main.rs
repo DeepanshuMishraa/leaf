@@ -47,6 +47,7 @@ mod hue;
 mod keymap;
 mod kitty;
 mod linediff;
+mod links;
 mod look;
 mod margin;
 mod markdown;
@@ -158,6 +159,7 @@ macro_rules! usage {
        leaf comments [--json]
        leaf ask --title <name> [--question <text>]   (selection on stdin)
        leaf rex install | uninstall   add leaf to Rex's command palette
+       leaf rex links on | off  open Markdown cmd-clicked in Rex in a Leaf pane beside, on macOS
        leaf voice [name]        show or set the voice that reads aloud
        leaf voices              pick a voice from every voice there is
        leaf font list           list installed reader fonts
@@ -1496,6 +1498,9 @@ fn plugin_command(args: &[String]) -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        // leaf rex links on|off: a Markdown path cmd-clicked in Rex opens in
+        // a Leaf pane beside the pane it was clicked in.
+        Some("links") => links::command(&args[1..]),
         Some("install") => match plugin::install() {
             Ok(message) => {
                 println!("{message}");
@@ -1521,7 +1526,9 @@ fn plugin_command(args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
         Some(other) => {
-            eprintln!("leaf: unknown command {other}. Use leaf rex install or leaf rex uninstall.");
+            eprintln!(
+                "leaf: unknown command {other}. Use leaf rex install, leaf rex uninstall or leaf rex links on."
+            );
             ExitCode::from(2)
         }
     }
