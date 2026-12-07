@@ -568,6 +568,19 @@ fn board_command(path: &Path) -> ExitCode {
 fn main() -> ExitCode {
     memory::without_large_cache();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(target_os = "macos")]
+    if let [mode, path, signal] = args.as_slice()
+        && mode == "--rex-link-preview"
+    {
+        let signal = Path::new(signal);
+        let result = open_with_ready(
+            path,
+            Some(format::Format::Markdown),
+            Some(signal.join("ready")),
+        );
+        let _ = std::fs::create_dir(signal.join("finished"));
+        return result;
+    }
     #[cfg(target_os = "linux")]
     if let [mode, path, terminal] = args.as_slice()
         && mode == "--model-render-helper"
@@ -1091,6 +1104,14 @@ fn typed_open_command(args: &[String]) -> ExitCode {
 /// Reads `first`, in `format` when `--type` named one. Documents reached
 /// from it (links, neighbouring pictures) go by their own extensions.
 fn open(first: &str, format: Option<format::Format>) -> ExitCode {
+    open_with_ready(first, format, None)
+}
+
+fn open_with_ready(
+    first: &str,
+    format: Option<format::Format>,
+    mut ready: Option<PathBuf>,
+) -> ExitCode {
     let mut format = format;
     let config = match config::load() {
         Ok(config) => config,
@@ -1218,6 +1239,9 @@ fn open(first: &str, format: Option<format::Format>) -> ExitCode {
         options.watch = watch;
         options.start_viewport = viewport;
         options.start_notice = notice;
+        if let Some(ready) = ready.take() {
+            options.on_first_draw = Some(Box::new(move || std::fs::create_dir(ready)));
+        }
         let result = viewer::run(doc, options, &mut history);
         if let Some(message) = failure.borrow().as_ref() {
             eprintln!("leaf: {message}");
@@ -1498,8 +1522,8 @@ fn plugin_command(args: &[String]) -> ExitCode {
                 ExitCode::from(2)
             }
         },
-        // leaf rex links on|off: a Markdown path cmd-clicked in Rex opens in
-        // a Leaf pane beside the pane it was clicked in.
+        // leaf rex links on|off: a Markdown path cmd-clicked in Rex opens
+        // beside the focused pane.
         Some("links") => links::command(&args[1..]),
         Some("install") => match plugin::install() {
             Ok(message) => {

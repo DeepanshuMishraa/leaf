@@ -6,12 +6,17 @@
 // the files are handed on.
 //
 // `leaf-links handler` prints the default app for Markdown and
-// `leaf-links set-handler ID` changes it, for `leaf rex links on` and `off`.
+// `leaf-links set-handler ID` changes it, and `restore-handler` undoes it
+// if Leaf Links is still the default.
 
 import AppKit
 import UniformTypeIdentifiers
 
-let markdown = UTType("net.daringfireball.markdown")!
+let markdown = UTType("net.daringfireball.markdown")
+  ?? UTType(importedAs: "net.daringfireball.markdown", conformingTo: .plainText)
+let workspace = NSWorkspace.shared
+let rexBundleID = "com.superlogical.rex"
+let textEditBundleID = "com.apple.TextEdit"
 
 @main
 enum LeafLinks {
@@ -19,10 +24,22 @@ enum LeafLinks {
     let args = Array(CommandLine.arguments.dropFirst())
     switch args.first {
     case "handler":
-      let app = NSWorkspace.shared.urlForApplication(toOpen: markdown)
-      print(app.flatMap { Bundle(url: $0)?.bundleIdentifier } ?? "")
+      print(defaultHandler() ?? "")
     case "set-handler" where args.count == 2:
       exit(setHandler(args[1]) ? 0 : 1)
+    case "restore-handler" where args.count == 3:
+      if let current = defaultHandler(), current.caseInsensitiveCompare(args[1]) != .orderedSame {
+        return
+      }
+      let saved = args[2]
+      let replacement = workspace.urlForApplication(withBundleIdentifier: saved) == nil
+        ? textEditBundleID : saved
+      guard setHandler(replacement) else { exit(1) }
+      guard defaultHandler()?.caseInsensitiveCompare(replacement) == .orderedSame else {
+        report("macOS did not switch the Markdown default to \(replacement)")
+        exit(1)
+      }
+      print(replacement)
     default:
       let delegate = Delegate()
       NSApplication.shared.delegate = delegate
@@ -30,16 +47,24 @@ enum LeafLinks {
     }
   }
 
+  static func defaultHandler() -> String? {
+    workspace.urlForApplication(toOpen: markdown).flatMap { Bundle(url: $0)?.bundleIdentifier }
+  }
+
+  static func report(_ message: String) {
+    FileHandle.standardError.write(Data((message + "\n").utf8))
+  }
+
   /// Makes the app `bundleID` the default for Markdown. macOS may ask the
   /// person to confirm first.
   static func setHandler(_ bundleID: String) -> Bool {
-    guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
-      FileHandle.standardError.write("no app has the identifier \(bundleID)\n".data(using: .utf8)!)
+    guard let app = workspace.urlForApplication(withBundleIdentifier: bundleID) else {
+      report("no app has the identifier \(bundleID)")
       return false
     }
     var finished = false
     var failure: Error?
-    NSWorkspace.shared.setDefaultApplication(at: app, toOpen: markdown) { error in
+    workspace.setDefaultApplication(at: app, toOpen: markdown) { error in
       DispatchQueue.main.async {
         failure = error
         finished = true
@@ -50,7 +75,9 @@ enum LeafLinks {
       RunLoop.current.run(until: Date().addingTimeInterval(0.05))
     }
     if let failure {
-      FileHandle.standardError.write("\(failure.localizedDescription)\n".data(using: .utf8)!)
+      report(failure.localizedDescription)
+    } else if !finished {
+      report("timed out waiting for macOS to change the Markdown default")
     }
     return finished && failure == nil
   }
@@ -66,18 +93,18 @@ final class Delegate: NSObject, NSApplicationDelegate {
   var quit: DispatchWorkItem?
 
   func application(_ application: NSApplication, open urls: [URL]) {
-    let front = NSWorkspace.shared.frontmostApplication
-    let rex =
-      front?.bundleIdentifier?.hasPrefix("com.superlogical.rex") == true
-      ? front?.processIdentifier : nil
+    let front = workspace.frontmostApplication
     pending += urls.count
     quit?.cancel()
-    for file in urls {
-      work.async {
-        if !self.openInLeaf(file, rex: rex) { self.handOn(file) }
-        DispatchQueue.main.async {
-          self.pending -= 1
-          self.quitWhenIdle()
+    DispatchQueue.main.async {
+      let session = front.flatMap(self.currentRexSession)
+      for file in urls {
+        self.work.async {
+          if !self.openInLeaf(file, session: session) { self.handOn(file) }
+          DispatchQueue.main.async {
+            self.pending -= 1
+            self.quitWhenIdle()
+          }
         }
       }
     }
@@ -97,37 +124,47 @@ final class Delegate: NSObject, NSApplicationDelegate {
     DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: item)
   }
 
-  /// Sends `file` to leaf when the Rex app `rex` was in front, with the
-  /// clipboard put back as it was, since leaf reads the focused pane's ID
-  /// from it. Runs on `work`.
-  func openInLeaf(_ file: URL, rex: pid_t?) -> Bool {
-    guard let rex, let leaf = info["LeafBinary"] as? String else { return false }
-    let (saved, before) = DispatchQueue.main.sync { () -> ([NSPasteboardItem], Int) in
-      let board = NSPasteboard.general
-      let items = (board.pasteboardItems ?? []).map { item -> NSPasteboardItem in
-        let copy = NSPasteboardItem()
-        for type in item.types {
-          if let data = item.data(forType: type) { copy.setData(data, forType: type) }
-        }
-        return copy
-      }
-      return (items, board.changeCount)
+  func currentRexSession(_ front: NSRunningApplication) -> String? {
+    guard front.bundleIdentifier == rexBundleID,
+      workspace.frontmostApplication?.processIdentifier == front.processIdentifier
+    else {
+      return nil
     }
-    let opened = run(leaf, ["rex", "links", "open", String(rex), file.path])
-    DispatchQueue.main.sync {
-      let board = NSPasteboard.general
-      if board.changeCount != before {
-        board.clearContents()
-        if !saved.isEmpty { board.writeObjects(saved) }
-      }
-    }
-    return opened
+    let script = NSAppleScript(source: """
+      with timeout of 3 seconds
+        tell application id "\(rexBundleID)"
+          set activeSession to current session
+          if activeSession is missing value then return ""
+          if remote of activeSession then return ""
+          return id of activeSession
+        end tell
+      end timeout
+      """)
+    let session = script?.executeAndReturnError(nil).stringValue
+    guard workspace.frontmostApplication?.processIdentifier == front.processIdentifier,
+      let session, !session.isEmpty
+    else { return nil }
+    return session
+  }
+
+  func openInLeaf(_ file: URL, session: String?) -> Bool {
+    guard let session, let leaf = info["LeafBinary"] as? String else { return false }
+    return run(leaf, ["rex", "links", "open", session, file.path])
   }
 
   /// Opens `file` in the app that was the default for Markdown before.
   func handOn(_ file: URL) {
-    let fallback = info["LeafLinksFallback"] as? String ?? "com.apple.TextEdit"
-    _ = run("/usr/bin/open", ["-b", fallback, file.path])
+    let fallback = info["LeafLinksFallback"] as? String ?? textEditBundleID
+    if run("/usr/bin/open", ["-b", fallback, file.path]) { return }
+    if fallback != textEditBundleID && run("/usr/bin/open", ["-b", textEditBundleID, file.path]) {
+      return
+    }
+    NSLog("Leaf Links could not open %@", file.path)
+    let message = "No Markdown editor could open \(file.lastPathComponent)."
+    _ = CFUserNotificationDisplayNotice(
+      0, CFOptionFlags(kCFUserNotificationCautionAlertLevel),
+      nil, nil, nil, "Leaf Links" as CFString, message as CFString, nil
+    )
   }
 
   func run(_ program: String, _ args: [String]) -> Bool {

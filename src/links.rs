@@ -1,5 +1,5 @@
 //! `leaf rex links on|off`: on macOS, a Markdown path `cmd`-clicked in Rex
-//! opens in a Leaf pane beside the pane it was clicked in. Rex hands a
+//! opens in a Leaf pane beside the focused pane. Rex hands a
 //! clicked file path to the default app for its type and tells its plugins
 //! nothing, so `on` makes a small helper app (src/links.swift) the default
 //! app for Markdown. When Rex is in front, the helper sends the file to
@@ -27,8 +27,7 @@ pub fn command(args: &[String]) -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("on") => on(),
         Some("off") => off(),
-        // The helper's way in: the Rex app in front, by its process ID, and
-        // the file a click handed it.
+        // The helper passes the session Rex is showing and the opened file.
         Some("open") if args.len() == 3 => open(&args[1], &args[2]).map(|()| String::new()),
         _ => {
             eprintln!("leaf: use leaf rex links on, or leaf rex links off to undo it.");
@@ -76,6 +75,19 @@ fn info_plist(binary: &str, fallback: &str) -> String {
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSBackgroundOnly</key><true/>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Leaf Links asks Rex which session is open so it can show Markdown next to the focused pane.</string>
+  <key>UTImportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>net.daringfireball.markdown</string>
+      <key>UTTypeConformsTo</key><array><string>public.plain-text</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key><array><string>md</string><string>markdown</string></array>
+      </dict>
+    </dict>
+  </array>
   <key>CFBundleDocumentTypes</key>
   <array>
     <dict>
@@ -103,22 +115,23 @@ fn fallback_in(plist: &str) -> Option<String> {
     (!value.is_empty()).then(|| xml_unescape(value))
 }
 
-/// The app to hand files to when Rex isn't in front: the default for
-/// Markdown now, unless that is already the helper, whose own fallback
-/// then stays.
 fn fallback(current: &str, earlier: Option<String>) -> String {
-    let current = current.trim();
-    if current.is_empty() || current.eq_ignore_ascii_case(BUNDLE_ID) {
-        earlier.unwrap_or_else(|| TEXTEDIT.to_owned())
-    } else {
-        current.to_owned()
-    }
+    earlier
+        .or_else(|| {
+            let current = current.trim();
+            (!current.is_empty() && !current.eq_ignore_ascii_case(BUNDLE_ID))
+                .then(|| current.to_owned())
+        })
+        .unwrap_or_else(|| TEXTEDIT.to_owned())
 }
 
-/// The pane ID that `pane.copy_id` put on the clipboard.
-fn pane_id(clipboard: &str) -> Option<&str> {
-    let id = clipboard.trim();
-    (id.starts_with("block:") && !id.contains(char::is_whitespace)).then_some(id)
+fn focused_pane(view: &Value) -> Option<&str> {
+    let active = view["active_window_id"].as_str()?;
+    let window = view["windows"]
+        .as_array()?
+        .iter()
+        .find(|window| window["window_id"].as_str() == Some(active))?;
+    window["focused_block_id"].as_str()
 }
 
 /// The pane an earlier click opened, in the same window as `pane`.
@@ -133,17 +146,6 @@ fn previous_pane(listed: &Value, pane: &str) -> Option<String> {
             && block["window_id"].as_str() == Some(window)
             && block["placement"].as_str() == Some("placed")
     })?["block_id"]
-        .as_str()
-        .map(str::to_owned)
-}
-
-/// The ID of the Rex app client whose process is `pid`.
-fn app_client(listed: &Value, pid: &str) -> Option<String> {
-    let pid: i64 = pid.parse().ok()?;
-    listed["clients"].as_array()?.iter().find(|client| {
-        client["info"]["kind"].as_str() == Some("app")
-            && client["principal"]["pid"].as_i64() == Some(pid)
-    })?["client_id"]
         .as_str()
         .map(str::to_owned)
 }
@@ -231,7 +233,7 @@ fn on() -> Result<String, String> {
     )?;
     output(&helper, &["set-handler", BUNDLE_ID])?;
     Ok(format!(
-        "Leaf Links is on. A Markdown path you cmd-click in Rex opens in a Leaf pane beside the pane you clicked in. Anywhere else, Markdown opens in {fallback} as before. If macOS asks, choose to use Leaf Links for Markdown files. Run `leaf rex links off` to undo it."
+        "Leaf Links is on. A Markdown path you cmd-click in Rex opens in a Leaf pane beside the focused pane. Allow Leaf Links to ask Rex for its active session if macOS prompts. Run `leaf rex links off` to undo it."
     ))
 }
 
@@ -240,81 +242,95 @@ fn off() -> Result<String, String> {
     let app = bundle()?;
     let plist = std::fs::read_to_string(app.join("Contents/Info.plist"))
         .map_err(|_| "Leaf Links isn't on, so there's nothing to undo.".to_owned())?;
-    let fallback = fallback_in(&plist).unwrap_or_else(|| TEXTEDIT.to_owned());
-    let helper = app.join("Contents/MacOS/leaf-links");
-    // The earlier app may be gone by now; TextEdit is always there.
-    let given = [fallback.as_str(), TEXTEDIT]
-        .into_iter()
-        .find(|id| output(&helper, &["set-handler", id]).is_ok());
+    let fallback = fallback("", fallback_in(&plist));
+    if HELPER.is_empty() {
+        return Err("this leaf was built without the Leaf Links helper. Reinstall leaf and retry `leaf rex links off`.".into());
+    }
+    // Use this build's helper even when the installed app is an older build.
+    use std::os::unix::fs::PermissionsExt;
+    let temporary = tempfile::tempdir().map_err(|e| format!("couldn't stage the helper: {e}"))?;
+    let helper = temporary.path().join("leaf-links");
+    std::fs::write(&helper, HELPER)
+        .and_then(|()| std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)))
+        .map_err(|e| format!("couldn't stage the helper: {e}"))?;
+    let restored = output(&helper, &["restore-handler", BUNDLE_ID, &fallback]).map_err(|e| {
+        format!("Leaf Links is still installed. Retry `leaf rex links off` after resolving this error: {e}")
+    })?;
     let _ = output(
         std::path::Path::new(LSREGISTER),
         &["-u", &app.display().to_string()],
     );
     std::fs::remove_dir_all(&app).map_err(|e| format!("couldn't remove {}: {e}", app.display()))?;
-    const PICK: &str = "To choose another app, select a Markdown file in Finder, choose File > Get Info, pick the app under Open with, then click Change All.";
-    match given {
-        Some(id) if id == fallback => Ok(format!(
-            "Leaf Links is off. Markdown opens in {fallback} again. If macOS asks, confirm it."
+    match restored.trim() {
+        "" => Ok("Leaf Links is off. Your current Markdown app is still the default.".into()),
+        id if id == fallback => Ok(format!(
+            "Leaf Links is off. Markdown opens in {fallback} again."
         )),
-        Some(_) => Ok(format!(
-            "Leaf Links is off. {fallback} isn't installed anymore, so Markdown opens in TextEdit. {PICK}"
-        )),
-        None => Err(format!(
-            "Leaf Links is removed, but macOS didn't take a new default app for Markdown. {PICK}"
+        _ => Ok(format!(
+            "Leaf Links is off. {fallback} isn't installed anymore, so Markdown opens in TextEdit."
         )),
     }
 }
 
-/// Opens `path` in a Leaf pane beside the pane focused in the Rex app whose
-/// process is `rex_pid`, in place of the one an earlier click opened there.
 #[cfg(target_os = "macos")]
-fn open(rex_pid: &str, path: &str) -> Result<(), String> {
+fn open(session: &str, path: &str) -> Result<(), String> {
+    use std::time::{Duration, Instant};
+
     use crate::agent::{rex_output, rex_run};
 
     let owned = |args: &[&str]| args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
-    let clients = rex_output(&owned(&["client", "ls", "--json"]))?;
-    let clients: Value = serde_json::from_str(&clients)
-        .map_err(|e| format!("rex client ls printed no JSON: {e}"))?;
-    let client = app_client(&clients, rex_pid)
-        .ok_or("the Rex app in front isn't connected to this Mac's Rex server")?;
-    // Rex has no call that names the app's focused pane, but the app's own
-    // Copy Pane ID action puts it on the clipboard. The helper saved the
-    // clipboard before calling this and puts it back after. Emptied first,
-    // so an ID copied earlier is never taken for the focused pane.
-    let emptied = std::process::Command::new("/usr/bin/pbcopy")
-        .stdin(std::process::Stdio::null())
-        .status()
-        .map_err(|e| format!("couldn't empty the clipboard: {e}"))?;
-    if !emptied.success() {
-        return Err("couldn't empty the clipboard".into());
-    }
-    rex_run(
-        &owned(&["-C", &client, "do", "--timeout", "4s", "pane.copy_id"]),
-        None,
-    )?;
-    let copied = std::process::Command::new("/usr/bin/pbpaste")
-        .output()
-        .map_err(|e| format!("couldn't read the clipboard: {e}"))?;
-    let copied = String::from_utf8_lossy(&copied.stdout);
-    let pane = pane_id(&copied)
-        .ok_or("Rex didn't say which pane is focused")?
-        .to_owned();
-    let listed = rex_output(&owned(&["block", "ls", "-s", &pane, "--json"]))?;
+    let view = rex_output(&owned(&["session", "inspect", "--json", "--", session]))?;
+    let view: Value = serde_json::from_str(&view)
+        .map_err(|e| format!("rex session inspect printed no JSON: {e}"))?;
+    let pane = focused_pane(&view).ok_or("the Rex session has no focused pane")?;
+    let listed = rex_output(&owned(&["block", "ls", "-s", pane, "--json"]))?;
     let listed: Value =
         serde_json::from_str(&listed).map_err(|e| format!("rex block ls printed no JSON: {e}"))?;
-    let previous = previous_pane(&listed, &pane);
+    let previous = previous_pane(&listed, pane);
     let leaf = std::env::current_exe().map_err(|e| format!("couldn't find this leaf: {e}"))?;
+    let signal = tempfile::tempdir().map_err(|e| format!("couldn't prepare the preview: {e}"))?;
     let dir = std::path::Path::new(path)
         .parent()
         .map(|dir| dir.display().to_string())
         .unwrap_or_default();
     let leaf = leaf.display().to_string();
-    let mut split = owned(&["split", "-b", &pane, "--split=right", "--label", LABEL]);
+    let mut split = owned(&[
+        "split",
+        "-b",
+        pane,
+        "--split=right",
+        "--focus=false",
+        "--label",
+        LABEL,
+        "--json",
+    ]);
     if !dir.is_empty() {
         split.extend(owned(&["-c", &dir]));
     }
-    split.extend(owned(&["--", &leaf, "open", path]));
-    rex_run(&split, None)?;
+    split.extend(owned(&[
+        "--",
+        &leaf,
+        "--rex-link-preview",
+        path,
+        &signal.path().to_string_lossy(),
+    ]));
+    let created = rex_output(&split)?;
+    let created: Value =
+        serde_json::from_str(&created).map_err(|e| format!("rex split printed no JSON: {e}"))?;
+    let preview = created["block_ids"][0]
+        .as_str()
+        .ok_or("Rex didn't report the new preview pane")?;
+
+    let ready = signal.path().join("ready");
+    let finished = signal.path().join("finished");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ready.is_dir() && !finished.is_dir() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if !ready.is_dir() {
+        let _ = rex_run(&owned(&["block", "close", preview]), None);
+        return Err("Leaf couldn't start the Markdown preview".into());
+    }
     if let Some(previous) = previous {
         // The new pane is already up, so a pane that won't close only
         // leaves one more to close by hand.
@@ -334,7 +350,7 @@ fn off() -> Result<String, String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn open(_rex_pid: &str, _path: &str) -> Result<(), String> {
+fn open(_session: &str, _path: &str) -> Result<(), String> {
     on().map(|_| ())
 }
 
@@ -377,31 +393,28 @@ mod tests {
             fallback("APP.DIPXSY.LEAF.LINKS", Some("dev.zed.Zed".into())),
             "dev.zed.Zed"
         );
+        assert_eq!(
+            fallback("com.example.new-default", Some("dev.zed.Zed".into())),
+            "dev.zed.Zed"
+        );
         assert_eq!(fallback("", None), TEXTEDIT);
         assert_eq!(fallback("app.dipxsy.leaf.links", None), TEXTEDIT);
     }
 
     #[test]
-    fn the_rex_app_in_front_is_found_by_its_process() {
-        let listed = json!({ "clients": [
-            { "client_id": "client:cli", "info": { "kind": "cli" }, "principal": { "pid": 7 } },
-            { "client_id": "client:mac", "info": { "kind": "app" }, "principal": { "pid": 7 } },
-            { "client_id": "client:other", "info": { "kind": "app" }, "principal": { "pid": 9 } },
-            { "client_id": "client:bare", "principal": { "pid": 11 } },
-        ]});
-        assert_eq!(app_client(&listed, "7").as_deref(), Some("client:mac"));
-        assert_eq!(app_client(&listed, "9").as_deref(), Some("client:other"));
-        assert_eq!(app_client(&listed, "11"), None);
-        assert_eq!(app_client(&listed, "12"), None);
-        assert_eq!(app_client(&listed, "not a pid"), None);
-    }
-
-    #[test]
-    fn only_a_pane_id_is_taken_from_the_clipboard() {
-        assert_eq!(pane_id("block:01a2\n"), Some("block:01a2"));
-        assert_eq!(pane_id("hello"), None);
-        assert_eq!(pane_id("block:1 and more"), None);
-        assert_eq!(pane_id(""), None);
+    fn reads_only_the_focused_pane_of_the_active_window() {
+        let mut view = json!({
+            "active_window_id": "window:2",
+            "windows": [
+                { "window_id": "window:1", "focused_block_id": "block:earlier" },
+                { "window_id": "window:2", "focused_block_id": "block:active" },
+            ],
+        });
+        assert_eq!(focused_pane(&view), Some("block:active"));
+        view["windows"][1]["focused_block_id"] = Value::Null;
+        assert_eq!(focused_pane(&view), None);
+        view["active_window_id"] = json!("window:gone");
+        assert_eq!(focused_pane(&view), None);
     }
 
     #[test]
