@@ -149,7 +149,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
 
   func openInLeaf(_ file: URL, session: String?) -> Bool {
     guard let session, let leaf = info["LeafBinary"] as? String else { return false }
-    return run(leaf, ["rex", "links", "open", session, file.path])
+    return run(leaf, ["rex", "links", "open", session, file.path], report: notice)
   }
 
   /// Opens `file` in the app that was the default for Markdown before.
@@ -160,21 +160,35 @@ final class Delegate: NSObject, NSApplicationDelegate {
       return
     }
     NSLog("Leaf Links could not open %@", file.path)
-    let message = "No Markdown editor could open \(file.lastPathComponent)."
+    notice("No Markdown editor could open \(file.lastPathComponent).")
+  }
+
+  func notice(_ message: String) {
     _ = CFUserNotificationDisplayNotice(
-      0, CFOptionFlags(kCFUserNotificationCautionAlertLevel),
+      8, CFOptionFlags(kCFUserNotificationCautionAlertLevel),
       nil, nil, nil, "Leaf Links" as CFString, message as CFString, nil
     )
   }
 
-  func run(_ program: String, _ args: [String]) -> Bool {
+  func run(_ program: String, _ args: [String], report: ((String) -> Void)? = nil) -> Bool {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: program)
     process.arguments = args
-    process.standardOutput = FileHandle.nullDevice
+    let pipe = report.map { _ in Pipe() }
+    if let pipe {
+      process.standardOutput = pipe
+    } else {
+      process.standardOutput = FileHandle.nullDevice
+    }
     process.standardError = FileHandle.nullDevice
     guard (try? process.run()) != nil else { return false }
+    let message = pipe.map {
+      String(decoding: $0.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
     process.waitUntilExit()
-    return process.terminationStatus == 0
+    guard process.terminationReason == .exit, process.terminationStatus == 0 else { return false }
+    if let message, !message.isEmpty { report?(message) }
+    return true
   }
 }

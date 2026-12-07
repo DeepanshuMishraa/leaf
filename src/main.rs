@@ -609,7 +609,7 @@ fn main() -> ExitCode {
         Some("version" | "--version" | "-V" | "upgrade" | "update")
     ) && !matches!(args.as_slice(), [rex, links, ..] if matches!(rex.as_str(), "rex" | "plugin") && links == "links")
     {
-        let _ = links::prepare();
+        let _ = links::prepare(false);
     }
     let Some((command, rest)) = args.split_first() else {
         if std::io::stdout().is_terminal() {
@@ -722,7 +722,7 @@ fn main() -> ExitCode {
         "version" | "--version" | "-V" => {
             #[cfg(target_os = "macos")]
             if std::env::var_os("LEAF_PREPARE_REX_LINKS").is_some_and(|value| value == "1")
-                && let Err(error) = links::prepare()
+                && let Err(error) = links::prepare(true)
             {
                 eprintln!("leaf: {error}");
                 return ExitCode::FAILURE;

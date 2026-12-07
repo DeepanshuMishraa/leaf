@@ -198,7 +198,8 @@ main() {
   case "$target" in
     *-apple-darwin)
       if ! LEAF_PREPARE_REX_LINKS=1 "$dest" version >/dev/null; then
-        say "Leaf Links setup will retry the next time Leaf runs."
+        quoted=$(printf '%s' "$dest" | sed "s/'/'\\\\''/g")
+        printf "leaf: Leaf Links setup failed. Retry with: LEAF_PREPARE_REX_LINKS=1 '%s' version\n" "$quoted" >&2
       fi
       ;;
   esac

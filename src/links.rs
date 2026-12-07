@@ -33,7 +33,7 @@ pub fn command(args: &[String]) -> ExitCode {
         Some("on") => on(),
         Some("off") => off(),
         // The helper passes the session Rex is showing and the opened file.
-        Some("open") if args.len() == 3 => open(&args[1], &args[2]).map(|()| String::new()),
+        Some("open") if args.len() == 3 => open(&args[1], &args[2]),
         _ => {
             eprintln!("leaf: use leaf rex links on, or leaf rex links off to undo it.");
             return ExitCode::from(2);
@@ -145,20 +145,26 @@ fn focused_pane(view: &Value) -> Option<&str> {
     window["focused_block_id"].as_str()
 }
 
-/// The pane an earlier click opened, in the same window as `pane`.
-fn previous_pane(listed: &Value, pane: &str) -> Option<String> {
-    let blocks = listed["blocks"].as_array()?;
-    let window = blocks
+fn previous_previews<'a>(listed: &'a Value, pane: &str) -> Vec<&'a str> {
+    let Some(blocks) = listed["blocks"].as_array() else {
+        return Vec::new();
+    };
+    let Some(window) = blocks
         .iter()
-        .find(|block| block["block_id"].as_str() == Some(pane))?["window_id"]
-        .as_str()?;
-    blocks.iter().find(|block| {
-        block["label"].as_str() == Some(LABEL)
-            && block["window_id"].as_str() == Some(window)
-            && block["placement"].as_str() == Some("placed")
-    })?["block_id"]
-        .as_str()
-        .map(str::to_owned)
+        .find(|block| block["block_id"].as_str() == Some(pane))
+        .and_then(|block| block["window_id"].as_str())
+    else {
+        return Vec::new();
+    };
+    blocks
+        .iter()
+        .filter(|block| {
+            block["label"].as_str() == Some(LABEL)
+                && block["window_id"].as_str() == Some(window)
+                && block["placement"].as_str() == Some("placed")
+        })
+        .filter_map(|block| block["block_id"].as_str())
+        .collect()
 }
 
 #[cfg(target_os = "macos")]
@@ -195,19 +201,36 @@ fn output(program: &std::path::Path, args: &[&str]) -> Result<String, String> {
 }
 
 #[cfg(target_os = "macos")]
-fn bundle_lock(app: &Path) -> Result<fs::File, String> {
+fn bundle_lockfile(app: &Path) -> Result<fs::File, String> {
     let parent = app.parent().expect("the helper bundle has a parent");
     fs::create_dir_all(parent)
         .map_err(|e| format!("couldn't create the Leaf Links folder: {e}"))?;
-    let lock = fs::OpenOptions::new()
+    fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(parent.join(".leaf-links.lock"))
-        .map_err(|e| format!("couldn't open the Leaf Links lock: {e}"))?;
+        .map_err(|e| format!("couldn't open the Leaf Links lock: {e}"))
+}
+
+#[cfg(target_os = "macos")]
+fn bundle_lock(app: &Path) -> Result<fs::File, String> {
+    let lock = bundle_lockfile(app)?;
     lock.lock()
         .map_err(|e| format!("couldn't lock Leaf Links: {e}"))?;
     Ok(lock)
+}
+
+#[cfg(target_os = "macos")]
+fn read_bundle_plist(path: &Path) -> Result<String, String> {
+    match fs::read_to_string(path) {
+        Ok(plist) => Ok(plist),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(format!(
+            "couldn't read Leaf Links settings at {}: {e}",
+            path.display()
+        )),
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -269,22 +292,31 @@ fn leaf_binary() -> Result<PathBuf, String> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn prepare() -> Result<(), String> {
+pub fn prepare(wait_for_lock: bool) -> Result<(), String> {
     if HELPER.is_empty() {
         return Ok(());
     }
     let app = bundle()?;
     let binary = leaf_binary()?;
     let plist = app.join("Contents/Info.plist");
-    let installed = fs::read_to_string(&plist).unwrap_or_default();
+    let installed = read_bundle_plist(&plist)?;
     let fallback = fallback_in(&installed).unwrap_or_default();
     if installed == info_plist(&binary.to_string_lossy(), &fallback)
         && app.join("Contents/MacOS/leaf-links").is_file()
     {
         return Ok(());
     }
-    let _lock = bundle_lock(&app)?;
-    let installed = fs::read_to_string(plist).unwrap_or_default();
+    let _lock = if wait_for_lock {
+        bundle_lock(&app)?
+    } else {
+        let lock = bundle_lockfile(&app)?;
+        match lock.try_lock() {
+            Ok(()) => lock,
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(()),
+            Err(e) => return Err(format!("couldn't lock Leaf Links: {e}")),
+        }
+    };
+    let installed = read_bundle_plist(&plist)?;
     let fallback = fallback_in(&installed);
     if let Some(owner) = plist_string(&installed, "LeafBinary").map(PathBuf::from)
         && fallback.is_some()
@@ -305,7 +337,7 @@ fn on() -> Result<String, String> {
     let app = bundle()?;
     let _lock = bundle_lock(&app)?;
     let binary = leaf_binary()?;
-    let installed = fs::read_to_string(app.join("Contents/Info.plist")).unwrap_or_default();
+    let installed = read_bundle_plist(&app.join("Contents/Info.plist"))?;
     let earlier = fallback_in(&installed);
     install_bundle(&app, &binary, earlier.as_deref().unwrap_or_default())?;
     let helper = app.join("Contents/MacOS/leaf-links");
@@ -320,8 +352,7 @@ fn on() -> Result<String, String> {
 fn off() -> Result<String, String> {
     let app = bundle()?;
     let _lock = bundle_lock(&app)?;
-    let plist = std::fs::read_to_string(app.join("Contents/Info.plist"))
-        .map_err(|_| "Leaf Links isn't on, so there's nothing to undo.".to_owned())?;
+    let plist = read_bundle_plist(&app.join("Contents/Info.plist"))?;
     let Some(fallback) = fallback_in(&plist) else {
         return Ok("Leaf Links is already off.".into());
     };
@@ -355,20 +386,81 @@ fn off() -> Result<String, String> {
 }
 
 #[cfg(target_os = "macos")]
-fn open(session: &str, path: &str) -> Result<(), String> {
+fn rex_request(args: &[&str], deadline: std::time::Instant) -> Result<String, String> {
+    use std::{
+        io::{Read, Seek},
+        os::unix::process::CommandExt,
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+
+    let operation = args.iter().take(2).copied().collect::<Vec<_>>().join(" ");
+    let timed_out = || format!("rex {operation} timed out");
+    let deadline = deadline.min(Instant::now() + Duration::from_secs(3));
+    if Instant::now() >= deadline {
+        return Err(timed_out());
+    }
+
+    let program = crate::agent::rex_program()?;
+    // File-backed output keeps the deadline independent of pipe readers or descendants.
+    let run = || -> std::io::Result<_> {
+        let stdout = tempfile::tempfile()?;
+        let stderr = tempfile::tempfile()?;
+        let child = Command::new(program)
+            .arg("--autostart=false")
+            .args(args)
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(stdout.try_clone()?)
+            .stderr(stderr.try_clone()?)
+            .spawn()?;
+        Ok((child, stdout, stderr))
+    };
+    let (mut child, stdout, stderr) =
+        run().map_err(|e| format!("couldn't run rex {operation}: {e}"))?;
+    let status = loop {
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|e| format!("couldn't wait for rex {operation}: {e}"))?
+        {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            // Rex is the leader of the process group created above.
+            unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
+            let _ = child.wait();
+            return Err(timed_out());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut output = if status.success() { stdout } else { stderr };
+    let mut bytes = Vec::new();
+    output
+        .rewind()
+        .and_then(|()| output.read_to_end(&mut bytes))
+        .map_err(|e| format!("couldn't read rex {operation} output: {e}"))?;
+    let output = String::from_utf8_lossy(&bytes);
+    if status.success() {
+        Ok(output.into_owned())
+    } else {
+        Err(format!("rex {operation} failed: {}", output.trim()))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn open(session: &str, path: &str) -> Result<String, String> {
     use std::time::{Duration, Instant};
 
-    use crate::agent::{rex_output, rex_run};
-
-    let owned = |args: &[&str]| args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
-    let view = rex_output(&owned(&["session", "inspect", "--json", "--", session]))?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let rex = |args: &[&str]| rex_request(args, deadline);
+    let view = rex(&["session", "inspect", "--json", "--", session])?;
     let view: Value = serde_json::from_str(&view)
         .map_err(|e| format!("rex session inspect printed no JSON: {e}"))?;
     let pane = focused_pane(&view).ok_or("the Rex session has no focused pane")?;
-    let listed = rex_output(&owned(&["block", "ls", "-s", pane, "--json"]))?;
+    let listed = rex(&["block", "ls", "-s", pane, "--json"])?;
     let listed: Value =
         serde_json::from_str(&listed).map_err(|e| format!("rex block ls printed no JSON: {e}"))?;
-    let previous = previous_pane(&listed, pane);
+    let previous = previous_previews(&listed, pane);
     let leaf = std::env::current_exe().map_err(|e| format!("couldn't find this leaf: {e}"))?;
     let signal = tempfile::tempdir().map_err(|e| format!("couldn't prepare the preview: {e}"))?;
     let dir = std::path::Path::new(path)
@@ -376,7 +468,7 @@ fn open(session: &str, path: &str) -> Result<(), String> {
         .map(|dir| dir.display().to_string())
         .unwrap_or_default();
     let leaf = leaf.display().to_string();
-    let mut split = owned(&[
+    let mut split = vec![
         "split",
         "-b",
         pane,
@@ -385,18 +477,13 @@ fn open(session: &str, path: &str) -> Result<(), String> {
         "--label",
         LABEL,
         "--json",
-    ]);
+    ];
     if !dir.is_empty() {
-        split.extend(owned(&["-c", &dir]));
+        split.extend(["-c", &dir]);
     }
-    split.extend(owned(&[
-        "--",
-        &leaf,
-        "--rex-link-preview",
-        path,
-        &signal.path().to_string_lossy(),
-    ]));
-    let created = rex_output(&split)?;
+    let signal_path = signal.path().to_string_lossy();
+    split.extend(["--", &leaf, "--rex-link-preview", path, &signal_path]);
+    let created = rex(&split)?;
     let created: Value =
         serde_json::from_str(&created).map_err(|e| format!("rex split printed no JSON: {e}"))?;
     let preview = created["block_ids"][0]
@@ -405,20 +492,46 @@ fn open(session: &str, path: &str) -> Result<(), String> {
 
     let ready = signal.path().join("ready");
     let finished = signal.path().join("finished");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !ready.is_dir() && !finished.is_dir() && Instant::now() < deadline {
+    let ready_by = deadline.min(Instant::now() + Duration::from_secs(5));
+    while !ready.is_dir() && !finished.is_dir() && Instant::now() < ready_by {
         std::thread::sleep(Duration::from_millis(20));
     }
-    if !ready.is_dir() {
-        let _ = rex_run(&owned(&["block", "close", preview]), None);
+    if !ready.is_dir() || finished.is_dir() {
+        let _ = rex_request(
+            &["block", "close", preview],
+            Instant::now() + Duration::from_secs(3),
+        );
         return Err("Leaf couldn't start the Markdown preview".into());
     }
-    if let Some(previous) = previous {
-        // The new pane is already up, so a pane that won't close only
-        // leaves one more to close by hand.
-        let _ = rex_run(&owned(&["block", "close", &previous]), None);
+    let still_open: Vec<_> = previous
+        .into_iter()
+        .filter(|previous| rex(&["block", "close", previous]).is_err())
+        .collect();
+    if still_open.is_empty() {
+        return Ok(String::new());
     }
-    Ok(())
+    let listed = rex(&["block", "ls", "-s", preview, "--json"])
+        .ok()
+        .and_then(|json| serde_json::from_str::<Value>(&json).ok());
+    let remaining: Vec<_> = match listed.as_ref().and_then(|view| view["blocks"].as_array()) {
+        Some(blocks) => still_open
+            .into_iter()
+            .filter(|previous| {
+                blocks
+                    .iter()
+                    .any(|block| block["block_id"].as_str() == Some(*previous))
+            })
+            .collect(),
+        None => still_open,
+    };
+    Ok(if remaining.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "The new preview opened. Check these earlier Rex panes, which Leaf could not confirm were closed: {}.",
+            remaining.join(", ")
+        )
+    })
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -432,8 +545,8 @@ fn off() -> Result<String, String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn open(_session: &str, _path: &str) -> Result<(), String> {
-    on().map(|_| ())
+fn open(_session: &str, _path: &str) -> Result<String, String> {
+    on()
 }
 
 #[cfg(test)]
@@ -504,19 +617,30 @@ mod tests {
     }
 
     #[test]
-    fn the_earlier_pane_is_found_only_in_the_clicked_window() {
+    fn earlier_previews_are_found_only_in_the_clicked_window() {
         let listed = json!({ "blocks": [
             { "block_id": "block:agent", "window_id": "window:1", "label": "shell", "placement": "placed" },
             { "block_id": "block:old", "window_id": "window:1", "label": LABEL, "placement": "placed" },
+            { "block_id": "block:older", "window_id": "window:1", "label": LABEL, "placement": "placed" },
             { "block_id": "block:other", "window_id": "window:2", "label": LABEL, "placement": "placed" },
             { "block_id": "block:lone", "window_id": "window:3", "label": "shell", "placement": "placed" },
         ]});
         assert_eq!(
-            previous_pane(&listed, "block:agent").as_deref(),
-            Some("block:old")
+            previous_previews(&listed, "block:agent"),
+            ["block:old", "block:older"]
         );
-        assert_eq!(previous_pane(&listed, "block:lone"), None);
-        assert_eq!(previous_pane(&listed, "block:gone"), None);
-        assert_eq!(previous_pane(&json!({}), "block:agent"), None);
+        assert!(previous_previews(&listed, "block:lone").is_empty());
+        assert!(previous_previews(&listed, "block:gone").is_empty());
+        assert!(previous_previews(&json!({}), "block:agent").is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_missing_plist_and_an_unreadable_plist_are_treated_differently() {
+        let directory = tempfile::tempdir().unwrap();
+        let plist = directory.path().join("Info.plist");
+        assert_eq!(read_bundle_plist(&plist).unwrap(), "");
+        fs::write(&plist, [0xff]).unwrap();
+        assert!(read_bundle_plist(&plist).is_err());
     }
 }

@@ -234,7 +234,10 @@ pub fn run(check_only: bool) -> Result<Outcome, UpgradeFailed> {
         .status()
         .is_ok_and(|status| status.success())
     {
-        eprintln!("leaf: Leaf Links setup will retry the next time Leaf runs.");
+        eprintln!(
+            "leaf: Leaf Links setup failed. Retry with: LEAF_PREPARE_REX_LINKS=1 {} version",
+            crate::hook::shell_quote(&exe)
+        );
     }
     Ok(Outcome::Upgraded {
         from: current,
