@@ -358,6 +358,10 @@ jobs:
           echo "$said"
           test "$said" = "leaf $VERSION"
 
+      - name: Verify the bundled Leaf Links app
+        if: runner.os == 'macOS'
+        run: codesign --verify --strict "$HOME/Library/Application Support/leaf/Leaf Links.app"
+
       - name: Run install.sh again over the installed leaf
         shell: bash
         run: |

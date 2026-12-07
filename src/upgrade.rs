@@ -225,6 +225,17 @@ pub fn run(check_only: bool) -> Result<Outcome, UpgradeFailed> {
     spinner::step(&format!("Installing to {}", exe.display()), |_| {
         install(&archive, &exe, newest)
     })?;
+    #[cfg(target_os = "macos")]
+    if !Command::new(&exe)
+        .arg("version")
+        .env("LEAF_PREPARE_REX_LINKS", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+    {
+        eprintln!("leaf: Leaf Links setup will retry the next time Leaf runs.");
+    }
     Ok(Outcome::Upgraded {
         from: current,
         to: newest,

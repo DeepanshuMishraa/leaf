@@ -10,6 +10,11 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use std::process::ExitCode;
+#[cfg(target_os = "macos")]
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use serde_json::Value;
 
@@ -97,19 +102,25 @@ fn info_plist(binary: &str, fallback: &str) -> String {
       <key>LSItemContentTypes</key><array><string>net.daringfireball.markdown</string></array>
     </dict>
   </array>
+  <key>LeafVersion</key><string>{version}</string>
   <key>LeafBinary</key><string>{}</string>
   <key>LeafLinksFallback</key><string>{}</string>
 </dict>
 </plist>
 "#,
         xml_escape(binary),
-        xml_escape(fallback)
+        xml_escape(fallback),
+        version = env!("CARGO_PKG_VERSION"),
     )
 }
 
 /// The app an installed helper hands files to when Rex isn't in front.
 fn fallback_in(plist: &str) -> Option<String> {
-    let rest = plist.split("<key>LeafLinksFallback</key>").nth(1)?;
+    plist_string(plist, "LeafLinksFallback")
+}
+
+fn plist_string(plist: &str, key: &str) -> Option<String> {
+    let (_, rest) = plist.split_once(&format!("<key>{key}</key>"))?;
     let value = rest.trim_start().strip_prefix("<string>")?;
     let value = &value[..value.find("</string>")?];
     (!value.is_empty()).then(|| xml_unescape(value))
@@ -184,65 +195,136 @@ fn output(program: &std::path::Path, args: &[&str]) -> Result<String, String> {
 }
 
 #[cfg(target_os = "macos")]
-fn on() -> Result<String, String> {
-    use std::fs;
+fn bundle_lock(app: &Path) -> Result<fs::File, String> {
+    let parent = app.parent().expect("the helper bundle has a parent");
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("couldn't create the Leaf Links folder: {e}"))?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(parent.join(".leaf-links.lock"))
+        .map_err(|e| format!("couldn't open the Leaf Links lock: {e}"))?;
+    lock.lock()
+        .map_err(|e| format!("couldn't lock Leaf Links: {e}"))?;
+    Ok(lock)
+}
+
+#[cfg(target_os = "macos")]
+fn install_bundle(app: &Path, binary: &Path, fallback: &str) -> Result<(), String> {
+    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
 
     if HELPER.is_empty() {
-        return Err("this leaf was built without the Leaf Links helper (Apple's Swift toolchain wasn't available). Install the Xcode Command Line Tools with `xcode-select --install`, then reinstall leaf.".into());
+        return Err("this leaf was built without the Leaf Links helper. Install Apple's Swift toolchain and reinstall leaf.".into());
     }
-    // Kept as run, not resolved: Homebrew's `bin/leaf` link survives an
-    // upgrade, the versioned folder it points into doesn't.
-    let binary = std::env::current_exe().map_err(|e| format!("couldn't find this leaf: {e}"))?;
-    let app = bundle()?;
-    let plist = app.join("Contents/Info.plist");
-    let earlier = fs::read_to_string(&plist)
-        .ok()
-        .and_then(|text| fallback_in(&text));
-    let helper = app.join("Contents/MacOS/leaf-links");
-    // Written beside, then renamed into place: writing over a signed
-    // executable leaves macOS holding its old signature, and it kills the
-    // helper the next time it runs.
-    let place = |path: &std::path::Path, bytes: &[u8], mode: u32| {
-        use std::os::unix::fs::PermissionsExt;
-        let partial = path.with_extension("partial");
-        fs::create_dir_all(path.parent().unwrap_or(path))
-            .and_then(|()| fs::write(&partial, bytes))
-            .and_then(|()| fs::set_permissions(&partial, fs::Permissions::from_mode(mode)))
-            .and_then(|()| fs::rename(&partial, path))
-            .map_err(|e| {
-                let _ = fs::remove_file(&partial);
-                format!("couldn't write {}: {e}", path.display())
-            })
+    let contents = app.join("Contents");
+    let plist = info_plist(&binary.to_string_lossy(), fallback);
+    if contents.join("MacOS/leaf-links").is_file()
+        && fs::read_to_string(contents.join("Info.plist"))
+            .as_deref()
+            .ok()
+            == Some(plist.as_str())
+    {
+        return Ok(());
+    }
+
+    let stage = || -> std::io::Result<_> {
+        let temporary =
+            tempfile::tempdir_in(app.parent().expect("the helper bundle has a parent"))?;
+        let staged_app = temporary.path().join("Leaf Links.app");
+        let work = staged_app.join("Contents");
+        let executable = work.join("MacOS/leaf-links");
+        fs::create_dir_all(work.join("MacOS"))?;
+        fs::write(&executable, HELPER)?;
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755))?;
+        fs::write(work.join("Info.plist"), plist)?;
+        Ok((temporary, staged_app))
     };
-    place(&helper, HELPER, 0o755)?;
-    let fallback = fallback(&output(&helper, &["handler"])?, earlier);
-    place(
-        &plist,
-        info_plist(&binary.display().to_string(), &fallback).as_bytes(),
-        0o644,
-    )?;
-    // The ad hoc signature has to cover the new Info.plist; without it the
-    // helper still runs, so a failure here isn't fatal.
-    let _ = output(
-        std::path::Path::new("/usr/bin/codesign"),
-        &["--force", "--sign", "-", &app.display().to_string()],
-    );
+    let (_temporary, staged_app) =
+        stage().map_err(|e| format!("couldn't stage Leaf Links: {e}"))?;
     output(
-        std::path::Path::new(LSREGISTER),
-        &["-f", &app.display().to_string()],
+        Path::new("/usr/bin/codesign"),
+        &["--force", "--sign", "-", &staged_app.to_string_lossy()],
     )?;
+    if !app.exists() {
+        return fs::rename(&staged_app, app)
+            .map_err(|e| format!("couldn't install Leaf Links: {e}"));
+    }
+    let from =
+        std::ffi::CString::new(staged_app.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+    let to = std::ffi::CString::new(app.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+    // Keep the previous signed app in place until the replacement is ready.
+    if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) } != 0 {
+        return Err(format!(
+            "couldn't replace Leaf Links: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn leaf_binary() -> Result<PathBuf, String> {
+    std::env::current_exe().map_err(|e| format!("couldn't find this leaf: {e}"))
+}
+
+#[cfg(target_os = "macos")]
+pub fn prepare() -> Result<(), String> {
+    if HELPER.is_empty() {
+        return Ok(());
+    }
+    let app = bundle()?;
+    let binary = leaf_binary()?;
+    let plist = app.join("Contents/Info.plist");
+    let installed = fs::read_to_string(&plist).unwrap_or_default();
+    let fallback = fallback_in(&installed).unwrap_or_default();
+    if installed == info_plist(&binary.to_string_lossy(), &fallback)
+        && app.join("Contents/MacOS/leaf-links").is_file()
+    {
+        return Ok(());
+    }
+    let _lock = bundle_lock(&app)?;
+    let installed = fs::read_to_string(plist).unwrap_or_default();
+    let fallback = fallback_in(&installed);
+    if let Some(owner) = plist_string(&installed, "LeafBinary").map(PathBuf::from)
+        && fallback.is_some()
+        && owner != binary
+        && owner.is_file()
+    {
+        if owner.canonicalize().ok() == binary.canonicalize().ok() {
+            return install_bundle(&app, &owner, fallback.as_deref().unwrap_or_default());
+        }
+        // The user enabled Links from another Leaf installation.
+        return Ok(());
+    }
+    install_bundle(&app, &binary, fallback.as_deref().unwrap_or_default())
+}
+
+#[cfg(target_os = "macos")]
+fn on() -> Result<String, String> {
+    let app = bundle()?;
+    let _lock = bundle_lock(&app)?;
+    let binary = leaf_binary()?;
+    let installed = fs::read_to_string(app.join("Contents/Info.plist")).unwrap_or_default();
+    let earlier = fallback_in(&installed);
+    install_bundle(&app, &binary, earlier.as_deref().unwrap_or_default())?;
+    let helper = app.join("Contents/MacOS/leaf-links");
+    let fallback = fallback(&output(&helper, &["handler"])?, earlier);
+    install_bundle(&app, &binary, &fallback)?;
+    output(Path::new(LSREGISTER), &["-f", &app.to_string_lossy()])?;
     output(&helper, &["set-handler", BUNDLE_ID])?;
-    Ok(format!(
-        "Leaf Links is on. A Markdown path you cmd-click in Rex opens in a Leaf pane beside the focused pane. Allow Leaf Links to ask Rex for its active session if macOS prompts. Run `leaf rex links off` to undo it."
-    ))
+    Ok("Leaf Links is on. A Markdown path you cmd-click in Rex opens in a Leaf pane beside the focused pane. Allow Leaf Links to ask Rex for its active session if macOS prompts. Run `leaf rex links off` to undo it.".into())
 }
 
 #[cfg(target_os = "macos")]
 fn off() -> Result<String, String> {
     let app = bundle()?;
+    let _lock = bundle_lock(&app)?;
     let plist = std::fs::read_to_string(app.join("Contents/Info.plist"))
         .map_err(|_| "Leaf Links isn't on, so there's nothing to undo.".to_owned())?;
-    let fallback = fallback("", fallback_in(&plist));
+    let Some(fallback) = fallback_in(&plist) else {
+        return Ok("Leaf Links is already off.".into());
+    };
     if HELPER.is_empty() {
         return Err("this leaf was built without the Leaf Links helper. Reinstall leaf and retry `leaf rex links off`.".into());
     }
@@ -260,7 +342,7 @@ fn off() -> Result<String, String> {
         std::path::Path::new(LSREGISTER),
         &["-u", &app.display().to_string()],
     );
-    std::fs::remove_dir_all(&app).map_err(|e| format!("couldn't remove {}: {e}", app.display()))?;
+    install_bundle(&app, &leaf_binary()?, "")?;
     match restored.trim() {
         "" => Ok("Leaf Links is off. Your current Markdown app is still the default.".into()),
         id if id == fallback => Ok(format!(
@@ -369,6 +451,10 @@ mod tests {
         assert!(plist.contains("<string>net.daringfireball.markdown</string>"));
         assert!(plist.contains(&format!("<string>{BUNDLE_ID}</string>")));
         assert_eq!(fallback_in(&plist).as_deref(), Some("dev.zed.Zed"));
+        assert_eq!(
+            plist_string(&plist, "LeafBinary").as_deref(),
+            Some("/Users/a&b/<leaf>")
+        );
     }
 
     #[test]

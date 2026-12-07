@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `leaf rex links on` opens Markdown paths you `cmd`-click in Rex beside the focused pane on macOS. A new preview replaces the previous one after it opens. `leaf rex links off` restores the previous default Markdown app (#142).
+- On macOS, Leaf includes the Leaf Links helper. `leaf rex links on` opens Markdown paths you `cmd`-click in Rex beside the focused pane. A new preview replaces the previous one after it opens. `leaf rex links off` restores the previous default Markdown app (#142).
 
 ## 0.20.5
 

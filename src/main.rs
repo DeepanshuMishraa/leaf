@@ -603,6 +603,14 @@ fn main() -> ExitCode {
         let _ = plugin::refresh();
         skills::refresh();
     }
+    #[cfg(target_os = "macos")]
+    if !matches!(
+        args.first().map(String::as_str),
+        Some("version" | "--version" | "-V" | "upgrade" | "update")
+    ) && !matches!(args.as_slice(), [rex, links, ..] if matches!(rex.as_str(), "rex" | "plugin") && links == "links")
+    {
+        let _ = links::prepare();
+    }
     let Some((command, rest)) = args.split_first() else {
         if std::io::stdout().is_terminal() {
             return pick_and_open(None);
@@ -712,6 +720,13 @@ fn main() -> ExitCode {
         }
         "rex" | "plugin" => plugin_command(rest),
         "version" | "--version" | "-V" => {
+            #[cfg(target_os = "macos")]
+            if std::env::var_os("LEAF_PREPARE_REX_LINKS").is_some_and(|value| value == "1")
+                && let Err(error) = links::prepare()
+            {
+                eprintln!("leaf: {error}");
+                return ExitCode::FAILURE;
+            }
             println!("leaf {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
