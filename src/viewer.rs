@@ -488,6 +488,10 @@ enum Drag {
     Idle,
     Selecting,
     FollowingFigure(render::Link),
+    Panning {
+        x: u16,
+        y: u16,
+    },
     Inking(Inked),
     /// `erased` once a stroke has gone, so letting go saves.
     Erasing {
@@ -2645,6 +2649,9 @@ impl App {
                 "zoom in / out / reset",
             ));
             rows.push((keys(&[A::PanLeft, A::PanRight]), "pan left / right"));
+            if self.doc.source.is_picture() {
+                rows.push(("drag".into(), "pan a zoomed picture"));
+            }
         } else {
             rows.push((
                 keys(&[A::Narrower, A::Wider, A::FitWidth]),
@@ -4823,6 +4830,14 @@ impl App {
         }
         let (x, y) = (mouse.column, mouse.row);
         match (mouse.kind, self.tool) {
+            (MouseEventKind::Down(MouseButton::Left), Tool::Select)
+                if self.doc.source.is_picture()
+                    && self.image_zoom > 0
+                    && self.column.contains((x, y).into()) =>
+            {
+                self.selection = None;
+                self.drag = Drag::Panning { x, y };
+            }
             (MouseEventKind::Down(MouseButton::Left), Tool::Select) => {
                 if let Some(link) = self.figure_link_under(x, y) {
                     self.selection = None;
@@ -4862,6 +4877,16 @@ impl App {
             (MouseEventKind::Drag(MouseButton::Left), _) => match &self.drag {
                 Drag::Idle => {}
                 Drag::FollowingFigure(_) => self.drag = Drag::Idle,
+                Drag::Panning {
+                    x: last_x,
+                    y: last_y,
+                } => {
+                    let dx = i32::from(*last_x) - i32::from(x);
+                    let dy = *last_y as isize - y as isize;
+                    self.pan_image(dx);
+                    self.offset = self.offset.saturating_add_signed(dy).min(self.max_offset());
+                    self.drag = Drag::Panning { x, y };
+                }
                 Drag::Selecting => {
                     if let (Some(selection), Some(head)) = (self.selection, self.hit(x, y)) {
                         self.selection = Some(Selection { head, ..selection });
@@ -4897,7 +4922,7 @@ impl App {
             },
             (MouseEventKind::Up(MouseButton::Left), _) => {
                 match std::mem::replace(&mut self.drag, Drag::Idle) {
-                    Drag::Idle | Drag::Erasing { erased: false } => {}
+                    Drag::Idle | Drag::Panning { .. } | Drag::Erasing { erased: false } => {}
                     Drag::FollowingFigure(link) => {
                         if self.figure_link_under(x, y).as_ref() == Some(&link) {
                             self.follow_link(&link, history);
@@ -7867,7 +7892,15 @@ mod tests {
                 s.tap(KeyCode::Down);
             }
             s.draw();
-            assert!(s.app.protocols.keys().next().unwrap().from > slice.from);
+            let scrolled = s.app.protocols.keys().next().unwrap().clone();
+            assert!(scrolled.from > slice.from);
+            let x = s.app.column.x + 20;
+            s.mouse(MouseEventKind::Down(MouseButton::Left), x, 12);
+            s.mouse(MouseEventKind::Drag(MouseButton::Left), x - 4, 8);
+            s.mouse(MouseEventKind::Up(MouseButton::Left), x - 4, 8);
+            let dragged = s.app.protocols.keys().next().unwrap();
+            assert!(dragged.left > scrolled.left && dragged.from > scrolled.from);
+            assert!(matches!(s.app.drag, Drag::Idle));
             s.press(KeyCode::Char('-'));
             assert!(s.app.laid(0).figures[0].cols < slice.cols);
             s.press(KeyCode::Char('0'));

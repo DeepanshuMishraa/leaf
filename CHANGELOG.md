@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Zoom into SVGs, photos and original-layout Office pages with `+` or `=`, zoom out with `-`, and reset with `0`. Use `alt+left` and `alt+right` to pan across an image wider than the pane (#152).
+- Zoom into SVGs, photos and original-layout Office pages with `+` or `=`, zoom out with `-`, and reset with `0`. Drag a zoomed picture to pan, or use `alt+left` and `alt+right` to pan sideways (#152).
 
 - In a Terminal Browser pane opened by Leaf in Rex, selecting an element with React Grab opens a question box. Enter sends the question and element to the agent chosen in Leaf. Esc cancels.
 
