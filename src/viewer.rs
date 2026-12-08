@@ -2778,25 +2778,38 @@ impl App {
     fn draw_ask(&self, f: &mut Frame, area: Rect, typed: &str, passage: &str) -> Rect {
         let hint = "enter ask · alt+enter line · esc cancel";
         let preview: String = passage.chars().take(42).collect();
-        let lines = vec![
+        let widest = typed
+            .split('\n')
+            .map(|line| line.width())
+            .max()
+            .unwrap_or(0);
+        // `panel` adds 8 cells around the text, so the question wraps inside the rest.
+        let width = (hint.chars().count() as u16)
+            .max(preview.chars().count() as u16 + 2)
+            .max(widest.min(64) as u16 + 1)
+            .min(area.width.saturating_sub(8));
+        let mut question = wrap_question(typed, width.saturating_sub(1) as usize);
+        // The preview, the hint, two blank rows and the panel's own 4 rows take 8 rows.
+        // When the question is taller than the rest, its last lines show, with the cursor.
+        let rows = (area.height.saturating_sub(8) as usize).max(1);
+        question.drain(..question.len().saturating_sub(rows));
+        let last = question.pop().unwrap_or_default();
+        let bold = Style::default().add_modifier(Modifier::BOLD);
+        let mut lines = vec![
             Line::from(Span::styled(
                 format!("“{preview}”"),
                 Style::default().fg(DIM),
             )),
             Line::default(),
-            Line::from(vec![
-                Span::styled(
-                    typed.to_owned(),
-                    Style::default().add_modifier(Modifier::BOLD),
-                ),
-                Span::raw("▏"),
-            ]),
-            Line::default(),
-            Line::from(Span::styled(hint, Style::default().fg(DIM))).centered(),
         ];
-        let width = (hint.chars().count() as u16)
-            .max(preview.chars().count() as u16 + 2)
-            .max(typed.chars().count() as u16 + 1);
+        lines.extend(
+            question
+                .into_iter()
+                .map(|line| Line::from(Span::styled(line, bold))),
+        );
+        lines.push(Line::from(vec![Span::styled(last, bold), Span::raw("▏")]));
+        lines.push(Line::default());
+        lines.push(Line::from(Span::styled(hint, Style::default().fg(DIM))).centered());
         Self::panel(f, area, self.tints(), "Ask", lines, width)
     }
 
@@ -5518,6 +5531,40 @@ pub(crate) fn run(
     let _ = execute!(io::stdout(), DisableMouseCapture);
     ratatui::restore();
     result.map(|()| app.go.take())
+}
+
+/// Breaks a question at its line breaks, then at the last space that fits in
+/// `width` cells. A word wider than that breaks where it must. A typed space
+/// stays, so the cursor stays after it.
+fn wrap_question(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut lines = Vec::new();
+    for paragraph in text.split('\n') {
+        let mut line = String::new();
+        let mut used = 0;
+        for ch in paragraph.chars() {
+            let cells = ch.width().unwrap_or(0);
+            if used + cells > width && !line.is_empty() {
+                // A space that doesn't fit is where the line breaks.
+                if ch == ' ' {
+                    lines.push(std::mem::take(&mut line));
+                    used = 0;
+                    continue;
+                }
+                // The word being typed moves down whole when a space comes before it.
+                let carried = match line.rfind(' ') {
+                    Some(space) if space + 1 < line.len() => line.split_off(space + 1),
+                    _ => String::new(),
+                };
+                lines.push(std::mem::replace(&mut line, carried));
+                used = line.width();
+            }
+            line.push(ch);
+            used += cells;
+        }
+        lines.push(line);
+    }
+    lines
 }
 
 #[cfg(test)]
@@ -9415,5 +9462,68 @@ mod tests {
         assert_eq!(parse_scheme_reply(b"\x1b[?997;2n"), Some(true));
         assert_eq!(parse_scheme_reply(b"\x1b[?997;3n"), None);
         assert_eq!(parse_scheme_reply(b"\x1b[?62;22c"), None);
+    }
+
+    /// Opens the Ask dialog on a passage and types `question`; `\n` is alt+enter.
+    fn ask(screen: &mut Screen, question: &str) -> String {
+        screen.app.dialog = Dialog::Ask {
+            typed: String::new(),
+            passage: "Body text.".into(),
+            context: String::new(),
+            persist: false,
+        };
+        for ch in question.chars() {
+            let (code, modifiers) = match ch {
+                '\n' => (KeyCode::Enter, KeyModifiers::ALT),
+                c => (KeyCode::Char(c), KeyModifiers::NONE),
+            };
+            screen.key(KeyEvent {
+                code,
+                modifiers,
+                kind: KeyEventKind::Press,
+                state: KeyEventState::NONE,
+            });
+        }
+        screen.draw()
+    }
+
+    #[test]
+    fn a_long_question_in_the_ask_dialog_wraps_and_shows_its_last_word() {
+        let mut screen = Screen::new(book(&["Body text."]), 60, 20, ViewerOptions::default());
+        let question = "why does this paragraph say the cache is cleared on every start \
+                        when the code above keeps it between runs of the zebra";
+        let shown = ask(&mut screen, question);
+        assert!(shown.contains("why does"), "{shown}");
+        assert!(shown.contains("zebra▏"), "{shown}");
+    }
+
+    #[test]
+    fn alt_enter_in_the_ask_dialog_starts_a_new_line() {
+        let mut screen = Screen::new(book(&["Body text."]), 60, 20, ViewerOptions::default());
+        let shown = ask(&mut screen, "first line\nsecond line");
+        let first = shown.lines().position(|l| l.contains("first line"));
+        let second = shown.lines().position(|l| l.contains("second line▏"));
+        assert!(first.is_some() && second.is_some(), "{shown}");
+        assert_eq!(second, first.map(|row| row + 1), "{shown}");
+    }
+
+    #[test]
+    fn the_ask_dialog_keeps_the_cursor_visible_when_the_question_is_taller_than_the_screen() {
+        let mut screen = Screen::new(book(&["Body text."]), 60, 12, ViewerOptions::default());
+        let question = "word ".repeat(80) + "zebra";
+        let shown = ask(&mut screen, &question);
+        assert!(shown.contains("zebra▏"), "{shown}");
+        assert!(shown.contains("enter ask"), "{shown}");
+    }
+
+    #[test]
+    fn a_question_wraps_at_spaces_keeps_its_line_breaks_and_breaks_long_words() {
+        assert_eq!(wrap_question("one two three", 8), ["one two ", "three"]);
+        assert_eq!(wrap_question("one\ntwo", 20), ["one", "two"]);
+        assert_eq!(wrap_question("abcdefghij", 4), ["abcd", "efgh", "ij"]);
+        assert_eq!(wrap_question("trailing ", 20), ["trailing "]);
+        assert_eq!(wrap_question("one two", 3), ["one", "two"]);
+        assert_eq!(wrap_question("", 20), [""]);
+        assert_eq!(wrap_question("日本語の文", 4), ["日本", "語の", "文"]);
     }
 }
