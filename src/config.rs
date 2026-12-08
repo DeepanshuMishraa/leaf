@@ -30,6 +30,7 @@ pub struct Config {
     #[serde(deserialize_with = "keys_with_layout")]
     pub keys: KeysConfig,
     pub simulator: SimulatorConfig,
+    pub links: LinksConfig,
     pub agents: Vec<AgentConfig>,
     /// What translates a page; left out, nothing does.
     pub translate: Option<crate::translate::Settings>,
@@ -92,6 +93,13 @@ fn check_agents(agents: &[AgentConfig]) -> Result<(), String> {
 #[serde(default, deny_unknown_fields)]
 pub struct SimulatorConfig {
     pub enabled: bool,
+}
+
+/// `[links]`: where `leaf rex links` opens a Markdown path `cmd`-clicked in Rex.
+#[derive(Debug, Default, Clone, Copy, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LinksConfig {
+    pub placement: crate::links::Placement,
 }
 
 #[derive(Debug, Default, Clone, Copy, Deserialize)]
@@ -621,6 +629,15 @@ mod tests {
         assert_eq!(config.plan.scrolloff, 3);
         assert_eq!(Config::default().plan.jump, crate::planview::Jump::Nearest);
         assert!(toml::from_str::<Config>("[plan]\njump = \"middle\"").is_err());
+    }
+
+    #[test]
+    fn clicked_links_open_beside_unless_set_to_float() {
+        use crate::links::Placement;
+        assert_eq!(Config::default().links.placement, Placement::Beside);
+        let config: Config = toml::from_str("[links]\nplacement = \"floating\"").unwrap();
+        assert_eq!(config.links.placement, Placement::Floating);
+        assert!(toml::from_str::<Config>("[links]\nplacement = \"float\"").is_err());
     }
 
     #[test]
