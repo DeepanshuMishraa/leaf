@@ -13,7 +13,7 @@ Register-ArgumentCompleter -Native -CommandName leaf -ScriptBlock {
         'plan'       = 'Review a plan block by block and send a verdict'
         'review'     = 'Review changes file by file and send a verdict'
         'agent'      = 'Set up agents, skills and plan review hooks'
-        'browser'    = 'Open a WebKit browser drawn in this terminal'
+        'browser'    = 'Open Terminal Browser in this pane'
         'board'      = 'Draw on a whiteboard with the agent'
         'whiteboard' = 'Draw on a whiteboard with the agent'
         'comments'   = 'List saved diff comments'
@@ -59,7 +59,7 @@ Register-ArgumentCompleter -Native -CommandName leaf -ScriptBlock {
         'diff'       = $diffFlags
         'plan'       = & $merge $reviewFlags ([ordered]@{ '--title' = 'Name shown for the plan' })
         'review'     = & $merge $reviewFlags $diffFlags
-        'browser'    = [ordered]@{ '--overlay' = 'Float a WebKit window over the Rex pane instead' }
+        'browser'    = [ordered]@{ '--webkit' = 'Use the built-in WebKit browser on macOS'; '--overlay' = 'Float a WebKit window over the Rex pane instead' }
         'board'      = [ordered]@{ '--export' = 'Save the board as a picture' }
         'whiteboard' = [ordered]@{ '--export' = 'Save the board as a picture' }
         'comments'   = [ordered]@{ '--json' = 'Machine-readable JSON' }
@@ -135,7 +135,12 @@ Register-ArgumentCompleter -Native -CommandName leaf -ScriptBlock {
                 & $result 'uninstall' 'Remove the Rex command palette actions'
             }
         }
-        'browser' { if ($rest.Count -eq 0) { & $matching @('bar') | ForEach-Object { & $result $_ 'The overlay address bar' } } }
+        'browser' {
+            if ($rest.Count -eq 0) {
+                & $matching @('bar') | ForEach-Object { & $result $_ 'The built-in WebKit address bar' }
+                & $matching @('install') | ForEach-Object { & $result $_ 'Offer to install Terminal Browser' }
+            }
+        }
         'font' { if ($rest.Count -eq 0) { & $matching @('list', 'select', 'reset') | ForEach-Object { & $result $_ 'Font action' } } }
         'voice' { if ($rest.Count -eq 0) { & $matching $voices | ForEach-Object { & $result $_ 'Voice' } } }
     }

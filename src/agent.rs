@@ -199,7 +199,7 @@ fn executable_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-fn find_executable(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
+pub(crate) fn find_executable(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
     let path = Path::new(name);
     if path.components().count() != 1 || path.file_name() != Some(path.as_os_str()) {
         return is_executable(path).then(|| path.to_owned());
