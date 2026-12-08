@@ -3,6 +3,7 @@
 ## Unreleased
 
 - A long question in the Ask dialog wraps to new lines, and the dialog grows down to show it. `alt+enter` starts a new line in the dialog. When the question is taller than the screen, the last lines show, with the cursor (#146).
+- After a pane beside the reader opens and closes, the reader draws the whole page again. Before, part of the page could stay blank until you resized the pane (#145).
 
 ## 0.21.0
 
