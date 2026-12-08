@@ -12,6 +12,8 @@
 
 - With Amber, add `-- leaf palette state: idle` to Rex’s `init.lua` so Leaf updates the palette as documents and diffs open or close (#148).
 - `[links] placement = "floating"` opens a Markdown path `cmd`-clicked in Rex in a floating pane over the window, which takes the focus. The default, `"beside"`, opens it to the right of the focused pane as before (#147).
+- In a Rex session on a remote host, **Leaf: Open Browser** and **Leaf: Open Simulator…** open in the pane, on the host, instead of saying they run on this Mac. A client that isn't a Mac, such as Windows, offers **Leaf: Open Simulator…** too, and its palette no longer overrides `PATH` with Mac folders. **Ask Agent About Selection** is `shift+ctrl+a` on a Windows client.
+- `leaf sim open` with no device opens the only installed simulator, or asks which by number.
 - A long question in the Ask dialog wraps to new lines, and the dialog grows down to show it. `alt+enter` starts a new line in the dialog. When the question is taller than the screen, the last lines show, with the cursor (#146).
 - After a pane beside the reader opens and closes, the reader draws the whole page again. Before, part of the page could stay blank until you resized the pane (#145).
 
