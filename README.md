@@ -287,7 +287,7 @@ Adds Leaf to Rex's command palette (`cmd+shift+p`): open documents, review diffs
 
 **Open Browser** (or `leaf browser [url]`) launches [Terminal Browser](https://terminal-browser.com/) when it's installed. The Rex action opens it beside the focused pane. From the shell, Leaf opens it in the current pane. Terminal Browser has Chromium tabs, DevTools and page actions through `terminal-browser action`.
 
-Leaf offers to install Terminal Browser after an interactive install or upgrade. If the installer can't ask, Leaf offers on the first interactive browser launch. It skips the prompt when Terminal Browser is already installed and remembers if you decline. To ask again, run `leaf browser install`.
+Leaf offers to install Terminal Browser after an interactive install or upgrade and shows `leaf browser setup` so you can try it later. If the installer can't ask, Leaf offers on the first interactive browser launch. It skips the prompt when Terminal Browser is already installed and remembers if you decline. Run `leaf browser setup` to ask again.
 
 On macOS 13+, `leaf browser --webkit [url]` opens Leaf's built-in browser. Leaf also uses WebKit when Terminal Browser is missing. Its start page lists local dev servers. The browser runs off screen and the terminal draws it with Kitty graphics, bar, dialogs and all. It shows on iPhone and iPad in Rex too, and stays put through Mission Control and session switches. Only rows of the pane the terminal hasn't seen are sent, so a scroll sends the rows that come into view. It also works in Ghostty, kitty and WezTerm, outside tmux.
 

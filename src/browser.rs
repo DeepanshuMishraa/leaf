@@ -463,7 +463,7 @@ enum WebKitMode {
 }
 
 pub fn run(args: &[String]) -> ExitCode {
-    if args == ["install"] {
+    if args == ["setup"] || args == ["install"] {
         return ExitCode::from(u8::from(!crate::browser_setup::offer(true)));
     }
     if args.first().is_some_and(|arg| arg == "bar") {
@@ -498,7 +498,7 @@ pub fn run(args: &[String]) -> ExitCode {
     }
     if !cfg!(target_os = "macos") {
         eprintln!(
-            "leaf: terminal-browser is missing from PATH and the user install directory. Run `leaf browser install` to install it."
+            "leaf: terminal-browser is missing from PATH and the user install directory. Run `leaf browser setup` to install it."
         );
         return ExitCode::FAILURE;
     }

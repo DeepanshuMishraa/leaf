@@ -60,7 +60,7 @@ Article or browser? Use `leaf open <url>` to *read* text and keep the place. Use
 
 ## Browser
 
-`leaf browser [url]` opens Terminal Browser in the current pane when it's installed. Leaf may offer to install it on first use. The person can run `leaf browser install` to ask again. In Rex, open it beside the agent:
+`leaf browser [url]` opens Terminal Browser in the current pane when it's installed. Leaf may offer to install it on first use. The person can run `leaf browser setup` to ask again. In Rex, open it beside the agent:
 
 ```bash
 rex split -s "${REX_SESSION:-$REX_BLOCK}" -b "$REX_BLOCK" --split=right --focus=false -- leaf browser http://localhost:3000

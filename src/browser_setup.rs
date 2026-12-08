@@ -23,7 +23,7 @@ pub fn executable() -> Option<PathBuf> {
 pub fn offer(explicit: bool) -> bool {
     if executable().is_some() {
         if explicit {
-            println!("Terminal Browser is already installed.");
+            println!("Terminal Browser is already installed. Run `leaf browser` to open it.");
         }
         return true;
     }
@@ -34,7 +34,7 @@ pub fn offer(explicit: bool) -> bool {
         .then(|| OpenOptions::new().read(true).write(true).open("/dev/tty"));
     let Some(Ok(mut tty)) = tty else {
         if explicit {
-            eprintln!("leaf: run `leaf browser install` from an interactive terminal.");
+            eprintln!("leaf: run `leaf browser setup` from an interactive terminal.");
         }
         return !explicit;
     };
@@ -44,11 +44,18 @@ pub fn offer(explicit: bool) -> bool {
     }
     if let Err(error) = offer_in_terminal(&mut tty, &declined, explicit) {
         eprintln!(
-            "leaf: Terminal Browser setup failed ({error}). Run `leaf browser install` to try again."
+            "leaf: Terminal Browser setup failed ({error}). Run `leaf browser setup` to try again."
         );
         return false;
     }
     true
+}
+
+pub fn post_install() {
+    if io::stderr().is_terminal() {
+        offer(false);
+        eprintln!("Run `leaf browser setup` to try Terminal Browser.");
+    }
 }
 
 fn offer_in_terminal(tty: &mut File, declined: &Path, explicit: bool) -> io::Result<()> {

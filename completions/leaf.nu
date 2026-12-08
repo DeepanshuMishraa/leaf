@@ -113,7 +113,7 @@ export extern "leaf browser" [
 export extern "leaf browser bar" []
 
 # Offer to install Terminal Browser
-export extern "leaf browser install" []
+export extern "leaf browser setup" []
 
 # Draw on a whiteboard with the agent
 export extern "leaf board" [

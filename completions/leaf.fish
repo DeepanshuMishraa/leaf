@@ -38,7 +38,7 @@ complete -c leaf -n __fish_use_subcommand -a browser -d 'Open Terminal Browser i
 complete -c leaf -n '__fish_seen_subcommand_from browser' -l webkit -d 'Use the built-in WebKit browser on macOS'
 complete -c leaf -n '__fish_seen_subcommand_from browser' -l overlay -d 'Float a WebKit window over the Rex pane instead'
 complete -c leaf -n '__fish_seen_subcommand_from browser' -a bar -d 'The built-in WebKit address bar'
-complete -c leaf -n '__fish_seen_subcommand_from browser' -a install -d 'Offer to install Terminal Browser'
+complete -c leaf -n '__fish_seen_subcommand_from browser' -a setup -d 'Offer to install Terminal Browser'
 complete -c leaf -n __fish_use_subcommand -a ask -d 'Ask an open agent about selected text'
 complete -c leaf -n '__fish_seen_subcommand_from ask' -l title -x -d 'Document name quoted in the prompt'
 complete -c leaf -n '__fish_seen_subcommand_from ask' -l question -x -d 'Question to send with the selection'

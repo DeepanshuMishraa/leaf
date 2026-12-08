@@ -151,7 +151,7 @@ macro_rules! usage {
        leaf pr [number | owner/repo#number | url]   browse your queue or the current repository; a link opens a pull request or issue
        leaf play <file | link | words>   play an audio file, a song from YouTube, YouTube Music, SoundCloud, Bandcamp or a Spotify link, or the best match for the words
        leaf browser [--webkit | --overlay] [URL]   open Terminal Browser, with built-in WebKit modes on macOS
-       leaf browser install   offer to install Terminal Browser
+       leaf browser setup     offer to install Terminal Browser
        leaf browser bar [minimal | full | toggle]   set the built-in WebKit browser's address bar mode
 ", $sim, "       leaf plan [--wait | --print] <plan.md>   review a plan block by block and send the verdict
        leaf review [--wait | --print] [diff options] [source]   review changes file by file and send the verdict
@@ -728,7 +728,7 @@ fn main() -> ExitCode {
             if prepare_links
                 || std::env::var_os("LEAF_OFFER_TERMINAL_BROWSER").is_some_and(|value| value == "1")
             {
-                browser_setup::offer(false);
+                browser_setup::post_install();
             }
             #[cfg(target_os = "macos")]
             if prepare_links && let Err(error) = links::prepare(true) {

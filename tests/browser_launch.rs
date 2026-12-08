@@ -54,7 +54,23 @@ fn a_missing_terminal_browser_uses_webkit_on_macos_and_reports_the_dependency_on
         assert_eq!(output.stderr, webkit.stderr);
     } else {
         let error = String::from_utf8(output.stderr).unwrap();
-        assert!(error.contains("Run `leaf browser install` to install it"));
+        assert!(error.contains("Run `leaf browser setup` to install it"));
+    }
+}
+
+#[test]
+fn browser_setup_reuses_an_existing_install_and_preserves_the_install_alias() {
+    let dir = tempfile::tempdir().unwrap();
+    terminal_browser_stub(dir.path());
+    for command in ["setup", "install"] {
+        let output = leaf(dir.path()).arg(command).output().unwrap();
+        assert!(output.status.success());
+        assert!(
+            output
+                .stdout
+                .starts_with(b"Terminal Browser is already installed.")
+        );
+        assert!(output.stderr.is_empty());
     }
 }
 

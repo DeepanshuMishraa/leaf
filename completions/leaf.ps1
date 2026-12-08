@@ -138,7 +138,7 @@ Register-ArgumentCompleter -Native -CommandName leaf -ScriptBlock {
         'browser' {
             if ($rest.Count -eq 0) {
                 & $matching @('bar') | ForEach-Object { & $result $_ 'The built-in WebKit address bar' }
-                & $matching @('install') | ForEach-Object { & $result $_ 'Offer to install Terminal Browser' }
+                & $matching @('setup') | ForEach-Object { & $result $_ 'Offer to install Terminal Browser' }
             }
         }
         'font' { if ($rest.Count -eq 0) { & $matching @('list', 'select', 'reset') | ForEach-Object { & $result $_ 'Font action' } } }

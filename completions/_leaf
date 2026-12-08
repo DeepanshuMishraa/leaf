@@ -114,7 +114,7 @@ _leaf() {
       _arguments \
         '--webkit[use the built-in WebKit browser on macOS]' \
         '--overlay[float a WebKit window over the Rex pane instead]' \
-        '1:address or command:(bar install)'
+        '1:address or command:(bar setup)'
       ;;
     sim)
       if (( CURRENT == 2 )); then
