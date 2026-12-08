@@ -55,6 +55,8 @@ pub fn documents(path: &str, recent: Option<&[(String, usize)]>) -> Result<Listi
             expanded.display()
         )
     })?;
+    #[cfg(windows)]
+    let dir = plain(dir);
     // Rex ids are text, so a path that isn't UTF-8 couldn't come back intact.
     let Some(shown_dir) = dir.to_str().map(str::to_owned) else {
         return Err(format!(
@@ -77,7 +79,11 @@ pub fn documents(path: &str, recent: Option<&[(String, usize)]>) -> Result<Listi
         listed.insert(target.clone());
         items.push(Item {
             id: format!("open:{target}"),
-            title: target.rsplit('/').next().unwrap_or(target).to_owned(),
+            title: target
+                .rsplit(|c| c == '/' || (cfg!(windows) && c == '\\'))
+                .next()
+                .unwrap_or(target)
+                .to_owned(),
             subtitle: picker::tilde(target),
             icon: if picker::is_link(target) {
                 "link"
@@ -117,6 +123,16 @@ pub fn documents(path: &str, recent: Option<&[(String, usize)]>) -> Result<Listi
         title: format!("Open Document · {shown}"),
         items,
     })
+}
+
+/// `path` without the `\\?\` that canonicalize puts before a drive on
+/// Windows, so the palette shows `C:\Users` and a `/` joined to it works.
+#[cfg(windows)]
+fn plain(path: std::path::PathBuf) -> std::path::PathBuf {
+    match path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.into(),
+        _ => path,
+    }
 }
 
 /// A folder or document row; `None` for a path that isn't UTF-8, since the
@@ -259,7 +275,10 @@ mod tests {
         std::fs::write(dir.join("notes.md"), "# A").unwrap();
         std::fs::write(dir.join("paper.pdf"), "").unwrap();
         std::fs::write(dir.join("build.rs"), "").unwrap();
-        std::fs::canonicalize(dir).unwrap()
+        let dir = std::fs::canonicalize(dir).unwrap();
+        #[cfg(windows)]
+        let dir = plain(dir);
+        dir
     }
 
     fn ids(listing: &Listing) -> Vec<String> {
@@ -273,7 +292,8 @@ mod tests {
     fn a_folder_lists_recent_then_up_then_folders_and_documents_once() {
         let dir = tree("folder");
         let d = dir.display();
-        let notes = format!("{d}/notes.md");
+        let at = |name: &str| dir.join(name).display().to_string();
+        let notes = at("notes.md");
         let recent = vec![
             (notes.clone(), 40),
             ("/gone.pdf".to_owned(), 3),
@@ -286,8 +306,8 @@ mod tests {
                 format!("open:{notes}"),
                 "open:https://example.com/post".to_owned(),
                 format!("dir:{}", dir.parent().unwrap().display()),
-                format!("dir:{d}/books"),
-                format!("open:{d}/paper.pdf"),
+                format!("dir:{}", at("books")),
+                format!("open:{}", at("paper.pdf")),
             ],
             "a gone file and other files are left out, and notes.md shows once"
         );

@@ -5896,6 +5896,7 @@ pub(crate) fn query_terminal(request: &str) -> Option<Vec<u8>> {
 }
 
 /// Where the reply ends in a device attributes answer, `ESC [ ? 6 2 ; 2 2 c`.
+#[cfg_attr(windows, allow(dead_code))]
 fn device_attributes_at(reply: &[u8]) -> Option<usize> {
     if !reply.ends_with(b"c") {
         return None;

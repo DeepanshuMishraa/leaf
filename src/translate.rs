@@ -953,6 +953,7 @@ fn run_with_deadline(
         #[cfg(unix)]
         process.process_group(0);
         let mut child = process.spawn().map_err(start_error)?;
+        #[cfg(unix)]
         let group = child.id();
         let mut stdin = child.stdin.take().expect("stdin is piped");
         let stdout = child.stdout.take().expect("stdout is piped");
