@@ -16,10 +16,44 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// The label of the pane a clicked file opens in. The next click replaces it.
 const LABEL: &str = "leaf links";
+
+/// `[links] placement`: where a clicked file opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Placement {
+    /// In a pane to the right of the focused pane, which keeps the focus.
+    #[default]
+    Beside,
+    /// In a floating pane over the window. It takes the focus, so `q` closes
+    /// it, and Rex's own keys dock it into the layout or move it to a tab.
+    Floating,
+}
+
+/// Where a floating preview sits, as [x, y, w, h] fractions of the window.
+const FLOATING_BOUNDS: [f64; 4] = [0.1, 0.06, 0.8, 0.88];
+
+/// The `session.new_layer` request for a floating preview that runs
+/// `command`. `rex split` can't float a pane, so this goes through `rex api call`.
+fn floating_layer(session: &str, dir: &str, command: &[&str]) -> Value {
+    let mut options = json!({ "command": command });
+    if !dir.is_empty() {
+        options["cwd"] = json!(dir);
+    }
+    json!({
+        "session_id": session,
+        "bounds": FLOATING_BOUNDS,
+        "focus": true,
+        "layout": { "block": {
+            "flavor": "com.superlogical.terminal.shell",
+            "label": LABEL,
+            "options": options,
+        }},
+    })
+}
 
 /// The helper's bundle identifier.
 const BUNDLE_ID: &str = "app.dipxsy.leaf.links";
@@ -475,24 +509,39 @@ fn open(session: &str, path: &str) -> Result<String, String> {
         .map(|dir| dir.display().to_string())
         .unwrap_or_default();
     let leaf = leaf.display().to_string();
-    let mut split = vec![
-        "split",
-        "-b",
-        pane,
-        "--split=right",
-        "--focus=false",
-        "--label",
-        LABEL,
-        "--json",
-    ];
-    if !dir.is_empty() {
-        split.extend(["-c", &dir]);
-    }
     let signal_path = signal.path().to_string_lossy();
-    split.extend(["--", &leaf, "--rex-link-preview", path, &signal_path]);
-    let created = rex(&split)?;
-    let created: Value =
-        serde_json::from_str(&created).map_err(|e| format!("rex split printed no JSON: {e}"))?;
+    let command = [leaf.as_str(), "--rex-link-preview", path, &signal_path];
+    // A config that doesn't read stops the preview itself with a message, so
+    // the placement only needs a fallback here.
+    let placement = crate::config::load()
+        .map(|config| config.links.placement)
+        .unwrap_or_default();
+    let created = match placement {
+        Placement::Beside => {
+            let mut split = vec![
+                "split",
+                "-b",
+                pane,
+                "--split=right",
+                "--focus=false",
+                "--label",
+                LABEL,
+                "--json",
+            ];
+            if !dir.is_empty() {
+                split.extend(["-c", &dir]);
+            }
+            split.push("--");
+            split.extend(command);
+            rex(&split)?
+        }
+        Placement::Floating => {
+            let request = floating_layer(session, &dir, &command).to_string();
+            rex(&["api", "call", "session.new_layer", &request])?
+        }
+    };
+    let created: Value = serde_json::from_str(&created)
+        .map_err(|e| format!("rex printed no JSON for the new pane: {e}"))?;
     let preview = created["block_ids"][0]
         .as_str()
         .ok_or("Rex didn't report the new preview pane")?;
@@ -650,6 +699,21 @@ mod tests {
         assert!(previous_previews(&listed, "block:lone").is_empty());
         assert!(previous_previews(&listed, "block:gone").is_empty());
         assert!(previous_previews(&json!({}), "block:agent").is_empty());
+    }
+
+    #[test]
+    fn a_floating_preview_takes_focus_keeps_the_label_and_starts_in_the_files_folder() {
+        let command = ["/bin/leaf", "--rex-link-preview", "/notes/a.md", "/tmp/s"];
+        let request = floating_layer("session:01a2", "/notes", &command);
+        assert_eq!(request["session_id"], "session:01a2");
+        assert_eq!(request["focus"], true);
+        let block = &request["layout"]["block"];
+        assert_eq!(block["label"], LABEL);
+        assert_eq!(block["flavor"], "com.superlogical.terminal.shell");
+        assert_eq!(block["options"]["command"], json!(command));
+        assert_eq!(block["options"]["cwd"], "/notes");
+        let request = floating_layer("session:01a2", "", &command);
+        assert!(request["layout"]["block"]["options"].get("cwd").is_none());
     }
 
     #[cfg(target_os = "macos")]

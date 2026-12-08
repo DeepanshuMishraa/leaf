@@ -152,6 +152,9 @@ auto_refresh = true # refresh open diffs in the background, default true
 [outline]
 width = 40   # the outline sidebar's width when it opens, 20 through 80, default 32
 
+[links]
+placement = "floating"   # where `leaf rex links` opens a cmd-clicked Markdown path: "beside" the focused pane (default), or "floating" over the window
+
 [plan]
 jump = "top"   # where ], [ and other block jumps in leaf plan leave the block: "top" of the screen, or "nearest" (default), scrolling the least
 scrolloff = 3   # rows kept below the cursor as it moves down in leaf plan, at most half the screen, default 0
@@ -280,7 +283,7 @@ leaf rex install
 
 Adds Leaf to Rex's command palette (`cmd+shift+p`): open documents, review diffs, browse PRs, pick an agent and control reading aloud. Remote sessions work too.
 
-**Markdown links.** Leaf includes the Leaf Links helper app for macOS 13 or later. Leaf prepares it during install or update, or on first use after a Homebrew or Cargo install. Run `leaf rex links on` to make it the default Markdown app and open Markdown paths you `cmd`-click in Rex beside the focused pane in the current local session. The next successful preview replaces the previous one. macOS may ask for permission to let Leaf Links read the active Rex session. Files open in the previous Markdown app when Rex isn't in front or Leaf can't open a preview. `leaf rex links off` restores the previous default if Leaf Links is still the default.
+**Markdown links.** Leaf includes the Leaf Links helper app for macOS 13 or later. Leaf prepares it during install or update, or on first use after a Homebrew or Cargo install. Run `leaf rex links on` to make it the default Markdown app and open Markdown paths you `cmd`-click in Rex beside the focused pane in the current local session. The next successful preview replaces the previous one. macOS may ask for permission to let Leaf Links read the active Rex session. Files open in the previous Markdown app when Rex isn't in front or Leaf can't open a preview. `leaf rex links off` restores the previous default if Leaf Links is still the default. With `[links] placement = "floating"` in the configuration, the preview opens in a floating pane over the window and takes the focus. `q` closes it, and Rex's **Float Pane** (`alt+cmd+enter`) docks it into the layout.
 
 **Open Browser** (or `leaf browser [url]`) opens a WebKit browser in a pane, macOS 13+. Its start page lists local dev servers. The browser runs off screen and the terminal draws it with Kitty graphics, bar, dialogs and all, so the pane is the browser: it shows on iPhone and iPad in Rex too, and stays put through Mission Control and session switches. Only rows of the pane the terminal hasn't seen are sent, so a scroll sends the rows that come into view. It also works in Ghostty, kitty and WezTerm, outside tmux.
 
