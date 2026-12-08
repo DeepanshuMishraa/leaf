@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Zoom into SVGs, photos and original-layout Office pages with `+` or `=`, zoom out with `-`, and reset with `0`. In Rex, `cmd++` and `cmd+-` also zoom the image. Drag a zoomed picture to pan, or use `alt+left` and `alt+right` to pan sideways (#152).
+- Zoom into SVGs, photos and original-layout Office pages with `+` or `=`, zoom out with `-`, and reset with `0`. In Rex, `cmd++` and `cmd+-` also zoom the image. Scroll to zoom a standalone picture and drag to pan. The reader sends the image and text together when the pane resizes (#152).
 
 - In a Terminal Browser pane opened by Leaf in Rex, selecting an element with React Grab opens a question box. Enter sends the question and element to the agent chosen in Leaf. Esc cancels.
 

@@ -49,7 +49,7 @@ leaf                       # pick a recent or nearby document
 
 Supports PDF, EPUB, Markdown (GitHub extensions, wikilinks, Mermaid, LaTeX math) and MDX, reStructuredText, saved HTML, pictures, Word, PowerPoint, Excel/ODS and CSV/TSV, and plays audio files. Any other text file (source code, scripts, config, logs) opens as code, colored by its language. `--type` reads a file in a format its name doesn't show: `leaf --type md NOTES` reads a markdown file called `NOTES`, and `--type py` colors a script as Python. It takes `md`, `rst`, `html`, `txt` or a language name, and the file keeps the format when it reloads. Links to PDFs, arXiv papers and raw Markdown open as such; other pages go through Readability.
 
-Pictures opened on their own, including SVGs, start fitted to the pane. Press `+` or `=` to zoom in, `-` to zoom out, and `0` to reset. In Rex, `cmd++` and `cmd+-` zoom the picture along with the terminal text. Drag a zoomed picture to pan. The same zoom keys work on Office pages shown as designed. Use `alt+left` and `alt+right` to pan sideways and scroll to move vertically.
+Pictures opened on their own, including SVGs, start fitted to the pane. Scroll over a picture to zoom and drag it to pan. Use `alt+scroll` to pan vertically or `alt+left` and `alt+right` to pan sideways. Press `+` or `=` to zoom in, `-` to zoom out, and `0` to reset. In Rex, `cmd++` and `cmd+-` zoom the picture along with the terminal text. The same zoom keys work on Office pages shown as designed, where scrolling moves through the page.
 
 Leaf renders TeX math offline in Markdown. Use `$…$`, `\(…\)`, or GitHub's `` $`…`$ `` for inline math. Use `$$…$$`, `\[…\]`, or a `math`, `latex`, `tex`, or `katex` fence for a display equation. Try `leaf open examples/math.md`.
 

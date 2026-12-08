@@ -1,5 +1,6 @@
 //! The reader: pages on screen, keys, mouse selection, highlights and figures.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Write};
@@ -14,10 +15,11 @@ use crossterm::event::{
     KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use crossterm::execute;
-use crossterm::terminal::{SetTitle, WindowSize};
+use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate, SetTitle, WindowSize};
 use dither_ratatui::dither_core::Field;
 use image::{DynamicImage, RgbaImage};
 use ratatui::Frame;
+use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Alignment, Rect, Size};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -58,6 +60,7 @@ const SPEECH_SENTENCE_REWIND: usize = 76;
 const PAGED_MIN_WIDTH: u16 = 100;
 /// Columns `<` and `>` take from or add to the reading column.
 const WIDTH_STEP: u16 = 8;
+const IMAGE_KEY_STEP: i32 = 4;
 /// The narrowest column `<` goes to.
 const MIN_WIDTH: u16 = 20;
 const OUTLINE_COLUMNS: u16 = 32;
@@ -295,7 +298,7 @@ impl Place {
 }
 
 /// A place in a document, with a text anchor in case the page changes or reflows.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Viewport {
     page: usize,
     offset: usize,
@@ -304,6 +307,46 @@ pub(crate) struct Viewport {
     mode: Mode,
     look: Option<crate::doc::Look>,
     font: Option<(String, (u16, u16))>,
+    image: Option<ImageViewport>,
+}
+
+#[derive(Debug, PartialEq)]
+struct ImageViewport {
+    zoom: i32,
+    terminal_zoom: f64,
+    pan: i32,
+    position: Option<PicturePosition>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PicturePosition {
+    offset: usize,
+    top: usize,
+    rows: u16,
+}
+
+#[derive(Clone, Default)]
+struct FrameOutput(Rc<RefCell<Vec<u8>>>);
+
+impl Write for FrameOutput {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.borrow_mut().write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl FrameOutput {
+    fn present(&self, mut out: impl Write) -> io::Result<()> {
+        let mut bytes = self.0.borrow_mut();
+        crossterm::queue!(out, BeginSynchronizedUpdate)?;
+        let drawn = out.write_all(&bytes);
+        let ended = execute!(out, EndSynchronizedUpdate);
+        bytes.clear();
+        drawn.and(ended)
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -313,7 +356,7 @@ struct HistoryAnchor {
     page_hash: u64,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 struct ReadingLocation {
     path: PathBuf,
     viewport: Viewport,
@@ -755,6 +798,7 @@ pub struct App {
     image_zoom: i32,
     terminal_zoom: f64,
     image_window: Option<WindowSize>,
+    picture_position: Option<PicturePosition>,
     /// Horizontal pan in cells relative to the center of a wide image.
     image_pan: i32,
     image_mode: ImageMode,
@@ -933,6 +977,7 @@ impl App {
             image_zoom: 0,
             terminal_zoom: 1.0,
             image_window: None,
+            picture_position: None,
             image_pan: 0,
             room: u16::MAX,
             screen_width: u16::MAX,
@@ -1128,7 +1173,8 @@ impl App {
                     None
                 };
                 if let Some(base) = base {
-                    let mut factor = 1.25_f64.powi(self.image_zoom);
+                    let mut factor =
+                        1.25_f64.powf(f64::from(self.image_zoom) / f64::from(IMAGE_KEY_STEP));
                     if self.doc.source.is_picture() {
                         factor *= self.terminal_zoom;
                     }
@@ -1552,6 +1598,12 @@ impl App {
                     .reader_font
                     .clone()
                     .map(|family| (family, self.font_cell)),
+                image: self.image_controls().then(|| ImageViewport {
+                    zoom: self.image_zoom,
+                    terminal_zoom: self.terminal_zoom,
+                    pan: self.image_pan,
+                    position: self.picture_position(),
+                }),
             },
         })
     }
@@ -1567,6 +1619,17 @@ impl App {
         self.offset = viewport.offset;
         if self.current != viewport.page {
             return;
+        }
+        if let Some(image) = viewport.image
+            && self.image_controls()
+        {
+            self.image_zoom = image.zoom;
+            self.terminal_zoom = image.terminal_zoom;
+            self.image_pan = image.pan;
+            self.laid.clear();
+            if let Some(position) = image.position {
+                self.restore_picture_position(position);
+            }
         }
         let Some(anchor) = viewport.anchor else {
             return;
@@ -1616,7 +1679,8 @@ impl App {
     }
 
     fn hold_anchor(&mut self) {
-        if (self.mode == Mode::Scroll || self.reader_font.is_some())
+        if !self.doc.source.is_picture()
+            && (self.mode == Mode::Scroll || self.reader_font.is_some())
             && self.width > 0
             && self.anchor.is_none()
         {
@@ -1919,6 +1983,7 @@ impl App {
             || (self.doc.source.is_picture() && view_height != self.view_height)
         {
             self.hold_anchor();
+            self.hold_picture_position();
             // Paged and scrolled count rows differently, so a switch, such as the sidebar
             // opening, keeps the text read at the top rather than the page's start.
             if mode != self.mode && self.width > 0 && self.anchor.is_none() {
@@ -1939,8 +2004,14 @@ impl App {
         }
         self.view_height = view_height;
         let anchor = self.anchor.take().map(|pending| pending.text);
+        let picture = self
+            .picture_position
+            .take()
+            .filter(|p| p.offset == self.offset);
         if let Some(viewport) = self.options.start_viewport.take() {
             self.restore_viewport(viewport);
+        } else if let Some(position) = picture {
+            self.restore_picture_position(position);
         } else if let Some(anchor) = anchor {
             self.scroll_to_anchor(anchor);
         }
@@ -2391,10 +2462,19 @@ impl App {
                         f32::from(to - from) * f32::from(cell_height),
                     );
                     let scale = (box_w / slice.width() as f32).min(box_h / slice.height() as f32);
-                    let fitted = (
-                        ((slice.width() as f32 * scale) as u32).max(1),
-                        ((slice.height() as f32 * scale) as u32).max(1),
-                    );
+                    let clipped = cols < figure.cols || to - from < figure.rows;
+                    let page_image = matches!(Doc::image_ref(&figure.href),
+                        ImageRef::Embedded(id) if self.doc.source.is_page(id));
+                    let fitted = if clipped && (self.doc.source.is_picture() || page_image) {
+                        // Cell geometry already describes the aspect ratio of the crop.
+                        // A tiny raster can round several cells to the same source pixel.
+                        (box_w as u32, box_h as u32)
+                    } else {
+                        (
+                            ((slice.width() as f32 * scale) as u32).max(1),
+                            ((slice.height() as f32 * scale) as u32).max(1),
+                        )
+                    };
                     let slice = if fitted == slice.dimensions() {
                         slice
                     } else {
@@ -2663,7 +2743,7 @@ impl App {
             ));
             rows.push((keys(&[A::PanLeft, A::PanRight]), "pan left / right"));
             if self.doc.source.is_picture() {
-                rows.push(("drag".into(), "pan a zoomed picture"));
+                rows.push(("scroll / drag".into(), "zoom / pan a picture"));
             }
         } else {
             rows.push((
@@ -4301,8 +4381,8 @@ impl App {
             ReaderAction::Voices => self.open_voices(),
             ReaderAction::Slower => self.change_speed(false),
             ReaderAction::Faster => self.change_speed(true),
-            ReaderAction::ZoomIn if self.image_controls() => self.zoom_image(self.image_zoom + 1),
-            ReaderAction::ZoomOut if self.image_controls() => self.zoom_image(self.image_zoom - 1),
+            ReaderAction::ZoomIn if self.image_controls() => self.zoom_image(IMAGE_KEY_STEP),
+            ReaderAction::ZoomOut if self.image_controls() => self.zoom_image(-IMAGE_KEY_STEP),
             ReaderAction::ZoomReset if self.image_controls() => {
                 self.image_pan = 0;
                 self.image_zoom = 0;
@@ -4672,8 +4752,8 @@ impl App {
         self.image_window = Some(window);
     }
 
-    fn zoom_image(&mut self, step: i32) {
-        let step = step.clamp(-6, 8);
+    fn zoom_image(&mut self, delta: i32) {
+        let step = (self.image_zoom + delta).clamp(-6 * IMAGE_KEY_STEP, 8 * IMAGE_KEY_STEP);
         if step != self.image_zoom {
             self.image_zoom = step;
             self.relayout_images();
@@ -4681,9 +4761,38 @@ impl App {
     }
 
     fn relayout_images(&mut self) {
+        self.hold_picture_position();
         self.laid.clear();
         self.retain_protocols(|_| false);
         self.pixels.clear();
+    }
+
+    fn picture_position(&self) -> Option<PicturePosition> {
+        if !self.doc.source.is_picture() {
+            return None;
+        }
+        let figure = self.laid.get(&0)?.laid.figures.first()?;
+        let top = figure.top + self.prefix(0);
+        (self.offset > top).then_some(PicturePosition {
+            offset: self.offset,
+            top,
+            rows: figure.rows,
+        })
+    }
+
+    fn hold_picture_position(&mut self) {
+        if self.picture_position.is_none() {
+            self.picture_position = self.picture_position();
+        }
+    }
+
+    fn restore_picture_position(&mut self, position: PicturePosition) {
+        let laid = self.laid(0);
+        if let Some(figure) = laid.figures.first() {
+            let relative = (position.offset - position.top) * usize::from(figure.rows)
+                / usize::from(position.rows);
+            self.offset = figure.top + self.prefix(0) + relative;
+        }
     }
 
     fn pan_image(&mut self, delta: i32) {
@@ -5013,6 +5122,17 @@ impl App {
                     }
                     drag => self.finish_ink_drag(drag),
                 }
+            }
+            (MouseEventKind::ScrollUp | MouseEventKind::ScrollDown, Tool::Select)
+                if self.doc.source.is_picture()
+                    && mouse.modifiers.is_empty()
+                    && self.column.contains((x, y).into()) =>
+            {
+                self.zoom_image(if mouse.kind == MouseEventKind::ScrollUp {
+                    1
+                } else {
+                    -1
+                });
             }
             (MouseEventKind::ScrollDown, _) => {
                 self.follow = false;
@@ -5458,7 +5578,8 @@ impl App {
 
     fn event_loop(
         &mut self,
-        terminal: &mut ratatui::DefaultTerminal,
+        terminal: &mut ratatui::Terminal<CrosstermBackend<FrameOutput>>,
+        output: &mut FrameOutput,
         history: &mut ReaderHistory,
     ) -> io::Result<()> {
         // Set when the loop woke only to follow the narration.
@@ -5492,10 +5613,7 @@ impl App {
             }
             // Between words nothing on screen changes, so there's nothing to draw.
             if narrated || !quiet {
-                self.paint(terminal)?;
-                if let Some(kitty) = &mut self.kitty {
-                    kitty.flush(&mut io::stdout(), &self.placements)?;
-                }
+                self.present_frame(terminal, output, io::stdout().lock())?;
                 if let Some(first_draw) = self.options.on_first_draw.take() {
                     first_draw()?;
                 }
@@ -5554,6 +5672,19 @@ impl App {
                 }
             }
         }
+    }
+
+    fn present_frame(
+        &mut self,
+        terminal: &mut ratatui::Terminal<CrosstermBackend<FrameOutput>>,
+        output: &mut FrameOutput,
+        out: impl Write,
+    ) -> io::Result<()> {
+        self.paint(terminal)?;
+        if let Some(kitty) = &mut self.kitty {
+            kitty.flush(output, &self.placements)?;
+        }
+        output.present(out)
     }
 }
 
@@ -5712,7 +5843,7 @@ pub(crate) fn run(
             previous(info);
         }));
     });
-    let mut terminal = ratatui::init();
+    ratatui::init();
     // The title names the terminal tab; on screen it would only take rows from the text.
     let setup = execute!(io::stdout(), EnableMouseCapture, SetTitle(&doc.title));
     let picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
@@ -5722,7 +5853,13 @@ pub(crate) fn run(
     if let Ok(window) = crossterm::terminal::window_size() {
         app.observe_image_window(window);
     }
-    let result = setup.and_then(|_| app.event_loop(&mut terminal, history));
+    let result = setup.and_then(|_| {
+        // Build the frame in memory before opening the terminal's synchronized
+        // update, whose timeout can expire while a large image is rendering.
+        let mut output = FrameOutput::default();
+        let mut terminal = ratatui::Terminal::new(CrosstermBackend::new(output.clone()))?;
+        app.event_loop(&mut terminal, &mut output, history)
+    });
     remote::withdraw(remote::Kind::Document);
     let _ = execute!(io::stdout(), DisableMouseCapture);
     ratatui::restore();
@@ -6445,31 +6582,31 @@ mod tests {
     }
 
     #[test]
-    fn history_clamps_a_zoomed_image_row_when_the_terminal_grows() {
-        let (mut s, dir, _) = linked_note("history-image", "[Open image](tall.bmp)");
-        RgbaImage::from_pixel(160, 640, image::Rgba([255, 0, 0, 255]))
-            .save(dir.join("tall.bmp"))
+    fn history_restores_the_zoom_and_pan_of_a_picture() {
+        let (mut s, dir, _) = linked_note("history-image", "[Open image](picture.bmp)");
+        RgbaImage::from_pixel(64, 64, image::Rgba([255, 0, 0, 255]))
+            .save(dir.join("picture.bmp"))
             .unwrap();
-        s.terminal.backend_mut().resize(80, 8);
+        s.terminal.backend_mut().resize(100, 30);
         click_text(&mut s, "Open image");
         s.open_next(ViewerOptions::default());
-        for _ in 0..8 {
+        for _ in 0..5 {
             s.tap(KeyCode::Char('+'));
         }
         s.draw();
-        s.app.scroll_by(4);
+        s.key(KeyEvent::new(KeyCode::Right, KeyModifiers::ALT));
+        s.press(KeyCode::Down);
         let picture = s.app.reading_location().unwrap();
         assert_eq!(picture.viewport.anchor, None);
-        assert_eq!(picture.viewport.offset, 4);
+        assert!(s.app.image_pan > 0);
+        let zoomed = s.app.laid(0).figures[0].cols;
 
         s.press(KeyCode::Char('H'));
         s.open_next(ViewerOptions::default());
-        s.terminal.backend_mut().resize(44, 50);
-        s.draw();
         s.press(KeyCode::Char('L'));
         s.open_next(ViewerOptions::default());
-        assert_eq!(s.app.options.picture_path.as_ref(), Some(&picture.path));
-        assert_eq!(s.app.offset, 0);
+        assert_eq!(s.app.reading_location(), Some(picture));
+        assert_eq!(s.app.laid(0).figures[0].cols, zoomed);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -6546,6 +6683,7 @@ mod tests {
                 mode: Mode::Scroll,
                 look: None,
                 font: None,
+                image: None,
             },
         };
         for stack in [&mut history.back, &mut history.forward] {
@@ -8053,6 +8191,69 @@ mod tests {
         let narrowed = resize(&mut s, 42, 30, 20, 40);
         assert!(narrowed < fit);
         assert_eq!(s.app.terminal_zoom, 1.0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn scrolling_zooms_a_picture_and_resizing_keeps_the_picture_in_place() {
+        let dir = picture_folder(&["picture.bmp"], "canvas-scroll");
+        let mut s = picture_screen(&dir.join("picture.bmp"));
+        let fit = s.app.laid(0).figures[0].cols;
+        s.mouse(MouseEventKind::ScrollUp, 50, 10);
+        assert!(s.app.laid(0).figures[0].cols > fit);
+        s.mouse(MouseEventKind::ScrollDown, 50, 10);
+        assert_eq!(s.app.laid(0).figures[0].cols, fit);
+        for _ in 0..5 {
+            s.tap(KeyCode::Char('+'));
+        }
+        s.draw();
+        s.terminal.backend_mut().resize(100, 25);
+        s.draw();
+        assert_eq!(s.app.offset, 0);
+        s.app.scroll_by(12);
+        s.draw();
+        let before = s.app.picture_position().unwrap();
+        s.terminal.backend_mut().resize(100, 23);
+        s.draw();
+        let after = s.app.picture_position().unwrap();
+        assert_eq!(
+            after.offset - after.top,
+            (before.offset - before.top) * usize::from(after.rows) / usize::from(before.rows)
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn resize_sends_the_clear_and_replacement_picture_in_one_update() {
+        let dir = picture_folder(&["pixel.bmp"], "canvas-redraw");
+        let path = dir.join("pixel.bmp");
+        RgbaImage::from_pixel(1, 1, image::Rgba([255, 0, 0, 255]))
+            .save(&path)
+            .unwrap();
+        let mut app = App::new(
+            picture::open(&path).unwrap(),
+            ViewerOptions::default(),
+            Picker::halfblocks(),
+        );
+        app.kitty = Some(Kitty::default());
+        app.image_zoom = 5 * IMAGE_KEY_STEP;
+        app.resized(100);
+        let mut output = FrameOutput::default();
+        let options = ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Fixed(Rect::new(0, 0, 100, 30)),
+        };
+        let mut terminal =
+            Terminal::with_options(CrosstermBackend::new(output.clone()), options).unwrap();
+        let mut bytes = Vec::new();
+        app.present_frame(&mut terminal, &mut output, &mut bytes)
+            .unwrap();
+        let frame = String::from_utf8(bytes).unwrap();
+        assert!(frame.starts_with("\x1b[?2026h") && frame.ends_with("\x1b[?2026l"));
+        let clear = frame.find("\x1b[2J").unwrap();
+        let place = frame.find("\x1b_Ga=p").unwrap();
+        assert!(clear < place);
+        assert_eq!(app.placements[0].1.width, app.column.width);
+        assert!(output.0.borrow().is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
