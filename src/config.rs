@@ -1,5 +1,5 @@
-use std::io;
 use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 use serde::Deserialize;
 
@@ -16,6 +16,35 @@ use crate::planview::Jump;
 use crate::prkeys::{PrAction, PrListAction};
 use crate::readerkeys::{BookmarksAction, InkAction, ReaderAction};
 use crate::sheetkeys::SheetAction;
+
+/// Replaces `path` through a temporary file, so a failed write leaves the old
+/// text whole. A symlinked config is written at its target, keeping the link,
+/// and a read-only one is refused as a plain write would be.
+pub(crate) fn atomic_write(path: &Path, text: &str) -> std::io::Result<()> {
+    let target = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => fs::canonicalize(path)?,
+        _ => path.to_path_buf(),
+    };
+    let path = target.as_path();
+    if fs::metadata(path).is_ok_and(|meta| meta.permissions().readonly()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "the file is read-only",
+        ));
+    }
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "leaf".to_owned());
+    let temp = path.with_file_name(format!(".{name}.leaf-{}.tmp", std::process::id()));
+    fs::write(&temp, text)?;
+    if let Ok(meta) = fs::metadata(path) {
+        let _ = fs::set_permissions(&temp, meta.permissions());
+    }
+    fs::rename(&temp, path).inspect_err(|_| {
+        let _ = fs::remove_file(&temp);
+    })
+}
 
 pub const DEFAULT_MAX_WIDTH: u16 = 76;
 pub const DEFAULT_MAX_IMAGE_ROWS: u16 = 28;

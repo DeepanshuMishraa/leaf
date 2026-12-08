@@ -328,6 +328,8 @@ The bundled Assimp importer reads GLB, glTF, FBX, OBJ, STL, PLY, 3MF, and [other
 With [Amber](https://github.com/rawnly/amber) installed, add Leaf to your Rex config instead:
 
 ```lua
+-- leaf palette state: idle
+
 local amber = dofile(os.getenv("HOME") .. "/.local/share/rex/amber/amber.lua")
 
 amber.setup({
@@ -343,6 +345,8 @@ amber.setup({
 ```
 
 Run `amber install`: it clones the plugin, installs the matching `leaf` command and reloads Rex. `amber update` keeps both in step. Loading the config alone does not install.
+
+Add `-- leaf palette state: idle` at the top of your Rex `init.lua` if you already use Amber with Leaf. Leaf updates that comment and reloads Rex as documents and diffs open or close. Ask Agent About Selection appears while a document or diff is open, and reading actions appear while a document is open.
 
 - Already ran `leaf rex install`? Run `leaf rex uninstall` first, or the palette lists Leaf twice.
 - Installed leaf with Homebrew? Leave out `build` and update it with `brew upgrade`.

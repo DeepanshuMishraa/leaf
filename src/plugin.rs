@@ -211,14 +211,15 @@ pub(crate) fn fnv1a_continue(hash: u64, bytes: &[u8]) -> u64 {
 
 /// The line in the managed block that names what leaf shows, such as `document diff`.
 const OPEN: &str = "-- open: ";
+/// The opt-in comment for configs that load Leaf through Amber.
+const PALETTE_STATE: &str = "-- leaf palette state: ";
 /// The line in the managed block naming the plugin's version.
 const PLUGIN: &str = "-- plugin: ";
 
-/// `content` with the managed block's open line saying `open`; unchanged
-/// when there's no managed block.
+/// Updates the managed block's open line or the opt-in palette state comment.
 pub fn with_open(content: &str, open: &str) -> String {
     let Some(start) = content.find(BEGIN) else {
-        return content.to_owned();
+        return with_palette_state(content, open);
     };
     let Some(end_at) = content[start..].find(END) else {
         return content.to_owned();
@@ -236,11 +237,26 @@ pub fn with_open(content: &str, open: &str) -> String {
     )
 }
 
+fn with_palette_state(content: &str, open: &str) -> String {
+    let mut offset = 0;
+    for line in content.split_inclusive('\n') {
+        if let Some(value) = line.strip_prefix(PALETTE_STATE) {
+            let start = offset + PALETTE_STATE.len();
+            let end = start + value.trim_end_matches(['\r', '\n']).len();
+            let mut updated = content.to_owned();
+            updated.replace_range(start..end, open);
+            return updated;
+        }
+        offset += line.len();
+    }
+    content.to_owned()
+}
+
 /// Tells Rex's apps what leaf shows, so the palette offers the right actions.
 ///
 /// The Rex app refetches its actions after a config reload only when
-/// init.lua changed, so the managed block carries a line naming what's open.
-/// Rewriting it and reloading updates the palette without a reload notice.
+/// init.lua changed. Rewriting the state comment and reloading updates the
+/// palette without a reload notice.
 pub fn note_open(open: &str) -> Result<(), String> {
     let config = config_path();
     let previous = fs::read_to_string(&config)
@@ -249,7 +265,8 @@ pub fn note_open(open: &str) -> Result<(), String> {
     if next == previous {
         return Ok(());
     }
-    write_if_changed(&config, &next)?;
+    crate::config::atomic_write(&config, &next)
+        .map_err(|e| format!("couldn't write {}: {e}", config.display()))?;
     rex(&["config", "reload"])
 }
 
@@ -324,6 +341,39 @@ mod tests {
         assert!(open.starts_with("rex.bind") && open.ends_with("-- after\n"));
         assert_eq!(with_open(&open, "idle"), config);
         assert_eq!(with_open("no block here\n", "diff"), "no block here\n");
+    }
+
+    #[test]
+    fn the_palette_state_comment_can_opt_in_without_a_managed_block() {
+        let config = "local amber = load_amber()\r\n-- leaf palette state: idle\r\namber.setup({})";
+        let open = with_open(config, "document classic");
+        assert_eq!(
+            open,
+            "local amber = load_amber()\r\n-- leaf palette state: document classic\r\namber.setup({})"
+        );
+        assert_eq!(with_open(&open, "document classic"), open);
+        assert_eq!(with_open(&open, "idle"), config);
+        assert_eq!(
+            with_open("-- leaf palette state: idle", "diff"),
+            "-- leaf palette state: diff"
+        );
+    }
+
+    #[test]
+    fn similar_text_cannot_opt_in_to_palette_updates() {
+        let config = "local example = '-- leaf palette state: idle'\n-- open: idle\n";
+        assert_eq!(with_open(config, "document"), config);
+    }
+
+    #[test]
+    fn the_managed_block_takes_precedence_over_the_palette_state_comment() {
+        let comment = "-- leaf palette state: idle\n";
+        let block = loader(Path::new("/p/init.lua"), Path::new("/bin/leaf"));
+        let config = format!("{comment}{block}");
+        assert_eq!(
+            with_open(&config, "diff"),
+            format!("{comment}{}", with_open(&block, "diff"))
+        );
     }
 
     #[test]
