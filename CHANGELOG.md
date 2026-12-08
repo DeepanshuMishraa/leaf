@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- In a Terminal Browser pane opened by Leaf in Rex, selecting an element with React Grab opens a question box. Enter sends the question and element to the agent chosen in Leaf. Esc cancels.
+
 - Leaf offers to install Terminal Browser after an interactive install or upgrade. You can decline and use Leaf's built-in WebKit browser on macOS, or run `leaf browser setup` to ask again. **Leaf: Open Browser** and `leaf browser` use Terminal Browser when it's installed. Use `leaf browser --webkit` for the built-in dev-server list and Ask Agent flow.
 
 - With Amber, add `-- leaf palette state: idle` to Rex’s `init.lua` so Leaf updates the palette as documents and diffs open or close (#148).

@@ -12,6 +12,7 @@ mod boardkeys;
 mod boardsvg;
 mod boardview;
 mod browser;
+mod browser_agent;
 mod browser_setup;
 mod browserkeys;
 mod browserlog;
@@ -570,6 +571,11 @@ fn board_command(path: &Path) -> ExitCode {
 fn main() -> ExitCode {
     memory::without_large_cache();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [mode, draft, browser_pane] = args.as_slice()
+        && mode == "--browser-question"
+    {
+        return browser_agent::compose(Path::new(draft), browser_pane);
+    }
     #[cfg(target_os = "macos")]
     if let [mode, path, signal] = args.as_slice()
         && mode == "--rex-link-preview"

@@ -490,7 +490,23 @@ pub fn run(args: &[String]) -> ExitCode {
         crate::browser_setup::executable()
     });
     if let Some(executable) = executable {
-        let error = Command::new(executable).arg("open").args(url).exec();
+        let mut command = Command::new(executable);
+        command.arg("open").args(url);
+        let error = match crate::browser_agent::start() {
+            Ok(Some(bridge)) => {
+                let result = bridge.attach(&mut command).status();
+                drop(bridge);
+                match result {
+                    Ok(status) => return ExitCode::from(status.code().unwrap_or(1) as u8),
+                    Err(error) => error,
+                }
+            }
+            Ok(None) => command.exec(),
+            Err(error) => {
+                eprintln!("leaf: couldn't start the browser question panel ({error}).");
+                command.exec()
+            }
+        };
         if error.kind() != ErrorKind::NotFound {
             eprintln!("leaf: couldn't start terminal-browser ({error}).");
             return ExitCode::FAILURE;

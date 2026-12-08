@@ -66,7 +66,7 @@ Article or browser? Use `leaf open <url>` to *read* text and keep the place. Use
 rex split -s "${REX_SESSION:-$REX_BLOCK}" -b "$REX_BLOCK" --split=right --focus=false -- leaf browser http://localhost:3000
 ```
 
-The person can also use **Leaf: Open Browser** in a local Rex session's command palette (`cmd+shift+p`). In Terminal Browser, `ctrl+g` starts element selection to send to the agent. For page controls, see `terminal-browser action --help`.
+The person can also use **Leaf: Open Browser** in a local Rex session's command palette (`cmd+shift+p`). In a Rex pane opened by Leaf, `ctrl+g`, the React Grab icon, and **Send to agent** start element selection. Hover to see the outline, then select an element. Leaf opens a question box below the page. Enter sends the question and selection to the agent chosen under **Leaf: Choose Agent…**. Esc cancels. For page controls, see `terminal-browser action --help`.
 
 If `terminal-browser` is missing from `PATH`, call the installed launcher directly:
 
