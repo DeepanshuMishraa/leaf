@@ -29,7 +29,7 @@ _leaf() {
     'plan:Review a plan block by block and send a verdict'
     'review:Review changes file by file and send a verdict'
     'agent:Set up agents, skills and plan review hooks'
-    'browser:Open a WebKit browser drawn in this terminal'
+    'browser:Open Terminal Browser in this pane'
     'sim:Open and drive iOS and Android simulators'
     'board:Draw on a whiteboard with the agent'
     'whiteboard:Draw on a whiteboard with the agent'
@@ -112,8 +112,9 @@ _leaf() {
       ;;
     browser)
       _arguments \
+        '--webkit[use the built-in WebKit browser on macOS]' \
         '--overlay[float a WebKit window over the Rex pane instead]' \
-        '1:address or command:(bar)'
+        '1:address or command:(bar setup)'
       ;;
     sim)
       if (( CURRENT == 2 )); then

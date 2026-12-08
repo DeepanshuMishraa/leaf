@@ -23,6 +23,7 @@ dom_smoothie = "0.18"
 flate2 = "1.1.11"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 htmd = "0.5"
+httparse = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff", "tga", "pnm", "qoi", "hdr", "exr", "dds", "ff"] }
 libc = "0.2"
 mupdf = { version = "0.8", default-features = false, features = ["base14-fonts", "system-fonts", "epub", "svg"] }

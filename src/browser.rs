@@ -1,9 +1,8 @@
-//! `leaf browser`: a WebKit page in a Rex pane, on macOS.
+//! `leaf browser` hands the pane to Terminal Browser when installed.
 //!
-//! Rex draws its blocks itself, so the page lives in a small native helper
-//! (src/browser.swift, compiled by build.rs and embedded here) whose window
-//! follows the pane. The helper is unpacked once per Leaf version into the
-//! user's cache folder; nothing is installed in Applications.
+//! The built-in macOS browser uses a WebKit helper (src/browser.swift,
+//! compiled by build.rs and embedded here). The helper is unpacked once
+//! per Leaf version into the user's cache folder.
 //!
 //! Pointing at a page: React Grab (vendor/react-grab) picks elements in the
 //! page, the helper's own composer takes the question, and the helper writes
@@ -12,7 +11,8 @@
 //! the current page address for clients that only see the terminal.
 
 use std::fs;
-use std::io::{BufRead, BufReader, IsTerminal, Write};
+use std::io::{BufRead, BufReader, ErrorKind, IsTerminal, Write};
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 
@@ -455,10 +455,73 @@ fn in_terminal(url: Option<&str>) -> Option<ExitCode> {
     }
 }
 
+#[derive(PartialEq, Eq)]
+enum WebKitMode {
+    Pane,
+    Overlay,
+    Check,
+}
+
 pub fn run(args: &[String]) -> ExitCode {
+    if args == ["setup"] || args == ["install"] {
+        return ExitCode::from(u8::from(!crate::browser_setup::offer(true)));
+    }
     if args.first().is_some_and(|arg| arg == "bar") {
         return bar_command(&args[1..]);
     }
+    if args == ["--check"] {
+        return run_webkit(WebKitMode::Check, None);
+    }
+    let (webkit, args) = match args.split_first() {
+        Some((flag, rest)) if flag == "--overlay" => (Some(WebKitMode::Overlay), rest),
+        Some((flag, rest)) if flag == "--webkit" => (Some(WebKitMode::Pane), rest),
+        _ => (None, args),
+    };
+    if args.len() > 1 || args.first().is_some_and(|arg| arg.starts_with('-')) {
+        eprintln!("Usage: leaf browser [--webkit | --overlay] [URL]");
+        return ExitCode::from(2);
+    }
+    let url = args.first().map(String::as_str);
+    if let Some(mode) = webkit {
+        return run_webkit(mode, url);
+    }
+    let executable = crate::browser_setup::executable().or_else(|| {
+        crate::browser_setup::offer(false);
+        crate::browser_setup::executable()
+    });
+    if let Some(executable) = executable {
+        let mut command = Command::new(executable);
+        command.arg("open").args(url);
+        let error = match crate::browser_agent::start() {
+            Ok(Some(bridge)) => {
+                let result = bridge.attach(&mut command).status();
+                drop(bridge);
+                match result {
+                    Ok(status) => return ExitCode::from(status.code().unwrap_or(1) as u8),
+                    Err(error) => error,
+                }
+            }
+            Ok(None) => command.exec(),
+            Err(error) => {
+                eprintln!("leaf: couldn't start the browser question panel ({error}).");
+                command.exec()
+            }
+        };
+        if error.kind() != ErrorKind::NotFound {
+            eprintln!("leaf: couldn't start terminal-browser ({error}).");
+            return ExitCode::FAILURE;
+        }
+    }
+    if !cfg!(target_os = "macos") {
+        eprintln!(
+            "leaf: terminal-browser is missing from PATH and the user install directory. Run `leaf browser setup` to install it."
+        );
+        return ExitCode::FAILURE;
+    }
+    run_webkit(WebKitMode::Pane, url)
+}
+
+fn run_webkit(mode: WebKitMode, url: Option<&str>) -> ExitCode {
     if !cfg!(target_os = "macos") {
         eprintln!("leaf: the WebKit browser runs on macOS only.");
         return ExitCode::FAILURE;
@@ -474,7 +537,7 @@ pub fn run(args: &[String]) -> ExitCode {
     }
     // `leaf browser --check`: unpack the helper and print where, so a release
     // can prove the browser it ships runs, outside Rex.
-    if args == ["--check"] {
+    if mode == WebKitMode::Check {
         return match helper() {
             Ok(path) => {
                 println!("{}", path.display());
@@ -486,19 +549,8 @@ pub fn run(args: &[String]) -> ExitCode {
             }
         };
     }
-    let (overlay, args) = match args.split_first() {
-        Some((flag, rest)) if flag == "--overlay" => (true, rest),
-        _ => (false, args),
-    };
-    if args.len() > 1 || args.first().is_some_and(|arg| arg.starts_with("--")) {
-        eprintln!("Usage: leaf browser [--overlay] [URL]");
-        return ExitCode::from(2);
-    }
-    let drawn = if overlay {
-        None
-    } else {
-        in_terminal(args.first().map(String::as_str))
-    };
+    let overlay = mode == WebKitMode::Overlay;
+    let drawn = if overlay { None } else { in_terminal(url) };
     if let Some(code) = drawn {
         return code;
     }
@@ -508,7 +560,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let Some(block) = crate::agent::rex_block() else {
         if overlay {
             eprintln!(
-                "leaf: the overlay browser floats over a Rex pane. Run `leaf browser --overlay` in Rex, or `leaf browser` to draw it in this terminal."
+                "leaf: the overlay browser floats over a Rex pane. Run `leaf browser --overlay` in Rex, or `leaf browser --webkit` in a terminal with Kitty graphics."
             );
         } else {
             eprintln!(
@@ -550,7 +602,7 @@ pub fn run(args: &[String]) -> ExitCode {
             crate::agent::default_agent().unwrap_or_default(),
         )
         .env("LEAF_BROWSER_BAR", bar_path());
-    if let Some(url) = args.first() {
+    if let Some(url) = url {
         command.env("LEAF_BROWSER_URL", url);
     }
     let mut child = match command.spawn() {

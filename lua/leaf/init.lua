@@ -307,7 +307,7 @@ function M.setup(opts)
   rex.action{
     name = "leaf_browser",
     title = "Leaf: Open Browser",
-    description = "Open a WebKit browser in a pane beside this one.",
+    description = "Open Terminal Browser in a pane beside this one, or use WebKit on macOS if it isn't installed.",
     category = "Leaf",
     keywords = "leaf browser web webkit safari website url localhost",
     args = { url = "string?" },
@@ -660,16 +660,16 @@ exit "$status"
 
   -- Rex's palette has no checkbox, so the title says whether the page is
   -- drawn edge to edge. `leaf browser bar toggle` saves the choice, every
-  -- open browser pane picks it up, and leaf reloads this config so the
+  -- open WebKit pane picks it up, and leaf reloads this config so the
   -- title follows. Off unless leaf says it's on.
   local minimal_bar = open.minimal == true
   rex.action{
     name = "leaf_browser_bar",
     title = minimal_bar and "Leaf: Minimal Address Bar ✓" or "Leaf: Minimal Address Bar (Off)",
     description = minimal_bar
-      and "The address bar stays hidden until the pointer is at the top of the page, or you press cmd+l."
+      and "Leaf's WebKit address bar stays hidden until the pointer is at the top of the page, or you press cmd+l."
         .. " Run to show it all the time."
-      or "The address bar is always visible. Run to hide it until the pointer is at the top of the page.",
+      or "Leaf's WebKit address bar is always visible. Run to hide it until the pointer is at the top of the page.",
     category = "Leaf",
     keywords = "leaf browser address bar url chrome toolbar hide hover minimal compact omnibox",
     run = function()
