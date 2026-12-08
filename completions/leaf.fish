@@ -87,6 +87,7 @@ complete -c leaf -n __fish_use_subcommand -a sim -d 'Open and drive iOS and Andr
 complete -c leaf -n __leaf_sim_needs_action -a 'install list open info snapshot screenshot tap swipe scroll type fill key button wait apps launch open-url help'
 complete -c leaf -n '__leaf_sim_action install' -l platform -x -a 'ios android' -d 'Download models for this platform'
 complete -c leaf -n '__leaf_sim_action install' -s y -l yes -d 'Install without prompting'
+complete -c leaf -n '__leaf_sim_action open' -l overlay -d 'Use a floating window'
 complete -c leaf -n '__leaf_sim_action list' -l json -d 'Machine-readable JSON'
 complete -c leaf -n '__leaf_sim_action snapshot' -s i -d 'Show interactive elements'
 complete -c leaf -n '__leaf_sim_action snapshot' -l diff -d 'Show changes'

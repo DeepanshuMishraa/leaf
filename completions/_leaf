@@ -125,7 +125,7 @@ _leaf() {
         case $action in
           install) _arguments '--platform[download models for this platform]:platform:(ios android)' '(-y --yes)'{-y,--yes}'[install without prompting]' ;;
           list) _arguments '--json[machine-readable JSON]' ;;
-          open) _arguments '1:device ID:' ;;
+          open) _arguments '--overlay[use a floating window]' '1:device ID:' ;;
           snapshot) _arguments '--device[choose a device]:device ID:' '-i[show interactive elements]' '--diff[show changes]' ;;
           screenshot) _arguments '--device[choose a device]:device ID:' '1:PNG file:_files -g "*.png"' ;;
           *) _arguments '--device[choose a device]:device ID:' ;;
