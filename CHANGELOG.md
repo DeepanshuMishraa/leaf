@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Zoom into SVGs, photos and original-layout Office pages with `+` or `=`, zoom out with `-`, and reset with `0`. Use `alt+left` and `alt+right` to pan across an image wider than the pane.
+- Zoom into SVGs, photos and original-layout Office pages with `+` or `=`, zoom out with `-`, and reset with `0`. Use `alt+left` and `alt+right` to pan across an image wider than the pane (#152).
 
 - Simulator panes draw the live 3D phone with Kitty graphics. Rex keeps focus and handles pane shortcuts such as `ctrl+h/j/k/l`. Use `leaf sim open --overlay <id>` for the floating window (#149).
 
