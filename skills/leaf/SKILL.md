@@ -155,3 +155,13 @@ Documents open in the pane the palette was called from. If that pane is busy (an
 - Progress, highlights, bookmarks, comments and unsent review notes are stored in SQLite at `~/.local/share/leaf/leaf.db`. Never edit leaf's data files by hand.
 - Settings and keys: `$XDG_CONFIG_HOME/leaf/config.toml`, else `~/.config/leaf/config.toml`. Every view's keys can be rebound there, so the keys listed above may differ for this person; `?` in each view shows their own. leaf writes this file only for `leaf sim install`, which sets `[simulator] enabled = true` and leaves the rest as it was; to change anything else for the person, use the `leaf-config` skill.
 - Ink and inline pictures need a Kitty-graphics terminal (Kitty, Ghostty, WezTerm, Rex) and don't work inside tmux.
+
+## Native Mac apps in Rex
+
+Run `leaf app open <App.app | bundle-id>` in a local Rex pane to open or attach to a Mac app. The person can use **Allow Capture** and **Allow Input** in the pane to grant macOS permissions. Run `leaf app list` and pass `--pane <id>` when multiple previews are open.
+
+- `leaf app snapshot -i` lists interactive controls with refs. Add `--diff` to see changes.
+- `leaf app tap @e3` presses a control. `leaf app fill @e5 "text"` sets the value of an editable control.
+- `leaf app screenshot` saves a PNG and prints its path.
+- `leaf app relaunch` restarts the app in the same pane. Wait for the new window and take a fresh snapshot before using refs again.
+- Pass `--build '<command>' --watch Sources` to build before opening and rebuild as sources change. The command runs in the pane's starting directory.

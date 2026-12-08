@@ -30,6 +30,7 @@ _leaf() {
     'review:Review changes file by file and send a verdict'
     'agent:Set up agents, skills and plan review hooks'
     'browser:Open a WebKit browser drawn in this terminal'
+    'app:Preview and drive a macOS app window in Rex'
     'sim:Open and drive iOS and Android simulators'
     'board:Draw on a whiteboard with the agent'
     'whiteboard:Draw on a whiteboard with the agent'
@@ -114,6 +115,21 @@ _leaf() {
       _arguments \
         '--overlay[float a WebKit window over the Rex pane instead]' \
         '1:address or command:(bar)'
+      ;;
+    app)
+      if (( CURRENT == 2 )); then
+        _values 'app command' open list snapshot tap fill screenshot relaunch help
+      else
+        local action=$words[2]
+        words=("${(@)words[2,-1]}")
+        (( CURRENT-- ))
+        case $action in
+          open) _arguments '--build[run a build command]:command:' '--watch[watch a source folder]:folder:_directories' '1:app path or bundle ID:_files -g "*.app"' ;;
+          snapshot) _arguments '--pane[choose a preview pane]:pane ID:' '-i[show interactive elements]' '--diff[show changes]' ;;
+          screenshot) _arguments '--pane[choose a preview pane]:pane ID:' '1:PNG file:_files -g "*.png"' ;;
+          tap|fill|relaunch) _arguments '--pane[choose a preview pane]:pane ID:' ;;
+        esac
+      fi
       ;;
     sim)
       if (( CURRENT == 2 )); then

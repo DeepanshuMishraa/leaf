@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Open a native Mac app window in a Rex pane with `leaf app open`. Interact with it, ask an agent about a marked part of the window, or rebuild and relaunch in the same pane (#144).
 - A long question in the Ask dialog wraps to new lines, and the dialog grows down to show it. `alt+enter` starts a new line in the dialog. When the question is taller than the screen, the last lines show, with the cursor (#146).
 - After a pane beside the reader opens and closes, the reader draws the whole page again. Before, part of the page could stay blank until you resized the pane (#145).
 

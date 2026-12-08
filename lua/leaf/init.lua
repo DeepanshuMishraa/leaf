@@ -342,7 +342,7 @@ function M.setup(opts)
     return result ~= nil and result.ok and (result.stdout or ""):match("^%s*true") ~= nil
   end
 
-  local function open_simulator(ctx, udid)
+  local function open_native_preview(ctx, label, ...)
     -- Rex closes command panes when their program exits. Leave a failed
     -- launch visible so the person can read the error before dismissing it.
     local command = { "/bin/sh", "-c", [[
@@ -353,9 +353,9 @@ if [ "$status" -ne 0 ]; then
   read -r _
 fi
 exit "$status"
-]], "leaf-sim-open" }
-    for _, word in ipairs(argv("sim", "open", udid)) do command[#command + 1] = word end
-    open_pane(ctx, "simulator", command, cwd(ctx))
+]], "leaf-native-preview" }
+    for _, word in ipairs(argv(...)) do command[#command + 1] = word end
+    open_pane(ctx, label, command, cwd(ctx))
   end
 
   -- What to create for each platform when none of its phones is installed.
@@ -423,6 +423,40 @@ exit "$status"
     return nil
   end
 
+  if on_mac() then
+    rex.action{
+      name = "leaf_app",
+      title = "Leaf: Open Mac App…",
+      description = "Preview a running app or open an app by path or bundle ID in a pane beside this one.",
+      category = "Leaf",
+      keywords = "leaf native macos app window preview swiftui",
+      args = { target = "string?" },
+      run = function(ctx, args)
+        if ctx.server ~= nil then
+          error("leaf: Mac app previews need a local Rex session.", 0)
+        end
+        local target = args and args.target
+        if target == nil or target == "" then
+          if not can_ask() then
+            error("leaf: open a Mac app with leaf app open <App.app> in a Rex pane.", 0)
+          end
+          local items, err = leaf_json("app", "--targets")
+          if items == nil then error("leaf: couldn't list Mac apps: " .. tostring(err), 0) end
+          local value = ask{
+            title = "Open Mac App",
+            placeholder = "Choose an app, or enter a path or bundle ID",
+            items = items,
+            allow_other = true,
+          }
+          target = type(value) == "table" and value.text or value
+        end
+        if type(target) == "string" and target ~= "" then
+          open_native_preview(ctx, "mac app", "app", "open", "--", target)
+        end
+      end,
+    }
+  end
+
   if on_mac() and simulator_enabled() then
     rex.action{
       name = "leaf_simulator",
@@ -438,7 +472,7 @@ exit "$status"
         end
         local udid = args and args.udid
         if udid == nil or udid == "" then udid = pick_simulator() end
-        if udid ~= nil then open_simulator(ctx, udid) end
+        if udid ~= nil then open_native_preview(ctx, "simulator", "sim", "open", udid) end
       end,
     }
   elseif on_mac() then

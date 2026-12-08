@@ -56,6 +56,14 @@ complete -c leaf -n '__fish_seen_subcommand_from board whiteboard' -l export -r 
 complete -c leaf -n __fish_use_subcommand -a comments -d 'List saved diff comments'
 complete -c leaf -n '__fish_seen_subcommand_from comments' -l json -d 'Machine-readable JSON'
 
+complete -c leaf -n __fish_use_subcommand -a app -d 'Preview and drive a macOS app window in Rex'
+complete -c leaf -n '__fish_seen_subcommand_from app; and not __fish_seen_subcommand_from open list snapshot tap fill screenshot relaunch help' -a 'open list snapshot tap fill screenshot relaunch help'
+complete -c leaf -n '__fish_seen_subcommand_from app; and __fish_seen_subcommand_from open' -l build -x -d 'Run a build command'
+complete -c leaf -n '__fish_seen_subcommand_from app; and __fish_seen_subcommand_from open' -l watch -r -a '(__fish_complete_directories)' -d 'Watch a source folder'
+complete -c leaf -n '__fish_seen_subcommand_from app; and __fish_seen_subcommand_from snapshot' -s i -d 'Show interactive elements'
+complete -c leaf -n '__fish_seen_subcommand_from app; and __fish_seen_subcommand_from snapshot' -l diff -d 'Show changes'
+complete -c leaf -n '__fish_seen_subcommand_from app; and __fish_seen_subcommand_from snapshot tap fill screenshot relaunch' -l pane -x -d 'Choose a preview pane'
+
 # `leaf sim <action>`: check positions, so a diff ref named `sim` or an app
 # named `install` isn't taken for a command. `--device` can come before the
 # action, as `leaf sim` accepts it anywhere.

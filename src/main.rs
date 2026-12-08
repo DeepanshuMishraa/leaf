@@ -1,6 +1,7 @@
 mod agent;
 mod agentpick;
 mod aloud;
+mod app;
 mod art;
 mod article;
 mod audio;
@@ -151,6 +152,7 @@ macro_rules! usage {
        leaf play <file | link | words>   play an audio file, a song from YouTube, YouTube Music, SoundCloud, Bandcamp or a Spotify link, or the best match for the words
        leaf browser [--overlay] [URL]   open a WebKit browser drawn in this terminal, on macOS (--overlay: a window over the Rex pane)
        leaf browser bar [minimal | full | toggle]   hide the overlay's address bar until the pointer is at the top
+       leaf app open <App.app | bundle-id>   preview a macOS app in Rex (leaf app help)
 ", $sim, "       leaf plan [--wait | --print] <plan.md>   review a plan block by block and send the verdict
        leaf review [--wait | --print] [diff options] [source]   review changes file by file and send the verdict
        leaf agent setup [--yes] [--dry-run]   set up agents, skills and plan review hooks
@@ -647,6 +649,7 @@ fn main() -> ExitCode {
         "font" => readerfont::command(rest),
         #[cfg(target_os = "macos")]
         "sim" | "simulator" => simulator::run(rest),
+        "app" => app::run(rest),
         "voices" => match rest {
             [] => voices_command(None),
             [flag, block] if flag == "--reader" => voices_command(Some(block)),

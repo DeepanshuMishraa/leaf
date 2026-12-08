@@ -314,6 +314,16 @@ Run `leaf sim list` to find a device ID, then `leaf sim open <id>` in a Rex pane
 
 Agents use `leaf sim snapshot` to read accessibility elements and `leaf sim tap @e3`, `fill`, `scroll`, `wait` and `launch` to drive either platform. The same commands also work on a booted device outside Rex. See `leaf sim help` and the `leaf-sim` skill.
 
+### Mac app preview
+
+On macOS 13 or later, choose **Leaf: Open Mac App…** in Rex or run `leaf app open ./MyApp.app` in a local Rex pane. You can also pass a bundle ID. Leaf opens or attaches to the app and fits one window to the pane. Its window can sit behind Rex. Restore the source window if you minimize it, and use **Show App** for separate windows, menus, or dialogs. Closing the preview leaves the app running.
+
+Choose **Allow Capture** for Screen Recording and **Allow Input** for Accessibility if macOS asks. Click, drag, scroll, and type on the preview. Rex keeps its own shortcuts. Use **Show App** for controls and shortcuts that need the app in front. Press `shift+cmd+a` or click **Ask** to freeze a frame, then drag to mark a region and send a question with the screenshot.
+
+Agents can run `leaf app snapshot -i [--diff]`, `leaf app tap @e3`, `leaf app fill @e5 "text"`, and `leaf app screenshot`. Run `leaf app list` to find the ID for `--pane` when several previews are open.
+
+`leaf app relaunch` keeps the pane open and attaches to the new app window. To build first and rebuild when sources change, run `leaf app open .build/MyApp.app --build './scripts/build-app.sh' --watch Sources`. The build runs in the directory where the pane opened. If the build fails, the current app keeps running and the terminal shows the build output.
+
 ### 3D models
 
 Run `leaf open model.glb` in a Kitty graphics terminal such as Ghostty or kitty outside tmux. It works on Linux and macOS 13 or later. On macOS, the same command also works in a local Rex pane, and Rex lists models under **Leaf: Open Document…**. Drag or use the arrow keys to orbit, shift-drag to pan, and scroll or press `+` / `-` to zoom. Press `0` to fit the model, `w` to toggle wireframe, and `esc` to return to the shell.
