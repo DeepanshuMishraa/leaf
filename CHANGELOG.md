@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- After a pane beside the reader opens and closes, the reader draws the whole page again. Before, part of the page could stay blank until you resized the pane (#145).
+
 ## 0.21.0
 
 - The iOS and Android simulator panes stay visible when you float, resize, or retile them in Rex.
