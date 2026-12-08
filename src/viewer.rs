@@ -2685,8 +2685,11 @@ impl App {
             for (_, (_, image)) in self.font_images.drain() {
                 kitty.free(image);
             }
+            // The reset only takes placements down; this frees the pixels.
+            if let Some(canvas) = self.canvas.take() {
+                kitty.free(canvas.image);
+            }
         }
-        // The reset above deleted it in the terminal.
         self.canvas = None;
         self.retain_protocols(|_| false);
     }
@@ -8346,6 +8349,37 @@ mod tests {
             after.offset - after.top,
             (before.offset - before.top) * usize::from(after.rows) / usize::from(before.rows)
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_resize_frees_the_old_picture_upload_and_sends_a_new_one() {
+        let dir = picture_folder(&["picture.bmp"], "canvas-resize-free");
+        let mut app = App::new(
+            picture::open(&dir.join("picture.bmp")).unwrap(),
+            ViewerOptions::default(),
+            Picker::halfblocks(),
+        );
+        app.kitty = Some(Kitty::default());
+        let mut output = FrameOutput::default();
+        let options = ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Fixed(Rect::new(0, 0, 100, 30)),
+        };
+        let mut terminal =
+            Terminal::with_options(CrosstermBackend::new(output.clone()), options).unwrap();
+        let mut frame = |app: &mut App| {
+            let mut bytes = Vec::new();
+            app.present_frame(&mut terminal, &mut output, &mut bytes)
+                .unwrap();
+            String::from_utf8(bytes).unwrap()
+        };
+        frame(&mut app);
+        let old = app.canvas.as_ref().unwrap().image.id;
+        app.resized(100);
+        let after = frame(&mut app);
+        assert!(after.contains(&format!("a=d,d=I,i={old},")), "{after:?}");
+        assert!(after.contains("a=t,"), "{after:?}");
+        assert_ne!(app.canvas.as_ref().unwrap().image.id, old);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
