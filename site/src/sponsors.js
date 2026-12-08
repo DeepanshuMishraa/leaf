@@ -85,6 +85,14 @@ export const webhook = async (request, env) => {
   return json(200, { ok: true });
 };
 
+const companyProfile = (profile) => {
+  if (typeof profile?.url !== "string" || !URL.canParse(profile.url)) return null;
+  const url = new URL(profile.url);
+  if (url.protocol !== "https:" || url.username || url.password) return null;
+  const logo = /^data:image\/svg\+xml;base64,[A-Za-z0-9+/]+={0,2}$/.test(profile.logo ?? "") ? profile.logo : null;
+  return logo ? { url: url.href, logo } : { url: url.href };
+};
+
 /**
  * The wall: { people, companies }, kept under one key so a page view costs a
  * single KV read. People are one entry each (by GitHub login, else by name),
@@ -92,8 +100,11 @@ export const webhook = async (request, env) => {
  * sponsor first, so a new one joins at the end. Built from every payment key. To
  * remove a sponsor, delete their payment keys and the "wall" key; the next
  * visit rebuilds it.
+ * Optional company profiles in KV ("company-profiles") are keyed by payment
+ * key. They keep a company with a custom URL separate from others on that host.
  */
 const rebuild = async (env, fresh = {}) => {
+  const profiles = await env.SPONSORS.get("company-profiles", "json");
   const payments = new Map(Object.entries(fresh));
   let cursor;
   do {
@@ -104,11 +115,12 @@ const rebuild = async (env, fresh = {}) => {
 
   // Totals add up; the name from the latest payment wins.
   const byKey = new Map();
-  for (const m of payments.values()) {
+  for (const [paymentKey, m] of payments) {
     if (!m || typeof m.name !== "string") continue;
     const company = m.kind === "company";
     if (company && !isDomain(m.domain)) continue;
-    const key = company ? `co:${m.domain}` : m.github ? `gh:${m.github.toLowerCase()}` : `name:${m.name.toLowerCase()}`;
+    const profile = company ? companyProfile(profiles?.[paymentKey]) : null;
+    const key = profile ? paymentKey : company ? `co:${m.domain}` : m.github ? `gh:${m.github.toLowerCase()}` : `name:${m.name.toLowerCase()}`;
     const seen = byKey.get(key);
     if (seen) {
       seen.cents += m.cents ?? 0;
@@ -117,7 +129,7 @@ const rebuild = async (env, fresh = {}) => {
       if (at && (!seen.first || at < seen.first)) seen.first = at;
     } else {
       const at = typeof m.at === "string" ? m.at : "";
-      byKey.set(key, { company, name: m.name, github: m.github || "", domain: m.domain || "", cents: m.cents ?? 0, at, first: at });
+      byKey.set(key, { company, name: m.name, github: m.github || "", domain: m.domain || "", profile, cents: m.cents ?? 0, at, first: at });
     }
   }
   const all = [...byKey.values()];
@@ -129,7 +141,7 @@ const rebuild = async (env, fresh = {}) => {
     companies: all
       .filter((s) => s.company)
       .sort((a, b) => a.first.localeCompare(b.first))
-      .map(({ name, domain }) => ({ name, domain })),
+      .map(({ name, domain, profile }) => ({ name, domain, ...profile })),
   };
   await env.SPONSORS.put("wall", JSON.stringify(wall));
   return wall;

@@ -748,6 +748,7 @@
   <symbol id="i-skill" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/></symbol>
   <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20.5s-7.5-4.6-9.3-9.4C1.5 7.9 3.6 4.5 7 4.5c2 0 3.5 1.1 5 3 1.5-1.9 3-3 5-3 3.4 0 5.5 3.4 4.3 6.6-1.8 4.8-9.3 9.4-9.3 9.4Z"/></symbol>
   <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2.5" width="12" height="19" rx="3"/><path d="M10.5 5.5h3"/></symbol>
+  <symbol id="i-cube" viewBox="0 0 24 24"><path d="M12 2.5 20.5 7v10L12 21.5 3.5 17V7zM3.5 7 12 11.5 20.5 7M12 11.5v10"/></symbol>
   <symbol id="i-board" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/></symbol>
   <symbol id="i-db" viewBox="0 0 24 24"><ellipse cx="12" cy="5.5" rx="7.5" ry="3"/><path d="M4.5 5.5v13c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3v-13M4.5 12c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3"/></symbol>
   <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9.5h18M3 15h18M9 4v16"/></symbol>
@@ -768,10 +769,11 @@
       <a href="#prs" style="--c: var(--pr)"><i class="tile"><svg><use href="#i-pr"/></svg></i><span><b>Pull requests</b>Your GitHub review queue</span></a>
       <a href="#board" style="--c: var(--gold)"><i class="tile"><svg><use href="#i-board"/></svg></i><span><b>Whiteboard</b>Sketch with your agent</span></a>
       <a href="#browser" style="--c: var(--web)"><i class="tile"><svg><use href="#i-web"/></svg></i><span><b>Browser</b>Point at a page, ask</span></a>
-      <a href="#simulator" style="--c: var(--docs)"><i class="tile"><svg><use href="#i-phone"/></svg></i><span><b>Simulator</b>iPhone apps beside your agent</span></a>
+      <a href="#simulator" style="--c: var(--docs)"><i class="tile"><svg><use href="#i-phone"/></svg></i><span><b>Simulator</b>iPhone and Android apps beside your agent</span></a>
       <a href="#data" style="--c: var(--diff)"><i class="tile"><svg><use href="#i-db"/></svg></i><span><b>Databases</b>SQLite and Postgres tables</span></a>
       <a href="#sheets" style="--c: var(--gold)"><i class="tile"><svg><use href="#i-grid"/></svg></i><span><b>Spreadsheets</b>CSV and Excel in a grid</span></a>
-      <a href="#audio" style="--c: var(--diff)"><i class="tile"><svg><use href="#i-audio"/></svg></i><span><b>Audio <em>New</em></b>Files and music from the web</span></a>
+      <a href="#models" style="--c: var(--web)"><i class="tile"><svg><use href="#i-cube"/></svg></i><span><b>3D models <em>New</em></b>GLB, FBX, OBJ and USDZ</span></a>
+      <a href="#audio" style="--c: var(--diff)"><i class="tile"><svg><use href="#i-audio"/></svg></i><span><b>Audio</b>Files and music from the web</span></a>
       <a href="#rex" class="wide"><img src="rex.png" width="26" height="26" alt=""><span><b>Rex</b>Every action in the command palette</span></a>
     </div>
     <a class="opt heart" href="/sponsor" aria-label="Sponsor"><svg aria-hidden="true"><use href="#i-heart"/></svg><span>Sponsor</span></a>
@@ -788,7 +790,7 @@
   <header class="hero">
     <div class="hero-top" id="hero-top">
     <div class="orbit" id="orbit" aria-hidden="true"></div>
-    <a class="news ver" href="#audio"><span class="news-tag">v0.20.2</span>Play audio and music in the terminal<svg class="news-go" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+    <a class="news ver" href="#simulator"><span class="news-tag">v0.21.0</span>Android phones in the simulator pane<svg class="news-go" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-arrow"/></svg></a>
     <h1>
       <span class="line">Read <span class="chip" style="--c: var(--paper); --r: -2deg"><i class="tile"><svg><use href="#i-paper"/></svg></i>papers</span> <span class="chip" style="--c: var(--book); --r: 1.5deg"><i class="tile"><svg><use href="#i-book"/></svg></i>books</span> and <span class="chip" style="--c: var(--docs); --r: -1deg"><i class="tile"><svg><use href="#i-docs"/></svg></i>docs</span></span>
       <span class="line">Review <span class="chip" style="--c: var(--diff); --r: 1.5deg"><i class="tile"><svg><use href="#i-diff"/></svg></i>diffs</span> and <span class="chip" style="--c: var(--pr); --r: -1.5deg"><i class="tile"><svg><use href="#i-pr"/></svg></i>pull requests</span></span>
@@ -917,21 +919,25 @@
 
   <section id="simulator">
     <span class="pill">Simulator</span>
-    <h2>Your iPhone app, <span class="hl" style="--hl: var(--hl-blue)">one pane from your agent</span>.</h2>
-    <p class="sub">An iOS Simulator on a 3D iPhone in the Rex pane beside you. Tap, drag and type on it yourself, or let your agent drive it with <code>leaf sim</code>. Mark part of the screen and press <code>shift+cmd+a</code> to ask about it.</p>
+    <h2>Your phone app, <span class="hl" style="--hl: var(--hl-blue)">one pane from your agent</span>.</h2>
+    <p class="sub">An iOS Simulator or Android Emulator on a 3D phone in the Rex pane beside you. Tap, drag and type on it yourself, or let your agent drive it with <code>leaf sim</code>. Mark part of the screen and press <code>shift+cmd+a</code> to ask about it.</p>
     <code class="run">leaf sim install</code>
     <div class="stage">
       <span class="scribble" style="top: 16px; left: 7%; --r: -3deg">Claude reads the screen, no screenshots</span>
       <img src="shots/simulator.webp" width="1600" height="1058" loading="lazy" alt="Rex split in two: Claude Code on the left, and an iPhone 18 Pro simulator drawn on a 3D iPhone on the right.">
     </div>
+    <div class="stage">
+      <span class="scribble" style="top: 16px; left: 7%; --r: 3deg">or Android, with the same commands</span>
+      <img src="shots/android.webp" width="1600" height="1048" loading="lazy" alt="Rex split in two: Claude Code on the left, and a Pixel 9 emulator on Android 15 drawn on a 3D phone on the right.">
+    </div>
     <div class="kinds card">
       <ul>
-        <li><span class="chip" style="--c: var(--docs)"><i class="tile"><svg><use href="#i-phone"/></svg></i>Open</span><p>Pick an installed iPhone from Rex's palette. Drag beside it to turn it, pinch to zoom.</p><code>leaf sim open</code></li>
-        <li><span class="chip" style="--c: var(--diff)"><i class="tile"><svg><use href="#i-docs"/></svg></i>See</span><p>The screen's elements from iOS accessibility, one short line each. No screenshots.</p><code>leaf sim snapshot -i</code></li>
+        <li><span class="chip" style="--c: var(--docs)"><i class="tile"><svg><use href="#i-phone"/></svg></i>Open</span><p>Pick iOS or Android in Rex's palette, then a device. Drag beside it to turn it, pinch to zoom.</p><code>leaf sim open</code></li>
+        <li><span class="chip" style="--c: var(--diff)"><i class="tile"><svg><use href="#i-docs"/></svg></i>See</span><p>The screen's elements from accessibility, one short line each. No screenshots.</p><code>leaf sim snapshot -i</code></li>
         <li><span class="chip" style="--c: var(--pr)"><i class="tile"><svg><use href="#i-skill"/></svg></i>Act</span><p>Tap, fill, scroll, type and launch apps by ref, such as @e3.</p><code>leaf sim tap @e3</code></li>
       </ul>
     </div>
-    <p class="note">macOS 13 or later with Xcode. <code>leaf agent setup</code> teaches your agent the rest.</p>
+    <p class="note">macOS 13 or later, with Xcode for iPhone or Android Studio's emulator for Android. <code>leaf agent setup</code> teaches your agent the rest.</p>
   </section>
 
   <section id="data">
@@ -970,8 +976,27 @@
     </div>
   </section>
 
+  <section id="models">
+    <span class="pill">3D models · New</span>
+    <h2>Turn a 3D model <span class="hl" style="--hl: var(--hl-blue)">in the terminal</span>.</h2>
+    <p class="sub">Open GLB, glTF, FBX, OBJ, STL and USDZ files with materials and textures. Drag to orbit, shift-drag to pan and scroll to zoom. Works in Ghostty and other Kitty graphics terminals, and in Rex on macOS.</p>
+    <code class="run">leaf open arm.usdz</code>
+    <div class="stage">
+      <span class="scribble" style="top: 16px; right: 7%; --r: 3deg">drag it around, it's real 3D</span>
+      <img src="shots/model.webp" width="1600" height="1048" loading="lazy" alt="leaf showing Black Honey Robotic Arm.usdz, a black and orange robotic arm in 3D, with drag to orbit, shift-drag to pan and scroll to zoom along the bottom.">
+    </div>
+    <div class="kinds card">
+      <ul>
+        <li><span class="chip" style="--c: var(--web)"><i class="tile"><svg><use href="#i-cube"/></svg></i>Formats</span><p>GLB, glTF, FBX, OBJ, STL, PLY and 3MF everywhere. USDZ and Alembic on macOS too.</p><code>leaf open model.glb</code></li>
+        <li><span class="chip" style="--c: var(--gold)"><i class="tile"><svg><use href="#i-pic"/></svg></i>Fit</span><p>Bring the whole model back into view after you zoom or pan.</p><code class="key">0</code></li>
+        <li><span class="chip" style="--c: var(--diff)"><i class="tile"><svg><use href="#i-grid"/></svg></i>Wireframe</span><p>Show the model's triangles instead of its surfaces.</p><code class="key">w</code></li>
+      </ul>
+    </div>
+    <p class="note">Linux and macOS 13 or later. Keep textures next to the model file.</p>
+  </section>
+
   <section id="audio">
-    <span class="pill">Audio · New</span>
+    <span class="pill">Audio</span>
     <h2>Your music, <span class="hl" style="--hl: var(--hl-purple)">playing in the terminal</span>.</h2>
     <p class="sub">Play an audio file, a YouTube, SoundCloud or Bandcamp link, or a few words to search YouTube Music for. A live spectrum moves with the sound, and the track's waveform is the seek bar: click or drag it to jump.</p>
     <code class="run">leaf play daft punk one more time</code>
@@ -1295,7 +1320,7 @@
 
   // Sponsors: the company line and #companies, the hero orbs and the wall all
   // fill from /api/sponsors ({ people: [{ name, github? }], companies:
-  // [{ name, domain }] }). Giving happens on /sponsor.
+  // [{ name, domain, url?, logo? }] }). Giving happens on /sponsor.
   {
     const LOGIN = /^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38}$/i;
     const DOMAIN = /^(?=.{1,253}$)(?:[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?\.)+[a-z]{2,63}$/;
@@ -1313,9 +1338,9 @@
       i.style.setProperty("--c", `var(${hue})`);
       return i;
     };
-    // A company's icon, served by /api/favicon; its initial when the site has none.
+    // A company's custom logo or site favicon; its initial when the image fails.
     const iconOf = (c, px) => {
-      const img = el("img", { src: `/api/favicon?domain=${encodeURIComponent(c.domain)}`, alt: "", width: px, height: px, loading: "lazy", className: "co-icon" });
+      const img = el("img", { src: c.logo ?? `/api/favicon?domain=${encodeURIComponent(c.domain)}`, alt: "", width: px, height: px, loading: "lazy", className: "co-icon" });
       img.addEventListener("error", () => {
         const i = face({ name: c.name }, px);
         i.classList.add("co-icon");
@@ -1323,7 +1348,8 @@
       }, { once: true });
       return img;
     };
-    const companyLink = (c) => el("a", { href: `https://${c.domain}`, rel: "sponsored noopener", ariaLabel: `${c.name}, ${c.domain}` });
+    const companySite = (c) => c.url ? c.url.slice("https://".length) : c.domain;
+    const companyLink = (c) => el("a", { href: c.url ?? `https://${c.domain}`, rel: "sponsored noopener", ariaLabel: `${c.name}, ${companySite(c)}` });
 
     // Companies show twice: a line under the install command (the first few, then
     // a count) and a tile each in #companies. Both end with an open spot.
@@ -1337,7 +1363,7 @@
     const renderCompanies = (companies) => {
       const shown = companies.slice(0, HERO_SHOWN).map((c) => {
         const a = companyLink(c);
-        a.dataset.name = `${c.domain} ↗`;
+        a.dataset.name = `${companySite(c)} ↗`;
         a.append(iconOf(c, 20), c.name);
         return a;
       });
@@ -1349,7 +1375,7 @@
 
       const tiles = companies.map((c) => {
         const a = companyLink(c);
-        a.dataset.name = `${c.domain} ↗`;
+        a.dataset.name = `${companySite(c)} ↗`;
         a.append(iconOf(c, 28), el("span", { className: "name", textContent: c.name }));
         const li = el("li");
         li.append(a);
@@ -1513,7 +1539,9 @@
     } else {
       // The webhook usually lands after they do, so show them straight away, then
       // keep checking until the server has them too.
-      const listed = (wall) => (pendingCompany ? wall.companies.some((c) => c.domain === pending.domain) : wall.people.some((s) => same(s, pending)));
+      const listed = (wall) => pendingCompany
+        ? wall.companies.some((c) => c.domain === pending.domain && (!c.url || c.name === pending.name))
+        : wall.people.some((s) => same(s, pending));
       const withPending = (wall) => {
         if (listed(wall)) return wall;
         if (!pendingCompany) return { ...wall, people: [pending, ...wall.people] };
