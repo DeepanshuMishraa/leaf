@@ -2360,6 +2360,7 @@ dependencies = [
  "pulldown-cmark",
  "ratatui",
  "ratatui-image",
+ "rayon",
  "ratex-layout",
  "ratex-parser",
  "ratex-svg",

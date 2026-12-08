@@ -6,6 +6,8 @@
 
 - Leaf offers to install Terminal Browser after an interactive install or upgrade. You can decline and use Leaf's built-in WebKit browser on macOS, or run `leaf browser setup` to ask again. **Leaf: Open Browser** and `leaf browser` use Terminal Browser when it's installed. Use `leaf browser --webkit` for the built-in dev-server list and Ask Agent flow.
 
+- Simulator panes draw the live 3D phone with Kitty graphics. Rex keeps focus and handles pane shortcuts such as `ctrl+h/j/k/l`. Use `leaf sim open --overlay <id>` for the floating window (#149).
+
 - With Amber, add `-- leaf palette state: idle` to Rex’s `init.lua` so Leaf updates the palette as documents and diffs open or close (#148).
 - `[links] placement = "floating"` opens a Markdown path `cmd`-clicked in Rex in a floating pane over the window, which takes the focus. The default, `"beside"`, opens it to the right of the focused pane as before (#147).
 - A long question in the Ask dialog wraps to new lines, and the dialog grows down to show it. `alt+enter` starts a new line in the dialog. When the question is taller than the screen, the last lines show, with the cursor (#146).

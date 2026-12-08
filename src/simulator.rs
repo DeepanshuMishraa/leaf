@@ -1,7 +1,7 @@
 //! `leaf sim`: iOS and Android devices on 3D phones in a Rex pane on macOS.
 //! Android Emulator runs through ADB (androidsim.rs).
 //!
-//! The pane is a native helper (src/simulator.swift and src/pane.swift,
+//! The pane is a native helper (src/simulator.swift with src/sim-surface.swift,
 //! compiled by build.rs and embedded here; see src/helper.rs), unpacked with
 //! the iPhone and iPhone Duo models beside it. It boots the device, shows its
 //! live screen and sends touches and keys. It also listens on a Unix socket, one per
@@ -11,12 +11,12 @@
 //! and `launch` go through `simctl`. Snapshots and their refs are in
 //! simsnap.rs.
 //!
-//! Asking about the screen: the helper writes one JSON line per question to
-//! its stdout; this process saves a screenshot, sends the question with its
-//! path to the person's agent and answers on the helper's stdin.
+//! Asking about the screen: the helper sends a JSON object to leaf. Leaf
+//! saves a screenshot, sends the question with its path to the person's
+//! agent, and answers on the helper's stdin.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -35,7 +35,7 @@ const DUO_HINGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/leaf-duo-hing
 
 const USAGE: &str = "Usage: leaf sim install [--platform ios|android] [--yes]   download the selected platform’s models
        leaf sim list [--json]            installed iOS and Android simulators
-       leaf sim open <udid>              show one in this Rex pane, on a 3D phone
+       leaf sim open [--overlay] <udid>  show one on a 3D phone in this pane
        leaf sim info                     the device and its screen size in pixels
        leaf sim snapshot [-i] [--diff]   the screen's elements, each with a ref (@e3) to act on;
                                          -i only what can be acted on, --diff only what changed
@@ -1045,7 +1045,11 @@ fn helper() -> Result<PathBuf, String> {
 }
 
 /// `leaf sim open <udid>`: the device in this Rex pane until it closes.
-fn open(udid: &str) -> Result<(), String> {
+fn open(udid: &str, overlay: bool) -> Result<(), String> {
+    const KITTY_REQUIRED: &str = "the simulator needs a Kitty graphics terminal such as Rex. In Rex, `leaf sim open --overlay <udid>` can use a floating window instead.";
+    if !overlay && (!std::io::stdin().is_terminal() || !std::io::stdout().is_terminal()) {
+        return Err(KITTY_REQUIRED.into());
+    }
     let Some(block) = crate::agent::rex_block() else {
         return Err("open the simulator from a Rex pane, or with Leaf: Open Simulator… in Rex's command palette.".into());
     };
@@ -1101,7 +1105,7 @@ fn open(udid: &str) -> Result<(), String> {
         .env_remove("LEAF_SIM_ADB")
         .env_remove("LEAF_SIM_ANDROID_SERIAL");
     // Hold the Android boot guard until the pane exits.
-    let _android_boot = if let Some(name) = androidsim::name(&device.udid) {
+    let android_boot = if let Some(name) = androidsim::name(&device.udid) {
         let boot = androidsim::Boot::open(name, &socket_dir()?)?;
         command
             .env("LEAF_SIM_ADB", &boot.target.adb)
@@ -1120,13 +1124,36 @@ fn open(udid: &str) -> Result<(), String> {
     } else {
         command.env_remove("LEAF_SIM_DUO");
     }
+    if !overlay {
+        let title = format!("leaf sim · {}", device.name)
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>();
+        let log = crate::browserlog::BrowserLog::from_variable("LEAF_SIM_LOG");
+        command
+            .env("LEAF_SIM_SURFACE", "terminal")
+            .stderr(log.helper_stderr().map_or_else(Stdio::null, Stdio::from));
+        return crate::browserview::run_helper(
+            command,
+            &title,
+            None,
+            std::sync::Arc::new(move |line| serde_json::to_string(&answer(&device, line)).ok()),
+            |pid| android_boot.as_ref().map_or(Ok(()), |boot| boot.guard(pid)),
+            &log,
+        )
+        .map_err(|e| match e {
+            crate::browserview::ViewFailed::NoGraphics => KITTY_REQUIRED.into(),
+            other => other.to_string(),
+        });
+    }
+    command.env_remove("LEAF_SIM_SURFACE");
     let mut child = command.spawn().map_err(|e| {
         format!(
             "couldn't start the simulator pane at {} ({e}).",
             executable.display()
         )
     })?;
-    if let Some(boot) = &_android_boot {
+    if let Some(boot) = &android_boot {
         // Rex may kill this process with the pane, so a guardian outside it
         // shuts the emulator down once the helper exits.
         if let Err(error) = boot.guard(child.id()) {
@@ -1226,7 +1253,8 @@ fn command(args: &[String]) -> Result<(), SimError> {
             println!("{reply}");
             Ok(())
         }
-        ["open", udid] => Ok(open(udid)?),
+        ["open", "--overlay", udid] | ["open", udid, "--overlay"] => Ok(open(udid, true)?),
+        ["open", udid] => Ok(open(udid, false)?),
         // Unpack the helper and print where, so a release can prove the
         // pane it ships runs, outside Rex.
         ["--check"] => {
