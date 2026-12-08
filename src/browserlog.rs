@@ -33,7 +33,11 @@ impl BrowserLog {
     /// unset or empty. A file that can't be opened is said once on stderr,
     /// and the browser opens without the log.
     pub fn from_env() -> Self {
-        let Some(path) = std::env::var_os(VARIABLE).filter(|path| !path.is_empty()) else {
+        Self::from_variable(VARIABLE)
+    }
+
+    pub fn from_variable(variable: &str) -> Self {
+        let Some(path) = std::env::var_os(variable).filter(|path| !path.is_empty()) else {
             return Self::default();
         };
         let path = PathBuf::from(path);
@@ -41,7 +45,7 @@ impl BrowserLog {
             Ok(log) => log,
             Err(error) => {
                 eprintln!(
-                    "leaf: couldn't open the browser log {} ({error}). The browser opens without it. Set {VARIABLE} to a file you can write, such as /tmp/leaf-browser.log.",
+                    "leaf: couldn't open the pane log {} ({error}). Set {variable} to a file you can write.",
                     path.display()
                 );
                 Self::default()

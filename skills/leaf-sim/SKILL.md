@@ -97,4 +97,4 @@ leaf sim launch MyApp
 
 Give controls accessibility identifiers (`.accessibilityIdentifier("save")` in SwiftUI). They show up as `#save` and keep refs stable when labels change. Missing labels in a snapshot are also missing for VoiceOver users, so they're worth reporting.
 
-To show the person the simulator on a 3D phone in a Rex pane, see the `leaf` skill (`leaf sim open`).
+Use `leaf sim open <id>` to show the 3D phone in Rex. It draws with Kitty graphics and Rex keeps its pane shortcuts. Use `leaf sim open --overlay <id>` for the floating window.

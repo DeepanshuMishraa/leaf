@@ -116,7 +116,7 @@ struct Binding {
 
 /// A borderless symbol button that shows a soft fill under the pointer.
 final class ToolButton: NSButton {
-    private var hovering = false { didSet { needsDisplay = true } }
+    var hovering = false { didSet { needsDisplay = true } }
 
     init(symbol: String, label: String, target: AnyObject?, action: Selector) {
         super.init(frame: .zero)

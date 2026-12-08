@@ -1,4 +1,4 @@
-//! `leaf browser` drawn by the terminal itself.
+//! The browser and simulator drawn by the terminal itself.
 //!
 //! The WebKit helper (src/browser/surface.swift) runs the whole browser, its
 //! bar, find bar, composer and dialogs included, in a window off the Mac's
@@ -29,15 +29,16 @@ use std::time::Duration;
 
 use base64::Engine;
 use crossterm::event::{
-    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags,
-    MouseButton, MouseEvent, MouseEventKind, PopKeyboardEnhancementFlags,
-    PushKeyboardEnhancementFlags,
+    self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+    EnableFocusChange, EnableMouseCapture, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, KeyboardEnhancementFlags, MouseButton, MouseEvent, MouseEventKind,
+    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate, SetTitle};
 use crossterm::{execute, queue};
 use ratatui::layout::Rect;
 use ratatui_image::picker::{Picker, ProtocolType};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::browserkeys::BrowserAction;
@@ -54,12 +55,14 @@ const IDLE: Duration = Duration::from_millis(100);
 pub enum ViewFailed {
     #[error("this terminal doesn't show Kitty graphics")]
     NoGraphics,
-    #[error("couldn't start the browser at {path} ({error})")]
+    #[error("couldn't start the helper at {path} ({error})")]
     Start { path: String, error: io::Error },
     #[error("the terminal stopped responding ({0})")]
     Terminal(#[from] io::Error),
-    #[error("the browser's page process stopped ({0}). Run `leaf browser` again to reopen it")]
+    #[error("the pane helper stopped ({0})")]
     HelperStopped(String),
+    #[error("{0}")]
+    Setup(String),
 }
 
 // MARK: The helper's protocol
@@ -69,7 +72,11 @@ pub enum ViewFailed {
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Command {
     /// The pane's size in pixels, and device pixels per point.
-    Resize { width: u32, height: u32, scale: f64 },
+    Resize {
+        width: u32,
+        height: u32,
+        scale: f64,
+    },
     Mouse {
         action: MouseAction,
         button: Button,
@@ -92,7 +99,10 @@ enum Command {
         mods: Vec<&'static str>,
     },
     /// Pasted text.
-    Text { text: String },
+    Text {
+        text: String,
+    },
+    FocusLost,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -128,11 +138,18 @@ impl From<MouseButton> for Button {
 #[serde(rename_all = "snake_case")]
 enum Event {
     /// The page's title, for the terminal's.
-    Title { title: String },
+    Title {
+        title: String,
+    },
     /// What a copy put on the Mac's clipboard, for the person's own.
-    Clipboard { text: String },
+    Clipboard {
+        text: String,
+    },
     /// The person closed the browser (`cmd+w`, the bar's close button).
     Closed {},
+    Failed {
+        message: String,
+    },
 }
 
 /// One message from the helper's stdout.
@@ -151,6 +168,15 @@ enum Message {
 
 /// The requests `browser::answer` handles, by their key.
 const REQUESTS: [&str; 3] = ["ask", "agent", "pane_address"];
+
+/// Swift draws at this size. Only a deliberately reduced frame is
+/// stretched across the grid, so resizing can't put an old frame under
+/// the pointer coordinates of the new one.
+fn simulator_frame_fits(grid: Grid, width: u32, height: u32) -> bool {
+    let (w, h) = grid.pixels();
+    let reduce = reduction(w, h);
+    width > 0 && height > 0 && (width, height) == (w / reduce, h / reduce)
+}
 
 impl Message {
     /// Reads one message: a kind byte, a little-endian u32 length, the body.
@@ -193,14 +219,14 @@ impl Message {
         from.read_exact(&mut size)?;
         let width = u32::from_le_bytes([size[0], size[1], size[2], size[3]]);
         let height = u32::from_le_bytes([size[4], size[5], size[6], size[7]]);
-        let expected = width as usize * height as usize * 4;
-        if length - 8 != expected {
+        let expected = u64::from(width) * u64::from(height);
+        if width == 0 || height == 0 || (length - 8) as u64 / 4 != expected || length % 4 != 0 {
             return Err(invalid(format!(
-                "a {width}×{height} frame with {} bytes of pixels, not {expected}",
+                "a {width}×{height} frame with {} bytes of pixels, expected 4 bytes per pixel",
                 length - 8
             )));
         }
-        let mut pixels = vec![0; expected];
+        let mut pixels = vec![0; length - 8];
         from.read_exact(&mut pixels)?;
         Ok(Message::Frame {
             width,
@@ -352,58 +378,15 @@ impl Rows {
     }
 }
 
-/// Names rows by their content on every core: one core takes about 5ms
-/// for a Retina pane, more than half of a frame at 120 a second.
+/// Hash and encode on the same workers for every frame.
 fn keys_of(rows: &[&[u8]]) -> Vec<RowKey> {
-    if rows.is_empty() {
-        return Vec::new();
-    }
-    let workers = std::thread::available_parallelism()
-        .map_or(4, |n| n.get())
-        .min(rows.len());
-    let per = rows.len().div_ceil(workers);
-    std::thread::scope(|scope| {
-        let keys = |chunk: &[&[u8]]| chunk.iter().map(|row| row_key(row)).collect::<Vec<_>>();
-        let jobs: Vec<_> = rows
-            .chunks(per)
-            .map(|chunk| (chunk, scope.spawn(move || keys(chunk))))
-            .collect();
-        // Every row needs its key, in order, so a failed worker's rows are
-        // named here instead.
-        jobs.into_iter()
-            .flat_map(|(chunk, job)| job.join().unwrap_or_else(|_| keys(chunk)))
-            .collect()
-    })
+    rows.par_iter().map(|row| row_key(row)).collect()
 }
 
-/// Compresses rows on every core: a page's first frame brings them all.
 fn encode_all(rows: &[(RowKey, &[u8])], width: u32, height: u32) -> HashMap<RowKey, Encoded> {
-    if rows.is_empty() {
-        return HashMap::new();
-    }
-    let workers = std::thread::available_parallelism()
-        .map_or(4, |n| n.get())
-        .min(rows.len());
-    let per = rows.len().div_ceil(workers);
-    std::thread::scope(|scope| {
-        let jobs: Vec<_> = rows
-            .chunks(per)
-            .map(|chunk| {
-                scope.spawn(move || {
-                    chunk
-                        .iter()
-                        .filter_map(|(key, pixels)| {
-                            Some((*key, Encoded::bgra(width, height, pixels)?))
-                        })
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        jobs.into_iter()
-            .filter_map(|job| job.join().ok())
-            .flatten()
-            .collect()
-    })
+    rows.par_iter()
+        .filter_map(|(key, pixels)| Some((*key, Encoded::bgra(width, height, pixels)?)))
+        .collect()
 }
 
 /// What reaches the loop from other threads. Everything comes down one
@@ -429,6 +412,7 @@ enum Incoming {
 struct Latest {
     frame: Mutex<Option<Frame>>,
     arrived: Condvar,
+    closed: AtomicBool,
 }
 
 /// Reads the helper's messages on a thread of its own, and cuts frames on
@@ -440,11 +424,12 @@ fn read_helper(
     slot: Arc<Mutex<Option<(u64, Update)>>>,
     grid: Arc<Mutex<Grid>>,
     log: BrowserLog,
+    simulator: bool,
 ) {
     let latest = Arc::new(Latest::default());
     let frames = Arc::clone(&latest);
     let wake = to.clone();
-    std::thread::spawn(move || cut_frames(&frames, &grid, &slot, &wake));
+    std::thread::spawn(move || cut_frames(&frames, &grid, &slot, &wake, simulator));
     std::thread::spawn(move || {
         let mut from = BufReader::with_capacity(1 << 20, from);
         let mut frames: u64 = 0;
@@ -482,6 +467,10 @@ fn read_helper(
                 break;
             }
         }
+        if let Ok(_waiting) = latest.frame.lock() {
+            latest.closed.store(true, Ordering::Release);
+            latest.arrived.notify_one();
+        }
     });
 }
 
@@ -512,6 +501,7 @@ fn cut_frames(
     grid: &Mutex<Grid>,
     slot: &Mutex<Option<(u64, Update)>>,
     to: &Sender<Incoming>,
+    simulator: bool,
 ) {
     let mut rows = Rows::default();
     loop {
@@ -519,28 +509,34 @@ fn cut_frames(
             let Ok(waiting) = latest.frame.lock() else {
                 return;
             };
-            let Ok(mut waiting) = latest.arrived.wait_while(waiting, |frame| frame.is_none())
-            else {
+            let Ok(mut waiting) = latest.arrived.wait_while(waiting, |frame| {
+                frame.is_none() && !latest.closed.load(Ordering::Acquire)
+            }) else {
                 return;
             };
+            if latest.closed.load(Ordering::Acquire) {
+                return;
+            }
             waiting.take()
         };
         let (Some(frame), Ok(grid)) = (frame, grid.lock().map(|grid| *grid)) else {
             continue;
         };
+        if simulator && !simulator_frame_fits(grid, frame.width, frame.height) {
+            continue;
+        }
         let Some(update) = rows.update(grid, &frame) else {
             continue;
         };
-        if let Ok(mut slot) = slot.lock() {
-            // An update for an earlier size is of no use any more.
-            match slot.as_mut() {
-                Some((generation, waiting)) if *generation == grid.generation => {
-                    waiting.merge(update)
-                }
-                _ => *slot = Some((grid.generation, update)),
-            }
+        let Ok(mut slot) = slot.lock() else { return };
+        let wake = slot.is_none();
+        // An update for an earlier size is of no use any more.
+        match slot.as_mut() {
+            Some((generation, waiting)) if *generation == grid.generation => waiting.merge(update),
+            _ => *slot = Some((grid.generation, update)),
         }
-        if to.send(Incoming::Frame).is_err() {
+        drop(slot);
+        if wake && to.send(Incoming::Frame).is_err() {
             return;
         }
     }
@@ -609,7 +605,8 @@ fn shortcut(action: BrowserAction) -> Option<Command> {
 
 struct App {
     helper: ChildStdin,
-    keys: Keymap<BrowserAction>,
+    keys: Option<Keymap<BrowserAction>>,
+    answer: Answer,
     grid: Arc<Mutex<Grid>>,
     /// Columns and rows of the terminal, and the pixels of one cell.
     size: (u16, u16),
@@ -709,6 +706,12 @@ impl App {
         if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
             return;
         }
+        let Some(keys) = &self.keys else {
+            if let Some(command) = page_key(&key) {
+                self.send(&command);
+            }
+            return;
+        };
         // `cmd` belongs to the page. Key bindings can't name it, so a plain
         // `z` binding would otherwise take `cmd+z` too.
         if key.modifiers.contains(KeyModifiers::SUPER) {
@@ -719,9 +722,9 @@ impl App {
         }
         // Plain text goes to the page. Option can name a browser shortcut.
         let actions = if key.modifiers.contains(KeyModifiers::ALT) {
-            self.keys.actions(&key)
+            keys.actions(&key)
         } else {
-            self.keys.actions_while_typing(&key)
+            keys.actions_while_typing(&key)
         };
         match actions.first().copied() {
             Some(BrowserAction::Quit) => self.quit = true,
@@ -796,7 +799,7 @@ impl App {
         self.send(&command);
     }
 
-    fn event(&mut self, event: Event) {
+    fn event(&mut self, event: Event) -> Result<(), ViewFailed> {
         match event {
             Event::Title { title } => {
                 // A page writes its title, and a control character in it
@@ -813,19 +816,19 @@ impl App {
             }
             Event::Clipboard { text } => self.copy = Some(text),
             Event::Closed {} => self.quit = true,
+            Event::Failed { message } => return Err(ViewFailed::HelperStopped(message)),
         }
+        Ok(())
     }
 
     /// Answers a request on a thread: sending a question to the agent can
     /// take a moment. The reply goes back to the helper by `replies`.
     fn request(&self, line: String) {
         let replies = self.replies.clone();
+        let answer = Arc::clone(&self.answer);
         std::thread::spawn(move || {
-            // The pane is the browser now; there's no address line to show.
-            if let Some(reply) = crate::browser::answer(&line, |_| {})
-                && let Ok(text) = serde_json::to_string(&reply)
-            {
-                let _ = replies.send(Incoming::Reply(text));
+            if let Some(reply) = answer(&line) {
+                let _ = replies.send(Incoming::Reply(reply));
             }
         });
     }
@@ -948,12 +951,50 @@ pub fn run(
     keys: Keymap<BrowserAction>,
     log: &BrowserLog,
 ) -> Result<(), ViewFailed> {
+    let mut command = Process::new(executable);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(log.helper_stderr().map_or_else(Stdio::null, Stdio::from))
+        .env("LEAF_BROWSER_SURFACE", "terminal")
+        .env(
+            "LEAF_AGENT",
+            crate::agent::default_agent().unwrap_or_default(),
+        )
+        .env("LEAF_BROWSER_BAR", crate::browser::bar_path());
+    if let Some(url) = url {
+        command.env("LEAF_BROWSER_URL", url);
+    }
+    run_helper(
+        command,
+        "leaf browser",
+        Some(keys),
+        Arc::new(|line| serde_json::to_string(&crate::browser::answer(line, |_| {})?).ok()),
+        |_| Ok(()),
+        log,
+    )
+}
+
+pub(crate) type Answer = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+/// Runs a native helper that speaks the terminal pane protocol. The helper
+/// never handles Rex bindings. Rex resolves them before the PTY sees a key.
+pub(crate) fn run_helper(
+    mut command: Process,
+    title: &str,
+    keys: Option<Keymap<BrowserAction>>,
+    answer: Answer,
+    started: impl FnOnce(u32) -> Result<(), String>,
+    log: &BrowserLog,
+) -> Result<(), ViewFailed> {
+    let path = command.get_program().to_string_lossy().into_owned();
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = execute!(
             io::stdout(),
             DisableMouseCapture,
             DisableBracketedPaste,
+            DisableFocusChange,
             PopKeyboardEnhancementFlags
         );
         let _ = io::stdout().write_all(b"\x1b[?1016l");
@@ -984,40 +1025,37 @@ pub fn run(
     let enhanced = crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false);
     log.line(&format!(
         "pixel mouse {pixel_mouse}, light theme {light:?}, keyboard enhancement {enhanced}; starting {}",
-        executable.display()
+        path
     ));
-    let mut command = Process::new(executable);
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(log.helper_stderr().map_or_else(Stdio::null, Stdio::from))
-        .env("LEAF_BROWSER_SURFACE", "terminal")
-        .env(
-            "LEAF_AGENT",
-            crate::agent::default_agent().unwrap_or_default(),
-        )
-        .env("LEAF_BROWSER_BAR", crate::browser::bar_path());
     if let Some(light) = light {
-        command.env("LEAF_BROWSER_DARK", if light { "0" } else { "1" });
-    }
-    if let Some(url) = url {
-        command.env("LEAF_BROWSER_URL", url);
+        let variable = if keys.is_some() {
+            "LEAF_BROWSER_DARK"
+        } else {
+            "LEAF_TERMINAL_DARK"
+        };
+        command.env(variable, if light { "0" } else { "1" });
     }
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
             ratatui::restore();
             return Err(ViewFailed::Start {
-                path: executable.display().to_string(),
+                path: path.clone(),
                 error,
             });
         }
     };
+    if let Err(error) = started(child.id()) {
+        let _ = child.kill();
+        let _ = child.wait();
+        ratatui::restore();
+        return Err(ViewFailed::Setup(error));
+    }
     let (Some(to_helper), Some(from_helper)) = (child.stdin.take(), child.stdout.take()) else {
         let _ = child.kill();
         ratatui::restore();
         return Err(ViewFailed::Start {
-            path: executable.display().to_string(),
+            path: path.clone(),
             error: io::Error::other("its input and output weren't connected"),
         });
     };
@@ -1037,10 +1075,12 @@ pub fn run(
         Arc::clone(&slot),
         Arc::clone(&grid),
         log.clone(),
+        keys.is_none(),
     );
     let mut app = App {
         helper: to_helper,
         keys,
+        answer,
         grid,
         size: (cols, rows),
         cell,
@@ -1063,9 +1103,12 @@ pub fn run(
         crossterm::cursor::Hide,
         EnableMouseCapture,
         EnableBracketedPaste,
-        SetTitle("leaf browser")
+        SetTitle(title)
     )
     .and_then(|()| {
+        if app.keys.is_none() {
+            execute!(io::stdout(), EnableFocusChange)?;
+        }
         if enhanced {
             execute!(
                 io::stdout(),
@@ -1098,6 +1141,7 @@ pub fn run(
         io::stdout(),
         DisableMouseCapture,
         DisableBracketedPaste,
+        DisableFocusChange,
         crossterm::cursor::Show
     );
     ratatui::restore();
@@ -1123,16 +1167,20 @@ fn event_loop(
         // Everything already waiting is handled before drawing.
         for incoming in first
             .into_iter()
-            .chain(std::iter::from_fn(|| receiver.try_recv().ok()))
+            .chain(std::iter::from_fn(|| receiver.try_recv().ok()).take(127))
         {
             match incoming {
                 Incoming::Terminal(TermEvent::Key(key)) => app.key(key),
                 Incoming::Terminal(TermEvent::Mouse(mouse)) => app.mouse(mouse),
                 Incoming::Terminal(TermEvent::Paste(text)) => app.send(&Command::Text { text }),
                 Incoming::Terminal(TermEvent::Resize(cols, rows)) => app.resize(cols, rows),
+                Incoming::Terminal(TermEvent::FocusLost) if app.keys.is_none() => {
+                    app.pressed = None;
+                    app.send(&Command::FocusLost);
+                }
                 Incoming::Terminal(TermEvent::FocusGained | TermEvent::FocusLost) => {}
                 Incoming::TerminalFailed(error) => return Err(ViewFailed::Terminal(error)),
-                Incoming::Event(event) => app.event(event),
+                Incoming::Event(event) => app.event(event)?,
                 Incoming::Request(line) => app.request(line),
                 Incoming::Reply(mut reply) => {
                     reply.push('\n');
@@ -1188,6 +1236,30 @@ mod tests {
         body.extend_from_slice(&height.to_le_bytes());
         body.extend_from_slice(pixels);
         message(b'F', &body)
+    }
+
+    #[test]
+    fn simulator_frames_from_the_old_size_cannot_cover_the_new_layout() {
+        let narrow = Grid {
+            cols: 50,
+            rows: 40,
+            cell: (16, 30),
+            generation: 1,
+        };
+        let wide = Grid {
+            cols: 100,
+            generation: 2,
+            ..narrow
+        };
+        assert!(simulator_frame_fits(narrow, 800, 1200));
+        assert!(!simulator_frame_fits(wide, 800, 1200));
+        assert!(simulator_frame_fits(wide, 1600, 1200));
+    }
+
+    #[test]
+    fn simulator_focus_loss_is_a_distinct_message_to_release_touches() {
+        let command = serde_json::to_value(Command::FocusLost).unwrap();
+        assert_eq!(command, serde_json::json!({"op": "focus_lost"}));
     }
 
     #[test]

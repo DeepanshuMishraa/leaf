@@ -1,7 +1,7 @@
 // From the repository root on a Mac with the Leaf simulator models installed:
 //   build=$(mktemp -d)
 //   xcrun swiftc -parse-as-library -emit-library -emit-module -enable-testing -module-name LeafSim \
-//     src/{pane,rex-layout,simulator,simagent}.swift -o "$build/libLeafSim.dylib" -emit-module-path "$build/LeafSim.swiftmodule"
+//     src/{pane,rex-layout,simulator,simagent,pane-output,sim-surface}.swift -o "$build/libLeafSim.dylib" -emit-module-path "$build/LeafSim.swiftmodule"
 //   xcrun swiftc -I "$build" -L "$build" -lLeafSim -Xlinker -rpath -Xlinker "$build" \
 //     tests/simulator_screen/main.swift -o "$build/test" && "$build/test"
 import AppKit
