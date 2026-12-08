@@ -611,6 +611,7 @@ struct App {
     /// Columns and rows of the terminal, and the pixels of one cell.
     size: (u16, u16),
     cell: (u16, u16),
+    frame_cell: (u16, u16),
     /// Mouse positions come in pixels (SGR-Pixels, mode 1016), not cells.
     pixel_mouse: bool,
     /// How many times smaller than the pane the helper draws: 1, except for
@@ -661,9 +662,17 @@ impl App {
             && window.columns > 0
             && window.rows > 0
         {
-            self.cell = (window.width / window.columns, window.height / window.rows);
+            self.cell = (
+                (window.width / window.columns).max(1),
+                (window.height / window.rows).max(1),
+            );
         }
-        let cell = self.cell;
+        let cell = if self.keys.is_none() {
+            simulator_cell(cols, rows, self.cell)
+        } else {
+            self.cell
+        };
+        self.frame_cell = cell;
         let Ok(mut shared) = self.grid.lock() else {
             return;
         };
@@ -693,11 +702,13 @@ impl App {
         let command = Command::Resize {
             width: width / self.reduce,
             height: height / self.reduce,
-            scale: f64::from(self.scale()) / f64::from(self.reduce),
+            scale: f64::from(self.scale()) * f64::from(cell.1)
+                / f64::from(self.cell.1)
+                / f64::from(self.reduce),
         };
         self.log.line(&format!(
             "pane {cols}x{rows} cells of {}x{} pixels; sent {command:?}",
-            cell.0, cell.1
+            self.cell.0, self.cell.1
         ));
         self.send(&command);
     }
@@ -745,7 +756,10 @@ impl App {
     /// The pixel a mouse report points at, in the frames the helper draws.
     fn pixel(&self, event: &MouseEvent) -> (u32, u32) {
         let (x, y) = self.pane_pixel(event);
-        (x / self.reduce, y / self.reduce)
+        (
+            frame_pixel(x, self.cell.0, self.frame_cell.0) / self.reduce,
+            frame_pixel(y, self.cell.1, self.frame_cell.1) / self.reduce,
+        )
     }
 
     /// The pixel a mouse report points at, in the pane.
@@ -769,7 +783,7 @@ impl App {
     fn mouse(&mut self, event: MouseEvent) {
         let (x, y) = self.pixel(&event);
         let held = mods(event.modifiers);
-        let step = 3 * i32::from(self.cell.1) / self.reduce as i32;
+        let step = 3 * i32::from(self.frame_cell.1) / self.reduce as i32;
         let mouse = |action, button: MouseButton, mods| Command::Mouse {
             action,
             button: button.into(),
@@ -907,6 +921,22 @@ impl App {
         };
         self.kitty.flush(&mut io::stdout(), &wanted)
     }
+}
+
+/// The live phone can repaint every pixel during a turn. At large Retina
+/// sizes, limit the pixels that have to cross the pipe and through Kitty
+/// every frame. Keep rows aligned to terminal cells so they can still be
+/// reused, and keep small panes at native resolution.
+fn simulator_cell(cols: u16, rows: u16, native: (u16, u16)) -> (u16, u16) {
+    const PIXELS: f64 = 1_350_000.0;
+    let area = f64::from(cols) * f64::from(rows) * f64::from(native.0) * f64::from(native.1);
+    let ratio = (PIXELS / area).sqrt().min(1.0);
+    let scale = |size: u16| (f64::from(size) * ratio).max(1.0) as u16;
+    (scale(native.0), scale(native.1))
+}
+
+fn frame_pixel(pixel: u32, native: u16, drawn: u16) -> u32 {
+    (u64::from(pixel) * u64::from(drawn) / u64::from(native)) as u32
 }
 
 /// The smallest whole factor that brings a `width` × `height` pane under
@@ -1084,6 +1114,7 @@ pub(crate) fn run_helper(
         grid,
         size: (cols, rows),
         cell,
+        frame_cell: cell,
         pixel_mouse,
         reduce: 1,
         pressed: None,
@@ -1236,6 +1267,15 @@ mod tests {
         body.extend_from_slice(&height.to_le_bytes());
         body.extend_from_slice(pixels);
         message(b'F', &body)
+    }
+
+    #[test]
+    fn big_simulator_panes_keep_cell_aligned_frames_and_scale_pointer_positions() {
+        assert_eq!(simulator_cell(75, 46, (16, 24)), (16, 24));
+        let cell = simulator_cell(109, 43, (19, 38));
+        assert_eq!(cell, (12, 24));
+        assert_eq!(frame_pixel(19 * 54, 19, cell.0), 54 * u32::from(cell.0));
+        assert_eq!(frame_pixel(38 * 21, 38, cell.1), 21 * u32::from(cell.1));
     }
 
     #[test]
