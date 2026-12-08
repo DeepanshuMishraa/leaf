@@ -490,12 +490,7 @@ pub fn run(args: &[String]) -> ExitCode {
         crate::browser_setup::executable()
     });
     if let Some(executable) = executable {
-        // Rex's palette already creates a pane. Keep this launch in it even
-        // if Terminal Browser is open in the neighboring pane.
-        let error = Command::new(executable)
-            .args(["open", "--no-merge"])
-            .args(url)
-            .exec();
+        let error = Command::new(executable).arg("open").args(url).exec();
         if error.kind() != ErrorKind::NotFound {
             eprintln!("leaf: couldn't start terminal-browser ({error}).");
             return ExitCode::FAILURE;

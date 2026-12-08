@@ -28,11 +28,11 @@ fn the_browser_hands_the_pane_and_address_to_terminal_browser() {
     terminal_browser_stub(dir.path());
     let output = leaf(dir.path()).arg("./local demo.html").output().unwrap();
     assert_eq!(output.status.code(), Some(42));
-    assert_eq!(output.stdout, b"open\n--no-merge\n./local demo.html\n");
+    assert_eq!(output.stdout, b"open\n./local demo.html\n");
 
     let output = leaf(dir.path()).output().unwrap();
     assert_eq!(output.status.code(), Some(42));
-    assert_eq!(output.stdout, b"open\n--no-merge\n");
+    assert_eq!(output.stdout, b"open\n");
 }
 
 #[test]
