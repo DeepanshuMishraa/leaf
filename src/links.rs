@@ -38,13 +38,16 @@ const FLOATING_BOUNDS: [f64; 4] = [0.1, 0.06, 0.8, 0.88];
 
 /// The `session.new_layer` request for a floating preview that runs
 /// `command`. `rex split` can't float a pane, so this goes through `rex api call`.
-fn floating_layer(session: &str, dir: &str, command: &[&str]) -> Value {
+/// `window` is the clicked window: left out, Rex would use whichever window is
+/// active by the time the call lands.
+fn floating_layer(session: &str, window: &str, dir: &str, command: &[&str]) -> Value {
     let mut options = json!({ "command": command });
     if !dir.is_empty() {
         options["cwd"] = json!(dir);
     }
     json!({
         "session_id": session,
+        "window_id": window,
         "bounds": FLOATING_BOUNDS,
         "focus": true,
         "layout": { "block": {
@@ -498,6 +501,8 @@ fn open(session: &str, path: &str) -> Result<String, String> {
     let view: Value = serde_json::from_str(&view)
         .map_err(|e| format!("rex session inspect printed no JSON: {e}"))?;
     let pane = focused_pane(&view).ok_or("the Rex session has no focused pane")?;
+    // focused_pane found the pane in this window, so it is set.
+    let window = view["active_window_id"].as_str().unwrap_or_default();
     let listed = rex(&["block", "ls", "-s", pane, "--json"])?;
     let listed: Value =
         serde_json::from_str(&listed).map_err(|e| format!("rex block ls printed no JSON: {e}"))?;
@@ -536,7 +541,7 @@ fn open(session: &str, path: &str) -> Result<String, String> {
             rex(&split)?
         }
         Placement::Floating => {
-            let request = floating_layer(session, &dir, &command).to_string();
+            let request = floating_layer(session, window, &dir, &command).to_string();
             rex(&["api", "call", "session.new_layer", &request])?
         }
     };
@@ -702,17 +707,18 @@ mod tests {
     }
 
     #[test]
-    fn a_floating_preview_takes_focus_keeps_the_label_and_starts_in_the_files_folder() {
+    fn a_floating_preview_opens_in_the_clicked_window_takes_focus_and_starts_in_the_files_folder() {
         let command = ["/bin/leaf", "--rex-link-preview", "/notes/a.md", "/tmp/s"];
-        let request = floating_layer("session:01a2", "/notes", &command);
+        let request = floating_layer("session:01a2", "window:1", "/notes", &command);
         assert_eq!(request["session_id"], "session:01a2");
+        assert_eq!(request["window_id"], "window:1");
         assert_eq!(request["focus"], true);
         let block = &request["layout"]["block"];
         assert_eq!(block["label"], LABEL);
         assert_eq!(block["flavor"], "com.superlogical.terminal.shell");
         assert_eq!(block["options"]["command"], json!(command));
         assert_eq!(block["options"]["cwd"], "/notes");
-        let request = floating_layer("session:01a2", "", &command);
+        let request = floating_layer("session:01a2", "window:1", "", &command);
         assert!(request["layout"]["block"]["options"].get("cwd").is_none());
     }
 
