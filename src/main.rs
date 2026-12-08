@@ -12,6 +12,8 @@ mod boardkeys;
 mod boardsvg;
 mod boardview;
 mod browser;
+mod browser_agent;
+mod browser_setup;
 mod browserkeys;
 mod browserlog;
 mod browserview;
@@ -149,8 +151,9 @@ macro_rules! usage {
        leaf diff [options] [path | revision | pull request or merge request url]
        leaf pr [number | owner/repo#number | url]   browse your queue or the current repository; a link opens a pull request or issue
        leaf play <file | link | words>   play an audio file, a song from YouTube, YouTube Music, SoundCloud, Bandcamp or a Spotify link, or the best match for the words
-       leaf browser [--overlay] [URL]   open a WebKit browser drawn in this terminal, on macOS (--overlay: a window over the Rex pane)
-       leaf browser bar [minimal | full | toggle]   hide the overlay's address bar until the pointer is at the top
+       leaf browser [--webkit | --overlay] [URL]   open Terminal Browser, with built-in WebKit modes on macOS
+       leaf browser setup     offer to install Terminal Browser
+       leaf browser bar [minimal | full | toggle]   set the built-in WebKit browser's address bar mode
 ", $sim, "       leaf plan [--wait | --print] <plan.md>   review a plan block by block and send the verdict
        leaf review [--wait | --print] [diff options] [source]   review changes file by file and send the verdict
        leaf agent setup [--yes] [--dry-run]   set up agents, skills and plan review hooks
@@ -568,6 +571,11 @@ fn board_command(path: &Path) -> ExitCode {
 fn main() -> ExitCode {
     memory::without_large_cache();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [mode, draft, browser_pane] = args.as_slice()
+        && mode == "--browser-question"
+    {
+        return browser_agent::compose(Path::new(draft), browser_pane);
+    }
     #[cfg(target_os = "macos")]
     if let [mode, path, signal] = args.as_slice()
         && mode == "--rex-link-preview"
@@ -720,10 +728,16 @@ fn main() -> ExitCode {
         }
         "rex" | "plugin" => plugin_command(rest),
         "version" | "--version" | "-V" => {
-            #[cfg(target_os = "macos")]
-            if std::env::var_os("LEAF_PREPARE_REX_LINKS").is_some_and(|value| value == "1")
-                && let Err(error) = links::prepare(true)
+            // Older macOS upgraders already run this hook on the new binary.
+            let prepare_links =
+                std::env::var_os("LEAF_PREPARE_REX_LINKS").is_some_and(|value| value == "1");
+            if prepare_links
+                || std::env::var_os("LEAF_OFFER_TERMINAL_BROWSER").is_some_and(|value| value == "1")
             {
+                browser_setup::post_install();
+            }
+            #[cfg(target_os = "macos")]
+            if prepare_links && let Err(error) = links::prepare(true) {
                 eprintln!("leaf: {error}");
                 return ExitCode::FAILURE;
             }

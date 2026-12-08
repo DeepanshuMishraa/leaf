@@ -102,14 +102,18 @@ export extern "leaf agent skill" [
   name?: string@"nu-complete leaf skills"
 ]
 
-# Open a WebKit browser drawn in this terminal
+# Open Terminal Browser in this pane
 export extern "leaf browser" [
+  --webkit                   # Use the built-in WebKit browser on macOS
   --overlay                  # Float a WebKit window over the Rex pane instead
   address?: string           # Address to open
 ]
 
-# The overlay address bar
+# The built-in WebKit address bar
 export extern "leaf browser bar" []
+
+# Offer to install Terminal Browser
+export extern "leaf browser setup" []
 
 # Draw on a whiteboard with the agent
 export extern "leaf board" [

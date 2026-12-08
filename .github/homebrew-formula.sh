@@ -62,6 +62,10 @@ class Leaf < Formula
     prefix.install "LICENSE.assimp"
   end
 
+  def caveats
+    "Run leaf browser setup to try Terminal Browser."
+  end
+
   test do
     assert_equal "leaf #{version}", shell_output("#{bin}/leaf version").strip
   end

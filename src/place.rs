@@ -44,7 +44,7 @@ fn front_of(process: &Value) -> Front {
 }
 
 /// Where `block` sits: its window, and its rect as fractions of that window.
-fn locate(session: &Value, block: &str) -> Option<(String, [f64; 4])> {
+pub(crate) fn locate(session: &Value, block: &str) -> Option<(String, [f64; 4])> {
     fn find(node: &Value, block: &str) -> Option<[f64; 4]> {
         if !node.is_object() {
             return None;

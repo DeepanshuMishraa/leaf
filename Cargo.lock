@@ -2350,6 +2350,7 @@ dependencies = [
  "futures-util",
  "glam",
  "htmd",
+ "httparse",
  "image",
  "libc",
  "mupdf",

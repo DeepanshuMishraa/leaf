@@ -202,6 +202,9 @@ main() {
         printf "leaf: Leaf Links setup failed. Retry with: LEAF_PREPARE_REX_LINKS=1 '%s' version\n" "$quoted" >&2
       fi
       ;;
+    *)
+      LEAF_OFFER_TERMINAL_BROWSER=1 "$dest" version >/dev/null || true
+      ;;
   esac
   case ":$PATH:" in
     *":$dir:"*)

@@ -199,7 +199,7 @@ fn executable_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-fn find_executable(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
+pub(crate) fn find_executable(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
     let path = Path::new(name);
     if path.components().count() != 1 || path.file_name() != Some(path.as_os_str()) {
         return is_executable(path).then(|| path.to_owned());
@@ -280,7 +280,7 @@ impl Agent {
 /// names it, or else the first other pane with an agent in it.
 pub fn deliver(text: &str) -> Result<Agent, AgentFailed> {
     let host = match crate::host::Host::detect() {
-        None | Some(crate::host::Host::Rex) => return deliver_rex(text),
+        None | Some(crate::host::Host::Rex) => return deliver_rex(text, None),
         Some(host) => host,
     };
     let (pane, command) = match named_pane() {
@@ -913,6 +913,7 @@ fn start_rex(
     agent: &str,
     text: &str,
     agents: &Agents<'_>,
+    beside: Option<&str>,
 ) -> Result<Agent, AgentFailed> {
     let Some(mut command) = agents.start_command(agent, text) else {
         return Err(AgentFailed::CantStart {
@@ -924,10 +925,7 @@ fn start_rex(
         cause,
     };
     let mut args: Vec<String> = vec!["split".into(), "-s".into(), session.into()];
-    if let Some(own) = std::env::var("REX_BLOCK")
-        .ok()
-        .filter(|own| !own.is_empty())
-    {
+    if let Some(own) = beside.map(str::to_owned).or_else(rex_block) {
         args.extend(["-b".into(), own]);
     }
     if let Ok(dir) = std::env::current_dir() {
@@ -1025,7 +1023,7 @@ fn rex_focus(session: &str) -> (String, String) {
 /// Pastes `text` into the agent pane already open, so the conversation there
 /// goes on. With an agent picked in `leaf agents`, only a pane running it
 /// counts, and with none open, leaf starts it in a new pane, already asked.
-fn deliver_rex(text: &str) -> Result<Agent, AgentFailed> {
+pub(crate) fn deliver_rex(text: &str, beside: Option<&str>) -> Result<Agent, AgentFailed> {
     let session = rex_session().ok_or(AgentFailed::NoTmux)?;
     let config = match config::load() {
         Ok(config) => config,
@@ -1039,7 +1037,7 @@ fn deliver_rex(text: &str) -> Result<Agent, AgentFailed> {
         picked.as_deref(),
     ) {
         (Err(AgentFailed::NoAgent), Some(agent)) => {
-            return start_rex(&session, agent, text, &agents);
+            return start_rex(&session, agent, text, &agents, beside);
         }
         (found, _) => found?,
     };
