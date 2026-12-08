@@ -14,7 +14,7 @@ use crossterm::event::{
     KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use crossterm::execute;
-use crossterm::terminal::SetTitle;
+use crossterm::terminal::{SetTitle, WindowSize};
 use dither_ratatui::dither_core::Field;
 use image::{DynamicImage, RgbaImage};
 use ratatui::Frame;
@@ -753,6 +753,8 @@ pub struct App {
     view_height: u16,
     /// Picture and original page zoom, in steps relative to the default size.
     image_zoom: i32,
+    terminal_zoom: f64,
+    image_window: Option<WindowSize>,
     /// Horizontal pan in cells relative to the center of a wide image.
     image_pan: i32,
     image_mode: ImageMode,
@@ -929,6 +931,8 @@ impl App {
             outline: None,
             reading_width: ReadingWidth::Columns(options.max_text_width),
             image_zoom: 0,
+            terminal_zoom: 1.0,
+            image_window: None,
             image_pan: 0,
             room: u16::MAX,
             screen_width: u16::MAX,
@@ -1112,13 +1116,22 @@ impl App {
                     let fit = f64::from(rows) * f64::from(cell.1.max(1)) * f64::from(pixels.0)
                         / (f64::from(cell.0.max(1)) * f64::from(pixels.1.max(1)));
                     Some((fit.floor() as u16).clamp(1, self.width.max(1)))
-                } else if self.image_zoom != 0 && size.kind == render::ImageKind::Page {
-                    Some(render::image_cells(self.width, size, cell, u16::MAX).0)
+                } else if size.kind == render::ImageKind::Page
+                    && (self.image_zoom != 0 || self.terminal_zoom != 1.0)
+                {
+                    // The original page's default width is measured in the cells
+                    // from before the terminal changed font size.
+                    let room = (f64::from(self.room) * self.terminal_zoom).round() as u16;
+                    let width = self.reading_width.within(room);
+                    Some(render::image_cells(width, size, cell, u16::MAX).0)
                 } else {
                     None
                 };
                 if let Some(base) = base {
-                    let factor = 1.25_f64.powi(self.image_zoom);
+                    let mut factor = 1.25_f64.powi(self.image_zoom);
+                    if self.doc.source.is_picture() {
+                        factor *= self.terminal_zoom;
+                    }
                     size.kind = render::ImageKind::Zoomed(
                         ((f64::from(base) * factor).round() as u16).max(1),
                     );
@@ -1170,7 +1183,6 @@ impl App {
         text: translate::PageText,
         source_images: Option<HashSet<String>>,
     ) -> PageLayout {
-        let font = self.picker.font_size();
         let link_urls = if self.options.hide_link_urls {
             render::LinkUrls::Hide
         } else {
@@ -1184,7 +1196,7 @@ impl App {
         let cell = if family.is_some() {
             self.font_cell
         } else {
-            (font.width, font.height)
+            self.image_cell()
         };
         let sizes = |href: &str| {
             if matches!(Doc::image_ref(href), ImageRef::Remote(_))
@@ -1820,7 +1832,7 @@ impl App {
         if let Some(pixels) = self.pixels.get(&key) {
             return pixels.clone();
         }
-        let width = cols as u32 * self.picker.font_size().width as u32;
+        let width = u32::from(cols) * u32::from(self.image_cell().0);
         let original = match Doc::image_ref(href) {
             // The source draws this image in the terminal colors.
             ImageRef::Embedded(id) if self.doc.source.is_themed_image(id) => {
@@ -2373,10 +2385,10 @@ impl App {
                         image::imageops::crop_imm(pixels.as_ref(), x0, y0, x1 - x0, y1 - y0)
                             .to_image();
                     // Protocols never scale an image up, so it's sized to fill its cells first.
-                    let font = self.picker.font_size();
+                    let (cell_width, cell_height) = self.image_cell();
                     let (box_w, box_h) = (
-                        cols as f32 * font.width as f32,
-                        (to - from) as f32 * font.height as f32,
+                        f32::from(cols) * f32::from(cell_width),
+                        f32::from(to - from) * f32::from(cell_height),
                     );
                     let scale = (box_w / slice.width() as f32).min(box_h / slice.height() as f32);
                     let fitted = (
@@ -2410,8 +2422,8 @@ impl App {
                                     (px.div_ceil(cell.max(1) as u32) as u16).clamp(1, max)
                                 };
                                 let (cols, rows) = (
-                                    cells(slice.width(), font.width, cols),
-                                    cells(slice.height(), font.height, to - from),
+                                    cells(slice.width(), cell_width, cols),
+                                    cells(slice.height(), cell_height, to - from),
                                 );
                                 kitty.upload(&slice, cols, rows, 0).map(Drawn::Kitty)
                             }
@@ -2468,15 +2480,16 @@ impl App {
     fn resized(&mut self, width: u16) {
         self.screen_width = width;
         self.repaint = true;
-        if let Ok(window) = crossterm::terminal::window_size()
-            && let Some(w) = window.width.checked_div(window.columns).filter(|&n| n > 0)
-            && let Some(h) = window.height.checked_div(window.rows).filter(|&n| n > 0)
-            && self.font_cell != readertext::raster_cell((w, h))
-        {
-            if self.reader_font.is_some() {
-                self.reflow_reader_font();
+        if let Ok(window) = crossterm::terminal::window_size() {
+            if let Some(cell) = Self::cell_pixels(&window)
+                && self.font_cell != readertext::raster_cell(cell)
+            {
+                if self.reader_font.is_some() {
+                    self.reflow_reader_font();
+                }
+                self.font_cell = readertext::raster_cell(cell);
             }
-            self.font_cell = readertext::raster_cell((w, h));
+            self.observe_image_window(window);
         }
         if let Some(kitty) = &mut self.kitty {
             kitty.reset();
@@ -4292,7 +4305,9 @@ impl App {
             ReaderAction::ZoomOut if self.image_controls() => self.zoom_image(self.image_zoom - 1),
             ReaderAction::ZoomReset if self.image_controls() => {
                 self.image_pan = 0;
-                self.zoom_image(0);
+                self.image_zoom = 0;
+                self.terminal_zoom = 1.0;
+                self.relayout_images();
                 self.offset = 0;
                 self.anchor = None;
             }
@@ -4610,14 +4625,65 @@ impl App {
         self.doc.source.is_picture() || self.shown_as == Some(crate::doc::Look::Original)
     }
 
+    fn cell_pixels(window: &WindowSize) -> Option<(u16, u16)> {
+        Some((
+            window
+                .width
+                .checked_div(window.columns)
+                .filter(|&n| n > 0)?,
+            window.height.checked_div(window.rows).filter(|&n| n > 0)?,
+        ))
+    }
+
+    fn image_cell(&self) -> (u16, u16) {
+        if self.image_controls()
+            && let Some(cell) = self.image_window.as_ref().and_then(Self::cell_pixels)
+        {
+            cell
+        } else {
+            let font = self.picker.font_size();
+            (font.width, font.height)
+        }
+    }
+
+    fn observe_image_window(&mut self, window: WindowSize) {
+        if self.kitty.is_none() {
+            return;
+        }
+        let Some(cell) = Self::cell_pixels(&window) else {
+            return;
+        };
+        if self.image_controls()
+            && let Some(previous) = self.image_window.as_ref()
+            && let Some(old_cell) = Self::cell_pixels(previous)
+            && old_cell != cell
+        {
+            // Rex's Cmd zoom changes the grid while the pane stays the same
+            // size in pixels, give or take one cell of rounding at each edge.
+            if window.width.abs_diff(previous.width) <= cell.0.max(old_cell.0).saturating_mul(2)
+                && window.height.abs_diff(previous.height)
+                    <= cell.1.max(old_cell.1).saturating_mul(2)
+            {
+                self.terminal_zoom *= f64::from(cell.1) / f64::from(old_cell.1);
+                self.terminal_zoom = self.terminal_zoom.clamp(0.25, 6.0);
+            }
+            self.relayout_images();
+        }
+        self.image_window = Some(window);
+    }
+
     fn zoom_image(&mut self, step: i32) {
         let step = step.clamp(-6, 8);
         if step != self.image_zoom {
             self.image_zoom = step;
-            self.laid.clear();
-            self.retain_protocols(|_| false);
-            self.pixels.clear();
+            self.relayout_images();
         }
+    }
+
+    fn relayout_images(&mut self) {
+        self.laid.clear();
+        self.retain_protocols(|_| false);
+        self.pixels.clear();
     }
 
     fn pan_image(&mut self, delta: i32) {
@@ -4832,7 +4898,7 @@ impl App {
         match (mouse.kind, self.tool) {
             (MouseEventKind::Down(MouseButton::Left), Tool::Select)
                 if self.doc.source.is_picture()
-                    && self.image_zoom > 0
+                    && (self.image_zoom > 0 || self.terminal_zoom > 1.0)
                     && self.column.contains((x, y).into()) =>
             {
                 self.selection = None;
@@ -5653,6 +5719,9 @@ pub(crate) fn run(
     // Lets Rex's command palette find this reader; Rex drops it if leaf dies.
     remote::announce(remote::Kind::Document, &doc.title);
     let mut app = App::new(doc, options, picker);
+    if let Ok(window) = crossterm::terminal::window_size() {
+        app.observe_image_window(window);
+    }
     let result = setup.and_then(|_| app.event_loop(&mut terminal, history));
     remote::withdraw(remote::Kind::Document);
     let _ = execute!(io::stdout(), DisableMouseCapture);
@@ -7957,6 +8026,34 @@ mod tests {
         s.press(KeyCode::Char('0'));
         assert_eq!(s.app.laid(0).figures, before.figures);
         assert_eq!(s.app.offset, 0);
+    }
+
+    #[test]
+    fn terminal_font_zoom_magnifies_the_picture_in_the_same_pane() {
+        let dir = picture_folder(&["picture.bmp"], "terminal-zoom");
+        let mut s = picture_screen(&dir.join("picture.bmp"));
+        s.app.kitty = Some(Kitty::default());
+        let resize = |s: &mut Screen, columns, rows, cell_width, cell_height| {
+            s.app.observe_image_window(WindowSize {
+                columns,
+                rows,
+                width: columns * cell_width,
+                height: rows * cell_height,
+            });
+            s.terminal.backend_mut().resize(columns, rows);
+            s.draw();
+            u32::from(s.app.laid(0).figures[0].cols) * u32::from(cell_width)
+        };
+
+        let fit = resize(&mut s, 100, 30, 20, 40);
+        let enlarged = resize(&mut s, 90, 27, 22, 44);
+        assert!(enlarged > fit * 105 / 100, "image width {fit} → {enlarged}");
+        let reset = resize(&mut s, 100, 30, 20, 40);
+        assert_eq!(reset, fit);
+        let narrowed = resize(&mut s, 42, 30, 20, 40);
+        assert!(narrowed < fit);
+        assert_eq!(s.app.terminal_zoom, 1.0);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
