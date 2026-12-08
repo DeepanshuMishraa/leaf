@@ -621,6 +621,35 @@ fn session_in_whoami(said: &str) -> Result<String, String> {
         .ok_or_else(|| "rex whoami named no session for this pane".to_owned())
 }
 
+/// The rex command line on Windows. The Rex app keeps it beside its own
+/// `rex.exe` as `rex.com`, a console program, which a shell finds first for
+/// `rex`; REX_BIN_DIR there holds only the server.
+#[cfg(windows)]
+pub(crate) fn rex_program() -> Result<PathBuf, String> {
+    if let Some(path) = std::env::var_os("LEAF_REX").filter(|path| !path.is_empty()) {
+        return Ok(PathBuf::from(path));
+    }
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default();
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|dir| !dir.is_empty()) {
+        dirs.push(PathBuf::from(local).join("Superlogical").join("Rex"));
+    }
+    for dir in dirs.iter().filter(|dir| !dir.as_os_str().is_empty()) {
+        for name in ["rex.com", "rex.exe"] {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    Err(
+        "rex isn't on PATH or in %LOCALAPPDATA%\\Superlogical\\Rex. Install Rex, or set LEAF_REX to rex.com."
+            .into(),
+    )
+}
+
+#[cfg(not(windows))]
 pub(crate) fn rex_program() -> Result<PathBuf, String> {
     if let Some(path) = std::env::var_os("LEAF_REX").filter(|path| !path.is_empty()) {
         return Ok(PathBuf::from(path));

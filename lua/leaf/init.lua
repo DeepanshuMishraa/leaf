@@ -1,7 +1,8 @@
 -- leaf for Rex: read documents in a pane, ask an agent pane about a
 -- selection, review diffs, and read aloud in a voice picked from the palette.
 --
--- `leaf rex install` loads this from Rex's config (~/.config/rex/init.lua):
+-- `leaf rex install` loads this from Rex's config (~/.config/rex/init.lua,
+-- or %AppData%\rex\init.lua on Windows):
 --
 --   dofile("/path/to/plugins/leaf/init.lua").setup({ bin = { "/path/to/leaf" } })
 --
@@ -25,8 +26,8 @@ local ASK_KEY = WINDOWS and "shift+ctrl+a" or "shift+cmd+a"
 local WAKE = "\27[24~"
 
 -- Where this machine looks for leaf and rex. A Windows client keeps the PATH
--- it has: these are Unix folders, and leaf isn't built for Windows. Its
--- actions run leaf on the host of the session.
+-- it has, since these are Unix folders; `bin` names its leaf.exe. Actions in
+-- a session on a remote host run leaf on that host.
 local DEFAULT_PATH = table.concat({
   (os.getenv("HOME") or "") .. "/.local/bin",
   (os.getenv("HOME") or "") .. "/.cargo/bin",
@@ -82,9 +83,11 @@ function M.setup(opts)
     if type(url) ~= "string" then return nil end
     local path = url:match("^file://[^/]*(/.*)$")
     if path == nil then return nil end
-    return (path:gsub("%%(%x%x)", function(hex)
+    path = path:gsub("%%(%x%x)", function(hex)
       return string.char(tonumber(hex, 16))
-    end))
+    end)
+    -- A Windows path comes as /C:/Users/...
+    return path:match("^/(%a:/.*)$") or path
   end
 
   -- Where the program in front works, which is right for a reader too; or
@@ -240,7 +243,8 @@ function M.setup(opts)
         if text:match("^[Hh][Tt][Tt][Pp][Ss]?://") then return text end
         if text == "" then return nil, "cancelled" end
         local first = text:sub(1, 1)
-        next_path = (first == "/" or first == "~") and text or (listing.dir .. "/" .. text)
+        local absolute = first == "/" or first == "~" or first == "\\" or text:match("^%a:[/\\]") ~= nil
+        next_path = absolute and text or (listing.dir .. "/" .. text)
       elseif answer:sub(1, 4) == "dir:" then
         next_path = answer:sub(5)
       else
@@ -269,7 +273,8 @@ function M.setup(opts)
     if record == nil then return nil end
     local info = rex.block.call(TERMINAL, "process", { block_id = block_id })
     local front = type(info) == "table" and info.foreground or nil
-    if type(front) ~= "table" or front.name ~= "leaf" then return nil end
+    -- Rex on Windows names a process by its file.
+    if type(front) ~= "table" or (front.name ~= "leaf" and front.name ~= "leaf.exe") then return nil end
     local owner = record.owner
     if type(owner) == "table" and owner.pid ~= front.pid then return nil end
     return { block_id = block_id }
@@ -514,7 +519,7 @@ exit "$status"
           return
         end
       end
-      place(ctx, target:match("([^/]+)$") or "leaf", "open", target)
+      place(ctx, target:match("([^/\\]+)$") or "leaf", "open", target)
     end,
   }
 
@@ -575,7 +580,7 @@ exit "$status"
     keywords = "leaf plan review margin spec design agent approve request changes",
     args = { target = "string" },
     run = function(ctx, args)
-      place(ctx, args.target:match("([^/]+)$") or "plan", "plan", args.target)
+      place(ctx, args.target:match("([^/\\]+)$") or "plan", "plan", args.target)
     end,
   }
 

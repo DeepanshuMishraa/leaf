@@ -12,6 +12,9 @@ use crate::agent;
 const SHELLS: [&str; 10] = [
     "fish", "zsh", "bash", "sh", "dash", "ksh", "nu", "elvish", "xonsh", "pwsh",
 ];
+/// Shells only Windows has.
+#[cfg(windows)]
+const WINDOWS_SHELLS: [&str; 2] = ["powershell", "cmd"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Placed {
@@ -35,6 +38,16 @@ fn front_of(process: &Value) -> Front {
         .as_str()
         .unwrap_or_default()
         .trim_start_matches('-');
+    // Rex on Windows names a process by its file, such as `pwsh.exe`.
+    #[cfg(windows)]
+    let name = name
+        .strip_suffix(".exe")
+        .or_else(|| name.strip_suffix(".EXE"))
+        .unwrap_or(name);
+    #[cfg(windows)]
+    if WINDOWS_SHELLS.contains(&name.to_ascii_lowercase().as_str()) {
+        return Front::Shell;
+    }
     match name {
         "" => Front::Gone,
         "leaf" => Front::Leaf,
@@ -152,6 +165,17 @@ mod tests {
         assert_eq!(front_of(&process("leaf")), Front::Leaf);
         assert_eq!(front_of(&process("nvim")), Front::Other);
         assert_eq!(front_of(&Value::Null), Front::Gone);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_programs_are_known_by_their_exe_names() {
+        let process = |name: &str| json!({ "foreground": { "pid": 1, "name": name } });
+        assert_eq!(front_of(&process("pwsh.exe")), Front::Shell);
+        assert_eq!(front_of(&process("cmd.exe")), Front::Shell);
+        assert_eq!(front_of(&process("powershell.exe")), Front::Shell);
+        assert_eq!(front_of(&process("leaf.exe")), Front::Leaf);
+        assert_eq!(front_of(&process("claude.exe")), Front::Other);
     }
 
     #[test]
