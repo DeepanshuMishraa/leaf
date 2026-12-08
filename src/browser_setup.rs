@@ -52,10 +52,16 @@ pub fn offer(explicit: bool) -> bool {
 }
 
 pub fn post_install() {
-    if io::stderr().is_terminal() {
-        offer(false);
-        eprintln!("Run `leaf browser setup` to try Terminal Browser.");
+    if !io::stderr().is_terminal() {
+        return;
     }
+    offer(false);
+    let command = if executable().is_some() {
+        "leaf browser"
+    } else {
+        "leaf browser setup"
+    };
+    eprintln!("Run `{command}` to try Terminal Browser.");
 }
 
 fn offer_in_terminal(tty: &mut File, declined: &Path, explicit: bool) -> io::Result<()> {
