@@ -2496,9 +2496,17 @@ impl App {
                     let page_image = matches!(Doc::image_ref(&figure.href),
                         ImageRef::Embedded(id) if self.doc.source.is_page(id));
                     let fitted = if clipped && (self.doc.source.is_picture() || page_image) {
-                        // Cell geometry already describes the aspect ratio of the crop.
-                        // A tiny raster can round several cells to the same source pixel.
-                        (box_w as u32, box_h as u32)
+                        // Fit the crop's exact size rather than its whole pixels: a
+                        // tiny raster rounds several cells to the same source pixel.
+                        // The figure's rows are rounded, so filling the cell box
+                        // would stretch a wide picture.
+                        let exact_w = w as f32 * f32::from(cols) / f32::from(figure.cols);
+                        let exact_h = h as f32 * f32::from(to - from) / f32::from(figure.rows);
+                        let scale = (box_w / exact_w).min(box_h / exact_h);
+                        (
+                            ((exact_w * scale) as u32).max(1),
+                            ((exact_h * scale) as u32).max(1),
+                        )
                     } else {
                         (
                             ((slice.width() as f32 * scale) as u32).max(1),
@@ -4420,6 +4428,21 @@ impl App {
     ) -> bool {
         let paged = self.mode == Mode::Paged;
         let pressed = key.kind == KeyEventKind::Press;
+        if matches!(
+            action,
+            ReaderAction::ScrollDown
+                | ReaderAction::ScrollUp
+                | ReaderAction::HalfScreenDown
+                | ReaderAction::HalfScreenUp
+                | ReaderAction::ScreenDown
+                | ReaderAction::ScreenUp
+                | ReaderAction::First
+                | ReaderAction::Last
+        ) {
+            // The place moves now, so a zoom earlier in the same frame mustn't
+            // put back the place from before it.
+            self.picture_position = None;
+        }
         match action {
             ReaderAction::Help => self.dialog = Dialog::Help,
             ReaderAction::Guide => self.dialog = Dialog::Guide,
@@ -5159,6 +5182,7 @@ impl App {
                     let dx = i32::from(*last_x) - i32::from(x);
                     let dy = *last_y as isize - y as isize;
                     self.pan_image(dx);
+                    self.picture_position = None;
                     self.offset = self.offset.saturating_add_signed(dy).min(self.max_offset());
                     self.drag = Drag::Panning { x, y };
                 }
@@ -5961,7 +5985,9 @@ pub(crate) fn run(
         app.event_loop(&mut terminal, &mut output, history)
     });
     remote::withdraw(remote::Kind::Document);
-    let _ = execute!(io::stdout(), DisableMouseCapture);
+    // The frames went through `FrameOutput`, so the cursor the viewer's
+    // terminal shows as it drops never reached stdout.
+    let _ = execute!(io::stdout(), DisableMouseCapture, crossterm::cursor::Show);
     ratatui::restore();
     result.map(|()| app.go.take())
 }
@@ -8354,6 +8380,29 @@ mod tests {
         assert!(clear < place);
         assert_eq!(app.placements[0].1.width, app.column.width);
         assert!(output.0.borrow().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn going_to_the_bottom_right_after_a_zoom_lands_on_the_new_bottom() {
+        let dir = picture_folder(&["picture.bmp"], "canvas-last");
+        let mut s = picture_screen(&dir.join("picture.bmp"));
+        for _ in 0..5 {
+            s.tap(KeyCode::Char('+'));
+        }
+        s.press(KeyCode::Char('G'));
+        let bottom = s.app.offset;
+        s.press(KeyCode::Char('+'));
+        // Stand, one step larger, where the bottom was, so going back down a
+        // step and to the bottom lands on the offset the zoom saved.
+        s.app.offset = bottom;
+        s.draw();
+        assert!(s.app.offset < s.app.max_offset());
+        // Both keys arrive before the next frame.
+        s.tap(KeyCode::Char('-'));
+        s.tap(KeyCode::Char('G'));
+        s.draw();
+        assert_eq!(s.app.offset, bottom);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
