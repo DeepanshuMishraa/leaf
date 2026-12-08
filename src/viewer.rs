@@ -735,6 +735,8 @@ pub struct App {
     beside: u16,
     /// The terminal's width, from the last frame or a resize since; unbounded before either.
     screen_width: u16,
+    /// Set by a resize: the next frame clears the screen and draws every cell.
+    repaint: bool,
     laid: HashMap<usize, PageLayout>,
     mode: Mode,
     /// The page being read: in paged mode the one shown, when scrolling the one at the top.
@@ -918,6 +920,7 @@ impl App {
             reading_width: ReadingWidth::Columns(options.max_text_width),
             room: u16::MAX,
             screen_width: u16::MAX,
+            repaint: false,
             outline_columns: options.outline_width,
             beside: 0,
             doc,
@@ -2415,6 +2418,7 @@ impl App {
     /// ids again shows nothing: every figure and stroke is uploaded afresh.
     fn resized(&mut self, width: u16) {
         self.screen_width = width;
+        self.repaint = true;
         if let Ok(window) = crossterm::terminal::window_size()
             && let Some(w) = window.width.checked_div(window.columns).filter(|&n| n > 0)
             && let Some(h) = window.height.checked_div(window.rows).filter(|&n| n > 0)
@@ -2435,6 +2439,25 @@ impl App {
             }
         }
         self.retain_protocols(|_| false);
+    }
+
+    /// Draws a frame. After a resize, the terminal may have dropped cells that
+    /// ratatui still counts as drawn: a pane that opens beside leaf and closes
+    /// before the next frame leaves the same size, so ratatui wouldn't clear.
+    fn paint<B: ratatui::backend::Backend>(
+        &mut self,
+        terminal: &mut ratatui::Terminal<B>,
+    ) -> Result<(), B::Error> {
+        if std::mem::take(&mut self.repaint) {
+            // `Terminal::clear` would also ask the terminal where its cursor is
+            // and wait for the answer. Forgetting the last frame is enough.
+            terminal
+                .backend_mut()
+                .clear_region(ratatui::backend::ClearType::All)?;
+            terminal.swap_buffers();
+        }
+        terminal.draw(|f| self.draw(f))?;
+        Ok(())
     }
 
     /// Keeps the drawn figures `keep` accepts, freeing the terminal's copy of the rest.
@@ -5263,7 +5286,7 @@ impl App {
             }
             // Between words nothing on screen changes, so there's nothing to draw.
             if narrated || !quiet {
-                terminal.draw(|f| self.draw(f))?;
+                self.paint(terminal)?;
                 if let Some(kitty) = &mut self.kitty {
                     kitty.flush(&mut io::stdout(), &self.placements)?;
                 }
@@ -5563,7 +5586,7 @@ mod tests {
 
         fn draw(&mut self) -> String {
             let app = &mut self.app;
-            self.terminal.draw(|f| app.draw(f)).expect("draws");
+            app.paint(&mut self.terminal).expect("draws");
             app.report_page();
             let buffer = self.terminal.backend().buffer();
             (0..buffer.area.height)
@@ -6663,6 +6686,24 @@ mod tests {
             before, after,
             "the ink kept an id the terminal may have dropped"
         );
+    }
+
+    #[test]
+    fn the_reader_draws_the_whole_page_again_after_the_pane_gets_narrow_and_wide_again() {
+        let text = "a long line of words that runs past the middle of the pane ".repeat(6);
+        let mut screen = Screen::new(book(&[&text]), 80, 12, ViewerOptions::default());
+        let before = screen.draw();
+        // A pane opens beside leaf and closes: the terminal erases the cells the
+        // narrow pane lost, and leaf reads both resizes before it draws again.
+        let blank = ratatui::buffer::Cell::default();
+        let erased = (0..12).flat_map(|y| (40..80).map(move |x| (x, y)));
+        ratatui::backend::Backend::draw(
+            screen.terminal.backend_mut(),
+            erased.map(|(x, y)| (x, y, &blank)),
+        )
+        .expect("erases");
+        screen.app.resized(80);
+        assert_eq!(screen.draw(), before);
     }
 
     #[test]
