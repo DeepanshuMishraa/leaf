@@ -83,11 +83,35 @@ fn now() -> i64 {
 fn local(time: i64) -> libc::tm {
     let time = time as libc::time_t;
     // SAFETY: localtime_r fills the tm it's given and keeps no pointer to it.
+    #[cfg(unix)]
     unsafe {
         let mut tm: libc::tm = std::mem::zeroed();
         libc::localtime_r(&time, &mut tm);
         tm
     }
+    // SAFETY: localtime_s is the C runtime's localtime_r, with the arguments swapped.
+    #[cfg(windows)]
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_s(&mut tm, &time);
+        tm
+    }
+}
+
+#[cfg(unix)]
+fn make_time(tm: &mut libc::tm) -> i64 {
+    // SAFETY: mktime reads and normalises the tm it's given.
+    unsafe { libc::mktime(tm) as i64 }
+}
+
+// The libc crate doesn't bind mktime for Windows; the C runtime has it as _mktime64.
+#[cfg(windows)]
+fn make_time(tm: &mut libc::tm) -> i64 {
+    unsafe extern "C" {
+        fn _mktime64(tm: *mut libc::tm) -> i64;
+    }
+    // SAFETY: _mktime64 reads and normalises the tm it's given.
+    unsafe { _mktime64(tm) }
 }
 
 fn noon_today() -> i64 {
@@ -96,8 +120,7 @@ fn noon_today() -> i64 {
     tm.tm_min = 0;
     tm.tm_sec = 0;
     tm.tm_isdst = -1;
-    // SAFETY: mktime reads and normalises the tm it's given.
-    unsafe { libc::mktime(&mut tm) as i64 }
+    make_time(&mut tm)
 }
 
 /// Counts time spent in a view, writing it to the store now and then and

@@ -17,6 +17,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -451,6 +452,40 @@ fn pick_device(named: Option<String>) -> Result<String, String> {
 enum Answer {
     Ok(serde_json::Value),
     Failed { message: String },
+}
+
+/// Windows has no Unix sockets in std and runs no simulator panes, so leaf
+/// there never finds a pane listening.
+#[cfg(windows)]
+struct UnixStream;
+
+#[cfg(windows)]
+impl UnixStream {
+    fn connect(_path: impl AsRef<Path>) -> std::io::Result<Self> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    fn set_read_timeout(&self, _timeout: Option<Duration>) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+impl Read for UnixStream {
+    fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+        Ok(0)
+    }
+}
+
+#[cfg(windows)]
+impl Write for UnixStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Sends one request to the pane showing `udid` and returns its answer.

@@ -5850,6 +5850,15 @@ fn parse_scheme_reply(reply: &[u8]) -> Option<bool> {
 /// answer, so a terminal that ignores `request` costs one round trip, not
 /// the whole half-second deadline. Returns what came before the answer.
 /// Reads a byte at a time, so no key typed after it is taken.
+///
+/// On Windows the console hands replies over as input records, and only in
+/// VT input mode, so leaf doesn't ask there and takes the fallbacks.
+#[cfg(windows)]
+pub(crate) fn query_terminal(_request: &str) -> Option<Vec<u8>> {
+    None
+}
+
+#[cfg(unix)]
 pub(crate) fn query_terminal(request: &str) -> Option<Vec<u8>> {
     let mut out = io::stdout();
     out.write_all(request.as_bytes()).ok()?;

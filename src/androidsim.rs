@@ -803,7 +803,6 @@ impl Boot {
         // The fd is released if leaf is killed.
         let lock = boot_lock(lock_dir, name)?
             .ok_or_else(|| format!("{name} is already opening or open in a Leaf pane."))?;
-        use std::os::fd::AsRawFd;
         if let Some(serial) = running(&adb)?.remove(name) {
             return Ok(Self {
                 target: Target { adb, serial },
@@ -825,7 +824,7 @@ impl Boot {
                     .write(true)
                     .open(path)
                     .ok()?;
-                if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+                if !lock_now(&file) {
                     return None;
                 }
                 let _console = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).ok()?;
@@ -903,7 +902,6 @@ impl Boot {
     /// Starts `leaf sim --android-guard` in its own session, out of reach of
     /// the pane's hangup, to shut the emulator down once `helper` exits.
     pub fn guard(&self, helper: u32) -> Result<(), String> {
-        use std::os::unix::process::CommandExt;
         let leaf = std::env::current_exe().map_err(|e| e.to_string())?;
         let name = self.name.clone();
         let mut command = Command::new(leaf);
@@ -916,7 +914,9 @@ impl Boot {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         // SAFETY: setsid is async-signal-safe and touches no Rust state.
+        #[cfg(unix)]
         unsafe {
+            use std::os::unix::process::CommandExt;
             command.pre_exec(|| {
                 libc::setsid();
                 Ok(())
@@ -931,15 +931,26 @@ impl Boot {
 /// Takes the lock `Boot::open` holds for `name`. `None` means another
 /// process holds it.
 fn boot_lock(lock_dir: &Path, name: &str) -> Result<Option<std::fs::File>, String> {
-    use std::os::fd::AsRawFd;
     let lock = std::fs::File::options()
         .create(true)
         .truncate(false)
         .write(true)
         .open(lock_dir.join(format!("{PREFIX}{name}.boot")))
         .map_err(|e| e.to_string())?;
-    let held = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0;
-    Ok((!held).then_some(lock))
+    Ok(lock_now(&lock).then_some(lock))
+}
+
+/// Takes an exclusive lock on `file` without waiting; false when another
+/// process holds it. The lock goes with the file handle.
+#[cfg(unix)]
+fn lock_now(file: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+}
+
+#[cfg(windows)]
+fn lock_now(file: &std::fs::File) -> bool {
+    file.try_lock().is_ok()
 }
 
 /// Waits for the pane's helper to exit, then stops the emulator, as long as
@@ -950,7 +961,7 @@ fn boot_lock(lock_dir: &Path, name: &str) -> Result<Option<std::fs::File>, Strin
 /// reopens the AVD meanwhile keeps it. ADB can report the emulator offline
 /// for a moment, so a missing entry is retried for a few seconds.
 pub fn guard(name: &str, serial: &str, helper: i32, lock_dir: &Path) {
-    while helper > 0 && unsafe { libc::kill(helper, 0) } == 0 {
+    while crate::remote::alive(helper) {
         std::thread::sleep(Duration::from_millis(250));
     }
     let Some(adb) = tool("platform-tools/adb") else {
@@ -984,7 +995,11 @@ impl Drop for Boot {
             // Signal the owned emulator PID directly. A recycled ADB serial
             // may already refer to a different emulator.
             if matches!(child.try_wait(), Ok(None)) {
-                unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+                // Windows has no SIGTERM; the kill below stops it there.
+                #[cfg(unix)]
+                unsafe {
+                    libc::kill(child.id() as libc::pid_t, libc::SIGTERM)
+                };
                 for _ in 0..20 {
                     if matches!(child.try_wait(), Ok(Some(_))) {
                         return;

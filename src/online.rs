@@ -698,6 +698,14 @@ fn unescape(text: &str) -> String {
         .replace("&gt;", ">")
 }
 
+#[cfg(windows)]
+fn on_path(program: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|dir| dir.join(format!("{program}.exe")).is_file())
+    })
+}
+
+#[cfg(unix)]
 fn on_path(program: &str) -> bool {
     use std::os::unix::fs::PermissionsExt;
 

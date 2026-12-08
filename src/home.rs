@@ -269,8 +269,13 @@ fn clip(text: &str, width: usize) -> String {
 /// The first name of the account leaf runs as, from its full name in the
 /// system's user records, else the login name; empty when neither says.
 pub fn first_name() -> String {
+    // Windows keeps no full name where a process can cheaply read it, so
+    // only the login name is used there.
+    #[cfg(windows)]
+    let full: Option<String> = None;
     // SAFETY: getpwuid returns a pointer into a static record, read at once
     // and copied out before anything else could call it.
+    #[cfg(unix)]
     let full = unsafe {
         let record = libc::getpwuid(libc::getuid());
         if record.is_null() || (*record).pw_gecos.is_null() {
@@ -292,7 +297,7 @@ pub fn first_name() -> String {
     full.as_deref()
         .and_then(first)
         .or_else(|| {
-            std::env::var("USER")
+            std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" })
                 .ok()
                 .filter(|u| !u.is_empty())
                 .map(|u| {

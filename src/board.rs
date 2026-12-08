@@ -6,6 +6,7 @@
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Read as _, Write as _};
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -65,6 +66,7 @@ impl BoardVersion {
             }
         }
         let after = std::fs::metadata(path)?;
+        #[cfg(unix)]
         let stamp = |meta: &std::fs::Metadata| {
             (
                 meta.dev(),
@@ -74,6 +76,17 @@ impl BoardVersion {
                 meta.mtime_nsec(),
                 meta.ctime(),
                 meta.ctime_nsec(),
+            )
+        };
+        // Windows has no stable device and inode numbers in std; size and
+        // the write and creation times still catch a write or a replace.
+        #[cfg(windows)]
+        let stamp = |meta: &std::fs::Metadata| {
+            use std::os::windows::fs::MetadataExt;
+            (
+                meta.file_size(),
+                meta.last_write_time(),
+                meta.creation_time(),
             )
         };
         if stamp(&before) != stamp(&after) {
@@ -1393,6 +1406,8 @@ impl Board {
             let mut builder = tempfile::Builder::new();
             builder.prefix(".leaf-board-saving-");
             let permissions = if expected == BoardVersion::Missing {
+                // Windows has no mode bits; a new file takes the folder's ACL.
+                #[cfg(unix)]
                 builder.permissions(std::fs::Permissions::from_mode(0o666));
                 None
             } else {
