@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A long question in the Ask dialog wraps to new lines, and the dialog grows down to show it. `alt+enter` starts a new line in the dialog. When the question is taller than the screen, the last lines show, with the cursor (#146).
+
 ## 0.21.0
 
 - The iOS and Android simulator panes stay visible when you float, resize, or retile them in Rex.
