@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Zoom into SVGs, photos and original-layout Office pages with `+` or `=`, zoom out with `-`, and reset with `0`. In Rex, `cmd++` and `cmd+-` also zoom the image. Scroll to zoom a standalone picture and drag to pan. In kitty-graphics terminals the picture is sent once, and zooming or panning only moves the part shown instead of a new image each step. The reader sends the image and text together when the pane resizes (#152).
+
 - In a Terminal Browser pane opened by Leaf in Rex, selecting an element with React Grab opens a question box. Enter sends the question and element to the agent chosen in Leaf. Esc cancels.
 
 - Leaf offers to install Terminal Browser after an interactive install or upgrade. You can decline and use Leaf's built-in WebKit browser on macOS, or run `leaf browser setup` to ask again. **Leaf: Open Browser** and `leaf browser` use Terminal Browser when it's installed. Use `leaf browser --webkit` for the built-in dev-server list and Ask Agent flow.

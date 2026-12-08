@@ -22,6 +22,19 @@ pub struct Image {
     pub rows: u16,
     /// Images with a higher layer are drawn over those below.
     pub layer: i32,
+    /// The part of the image shown, in its pixels, or all of it. The
+    /// terminal scales that part to the cells, so a zoom or pan only moves
+    /// the placement and sends no pixels.
+    pub crop: Option<Crop>,
+}
+
+/// A rectangle of an uploaded image's pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Crop {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
 }
 
 #[derive(Default)]
@@ -29,7 +42,7 @@ pub struct Kitty {
     next_id: u32,
     /// Uploads and deletions waiting for the next flush.
     pending: Vec<u8>,
-    placed: Vec<(u32, Rect)>,
+    placed: Vec<(u32, Rect, Option<Crop>)>,
     /// Images to drop once what replaces them is on screen.
     freed: Vec<u32>,
     /// Images replaced on screen, left under their successor until it has
@@ -229,6 +242,7 @@ impl Kitty {
             cols,
             rows,
             layer,
+            crop: None,
         }
     }
 
@@ -267,9 +281,9 @@ impl Kitty {
         wanted: &[(Image, Rect)],
         now: Instant,
     ) -> io::Result<()> {
-        let ids: Vec<(u32, Rect)> = wanted
+        let ids: Vec<(u32, Rect, Option<Crop>)> = wanted
             .iter()
-            .map(|(image, rect)| (image.id, *rect))
+            .map(|(image, rect)| (image.id, *rect, image.crop))
             .collect();
         if ids != self.placed {
             // New placements go up before old ones come down; deleting first
@@ -283,9 +297,12 @@ impl Kitty {
                     .iter()
                     .filter(|(earlier, _)| earlier.id == image.id)
                     .count();
+                let crop = image.crop.map_or(String::new(), |c| {
+                    format!(",x={},y={},w={},h={}", c.x, c.y, c.width, c.height)
+                });
                 let _ = write!(
                     self.pending,
-                    "\x1b[{};{}H\x1b_Ga=p,i={},c={},r={},z={},C=1,p={placement},q=2\x1b\\",
+                    "\x1b[{};{}H\x1b_Ga=p,i={},c={},r={}{crop},z={},C=1,p={placement},q=2\x1b\\",
                     rect.y + 1,
                     rect.x + 1,
                     image.id,
@@ -295,13 +312,13 @@ impl Kitty {
                 );
             }
             self.pending.extend_from_slice(b"\x1b8");
-            for (n, (id, _)) in self.placed.iter().enumerate() {
-                let kept = ids.iter().filter(|(kept, _)| kept == id).count();
+            for (n, (id, _, _)) in self.placed.iter().enumerate() {
+                let kept = ids.iter().filter(|(kept, _, _)| kept == id).count();
                 let going =
                     self.freed.contains(id) || self.retired.iter().any(|(old, _)| old == id);
                 let placement = 1 + self.placed[..n]
                     .iter()
-                    .filter(|(earlier, _)| earlier == id)
+                    .filter(|(earlier, _, _)| earlier == id)
                     .count();
                 if going {
                     continue;
@@ -517,6 +534,35 @@ mod tests {
         flushed(&mut kitty, &[(old, rect)]);
         kitty.retire(old);
         assert!(flushed(&mut kitty, &[]).contains("a=d,d=I,i=1"));
+    }
+
+    #[test]
+    fn a_new_crop_places_the_same_image_again_without_uploading_it() {
+        let mut kitty = Kitty::default();
+        let image = kitty.upload(&RgbaImage::new(8, 8), 4, 4, 0).unwrap();
+        let rect = Rect::new(0, 0, 4, 4);
+        flushed(&mut kitty, &[(image, rect)]);
+        let crop = Crop {
+            x: 2,
+            y: 1,
+            width: 4,
+            height: 4,
+        };
+        let out = flushed(
+            &mut kitty,
+            &[(
+                Image {
+                    crop: Some(crop),
+                    ..image
+                },
+                rect,
+            )],
+        );
+        assert!(
+            out.contains("a=p,i=1,c=4,r=4,x=2,y=1,w=4,h=4,z=0,C=1,p=1,"),
+            "{out:?}"
+        );
+        assert!(!out.contains("a=t") && !out.contains("a=d"), "{out:?}");
     }
 
     #[test]
