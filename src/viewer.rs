@@ -325,6 +325,15 @@ struct PicturePosition {
     rows: u16,
 }
 
+/// A picture uploaded to kitty, and the width in pixels it was drawn at.
+struct Canvas {
+    href: String,
+    mode: ImageMode,
+    width: u32,
+    image: kitty::Image,
+    size: (u32, u32),
+}
+
 #[derive(Clone, Default)]
 struct FrameOutput(Rc<RefCell<Vec<u8>>>);
 
@@ -854,6 +863,8 @@ pub struct App {
     kitty: Option<Kitty>,
     /// The kitty images the last draw wants on screen.
     placements: Vec<(kitty::Image, Rect)>,
+    /// A standalone picture held by the terminal, which zoom and pan crop.
+    canvas: Option<Canvas>,
     /// The text column on screen, and what each of its rows shows, as last drawn.
     column: Rect,
     screen: Vec<Option<ScreenRow>>,
@@ -1011,6 +1022,7 @@ impl App {
             protocols: HashMap::new(),
             kitty,
             placements: Vec::new(),
+            canvas: None,
             column: Rect::default(),
             screen: Vec::new(),
             reported: None,
@@ -1129,6 +1141,9 @@ impl App {
         self.current = self.current.min(self.last());
         self.laid.clear();
         self.retain_protocols(|_| false);
+        if let (Some(canvas), Some(kitty)) = (self.canvas.take(), self.kitty.as_mut()) {
+            kitty.free(canvas.image);
+        }
         self.pixels.clear();
         self.selection = None;
         self.search = None;
@@ -1896,7 +1911,12 @@ impl App {
         if let Some(pixels) = self.pixels.get(&key) {
             return pixels.clone();
         }
-        let width = u32::from(cols) * u32::from(self.image_cell().0);
+        self.render_figure(href, u32::from(cols) * u32::from(self.image_cell().0))
+    }
+
+    /// A figure's pixels drawn `width` pixels wide, replacing any it had.
+    fn render_figure(&mut self, href: &str, width: u32) -> Option<Rc<RgbaImage>> {
+        let key = (href.to_owned(), self.image_mode);
         let original = match Doc::image_ref(href) {
             // The source draws this image in the terminal colors.
             ImageRef::Embedded(id) if self.doc.source.is_themed_image(id) => {
@@ -2414,6 +2434,16 @@ impl App {
                 let overflow = figure.cols - cols;
                 let left =
                     (i32::from(overflow / 2) + self.image_pan).clamp(0, i32::from(overflow)) as u16;
+                if self.doc.source.is_picture() && self.kitty.is_some() {
+                    let rect = Rect {
+                        x: self.column.x + figure.x,
+                        y: self.column.y + first_y as u16,
+                        width: cols,
+                        height: to - from,
+                    };
+                    self.place_canvas(figure, rect, left, from);
+                    continue;
+                }
                 let pixels = self.figure_pixels(&figure.href, figure.cols);
                 pixels_used.insert((figure.href.clone(), self.image_mode));
                 let Some(pixels) = pixels else {
@@ -2554,6 +2584,74 @@ impl App {
         self.pixels.retain(|key, _| pixels_used.contains(key));
     }
 
+    /// Shows the part of a standalone picture at `left` columns and `from`
+    /// rows into `figure` over `rect`. The picture goes to the terminal once,
+    /// at the smallest halving of its own size that still covers the figure,
+    /// and zoom and pan only change which of its pixels the placement shows.
+    /// Cropping and uploading on every scroll step made zooming lag.
+    fn place_canvas(&mut self, figure: &render::Figure, rect: Rect, left: u16, from: u16) {
+        let ImageRef::Embedded(id) = Doc::image_ref(&figure.href) else {
+            return;
+        };
+        let Some((native, _)) = self.doc.source.image_size(id) else {
+            return;
+        };
+        let shown = u32::from(figure.cols) * u32::from(self.image_cell().0);
+        let mut width = native.max(1);
+        while width / 2 >= shown.max(1) {
+            width /= 2;
+        }
+        let current = self.canvas.as_ref().is_some_and(|canvas| {
+            canvas.href == figure.href && canvas.mode == self.image_mode && canvas.width == width
+        });
+        if !current {
+            let Some(pixels) = self.render_figure(&figure.href, width) else {
+                return;
+            };
+            let Some(kitty) = self.kitty.as_mut() else {
+                return;
+            };
+            let Some(image) = kitty.upload(&pixels, rect.width, rect.height, 0) else {
+                return;
+            };
+            if let Some(old) = self.canvas.take() {
+                kitty.free(old.image);
+            }
+            self.canvas = Some(Canvas {
+                href: figure.href.clone(),
+                mode: self.image_mode,
+                width,
+                image,
+                size: pixels.dimensions(),
+            });
+        }
+        let Some(canvas) = &self.canvas else {
+            return;
+        };
+        let (w, h) = canvas.size;
+        let at = |pixels: u32, cells: u16, of: u16| {
+            (u64::from(pixels) * u64::from(cells) / u64::from(of.max(1))) as u32
+        };
+        let (x, y) = (at(w, left, figure.cols), at(h, from, figure.rows));
+        let crop = kitty::Crop {
+            x,
+            y,
+            width: at(w, left + rect.width, figure.cols)
+                .saturating_sub(x)
+                .max(1),
+            height: at(h, from + rect.height, figure.rows)
+                .saturating_sub(y)
+                .max(1),
+        };
+        let image = kitty::Image {
+            cols: rect.width,
+            rows: rect.height,
+            crop: Some(crop),
+            ..canvas.image
+        };
+        self.placements.push((image, rect));
+    }
+
     /// The redraw after a resize clears the screen, and kitty's placements with
     /// it. Rex and Ghostty drop the uploaded figures too, so placing the old
     /// ids again shows nothing: every figure and stroke is uploaded afresh.
@@ -2580,6 +2678,8 @@ impl App {
                 kitty.free(image);
             }
         }
+        // The reset above deleted it in the terminal.
+        self.canvas = None;
         self.retain_protocols(|_| false);
     }
 
@@ -8254,6 +8354,63 @@ mod tests {
         assert!(clear < place);
         assert_eq!(app.placements[0].1.width, app.column.width);
         assert!(output.0.borrow().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn zooming_and_panning_a_picture_move_its_crop_without_sending_pixels_again() {
+        let dir = picture_folder(&[], "canvas-crop");
+        let path = dir.join("drawing.svg");
+        std::fs::write(
+            &path,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 80"><rect width="160" height="80"/></svg>"#,
+        )
+        .unwrap();
+        let mut app = App::new(
+            picture::open(&path).unwrap(),
+            ViewerOptions::default(),
+            Picker::halfblocks(),
+        );
+        app.kitty = Some(Kitty::default());
+        let mut output = FrameOutput::default();
+        let options = ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Fixed(Rect::new(0, 0, 100, 30)),
+        };
+        let mut terminal =
+            Terminal::with_options(CrosstermBackend::new(output.clone()), options).unwrap();
+        let mut frame = |app: &mut App| {
+            let mut bytes = Vec::new();
+            app.present_frame(&mut terminal, &mut output, &mut bytes)
+                .unwrap();
+            String::from_utf8(bytes).unwrap()
+        };
+        let first = frame(&mut app);
+        assert_eq!(first.matches("a=t,").count(), 1, "{first:?}");
+        let fit = app.placements[0].0.crop.unwrap();
+        // The smallest halving of the picture's width that covers the figure.
+        let shown = u32::from(app.laid(0).figures[0].cols) * u32::from(app.image_cell().0);
+        let canvas = app.canvas.as_ref().unwrap();
+        assert_eq!((fit.width, fit.height), canvas.size);
+        assert!(canvas.width >= shown && canvas.width / 2 < shown, "{shown}");
+
+        app.zoom_image(1);
+        let zoomed = frame(&mut app);
+        assert!(!zoomed.contains("a=t,"), "{zoomed:?}");
+        assert!(zoomed.contains("a=p,i=1,"), "{zoomed:?}");
+        let crop = app.placements[0].0.crop.unwrap();
+        assert!(crop.width < fit.width && crop.x > 0, "{crop:?}");
+
+        app.pan_image(4);
+        let panned = frame(&mut app);
+        assert!(!panned.contains("a=t,"), "{panned:?}");
+        assert!(app.placements[0].0.crop.unwrap().x > crop.x);
+
+        for _ in 0..12 {
+            app.zoom_image(1);
+        }
+        let sharper = frame(&mut app);
+        assert_eq!(sharper.matches("a=t,").count(), 1, "{sharper:?}");
+        assert!(sharper.contains("a=d,d=I,i=1"), "{sharper:?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
