@@ -97,4 +97,4 @@ leaf sim launch MyApp
 
 Give controls accessibility identifiers (`.accessibilityIdentifier("save")` in SwiftUI). They show up as `#save` and keep refs stable when labels change. Missing labels in a snapshot are also missing for VoiceOver users, so they're worth reporting.
 
-Use `leaf sim open <id>` to show the 3D phone in Rex. It draws with Kitty graphics and Rex keeps its pane shortcuts. Use `leaf sim open --overlay <id>` for the floating window.
+Run `leaf sim open <id>` inside a Rex pane to show the 3D phone with Kitty graphics and keep Rex's pane shortcuts. From a non-interactive shell, use the `rex split` command in the `leaf` skill to launch it in a new pane with a terminal. Use `leaf sim open --overlay <id>` for the floating window.

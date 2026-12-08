@@ -1253,7 +1253,7 @@ fn command(args: &[String]) -> Result<(), SimError> {
             println!("{reply}");
             Ok(())
         }
-        ["open", "--overlay", udid] => Ok(open(udid, true)?),
+        ["open", "--overlay", udid] | ["open", udid, "--overlay"] => Ok(open(udid, true)?),
         ["open", udid] => Ok(open(udid, false)?),
         // Unpack the helper and print where, so a release can prove the
         // pane it ships runs, outside Rex.

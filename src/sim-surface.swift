@@ -24,7 +24,8 @@ final class SimSurface {
     private var scale: CGFloat = 1
     private var rendering = false
     private var sending = 0
-    private var lastFrame: Data?  // Only on packing.
+    private var resizeGeneration: UInt64 = 0
+    private var lastFrame: (generation: UInt64, bytes: Data)?  // Only on packing.
     private var pressed: ToolButton?
     private weak var hovered: ToolButton?
     private var lastClick: (CGPoint, TimeInterval)?
@@ -133,6 +134,7 @@ final class SimSurface {
         if chromeDirty { cacheChrome() }
         let layers = chrome
         let width = self.width, height = self.height, scale = self.scale
+        let generation = resizeGeneration
         rendering = true
         sending += 1
         commands.addCompletedHandler { [weak self] commands in
@@ -144,8 +146,11 @@ final class SimSurface {
                 // The GPU buffer is now free for the next render. The packed
                 // frame can be written while Metal draws it.
                 DispatchQueue.main.async { self.rendering = false }
-                guard let frame, frame != self.lastFrame else { return self.sent() }
-                self.lastFrame = frame
+                guard let frame else { return self.sent() }
+                if let lastFrame = self.lastFrame, lastFrame.generation == generation, lastFrame.bytes == frame {
+                    return self.sent()
+                }
+                self.lastFrame = (generation, frame)
                 DispatchQueue.main.async {
                     self.lastChange = CACurrentMediaTime()
                     self.nextCapture = 0
@@ -209,6 +214,9 @@ final class SimSurface {
             let w = number("width"), h = number("height"), s = number("scale")
             guard w >= 1, h >= 1, w <= 8192, h <= 8192,
                   w * h <= 6144 * 3456, s > 0 else { return }
+            // Leaf can have cleared the terminal even if two resizes bring
+            // us back to the last frame before another capture completes.
+            resizeGeneration &+= 1
             simulator.cancelDrag()
             width = Int(w)
             height = Int(h)
@@ -305,7 +313,6 @@ final class SimSurface {
             let editor = field.currentEditor() as? NSTextView
             switch name {
             case "enter":
-                if let editor { field.stringValue = editor.string }
                 simulator.sendAsk()
             case "esc": simulator.closeAsk()
             case "left": editor?.moveLeft(nil)

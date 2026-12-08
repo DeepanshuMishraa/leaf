@@ -2286,7 +2286,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
             let chunk = handle.availableData
             if chunk.isEmpty {
                 handle.readabilityHandler = nil
-                DispatchQueue.main.async { self?.shutDown() }
                 return
             }
             pending.append(chunk)
