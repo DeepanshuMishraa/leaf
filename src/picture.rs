@@ -69,6 +69,10 @@ impl Source for Picture {
         Some(self.size)
     }
 
+    fn is_picture(&self) -> bool {
+        true
+    }
+
     fn decode(&self, _id: &str, width: u32) -> Option<RgbaImage> {
         let bytes = std::fs::read(&self.path).ok()?;
         if self.kind == Kind::Vector {

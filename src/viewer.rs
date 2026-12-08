@@ -537,6 +537,8 @@ struct ProtocolKey {
     cols: u16,
     from: u16,
     to: u16,
+    left: u16,
+    visible_cols: u16,
 }
 
 /// What is marked on a row besides its own styling: the selection, the
@@ -745,6 +747,10 @@ pub struct App {
     offset: usize,
     /// Rows the text area shows.
     view_height: u16,
+    /// Picture and original page zoom, in steps relative to the default size.
+    image_zoom: i32,
+    /// Horizontal pan in cells relative to the center of a wide image.
+    image_pan: i32,
     image_mode: ImageMode,
     /// How an office document is shown (`o` switches); `None` for other documents.
     shown_as: Option<crate::doc::Look>,
@@ -918,6 +924,8 @@ impl App {
             bookmarks: options.bookmarks.clone(),
             outline: None,
             reading_width: ReadingWidth::Columns(options.max_text_width),
+            image_zoom: 0,
+            image_pan: 0,
             room: u16::MAX,
             screen_width: u16::MAX,
             repaint: false,
@@ -1082,18 +1090,36 @@ impl App {
         self.pages().saturating_sub(1)
     }
 
-    fn image_size(&self, href: &str) -> Option<render::ImageSize> {
+    fn image_size(&self, href: &str, cell: (u16, u16)) -> Option<render::ImageSize> {
         match Doc::image_ref(href) {
             ImageRef::Embedded(id) => {
                 let pixels = self.doc.source.image_size(id)?;
-                Some(render::ImageSize {
+                let mut size = render::ImageSize {
                     pixels,
                     kind: if self.doc.source.is_page(id) {
                         render::ImageKind::Page
                     } else {
                         render::ImageKind::Figure
                     },
-                })
+                };
+                let base = if self.doc.source.is_picture() {
+                    // Leave the reader's top padding and the row after the picture.
+                    let rows = self.view_height.saturating_sub(2).max(1);
+                    let fit = f64::from(rows) * f64::from(cell.1.max(1)) * f64::from(pixels.0)
+                        / (f64::from(cell.0.max(1)) * f64::from(pixels.1.max(1)));
+                    Some((fit.floor() as u16).clamp(1, self.width.max(1)))
+                } else if self.image_zoom != 0 && size.kind == render::ImageKind::Page {
+                    Some(render::image_cells(self.width, size, cell, u16::MAX).0)
+                } else {
+                    None
+                };
+                if let Some(base) = base {
+                    let factor = 1.25_f64.powi(self.image_zoom);
+                    size.kind = render::ImageKind::Zoomed(
+                        ((f64::from(base) * factor).round() as u16).max(1),
+                    );
+                }
+                Some(size)
             }
             ImageRef::Remote(url) => match self.remote.get(url) {
                 Some(Remote::Ready(image)) => Some(image.dimensions().into()),
@@ -1141,23 +1167,12 @@ impl App {
         source_images: Option<HashSet<String>>,
     ) -> PageLayout {
         let font = self.picker.font_size();
-        let sizes = |href: &str| {
-            if matches!(Doc::image_ref(href), ImageRef::Remote(_))
-                && source_images
-                    .as_ref()
-                    .is_some_and(|images| !images.contains(href))
-            {
-                Some(render::ImageSize::from((8, 8)))
-            } else {
-                self.image_size(href)
-            }
-        };
         let link_urls = if self.options.hide_link_urls {
             render::LinkUrls::Hide
         } else {
             render::LinkUrls::Show
         };
-        let family = if self.shown_as == Some(crate::doc::Look::Original) {
+        let family = if self.image_controls() {
             None
         } else {
             self.reader_font.as_deref()
@@ -1166,6 +1181,17 @@ impl App {
             self.font_cell
         } else {
             (font.width, font.height)
+        };
+        let sizes = |href: &str| {
+            if matches!(Doc::image_ref(href), ImageRef::Remote(_))
+                && source_images
+                    .as_ref()
+                    .is_some_and(|images| !images.contains(href))
+            {
+                Some(render::ImageSize::from((8, 8)))
+            } else {
+                self.image_size(href, cell)
+            }
         };
         let laid = Rc::new(render::layout_reader(
             &text.markdown,
@@ -1339,20 +1365,21 @@ impl App {
             let pages: HashSet<usize> = self.screen.iter().flatten().map(|s| s.page).collect();
             self.strokes.iter().any(|i| pages.contains(&i.stroke.page))
         };
+        if self.image_controls() && self.picked.is_none() {
+            let zoom = keys
+                .reader
+                .pair(ReaderAction::ZoomIn, ReaderAction::ZoomOut);
+            let reset = keys.reader.first(ReaderAction::ZoomReset);
+            footer = format!("{footer} · {zoom} zoom · {reset} reset");
+        }
         if let Some(look) = self.shown_as {
             let images = match self.image_mode {
                 ImageMode::Color => "i paint",
                 ImageMode::Mono => "i real colors",
             };
-            // While a drawing is picked, + and - resize it instead.
-            let zoom = if self.picked.is_some() {
-                ""
-            } else {
-                " · + - zoom"
-            };
             footer = match look {
                 crate::doc::Look::Original => {
-                    format!("{footer}{zoom} · {images} · o terminal font")
+                    format!("{footer} · {images} · o terminal font")
                 }
                 crate::doc::Look::Terminal => format!("{footer} · o original look"),
             };
@@ -1852,7 +1879,12 @@ impl App {
             ..area
         };
         self.room = text.width.saturating_sub(4);
-        let width = self.reading_width.within(self.room);
+        let width = if self.doc.source.is_picture() {
+            self.room.max(1)
+        } else {
+            self.reading_width.within(self.room)
+        };
+        let view_height = area.height.saturating_sub(FOOTER_ROWS).max(1);
         let mode = if self.doc.page_count.is_some()
             && text.width >= PAGED_MIN_WIDTH
             && text.height >= PAGED_MIN_HEIGHT
@@ -1866,7 +1898,10 @@ impl App {
         {
             self.anchor = None;
         }
-        if width != self.width || mode != self.mode {
+        if width != self.width
+            || mode != self.mode
+            || (self.doc.source.is_picture() && view_height != self.view_height)
+        {
             self.hold_anchor();
             // Paged and scrolled count rows differently, so a switch, such as the sidebar
             // opening, keeps the text read at the top rather than the page's start.
@@ -1886,7 +1921,7 @@ impl App {
                 self.offset = 0;
             }
         }
-        self.view_height = area.height.saturating_sub(FOOTER_ROWS).max(1);
+        self.view_height = view_height;
         let anchor = self.anchor.take().map(|pending| pending.text);
         if let Some(viewport) = self.options.start_viewport.take() {
             self.restore_viewport(viewport);
@@ -2285,6 +2320,13 @@ impl App {
                     );
                     continue;
                 }
+                let cols = figure.cols.min(self.column.width.saturating_sub(figure.x));
+                if cols == 0 {
+                    continue;
+                }
+                let overflow = figure.cols - cols;
+                let left =
+                    (i32::from(overflow / 2) + self.image_pan).clamp(0, i32::from(overflow)) as u16;
                 let pixels = self.figure_pixels(&figure.href, figure.cols);
                 pixels_used.insert((figure.href.clone(), self.image_mode));
                 let Some(pixels) = pixels else {
@@ -2297,7 +2339,7 @@ impl App {
                         let rect = Rect {
                             x: self.column.x + figure.x,
                             y: self.column.y + first_y as u16,
-                            width: figure.cols,
+                            width: cols,
                             height: (last_y - first_y + 1) as u16,
                         };
                         art::field(f.buffer_mut(), rect, ink, Field::Noise, art::clock());
@@ -2310,21 +2352,26 @@ impl App {
                     cols: figure.cols,
                     from,
                     to,
+                    left,
+                    visible_cols: cols,
                 };
                 if !self.protocols.contains_key(&key) {
-                    // Only the rows on screen are drawn: protocols can't clip an image's top.
+                    // Crop before uploading so the terminal only draws the visible cells.
                     let (w, h) = pixels.dimensions();
-                    let rows = u64::from(figure.rows);
-                    let y0 = (u64::from(h) * u64::from(from) / rows) as u32;
-                    let y1 = ((u64::from(h) * u64::from(to) / rows) as u32)
-                        .max(y0.saturating_add(1))
-                        .min(h);
+                    let pixel_at = |pixels: u32, at: u16, cells: u16| {
+                        (u64::from(pixels) * u64::from(at) / u64::from(cells)) as u32
+                    };
+                    let x0 = pixel_at(w, left, figure.cols);
+                    let x1 = pixel_at(w, left + cols, figure.cols).max(x0 + 1);
+                    let y0 = pixel_at(h, from, figure.rows);
+                    let y1 = pixel_at(h, to, figure.rows).max(y0 + 1);
                     let slice =
-                        image::imageops::crop_imm(pixels.as_ref(), 0, y0, w, y1 - y0).to_image();
+                        image::imageops::crop_imm(pixels.as_ref(), x0, y0, x1 - x0, y1 - y0)
+                            .to_image();
                     // Protocols never scale an image up, so it's sized to fill its cells first.
                     let font = self.picker.font_size();
                     let (box_w, box_h) = (
-                        figure.cols as f32 * font.width as f32,
+                        cols as f32 * font.width as f32,
                         (to - from) as f32 * font.height as f32,
                     );
                     let scale = (box_w / slice.width() as f32).min(box_h / slice.height() as f32);
@@ -2353,15 +2400,13 @@ impl App {
                                 let x = padded.width().saturating_sub(slice.width()) / 2;
                                 let y = padded.height().saturating_sub(slice.height()) / 2;
                                 image::imageops::replace(&mut padded, &slice, x.into(), y.into());
-                                kitty
-                                    .upload(&padded, figure.cols, to - from, 0)
-                                    .map(Drawn::Kitty)
+                                kitty.upload(&padded, cols, to - from, 0).map(Drawn::Kitty)
                             } else {
                                 let cells = |px: u32, cell: u16, max: u16| {
                                     (px.div_ceil(cell.max(1) as u32) as u16).clamp(1, max)
                                 };
                                 let (cols, rows) = (
-                                    cells(slice.width(), font.width, figure.cols),
+                                    cells(slice.width(), font.width, cols),
                                     cells(slice.height(), font.height, to - from),
                                 );
                                 kitty.upload(&slice, cols, rows, 0).map(Drawn::Kitty)
@@ -2371,7 +2416,7 @@ impl App {
                             .picker
                             .new_protocol(
                                 DynamicImage::ImageRgba8(slice),
-                                Size::new(figure.cols, to - from),
+                                Size::new(cols, to - from),
                                 Resize::Fit(None),
                             )
                             .ok()
@@ -2387,7 +2432,7 @@ impl App {
                     Drawn::Kitty(image) => Size::new(image.cols, image.rows),
                     Drawn::Protocol(protocol) => protocol.size(),
                 };
-                let x = self.column.x + figure.x + figure.cols.saturating_sub(size.width) / 2;
+                let x = self.column.x + figure.x + cols.saturating_sub(size.width) / 2;
                 // A figure cut off at the top sits against the bottom of its visible rows.
                 let y = if from > 0 {
                     self.column.y + last_y as u16 + 1 - size.height.min(to - from)
@@ -2593,11 +2638,19 @@ impl App {
                 "previous / next sentence aloud",
             ),
             (keys(&[A::Voices]), "pick a voice"),
-            (
+        ]);
+        if self.image_controls() {
+            rows.push((
+                keys(&[A::ZoomIn, A::ZoomOut, A::ZoomReset]),
+                "zoom in / out / reset",
+            ));
+            rows.push((keys(&[A::PanLeft, A::PanRight]), "pan left / right"));
+        } else {
+            rows.push((
                 keys(&[A::Narrower, A::Wider, A::FitWidth]),
                 "narrower / wider / fit column",
-            ),
-        ]);
+            ));
+        }
         if let Some(look) = self.shown_as {
             rows.push((
                 keys(&[A::Look]),
@@ -4228,6 +4281,20 @@ impl App {
             ReaderAction::Voices => self.open_voices(),
             ReaderAction::Slower => self.change_speed(false),
             ReaderAction::Faster => self.change_speed(true),
+            ReaderAction::ZoomIn if self.image_controls() => self.zoom_image(self.image_zoom + 1),
+            ReaderAction::ZoomOut if self.image_controls() => self.zoom_image(self.image_zoom - 1),
+            ReaderAction::ZoomReset if self.image_controls() => {
+                self.image_pan = 0;
+                self.zoom_image(0);
+                self.offset = 0;
+                self.anchor = None;
+            }
+            ReaderAction::PanLeft if self.image_controls() => {
+                self.pan_image(-i32::from(WIDTH_STEP))
+            }
+            ReaderAction::PanRight if self.image_controls() => {
+                self.pan_image(i32::from(WIDTH_STEP))
+            }
             // From the width the screen allows, so a column it narrowed answers at
             // once, and from the one asked for, so presses before the next frame add up.
             ReaderAction::Narrower => {
@@ -4261,7 +4328,12 @@ impl App {
             | ReaderAction::NextMatch
             | ReaderAction::Ask
             | ReaderAction::ReadAloud
-            | ReaderAction::StopReading => return false,
+            | ReaderAction::StopReading
+            | ReaderAction::ZoomIn
+            | ReaderAction::ZoomOut
+            | ReaderAction::ZoomReset
+            | ReaderAction::PanLeft
+            | ReaderAction::PanRight => return false,
         }
         true
     }
@@ -4525,6 +4597,36 @@ impl App {
             ImageMode::Mono => ImageMode::Color,
         };
         (self.options.on_image_mode)(self.image_mode);
+    }
+
+    fn image_controls(&self) -> bool {
+        self.doc.source.is_picture() || self.shown_as == Some(crate::doc::Look::Original)
+    }
+
+    fn zoom_image(&mut self, step: i32) {
+        let step = step.clamp(-6, 8);
+        if step != self.image_zoom {
+            self.image_zoom = step;
+            self.laid.clear();
+            self.retain_protocols(|_| false);
+            self.pixels.clear();
+        }
+    }
+
+    fn pan_image(&mut self, delta: i32) {
+        let width = self.width;
+        let page = self.reading();
+        let layout = self.laid(page);
+        let overflow = layout
+            .figures
+            .iter()
+            .map(|f| f.cols)
+            .max()
+            .unwrap_or(0)
+            .saturating_sub(width);
+        let left = i32::from(overflow / 2);
+        let right = i32::from(overflow) - left;
+        self.image_pan = (self.image_pan.clamp(-left, right) + delta).clamp(-left, right);
     }
 
     /// The link drawn in the screen cell at `x`, `y`, if any. Unlike `hit`,
@@ -6249,7 +6351,7 @@ mod tests {
     }
 
     #[test]
-    fn history_clamps_an_image_row_when_the_terminal_grows() {
+    fn history_clamps_a_zoomed_image_row_when_the_terminal_grows() {
         let (mut s, dir, _) = linked_note("history-image", "[Open image](tall.bmp)");
         RgbaImage::from_pixel(160, 640, image::Rgba([255, 0, 0, 255]))
             .save(dir.join("tall.bmp"))
@@ -6257,10 +6359,14 @@ mod tests {
         s.terminal.backend_mut().resize(80, 8);
         click_text(&mut s, "Open image");
         s.open_next(ViewerOptions::default());
-        s.app.scroll_by(10);
+        for _ in 0..8 {
+            s.tap(KeyCode::Char('+'));
+        }
+        s.draw();
+        s.app.scroll_by(4);
         let picture = s.app.reading_location().unwrap();
         assert_eq!(picture.viewport.anchor, None);
-        assert_eq!(picture.viewport.offset, 10);
+        assert_eq!(picture.viewport.offset, 4);
 
         s.press(KeyCode::Char('H'));
         s.open_next(ViewerOptions::default());
@@ -7728,6 +7834,96 @@ mod tests {
             ..ViewerOptions::default()
         };
         Screen::new(picture::open(path).unwrap(), 100, 30, options)
+    }
+
+    #[test]
+    fn standalone_pictures_zoom_past_the_pane_and_pan_back_to_fit() {
+        let dir = picture_folder(&["raster.bmp"], "zoom");
+        let svg = dir.join("drawing.svg");
+        std::fs::write(
+            &svg,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 80"><rect width="160" height="80"/></svg>"#,
+        )
+        .unwrap();
+        for path in [svg, dir.join("raster.bmp")] {
+            let mut s = picture_screen(&path);
+            let fit = s.app.laid(0).figures[0].clone();
+            assert!(fit.cols <= s.app.column.width && fit.rows < s.app.view_height);
+            s.press(KeyCode::Char('='));
+            assert!(s.app.laid(0).figures[0].cols > fit.cols);
+            for _ in 0..4 {
+                s.tap(KeyCode::Char('+'));
+            }
+            s.draw();
+            assert!(s.app.laid(0).figures[0].cols > s.app.column.width);
+            let slice = s.app.protocols.keys().next().unwrap().clone();
+            assert!(slice.left > 0 && slice.visible_cols < slice.cols);
+            s.key(KeyEvent::new(KeyCode::Right, KeyModifiers::ALT));
+            s.draw();
+            assert!(s.app.protocols.keys().next().unwrap().left > slice.left);
+            assert!(s.app.go.is_none());
+            let top = s.app.prefix(0) + s.app.laid(0).figures[0].top;
+            for _ in 0..=top {
+                s.tap(KeyCode::Down);
+            }
+            s.draw();
+            assert!(s.app.protocols.keys().next().unwrap().from > slice.from);
+            s.press(KeyCode::Char('-'));
+            assert!(s.app.laid(0).figures[0].cols < slice.cols);
+            s.press(KeyCode::Char('0'));
+            assert_eq!(s.app.laid(0).figures[0], fit);
+            assert_eq!(s.app.offset, 0);
+            assert_eq!(s.app.image_pan, 0);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn zooming_an_original_page_leaves_the_text_column_in_place() {
+        struct OriginalPage;
+
+        impl crate::doc::Source for OriginalPage {
+            fn page(&self, _: usize) -> Rc<str> {
+                "![](leaf-image:page)\n\nSpeaker notes".into()
+            }
+            fn image_size(&self, _: &str) -> Option<(u32, u32)> {
+                Some((render::PAGE_PIXELS, 800))
+            }
+            fn decode(&self, _: &str, width: u32) -> Option<RgbaImage> {
+                Some(RgbaImage::from_pixel(
+                    width,
+                    width / 2,
+                    image::Rgba([0, 0, 255, 255]),
+                ))
+            }
+            fn is_page(&self, _: &str) -> bool {
+                true
+            }
+            fn look(&self) -> Option<crate::doc::Look> {
+                Some(crate::doc::Look::Original)
+            }
+        }
+
+        let mut s = Screen::new(
+            Doc {
+                source: Box::new(OriginalPage),
+                ..book(&[""])
+            },
+            100,
+            30,
+            ViewerOptions::default(),
+        );
+        let column = s.app.column;
+        let before = s.app.laid(0);
+        s.press(KeyCode::Char('+'));
+        let zoomed = s.app.laid(0);
+        assert!(zoomed.figures[0].cols > column.width);
+        assert_eq!(s.app.column, column);
+        assert_eq!(zoomed.text, before.text);
+        s.press(KeyCode::Down);
+        s.press(KeyCode::Char('0'));
+        assert_eq!(s.app.laid(0).figures, before.figures);
+        assert_eq!(s.app.offset, 0);
     }
 
     #[test]

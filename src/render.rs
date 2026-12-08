@@ -222,6 +222,7 @@ pub fn image_cells(
                 .clamp(1, max_cols),
             u16::MAX,
         ),
+        ImageKind::Zoomed(cols) => (cols, u16::MAX),
     };
     let rows =
         ((cols as f32 * cell_w as f32 * height as f32 / width as f32 / cell_h as f32).round()
@@ -931,6 +932,8 @@ pub enum ImageKind {
     /// A whole page (an office document drawn as designed), as tall as its
     /// width makes it, so widening the column zooms it.
     Page,
+    /// A picture or page with an explicit width, possibly wider than the column.
+    Zoomed(u16),
 }
 
 /// An image's size in pixels, and what it is.
@@ -1385,7 +1388,7 @@ impl Ctx<'_> {
                 rows,
             });
             used = left + cols;
-            if image.link.is_none() {
+            if image.link.is_none() || cols > width {
                 self.figure_line(&mut line, x, width, used);
                 used = 0;
             }
@@ -1394,7 +1397,7 @@ impl Ctx<'_> {
     }
 
     fn figure_line(&mut self, line: &mut Vec<Figure>, x: u16, width: u16, used: u16) {
-        let left = x + (width - used) / 2;
+        let left = x + width.saturating_sub(used) / 2;
         let mut rows = 0;
         for mut figure in line.drain(..) {
             figure.x += left;

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Zoom into SVGs, photos and original-layout Office pages with `+` or `=`, zoom out with `-`, and reset with `0`. Use `alt+left` and `alt+right` to pan across an image wider than the pane.
+
 - Simulator panes draw the live 3D phone with Kitty graphics. Rex keeps focus and handles pane shortcuts such as `ctrl+h/j/k/l`. Use `leaf sim open --overlay <id>` for the floating window (#149).
 
 - With Amber, add `-- leaf palette state: idle` to Rex’s `init.lua` so Leaf updates the palette as documents and diffs open or close (#148).

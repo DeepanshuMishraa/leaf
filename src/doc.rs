@@ -190,6 +190,10 @@ pub trait Source {
     fn is_page(&self, _id: &str) -> bool {
         false
     }
+    /// Whether this document is a single picture opened on its own.
+    fn is_picture(&self) -> bool {
+        false
+    }
     /// An image drawn in `ink` on a transparent `paper`, at most `width` pixels wide.
     fn draw(&self, _id: &str, _width: u32, _ink: Rgb, _paper: Rgb) -> Option<RgbaImage> {
         None
