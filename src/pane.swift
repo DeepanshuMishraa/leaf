@@ -397,6 +397,9 @@ class PaneController: NSObject {
         else { window.collectionBehavior.remove(.canJoinAllSpaces) }
     }
 
+    func windowBounds(of number: CGWindowID) -> CGRect? { WindowServer.bounds(of: number) }
+    var primaryScreenHeight: CGFloat? { NSScreen.screens.first?.frame.height }
+
     func follow() {
         ticks &+= 1
         // Rex's window only moves while Rex (or this pane) is in front;
@@ -411,14 +414,14 @@ class PaneController: NSObject {
             return
         }
         guard let placement, Date() >= settleUntil else { hide(); return }
-        var bounds = rex.flatMap { WindowServer.bounds(of: $0.number) }
+        var bounds = rex.flatMap { windowBounds(of: $0.number) }
         if bounds == nil {
             rex = pickRexWindow()
             if rex != nil { refreshChrome() }
-            bounds = rex.flatMap { WindowServer.bounds(of: $0.number) }
+            bounds = rex.flatMap { windowBounds(of: $0.number) }
         }
         guard let target = rex, let bounds,
-              let primary = NSScreen.screens.first?.frame.height,
+              let primary = primaryScreenHeight,
               let body = chrome.body(placement, in: bounds) else { hide(); return }
         // Rex's palette and dialogs are windows of their own over the pane;
         // they must stay on top and keep the keyboard, so give way to them.
@@ -451,28 +454,34 @@ class PaneController: NSObject {
     func syncPresentation(above target: RexWindow) {
         // AppKit can order a transient window out without changing Leaf's state.
         let onScreen = shown && CGWindowID(exactly: window.windowNumber)
-            .flatMap { WindowServer.bounds(of: $0) } != nil
+            .flatMap { windowBounds(of: $0) } != nil
         let previousLevel = window.level
         if let app = NSWorkspace.shared.frontmostApplication { updateLevel(for: app.processIdentifier) }
         if !onScreen || previousLevel != window.level {
             window.alphaValue = 1
-            if window.level == .floating { window.orderFrontRegardless() }
-            else { window.order(.above, relativeTo: Int(target.number)) }
+            showWindow(above: target.number)
             root.needsDisplay = true
             focusTarget?.needsDisplay = true
             window.displayIfNeeded()
         } else if window.level == .normal && !directlyAbove(target.number) {
-            window.order(.above, relativeTo: Int(target.number))
+            showWindow(above: target.number)
         }
         shown = true
     }
+
+    func showWindow(above number: CGWindowID) {
+        if window.level == .floating { window.orderFrontRegardless() }
+        else { window.order(.above, relativeTo: Int(number)) }
+    }
+
+    func hideWindow() { window.orderOut(nil) }
 
     func updateLevel(for pid: pid_t) {
         let level: NSWindow.Level = pid == rex?.pid || pid == getpid() ? .floating : .normal
         guard window.level != level else { return }
         window.level = level
         if level == .normal, shown, let rex {
-            window.order(.above, relativeTo: Int(rex.number))
+            showWindow(above: rex.number)
         }
     }
 
@@ -521,7 +530,7 @@ class PaneController: NSObject {
 
     func hide() {
         guard shown else { return }
-        window.orderOut(nil)
+        hideWindow()
         shown = false
     }
 
