@@ -26,13 +26,22 @@ Homebrew:
 brew install deepanshumishraa/tap/leaf
 ```
 
+Windows 10 or later, x86_64, in PowerShell or `cmd`:
+
+```sh
+curl.exe -fsSLO https://github.com/DeepanshuMishraa/leaf/releases/latest/download/leaf-x86_64-pc-windows-msvc.zip
+tar.exe -xf leaf-x86_64-pc-windows-msvc.zip leaf.exe
+```
+
+Move `leaf.exe` to a folder on your `PATH`. It needs the Microsoft Visual C++ runtime, which most Windows installs have. `leaf upgrade` doesn't run on Windows yet, so run the two commands again to update.
+
 From source (Linux also needs `build-essential cmake pkg-config libclang-dev libasound2-dev libfontconfig1 zlib1g-dev`. On macOS, install CMake and the Xcode Command Line Tools. The iPhone Duo's hinge also needs Xcode's iOS Simulator SDK):
 
 ```sh
 cargo install leaf-reader
 ```
 
-On Windows, build from source in a Visual Studio developer prompt with the C++ workload. mupdf also needs LLVM: set `LIBCLANG_PATH` to its `bin` folder and `CC` to its `clang-cl.exe`, since its C uses initializers MSVC 14.3x rejects. mupdf 0.8.0 doesn't compile with MSVC yet (messense/mupdf-rs#284); until a release fixes it, patch in a copy that defines `max_align_t` as `f64`. `leaf sim` runs on macOS only and the 3D model viewer on macOS and Linux. `leaf browser` opens Terminal Browser when `terminal-browser` is on `PATH`, but `leaf browser setup` can't run its installer there, and the WebKit browser is macOS only. leaf keeps its data under `%USERPROFILE%\.config\leaf` and `%USERPROFILE%\.local\share\leaf`.
+On Windows, build from source in a Visual Studio developer prompt with the C++ workload. mupdf also needs LLVM: set `LIBCLANG_PATH` to its `bin` folder and `CC` to its `clang-cl.exe`, since its C uses initializers MSVC 14.3x rejects. mupdf 0.8.0 doesn't compile with MSVC yet (messense/mupdf-rs#284); until a release fixes it, patch in a copy that defines `max_align_t` as `f64`, as `.github/windows-setup.sh` does for the release build. `leaf sim` runs on macOS only and the 3D model viewer on macOS and Linux. `leaf browser` opens Terminal Browser when `terminal-browser` is on `PATH`, but `leaf browser setup` can't run its installer there, and the WebKit browser is macOS only. leaf keeps its data under `%USERPROFILE%\.config\leaf` and `%USERPROFILE%\.local\share\leaf`.
 
 `leaf upgrade` updates in place (Homebrew installs are left to `brew upgrade`). Shell completions are in `completions/` (fish: `leaf.fish`, zsh: `_leaf`, nushell: `leaf.nu`, PowerShell: `leaf.ps1`).
 
