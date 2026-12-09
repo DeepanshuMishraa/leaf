@@ -1,0 +1,40 @@
+{
+  "type": "excalidraw",
+  "version": 2,
+  "source": "leaf",
+  "files": {},
+  "appState": {
+    "viewBackgroundColor": "#ffffff",
+    "gridSize": null
+  },
+  "elements": [
+    {
+      "roughness": 1,
+      "opacity": 100,
+      "frameId": null,
+      "roundness": {
+        "type": 3
+      },
+      "seed": 123574448,
+      "version": 1,
+      "versionNonce": 441496445,
+      "isDeleted": false,
+      "boundElements": null,
+      "link": null,
+      "locked": false,
+      "id": "0f022c0e947f409f",
+      "type": "rectangle",
+      "x": 125.0,
+      "y": 330.0,
+      "width": 200.0,
+      "height": 180.0,
+      "angle": 0.0,
+      "strokeColor": "#1e1e1e",
+      "strokeStyle": "solid",
+      "strokeWidth": 2.0,
+      "backgroundColor": "#e9ecef",
+      "fillStyle": "hachure",
+      "groupIds": []
+    }
+  ]
+}
