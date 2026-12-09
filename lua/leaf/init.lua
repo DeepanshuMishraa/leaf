@@ -451,9 +451,11 @@ exit "$status"
     return nil
   end
 
-  -- A client that isn't a Mac can still open one in a session on a Mac host,
-  -- which draws it in the pane; it has no 3D models to install.
-  if (on_mac() and simulator_enabled()) or not on_mac() then
+  -- Offered on every client: in a session on a remote host it runs there,
+  -- whether or not this client has the simulator set up (a client that isn't
+  -- a Mac never does, and has no 3D models to install).
+  local set_up = on_mac() and simulator_enabled()
+  do
     rex.action{
       name = "leaf_simulator",
       title = "Leaf: Open Simulator…",
@@ -471,16 +473,21 @@ exit "$status"
         if not on_mac() then
           error("leaf: simulators run on a Mac. Open this in a session on a Mac host.", 0)
         end
+        if not set_up then
+          error("leaf: no simulator is set up on this Mac yet. Run Leaf: Install Simulator… first,"
+            .. " or open this in a session on a Mac host that has one.", 0)
+        end
         if udid == nil or udid == "" then udid = pick_simulator() end
         if udid ~= nil then open_simulator(ctx, udid) end
       end,
     }
-  elseif on_mac() then
+  end
+  if on_mac() and not set_up then
     rex.action{
       name = "leaf_simulator_install",
       title = "Leaf: Install Simulator…",
       description = "Choose iPhone (iOS) or Android and download its 3D phone models."
-        .. " Leaf: Open Simulator… appears here after install.",
+        .. " Leaf: Open Simulator… opens them here after install.",
       category = "Leaf",
       keywords = "leaf simulator ios iphone xcode android emulator install download 3d models",
       run = function(ctx)

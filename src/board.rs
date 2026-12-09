@@ -48,14 +48,46 @@ impl BoardVersion {
         Self::Contents(Sha256::digest(text.as_bytes()).into())
     }
 
+    /// Opens the board to hash it. Windows doesn't update a file's write time
+    /// until its writer closes the handle, so the stamps below can't show a
+    /// write of the same size that lands while the bytes are read. Opening
+    /// so that no one else can write until this handle closes rules that out.
+    fn open_for_hashing(path: &Path) -> io::Result<std::fs::File> {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_SHARE_READ: u32 = 1;
+            options.share_mode(FILE_SHARE_READ);
+        }
+        options.open(path)
+    }
+
     fn read(path: &Path) -> io::Result<Self> {
-        let mut file = match std::fs::File::open(path) {
+        let mut file = match Self::open_for_hashing(path) {
             Ok(file) => file,
             Err(cause) if cause.kind() == io::ErrorKind::NotFound => return Ok(Self::Missing),
+            // ERROR_SHARING_VIOLATION: another program has it open to write.
+            #[cfg(windows)]
+            Err(cause) if cause.raw_os_error() == Some(32) => {
+                return Err(io::Error::other(
+                    "the board is being written by another program, so it can't be checked yet",
+                ));
+            }
             Err(cause) => return Err(cause),
         };
         let before = file.metadata()?;
-        let digest = Self::digest(&mut file)?;
+        let mut hash = Sha256::new();
+        let mut bytes = [0; 8192];
+        loop {
+            match file.read(&mut bytes) {
+                Ok(0) => break,
+                Ok(n) => hash.update(&bytes[..n]),
+                Err(cause) if cause.kind() == io::ErrorKind::Interrupted => continue,
+                Err(cause) => return Err(cause),
+            }
+        }
         let after = std::fs::metadata(path)?;
         #[cfg(unix)]
         let stamp = |meta: &std::fs::Metadata| {
@@ -85,30 +117,7 @@ impl BoardVersion {
                 "the board changed while it was being checked",
             ));
         }
-        // Windows doesn't update the write time until the writer closes its
-        // handle, so a write of the same size that lands during the first
-        // pass can leave the stamp as it was. Reading again shows it.
-        #[cfg(windows)]
-        if Self::digest(&mut std::fs::File::open(path)?)? != digest {
-            return Err(io::Error::other(
-                "the board changed while it was being checked",
-            ));
-        }
-        Ok(Self::Contents(digest))
-    }
-
-    fn digest(file: &mut std::fs::File) -> io::Result<[u8; 32]> {
-        let mut hash = Sha256::new();
-        let mut bytes = [0; 8192];
-        loop {
-            match file.read(&mut bytes) {
-                Ok(0) => break,
-                Ok(n) => hash.update(&bytes[..n]),
-                Err(cause) if cause.kind() == io::ErrorKind::Interrupted => continue,
-                Err(cause) => return Err(cause),
-            }
-        }
-        Ok(hash.finalize().into())
+        Ok(Self::Contents(hash.finalize().into()))
     }
 }
 
@@ -2187,6 +2196,37 @@ mod tests {
             assert_eq!(version, BoardVersion::of(text));
             assert!(board.save(&path, version).unwrap().is_some());
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_board_being_hashed_cannot_be_written_until_the_hashing_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("held.excalidraw");
+        std::fs::write(&path, "{}").unwrap();
+        let writes = || std::fs::OpenOptions::new().write(true).open(&path);
+        let hashing = BoardVersion::open_for_hashing(&path).unwrap();
+        // ERROR_SHARING_VIOLATION
+        assert_eq!(writes().unwrap_err().raw_os_error(), Some(32));
+        drop(hashing);
+        assert!(writes().is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_board_another_program_is_writing_is_not_read_as_a_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("busy.excalidraw");
+        std::fs::write(&path, "{}").unwrap();
+        let writer = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        let error = BoardVersion::read(&path).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("being written by another program")
+        );
+        drop(writer);
+        assert_eq!(BoardVersion::read(&path).unwrap(), BoardVersion::of("{}"));
     }
 
     #[cfg(unix)]
