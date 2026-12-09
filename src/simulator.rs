@@ -310,19 +310,19 @@ fn ios_devices() -> Result<Vec<Device>, String> {
 }
 
 pub fn devices() -> Result<Vec<Device>, String> {
-    let android = androidsim::avds();
+    let android = androidsim::devices();
     let ios = ios_devices();
     let mut devices = match ios {
         Ok(devices) => devices,
-        Err(_) if android.as_ref().is_ok_and(|avds| !avds.is_empty()) => Vec::new(),
+        Err(_) if android.as_ref().is_ok_and(|devs| !devs.is_empty()) => Vec::new(),
         Err(error) => return Err(format!("{error} For Android, {}", androidsim::SETUP)),
     };
     match android {
-        Ok(avds) => devices.extend(avds.into_iter().map(|avd| Device {
-            udid: format!("{}{}", androidsim::PREFIX, avd.name),
-            name: avd.name,
-            state: if avd.booted { "Booted" } else { "Shutdown" }.into(),
-            runtime: avd.runtime,
+        Ok(devs) => devices.extend(devs.into_iter().map(|dev| Device {
+            udid: dev.udid,
+            name: dev.name,
+            state: if dev.booted { "Booted" } else { "Shutdown" }.into(),
+            runtime: dev.runtime,
             body: Body::Galaxy,
             version: Vec::new(),
         })),
@@ -336,7 +336,7 @@ pub fn devices() -> Result<Vec<Device>, String> {
 const NONE_INSTALLED: &str = "No supported simulators are installed. Create an iPhone Duo, iPhone 18 Pro Max or iPhone 17 Pro Max in Xcode, or create an Android phone in Android Studio’s Device Manager.";
 
 fn device_file_key(udid: &str) -> String {
-    if androidsim::name(udid).is_some() {
+    if androidsim::parse_id(udid).is_some() {
         udid.to_owned()
     } else {
         udid.to_uppercase()
@@ -344,7 +344,7 @@ fn device_file_key(udid: &str) -> String {
 }
 
 fn android_target(udid: &str) -> Result<androidsim::Target, String> {
-    androidsim::Target::resolve(androidsim::name(udid).ok_or("Invalid Android device id.")?)
+    androidsim::Target::resolve(udid)
 }
 
 /// Where a device's pane listens for `leaf sim` commands.
@@ -412,7 +412,7 @@ fn pick_device(named: Option<String>) -> Result<String, String> {
             .ok()
             .filter(|udid| !udid.is_empty())
     }) {
-        if udid.starts_with(androidsim::PREFIX) && androidsim::name(&udid).is_none() {
+        if androidsim::is_android_prefix(&udid) && androidsim::parse_id(&udid).is_none() {
             return Err(
                 "Invalid Android device id. Run `leaf sim list` for the available ids.".into(),
             );
@@ -557,7 +557,7 @@ fn drive_once(udid: &str, request: &serde_json::Value) -> Result<serde_json::Val
     if UnixStream::connect(socket_path(udid)?).is_ok() {
         return ask_pane(udid, request);
     }
-    if androidsim::name(udid).is_some() {
+    if androidsim::parse_id(udid).is_some() {
         return android_target(udid)?.drive(udid, request);
     }
     let executable = helper()?;
@@ -787,7 +787,7 @@ fn parse_apps(json: &str) -> Result<Vec<App>, String> {
 }
 
 fn apps(udid: &str) -> Result<Vec<App>, String> {
-    if androidsim::name(udid).is_some() {
+    if androidsim::parse_id(udid).is_some() {
         return Ok(android_target(udid)?
             .apps()?
             .into_iter()
@@ -879,7 +879,7 @@ fn screenshot(udid: &str, path: Option<&str>) -> Result<PathBuf, String> {
             dir.join(format!("{udid}-{stamp}.png"))
         }
     };
-    if androidsim::name(udid).is_some() {
+    if androidsim::parse_id(udid).is_some() {
         androidsim::write_screenshot(udid, &target)?;
         return Ok(target);
     }
@@ -1161,7 +1161,7 @@ fn open(udid: &str, overlay: bool) -> Result<(), String> {
     // Newer Rex sets only REX_BLOCK in a pane; the helper needs the session too.
     let session = crate::agent::rex_session_api_id()
         .map_err(|error| format!("couldn't find this pane's Rex session: {error}"))?;
-    let android = udid.starts_with(androidsim::PREFIX);
+    let android = androidsim::is_android_prefix(udid);
     let listed = if android { devices()? } else { ios_devices()? };
     if listed.is_empty() {
         return Err(NONE_INSTALLED.into());
@@ -1210,8 +1210,8 @@ fn open(udid: &str, overlay: bool) -> Result<(), String> {
         .env_remove("LEAF_SIM_ADB")
         .env_remove("LEAF_SIM_ANDROID_SERIAL");
     // Hold the Android boot guard until the pane exits.
-    let android_boot = if let Some(name) = androidsim::name(&device.udid) {
-        let boot = androidsim::Boot::open(name, &socket_dir()?)?;
+    let android_boot = if androidsim::parse_id(&device.udid).is_some() {
+        let boot = androidsim::Boot::open(&device.udid, &socket_dir()?)?;
         command
             .env("LEAF_SIM_ADB", &boot.target.adb)
             .env("LEAF_SIM_ANDROID_SERIAL", &boot.target.serial)
@@ -1340,17 +1340,20 @@ fn command(args: &[String]) -> Result<(), SimError> {
             Ok(crate::simmodels::install(platform, yes).map_err(String::from)?)
         }
         #[cfg(target_os = "macos")]
-        ["--android-frames", udid] => {
-            let avd = androidsim::name(udid).ok_or(SimError::Usage)?;
-            Ok(crate::androidgrpc::frames(avd)?)
-        }
+        ["--android-frames", udid] => match androidsim::parse_id(udid) {
+            Some(androidsim::DeviceId::Emulator(avd)) => Ok(crate::androidgrpc::frames(avd)?),
+            Some(androidsim::DeviceId::Adb(_)) => Err(SimError::Message(
+                "no gRPC frame stream for non-emulator ADB devices".into(),
+            )),
+            None => Err(SimError::Usage),
+        },
         ["--android-guard", udid, serial, pid] => {
             let avd = androidsim::name(udid).ok_or(SimError::Usage)?;
             let pid = pid.parse().map_err(|_| SimError::Usage)?;
             androidsim::guard(avd, serial, pid, &socket_dir()?);
             Ok(())
         }
-        ["--android-drive", udid] if androidsim::name(udid).is_some() => {
+        ["--android-drive", udid] if androidsim::parse_id(udid).is_some() => {
             let reply = match androidsim::pane_drive(udid) {
                 Ok(value) => serde_json::json!({ "ok": value }),
                 Err(message) => serde_json::json!({ "failed": { "message": message } }),
@@ -1495,7 +1498,7 @@ fn command(args: &[String]) -> Result<(), SimError> {
             // typed leaves what was there.
             let udid = pick_device(named)?;
             let text = text.join(" ");
-            let skipped = if androidsim::name(&udid).is_some() {
+            let skipped = if androidsim::parse_id(&udid).is_some() {
                 androidsim::validate_text(&text)?;
                 Vec::new()
             } else {
@@ -1563,7 +1566,7 @@ fn command(args: &[String]) -> Result<(), SimError> {
             for app in apps(&udid)? {
                 let mark = if app.user {
                     ""
-                } else if androidsim::name(&udid).is_some() {
+                } else if androidsim::parse_id(&udid).is_some() {
                     "  (Android)"
                 } else {
                     "  (iOS)"
@@ -1574,7 +1577,7 @@ fn command(args: &[String]) -> Result<(), SimError> {
         }
         ["open-url", url] => {
             let udid = pick_device(named)?;
-            if androidsim::name(&udid).is_some() {
+            if androidsim::parse_id(&udid).is_some() {
                 android_target(&udid)?.open_url(url)?;
             } else {
                 simctl(&["openurl", &udid, url])?;
@@ -1586,7 +1589,7 @@ fn command(args: &[String]) -> Result<(), SimError> {
             let udid = pick_device(named)?;
             let installed = apps(&udid)?;
             let bundle = bundle_for(&name.join(" "), &installed)?;
-            if androidsim::name(&udid).is_some() {
+            if androidsim::parse_id(&udid).is_some() {
                 android_target(&udid)?.launch(&bundle)?;
                 acted(&udid);
                 return Ok(());

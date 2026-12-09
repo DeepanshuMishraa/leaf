@@ -4,6 +4,7 @@ local devices, choice, dismissed, picker, command
 local iphone = { id = "iphone-id", detail = "booted" }
 local pixel_8 = { id = "android-Pixel_8", detail = "" }
 local pixel_9 = { id = "android-Pixel_9", detail = "booted" }
+local adb_phone = { id = "adb-127.0.0.1:15555", detail = "booted" }
 
 rex = {
   exec = function(args)
@@ -67,6 +68,10 @@ assert(command == nil and #asked == 2, "Cancelling the device must not open a pa
 devices = { iphone }
 local ok, failure = run("android")
 assert(not ok and failure:find("no Android emulator", 1, true))
+
+devices = { iphone, adb_phone }
+assert(run("android"))
+assert(#asked == 1 and command[#command] == adb_phone.id, "An adb-<serial> device belongs to Android")
 
 actions.leaf_simulator({}, { udid = iphone.id })
 assert(command[#command] == iphone.id)

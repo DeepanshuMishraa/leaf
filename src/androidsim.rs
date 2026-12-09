@@ -10,12 +10,34 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 pub const PREFIX: &str = "android-";
-pub const SETUP: &str = "Install Android Emulator and SDK Platform-Tools in Android Studio, then create a phone in Device Manager. If your SDK is outside ~/Library/Android/sdk, set ANDROID_HOME.";
+pub const ADB_PREFIX: &str = "adb-";
+pub const SETUP: &str = "Install Android Emulator and SDK Platform-Tools in Android Studio, then create a phone in Device Manager (or connect a device over ADB). If your SDK is outside ~/Library/Android/sdk, set ANDROID_HOME.";
 
-pub struct Avd {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceId<'a> {
+    Emulator(&'a str),
+    Adb(&'a str),
+}
+
+pub struct AndroidDevice {
+    pub udid: String,
     pub name: String,
     pub booted: bool,
     pub runtime: String,
+}
+
+pub fn parse_id(id: &str) -> Option<DeviceId<'_>> {
+    if let Some(avd) = id.strip_prefix(PREFIX) {
+        valid_name(avd).then_some(DeviceId::Emulator(avd))
+    } else if let Some(serial) = id.strip_prefix(ADB_PREFIX) {
+        valid_adb_serial(serial).then_some(DeviceId::Adb(serial))
+    } else {
+        None
+    }
+}
+
+pub fn is_android_prefix(id: &str) -> bool {
+    id.starts_with(PREFIX) || id.starts_with(ADB_PREFIX)
 }
 
 pub fn name(id: &str) -> Option<&str> {
@@ -28,6 +50,16 @@ fn valid_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+}
+
+fn valid_adb_serial(serial: &str) -> bool {
+    !serial.is_empty()
+        && serial.len() <= 200
+        && !serial.starts_with('-')
+        && !serial.contains("..")
+        && serial
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
 }
 
 fn tool(relative: &str) -> Option<PathBuf> {
@@ -57,7 +89,7 @@ fn tool(relative: &str) -> Option<PathBuf> {
 }
 
 pub fn sdk_installed() -> bool {
-    tool("platform-tools/adb").is_some() && tool("emulator/emulator").is_some()
+    tool("platform-tools/adb").is_some()
 }
 
 fn property<'a>(config: &'a str, key: &str) -> Option<&'a str> {
@@ -227,39 +259,84 @@ fn text(bytes: &[u8]) -> String {
 /// first call can start the ADB server, which takes a few seconds.
 const DISCOVERY: Duration = Duration::from_secs(10);
 
-fn running(adb: &Path) -> Result<BTreeMap<String, String>, String> {
+#[derive(Default)]
+struct Running {
+    emulators: BTreeMap<String, String>,
+    adb: Vec<AndroidDevice>,
+}
+
+fn running(adb: &Path) -> Result<Running, String> {
     running_by(adb, Instant::now() + DISCOVERY)
 }
 
 /// `running`, with each ADB call stopped at `deadline`.
-fn running_by(adb: &Path, deadline: Instant) -> Result<BTreeMap<String, String>, String> {
+fn running_by(adb: &Path, deadline: Instant) -> Result<Running, String> {
     let run = |command: &mut Command| output_by(command, deadline);
     let devices = run(Command::new(adb).arg("devices"))?;
-    let mut found = BTreeMap::new();
+    let mut found = Running::default();
     for line in String::from_utf8_lossy(&devices).lines() {
         let mut words = line.split_whitespace();
-        let Some(serial) = words.next().filter(|s| valid_serial(s)) else {
+        let Some(serial) = words.next() else {
             continue;
         };
         if words.next() != Some("device") {
             continue;
         }
-        let Ok(response) = run(Command::new(adb).args(["-s", serial, "emu", "avd", "name"])) else {
-            continue;
-        };
-        let response = String::from_utf8_lossy(&response);
-        if let Some(name) = response
-            .lines()
-            .next()
-            .map(str::trim)
-            .filter(|n| valid_name(n))
-        {
-            found
-                .entry(name.to_owned())
-                .or_insert_with(|| serial.to_owned());
+        if valid_serial(serial) {
+            let Ok(response) = run(Command::new(adb).args(["-s", serial, "emu", "avd", "name"]))
+            else {
+                continue;
+            };
+            let response = String::from_utf8_lossy(&response);
+            if let Some(name) = response
+                .lines()
+                .next()
+                .map(str::trim)
+                .filter(|n| valid_name(n))
+            {
+                found
+                    .emulators
+                    .entry(name.to_owned())
+                    .or_insert_with(|| serial.to_owned());
+            }
+        } else if valid_adb_serial(serial) {
+            let model =
+                run(Command::new(adb).args(["-s", serial, "shell", "getprop", "ro.product.model"]))
+                    .ok()
+                    .map(|b| text(&b))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| serial.to_owned());
+            let release = run(Command::new(adb).args([
+                "-s",
+                serial,
+                "shell",
+                "getprop",
+                "ro.build.version.release",
+            ]))
+            .ok()
+            .map(|b| text(&b))
+            .filter(|s| !s.is_empty());
+            let runtime = match release {
+                Some(version) => format!("Android {version}"),
+                None => "Android".into(),
+            };
+            found.adb.push(AndroidDevice {
+                udid: format!("{ADB_PREFIX}{serial}"),
+                name: model,
+                booted: true,
+                runtime,
+            });
         }
     }
     Ok(found)
+}
+
+fn adb_online(adb: &Path, serial: &str, deadline: Instant) -> bool {
+    output_by(
+        Command::new(adb).args(["-s", serial, "get-state"]),
+        deadline,
+    )
+    .is_ok_and(|bytes| text(&bytes) == "device")
 }
 
 fn valid_serial(serial: &str) -> bool {
@@ -268,9 +345,9 @@ fn valid_serial(serial: &str) -> bool {
         .is_some_and(|port| port.parse::<u16>().is_ok())
 }
 
-/// Include AVDs that are powered off and running instances even when the
-/// emulator executable is absent from this shell's PATH.
-pub fn avds() -> Result<Vec<Avd>, String> {
+/// Include AVDs (booted or powered off) and any connected non-emulator ADB
+/// devices (USB or TCP/IP).
+pub fn devices() -> Result<Vec<AndroidDevice>, String> {
     let live = tool("platform-tools/adb")
         .map(|adb| running(&adb))
         .transpose();
@@ -288,7 +365,11 @@ pub fn avds() -> Result<Vec<Avd>, String> {
         }
         _ => live.ok().flatten().unwrap_or_default(),
     };
-    let mut avds: BTreeMap<_, _> = running.into_keys().map(|name| (name, true)).collect();
+    let mut avds: BTreeMap<_, _> = running
+        .emulators
+        .into_keys()
+        .map(|name| (name, true))
+        .collect();
     if let Ok(Some(installed)) = installed {
         for name in String::from_utf8_lossy(&installed)
             .lines()
@@ -298,17 +379,17 @@ pub fn avds() -> Result<Vec<Avd>, String> {
             avds.entry(name.to_owned()).or_insert(false);
         }
     }
-    Ok(avds
-        .into_iter()
-        .filter_map(|(name, booted)| {
-            let config = avd_config(&name).unwrap_or_default();
-            phone(&config).then(|| Avd {
-                name,
-                booted,
-                runtime: runtime(&config),
-            })
+    let mut list = running.adb;
+    list.extend(avds.into_iter().filter_map(|(name, booted)| {
+        let config = avd_config(&name).unwrap_or_default();
+        phone(&config).then(|| AndroidDevice {
+            udid: format!("{PREFIX}{name}"),
+            name,
+            booted,
+            runtime: runtime(&config),
         })
-        .collect())
+    }));
+    Ok(list)
 }
 
 pub struct Target {
@@ -317,12 +398,28 @@ pub struct Target {
 }
 
 impl Target {
-    pub fn resolve(name: &str) -> Result<Self, String> {
+    pub fn resolve(id: &str) -> Result<Self, String> {
         let adb = tool("platform-tools/adb").ok_or(SETUP)?;
-        let serial = running(&adb)?.remove(name).ok_or_else(|| {
-            format!("{name} hasn't connected to ADB. Wait for Android to boot, or open it with `leaf sim open {PREFIX}{name}`.")
-        })?;
-        Ok(Self { adb, serial })
+        match parse_id(id) {
+            Some(DeviceId::Emulator(avd)) => {
+                let serial = running(&adb)?.emulators.remove(avd).ok_or_else(|| {
+                    format!("{avd} hasn't connected to ADB. Wait for Android to boot, or open it with `leaf sim open {PREFIX}{avd}`.")
+                })?;
+                Ok(Self { adb, serial })
+            }
+            Some(DeviceId::Adb(serial)) => {
+                if !adb_online(&adb, serial, Instant::now() + DISCOVERY) {
+                    return Err(format!(
+                        "{serial} isn't connected to ADB. Connect it and run `adb devices` to verify."
+                    ));
+                }
+                Ok(Self {
+                    adb,
+                    serial: serial.to_owned(),
+                })
+            }
+            None => Err("Invalid Android device id.".into()),
+        }
     }
 
     pub fn from_pane() -> Result<Self, String> {
@@ -332,7 +429,7 @@ impl Target {
             .ok_or(SETUP)?;
         let serial = std::env::var("LEAF_SIM_ANDROID_SERIAL")
             .ok()
-            .filter(|s| valid_serial(s))
+            .filter(|s| valid_adb_serial(s))
             .ok_or(SETUP)?;
         Ok(Self { adb, serial })
     }
@@ -400,8 +497,22 @@ impl Target {
         if request.get("info").is_some() {
             let [width, height] = self.size()?;
             let version = self.shell(&["getprop", "ro.build.version.release"])?;
+            let display_name = match parse_id(id) {
+                Some(DeviceId::Emulator(avd)) => avd.to_owned(),
+                Some(DeviceId::Adb(serial)) => self
+                    .shell(&["getprop", "ro.product.model"])
+                    .ok()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| serial.to_owned()),
+                None => id.to_owned(),
+            };
+            let runtime = if version.is_empty() {
+                "Android".into()
+            } else {
+                format!("Android {version}")
+            };
             return Ok(
-                json!({ "udid": id, "name": name(id).unwrap_or(id), "runtime": format!("Android {version}"), "width": width, "height": height }),
+                json!({ "udid": id, "name": display_name, "runtime": runtime, "width": width, "height": height }),
             );
         }
         if request.get("snapshot").is_some() {
@@ -790,23 +901,49 @@ fn boot_error(log_path: &Path) -> Option<String> {
 /// Only a process started by this invocation is stopped when the pane closes.
 pub struct Boot {
     pub target: Target,
-    name: String,
+    emulator_name: Option<String>,
     child: Option<Child>,
     _lock: Option<std::fs::File>,
 }
 
 impl Boot {
-    pub fn open(name: &str, lock_dir: &Path) -> Result<Self, String> {
+    pub fn open(id: &str, lock_dir: &Path) -> Result<Self, String> {
         let adb = tool("platform-tools/adb").ok_or(SETUP)?;
         std::fs::create_dir_all(lock_dir).map_err(|e| e.to_string())?;
+        match parse_id(id) {
+            Some(DeviceId::Adb(serial)) => {
+                let lock = boot_lock_for_key(lock_dir, id)?.ok_or_else(|| {
+                    format!("{serial} is already opening or open in a Leaf pane.")
+                })?;
+                if !adb_online(&adb, serial, Instant::now() + DISCOVERY) {
+                    return Err(format!(
+                        "{serial} isn't connected to ADB. Connect it and run `adb devices` to verify."
+                    ));
+                }
+                Ok(Self {
+                    target: Target {
+                        adb,
+                        serial: serial.to_owned(),
+                    },
+                    emulator_name: None,
+                    child: None,
+                    _lock: Some(lock),
+                })
+            }
+            Some(DeviceId::Emulator(name)) => Self::open_emulator(adb, name, lock_dir),
+            None => Err("Invalid Android device id.".into()),
+        }
+    }
+
+    fn open_emulator(adb: PathBuf, name: &str, lock_dir: &Path) -> Result<Self, String> {
         // Serialize open for this AVD, even before the pane binds its socket.
         // The fd is released if leaf is killed.
         let lock = boot_lock(lock_dir, name)?
             .ok_or_else(|| format!("{name} is already opening or open in a Leaf pane."))?;
-        if let Some(serial) = running(&adb)?.remove(name) {
+        if let Some(serial) = running(&adb)?.emulators.remove(name) {
             return Ok(Self {
                 target: Target { adb, serial },
-                name: name.to_owned(),
+                emulator_name: Some(name.to_owned()),
                 child: None,
                 _lock: Some(lock),
             });
@@ -856,7 +993,7 @@ impl Boot {
                 adb,
                 serial: format!("emulator-{port}"),
             },
-            name: name.to_owned(),
+            emulator_name: Some(name.to_owned()),
             child: Some(child),
             _lock: Some(lock),
         };
@@ -879,7 +1016,7 @@ impl Boot {
             let live = running_by(&boot.target.adb, deadline);
             if live
                 .as_ref()
-                .is_ok_and(|avds| avds.get(name) == Some(&boot.target.serial))
+                .is_ok_and(|running| running.emulators.get(name) == Some(&boot.target.serial))
             {
                 break Ok(());
             }
@@ -901,9 +1038,12 @@ impl Boot {
 impl Boot {
     /// Starts `leaf sim --android-guard` in its own session, out of reach of
     /// the pane's hangup, to shut the emulator down once `helper` exits.
+    /// Non-emulator ADB devices are never killed when the pane closes.
     pub fn guard(&self, helper: u32) -> Result<(), String> {
+        let Some(name) = self.emulator_name.clone() else {
+            return Ok(());
+        };
         let leaf = std::env::current_exe().map_err(|e| e.to_string())?;
-        let name = self.name.clone();
         let mut command = Command::new(leaf);
         command
             .args(["sim", "--android-guard"])
@@ -931,11 +1071,15 @@ impl Boot {
 /// Takes the lock `Boot::open` holds for `name`. `None` means another
 /// process holds it.
 fn boot_lock(lock_dir: &Path, name: &str) -> Result<Option<std::fs::File>, String> {
+    boot_lock_for_key(lock_dir, &format!("{PREFIX}{name}"))
+}
+
+fn boot_lock_for_key(lock_dir: &Path, key: &str) -> Result<Option<std::fs::File>, String> {
     let lock = std::fs::File::options()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(lock_dir.join(format!("{PREFIX}{name}.boot")))
+        .open(lock_dir.join(format!("{key}.boot")))
         .map_err(|e| e.to_string())?;
     Ok(lock_now(&lock).then_some(lock))
 }
@@ -972,7 +1116,7 @@ pub fn guard(name: &str, serial: &str, helper: i32, lock_dir: &Path) {
         // The pane's own leaf holds the lock until it exits, just after the
         // helper. A lock still held at the deadline belongs to a new pane.
         if let Ok(Some(_lock)) = boot_lock(lock_dir, name) {
-            match running_by(&adb, deadline).map(|mut avds| avds.remove(name)) {
+            match running_by(&adb, deadline).map(|mut running| running.emulators.remove(name)) {
                 Ok(Some(live)) if live == serial => {
                     let _ = output_by(
                         Command::new(&adb).args(["-s", serial, "emu", "kill"]),
@@ -1025,7 +1169,7 @@ pub fn pane_drive(id: &str) -> Result<Value, String> {
 }
 
 pub fn write_screenshot(id: &str, path: &Path) -> Result<(), String> {
-    let bytes = Target::resolve(name(id).ok_or("Invalid Android device id.")?)?.screenshot()?;
+    let bytes = Target::resolve(id)?.screenshot()?;
     std::fs::File::create(path)
         .and_then(|mut file| file.write_all(&bytes))
         .map_err(|e| format!("couldn't save {} ({e})", path.display()))
@@ -1156,17 +1300,44 @@ mod tests {
     #[test]
     fn device_names_and_serials_only_accept_supported_identifiers() {
         assert_eq!(name("android-Pixel_8.API-35"), Some("Pixel_8.API-35"));
+        assert_eq!(
+            parse_id("android-Pixel_8.API-35"),
+            Some(DeviceId::Emulator("Pixel_8.API-35"))
+        );
+        assert_eq!(
+            parse_id("adb-127.0.0.1:15555"),
+            Some(DeviceId::Adb("127.0.0.1:15555"))
+        );
+        assert_eq!(
+            parse_id("adb-R58M12345AB"),
+            Some(DeviceId::Adb("R58M12345AB"))
+        );
         for id in [
             "Pixel",
             "android-",
             "android-Pixel Phone",
             "android-../../test",
+            "adb-",
+            "adb--flag",
+            "adb-../bad",
+            "adb-127.0.0.1:15555;rm",
         ] {
-            assert_eq!(name(id), None);
+            assert_eq!(parse_id(id), None, "unexpectedly accepted {id}");
         }
         assert!(valid_serial("emulator-5554"));
         for serial in ["", "device-5554", "emulator-65536", "emulator-5554;"] {
             assert!(!valid_serial(serial));
+        }
+        for serial in [
+            "emulator-5554",
+            "127.0.0.1:15555",
+            "R58M12345AB",
+            "adb-R58M-xyz._adb-tls-connect._tcp",
+        ] {
+            assert!(valid_adb_serial(serial), "should accept {serial}");
+        }
+        for serial in ["", "-s", "../x", "a b", "a/b", "127.0.0.1:5555;"] {
+            assert!(!valid_adb_serial(serial), "should reject {serial}");
         }
     }
 
