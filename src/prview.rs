@@ -1566,6 +1566,11 @@ impl App {
         self.gallery.clear()?;
         let _ = execute!(io::stdout(), DisableMouseCapture);
         ratatui::restore();
+        // Nothing reads the pull request again while the diff is open, so a
+        // record left here would go stale. The loop sends it again on return.
+        if self.status.take().is_some() {
+            send_status(&prstatus::clearing());
+        }
         let result = crate::diffview::run(loaded, options);
         *terminal = ratatui::init();
         terminal.clear()?;

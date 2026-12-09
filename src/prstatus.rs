@@ -46,28 +46,55 @@ impl Report {
     /// What to report for `detail`, or `None` for an issue or a pull request
     /// that's merged or closed.
     pub fn of(detail: &Detail) -> Option<Report> {
-        let checks: Vec<CheckStatus> = detail.checks.iter().map(|c| c.status).collect();
+        let statuses: Vec<CheckStatus> = detail.checks.iter().map(|c| c.status).collect();
+        // leaf doesn't load a read-only forge's checks (Forgejo), so its
+        // empty list says nothing about them.
+        let checks = if detail.pr.read_only() {
+            Checks::Unread
+        } else {
+            Checks::Read(&statuses)
+        };
         Report::from_parts(
             detail.kind,
             detail.state,
-            &checks,
+            checks,
             detail.mergeability,
             &detail.base,
         )
     }
 
-    /// Failed checks come first, then running ones, then whether GitHub
+    /// Failed checks come first, then running ones, then whether the forge
     /// would merge it now.
     fn from_parts(
         kind: Kind,
         state: State,
-        checks: &[CheckStatus],
+        checks: Checks,
         mergeability: Mergeability,
         base: &str,
     ) -> Option<Report> {
         if kind != Kind::Pull || !state.is_open() {
             return None;
         }
+        let checks = match checks {
+            Checks::Read(checks) => checks,
+            // Only conflicts are known, so "ready" would claim too much.
+            Checks::Unread => {
+                let msg = match mergeability {
+                    Mergeability::Ready => "No merge conflicts reported".to_owned(),
+                    Mergeability::Conflicts => format!("Conflicts with {base}"),
+                    _ => "Not known yet whether it can merge".to_owned(),
+                };
+                let phase = match mergeability {
+                    Mergeability::Conflicts => Phase::Blocked,
+                    _ => Phase::Idle,
+                };
+                return Some(Report {
+                    phase,
+                    progress: None,
+                    msg,
+                });
+            }
+        };
         let count = |status| checks.iter().filter(|&&c| c == status).count();
         let (failed, running, total) = (
             count(CheckStatus::Failed),
@@ -115,7 +142,16 @@ impl Report {
             ),
         })
     }
+}
 
+/// The checks behind a report, when leaf reads them from the forge.
+#[derive(Debug, Clone, Copy)]
+enum Checks<'a> {
+    Read(&'a [CheckStatus]),
+    Unread,
+}
+
+impl Report {
     /// The OSC 7501 sequence for this report, labelled `title`.
     pub fn sequence(&self, title: &str) -> String {
         let title = crate::remote::encoded_text(title, 190);
@@ -146,7 +182,32 @@ mod tests {
     use CheckStatus::{Failed, Passed, Running, Skipped};
 
     fn open(checks: &[CheckStatus], mergeability: Mergeability) -> Option<Report> {
-        Report::from_parts(Kind::Pull, State::Open, checks, mergeability, "main")
+        Report::from_parts(
+            Kind::Pull,
+            State::Open,
+            Checks::Read(checks),
+            mergeability,
+            "main",
+        )
+    }
+
+    #[test]
+    fn a_forge_whose_checks_leaf_does_not_read_is_never_ready_to_merge() {
+        let clean = Report::from_parts(
+            Kind::Pull,
+            State::Open,
+            Checks::Unread,
+            Mergeability::Ready,
+            "main",
+        );
+        assert_eq!(
+            clean,
+            Some(Report {
+                phase: Phase::Idle,
+                progress: None,
+                msg: "No merge conflicts reported".into(),
+            })
+        );
     }
 
     #[test]
@@ -186,7 +247,7 @@ mod tests {
         let report = Report::from_parts(
             Kind::Pull,
             State::Draft,
-            &[Passed],
+            Checks::Read(&[Passed]),
             Mergeability::Ready,
             "main",
         );
@@ -206,9 +267,20 @@ mod tests {
 
     #[test]
     fn merged_pull_requests_and_issues_report_nothing() {
-        let merged =
-            Report::from_parts(Kind::Pull, State::Merged, &[], Mergeability::Ready, "main");
-        let issue = Report::from_parts(Kind::Issue, State::Open, &[], Mergeability::Unknown, "");
+        let merged = Report::from_parts(
+            Kind::Pull,
+            State::Merged,
+            Checks::Read(&[]),
+            Mergeability::Ready,
+            "main",
+        );
+        let issue = Report::from_parts(
+            Kind::Issue,
+            State::Open,
+            Checks::Unread,
+            Mergeability::Unknown,
+            "",
+        );
         assert_eq!((merged, issue), (None, None));
     }
 
