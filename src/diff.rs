@@ -751,9 +751,15 @@ pub enum DiffFailed {
     )]
     GitMissing,
     #[error(
-        "{path} isn't inside a Git repository, so there is no diff to show. `leaf diff` compares files tracked by Git; run it inside a repository, or pass a path that is."
+        "Jujutsu (`jj`) isn't installed, so there is no diff to show. Install Jujutsu (https://jj-vcs.github.io/jj/), then run `leaf diff` again."
+    )]
+    JjMissing,
+    #[error(
+        "{path} isn't inside a Git or Jujutsu repository, so there is no diff to show. `leaf diff` compares files tracked by Git or Jujutsu; run it inside a repository, or pass a path that is."
     )]
     NotRepo { path: PathBuf },
+    #[error("Jujutsu has no staging area. Run `leaf diff` to view working-copy changes.")]
+    NoStaging,
     #[error("`{command}` failed: {cause}")]
     Git { command: String, cause: String },
     #[error(
@@ -772,10 +778,28 @@ pub enum DiffFailed {
     Github(#[from] github::GithubFailed),
 }
 
-/// A Git repository, found from any path inside it.
+/// Which version-control backend backs a [`Repo`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepoKind {
+    Git,
+    Jj,
+}
+
+/// A Git or Jujutsu repository, found from any path inside it.
 #[derive(Debug, Clone)]
 pub struct Repo {
     pub root: PathBuf,
+    pub kind: RepoKind,
+}
+
+fn has_jj_dir(start: &Path) -> bool {
+    let resolved = std::fs::canonicalize(start).unwrap_or_else(|_| start.to_owned());
+    resolved.ancestors().any(|dir| dir.join(".jj").is_dir())
+}
+
+fn jj_fileset_path(path: &str) -> String {
+    let escaped = path.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("root:\"{escaped}\"")
 }
 
 impl Repo {
@@ -786,6 +810,41 @@ impl Repo {
         } else {
             start
         };
+        if has_jj_dir(start) {
+            match Command::new("jj")
+                .arg("--repository")
+                .arg(start)
+                .arg("root")
+                .output()
+            {
+                Ok(output) if output.status.success() => {
+                    let root = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+                    let root = std::fs::canonicalize(&root).unwrap_or_else(|_| PathBuf::from(root));
+                    return Ok(Repo {
+                        root,
+                        kind: RepoKind::Jj,
+                    });
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    // Fall back to Git if this is a colocated repo; otherwise report JjMissing.
+                    if let Ok(git_repo) = Self::discover_git(start) {
+                        return Ok(git_repo);
+                    }
+                    return Err(DiffFailed::JjMissing);
+                }
+                Err(e) => {
+                    return Err(DiffFailed::Git {
+                        command: "jj root".to_owned(),
+                        cause: e.to_string(),
+                    });
+                }
+            }
+        }
+        Self::discover_git(start)
+    }
+
+    fn discover_git(start: &Path) -> Result<Self, DiffFailed> {
         let output = Command::new("git")
             .arg("-C")
             .arg(start)
@@ -805,7 +864,10 @@ impl Repo {
         }
         let root = String::from_utf8_lossy(&output.stdout).trim().to_owned();
         let root = std::fs::canonicalize(&root).unwrap_or_else(|_| PathBuf::from(root));
-        Ok(Repo { root })
+        Ok(Repo {
+            root,
+            kind: RepoKind::Git,
+        })
     }
 
     pub fn name(&self) -> String {
@@ -816,76 +878,146 @@ impl Repo {
     }
 
     pub fn branch(&self) -> Option<String> {
-        let branch = self.git_text(&["rev-parse", "--abbrev-ref", "HEAD"]).ok()?;
-        let branch = branch.trim();
-        (branch != "HEAD" && !branch.is_empty()).then(|| branch.to_owned())
+        match self.kind {
+            RepoKind::Git => {
+                let branch = self.git_text(&["rev-parse", "--abbrev-ref", "HEAD"]).ok()?;
+                let branch = branch.trim();
+                (branch != "HEAD" && !branch.is_empty()).then(|| branch.to_owned())
+            }
+            RepoKind::Jj => {
+                let label = self
+                    .jj_text(&[
+                        "log",
+                        "--no-graph",
+                        "-r",
+                        "@",
+                        "-T",
+                        "if(bookmarks, bookmarks.join(\", \"), change_id.shortest(8))",
+                    ])
+                    .ok()?;
+                let label = label.trim();
+                (!label.is_empty()).then(|| label.to_owned())
+            }
+        }
     }
 
     pub fn has_head(&self) -> bool {
-        self.git_text(&["rev-parse", "--verify", "--quiet", "HEAD"])
-            .is_ok()
+        match self.kind {
+            RepoKind::Git => self
+                .git_text(&["rev-parse", "--verify", "--quiet", "HEAD"])
+                .is_ok(),
+            RepoKind::Jj => true,
+        }
     }
 
-    /// Whether `spec` names a branch or commit here.
+    /// Whether `spec` names a branch, bookmark, commit, or revset here.
     pub fn has_rev(&self, spec: &str) -> bool {
-        !spec.is_empty()
-            && self
+        if spec.is_empty() {
+            return false;
+        }
+        match self.kind {
+            RepoKind::Git => self
                 .git_text(&[
                     "rev-parse",
                     "--verify",
                     "--quiet",
                     &format!("{spec}^{{commit}}"),
                 ])
-                .is_ok()
+                .is_ok(),
+            RepoKind::Jj => self
+                .jj_text(&[
+                    "log",
+                    "--no-graph",
+                    "-r",
+                    spec,
+                    "-T",
+                    "commit_id",
+                    "--limit",
+                    "1",
+                ])
+                .is_ok_and(|out| !out.trim().is_empty()),
+        }
     }
 
     /// The branch this one is normally compared with.
     pub fn base(&self) -> Option<String> {
-        if let Ok(base) = self.git_text(&[
-            "symbolic-ref",
-            "--quiet",
-            "--short",
-            "refs/remotes/origin/HEAD",
-        ]) {
-            let base = base.trim();
-            if !base.is_empty() {
-                return Some(base.to_owned());
+        match self.kind {
+            RepoKind::Git => {
+                if let Ok(base) = self.git_text(&[
+                    "symbolic-ref",
+                    "--quiet",
+                    "--short",
+                    "refs/remotes/origin/HEAD",
+                ]) {
+                    let base = base.trim();
+                    if !base.is_empty() {
+                        return Some(base.to_owned());
+                    }
+                }
+                ["origin/main", "origin/master", "main", "master"]
+                    .into_iter()
+                    .find(|base| {
+                        self.git_text(&[
+                            "rev-parse",
+                            "--verify",
+                            "--quiet",
+                            &format!("{base}^{{commit}}"),
+                        ])
+                        .is_ok()
+                    })
+                    .map(str::to_owned)
+            }
+            RepoKind::Jj => {
+                for candidate in [
+                    "main@origin",
+                    "master@origin",
+                    "trunk@origin",
+                    "main",
+                    "master",
+                ] {
+                    if self.has_rev(candidate) {
+                        return Some(candidate.to_owned());
+                    }
+                }
+                self.has_rev("trunk() ~ root()")
+                    .then(|| "trunk()".to_owned())
             }
         }
-        ["origin/main", "origin/master", "main", "master"]
-            .into_iter()
-            .find(|base| {
-                self.git_text(&[
-                    "rev-parse",
-                    "--verify",
-                    "--quiet",
-                    &format!("{base}^{{commit}}"),
-                ])
-                .is_ok()
-            })
-            .map(str::to_owned)
     }
 
     pub fn working_patch(&self, paths: &[String]) -> Result<String, DiffFailed> {
-        let mut patch = if self.has_head() {
-            self.diff(&["diff", "HEAD"], paths)?
-        } else {
-            self.diff(&["diff", "--cached"], paths)?
-        };
-        patch.push_str(&self.untracked_patch(paths)?);
-        Ok(patch)
+        match self.kind {
+            RepoKind::Git => {
+                let mut patch = if self.has_head() {
+                    self.diff(&["diff", "HEAD"], paths)?
+                } else {
+                    self.diff(&["diff", "--cached"], paths)?
+                };
+                patch.push_str(&self.untracked_patch(paths)?);
+                Ok(patch)
+            }
+            RepoKind::Jj => self.jj_diff(&[], paths),
+        }
     }
 
     pub fn staged_patch(&self, paths: &[String]) -> Result<String, DiffFailed> {
-        if self.has_head() {
-            self.diff(&["diff", "--cached", "HEAD"], paths)
-        } else {
-            self.diff(&["diff", "--cached"], paths)
+        match self.kind {
+            RepoKind::Git => {
+                if self.has_head() {
+                    self.diff(&["diff", "--cached", "HEAD"], paths)
+                } else {
+                    self.diff(&["diff", "--cached"], paths)
+                }
+            }
+            RepoKind::Jj => Err(DiffFailed::NoStaging),
         }
     }
 
     pub fn range_patch(&self, spec: &str, paths: &[String]) -> Result<String, DiffFailed> {
-        self.diff(&["diff", spec], paths)
+        match self.kind {
+            RepoKind::Git => self.diff(&["diff", spec], paths),
+            RepoKind::Jj => self.jj_diff(&["-r", spec], paths),
+        }
     }
 
     /// Changes between the merge base and the working tree, including untracked files.
@@ -898,29 +1030,84 @@ impl Repo {
             Some(base) => base.to_owned(),
             None => self.base().ok_or(DiffFailed::NoBase)?,
         };
-        if self
-            .git_text(&[
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                &format!("{base}^{{commit}}"),
-            ])
-            .is_err()
-        {
-            return Err(DiffFailed::Git {
-                command: format!("git rev-parse {base}"),
-                cause: format!("{base} is not a branch or commit in this repository"),
-            });
+        match self.kind {
+            RepoKind::Git => {
+                if self
+                    .git_text(&[
+                        "rev-parse",
+                        "--verify",
+                        "--quiet",
+                        &format!("{base}^{{commit}}"),
+                    ])
+                    .is_err()
+                {
+                    return Err(DiffFailed::Git {
+                        command: format!("git rev-parse {base}"),
+                        cause: format!("{base} is not a branch or commit in this repository"),
+                    });
+                }
+                let merge_base =
+                    self.git_text(&["merge-base", &base, "HEAD"])
+                        .map_err(|_| DiffFailed::Git {
+                            command: format!("git merge-base {base} HEAD"),
+                            cause: format!("this branch and {base} have no common ancestor"),
+                        })?;
+                let mut patch = self.diff(&["diff", merge_base.trim()], paths)?;
+                patch.push_str(&self.untracked_patch(paths)?);
+                Ok((patch, base))
+            }
+            RepoKind::Jj => {
+                if !self.has_rev(&base) {
+                    return Err(DiffFailed::Git {
+                        command: format!("jj log -r {base}"),
+                        cause: format!(
+                            "{base} is not a bookmark, commit, or revset in this repository"
+                        ),
+                    });
+                }
+                let from = format!("fork_point(({base}) | @)");
+                let patch = self.jj_diff(&["--from", &from, "--to", "@"], paths)?;
+                Ok((patch, base))
+            }
         }
-        let merge_base =
-            self.git_text(&["merge-base", &base, "HEAD"])
-                .map_err(|_| DiffFailed::Git {
-                    command: format!("git merge-base {base} HEAD"),
-                    cause: format!("this branch and {base} have no common ancestor"),
-                })?;
-        let mut patch = self.diff(&["diff", merge_base.trim()], paths)?;
-        patch.push_str(&self.untracked_patch(paths)?);
-        Ok((patch, base))
+    }
+
+    fn jj_diff(&self, extra: &[&str], paths: &[String]) -> Result<String, DiffFailed> {
+        let mut args = vec![
+            "diff".to_owned(),
+            "--git".to_owned(),
+            "--color=never".to_owned(),
+        ];
+        args.extend(extra.iter().map(|arg| (*arg).to_owned()));
+        if !paths.is_empty() {
+            args.push("--".to_owned());
+            args.extend(paths.iter().map(|path| jj_fileset_path(path)));
+        }
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.jj_text(&refs)
+    }
+
+    fn jj_text(&self, args: &[&str]) -> Result<String, DiffFailed> {
+        let command = format!("jj --repository {} {}", self.root.display(), args.join(" "));
+        let child = Command::new("jj")
+            .current_dir(&self.root)
+            .arg("--repository")
+            .arg(&self.root)
+            .args(args)
+            .env("PAGER", "cat")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::NotFound => DiffFailed::JjMissing,
+                _ => DiffFailed::Git {
+                    command: command.clone(),
+                    cause: e.to_string(),
+                },
+            })?;
+        Self::collect_child(child, command)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
     }
 
     fn diff(&self, base: &[&str], paths: &[String]) -> Result<String, DiffFailed> {
@@ -976,7 +1163,7 @@ impl Repo {
 
     fn git_bytes(&self, args: &[&str]) -> Result<Vec<u8>, DiffFailed> {
         let command = format!("git -C {} {}", self.root.display(), args.join(" "));
-        let mut child = Command::new("git")
+        let child = Command::new("git")
             .arg("-C")
             .arg(&self.root)
             .args(args)
@@ -993,7 +1180,13 @@ impl Repo {
                     cause: e.to_string(),
                 },
             })?;
+        Self::collect_child(child, command)
+    }
 
+    fn collect_child(
+        mut child: std::process::Child,
+        command: String,
+    ) -> Result<Vec<u8>, DiffFailed> {
         let mut stderr = child.stderr.take();
         let errors = std::thread::spawn(move || {
             let mut text = String::new();
@@ -1324,7 +1517,10 @@ mod tests {
             let root = std::env::temp_dir()
                 .join(format!("leaf-branch-diff-{}-{stamp}", std::process::id()));
             std::fs::create_dir(&root).unwrap();
-            let temp = Self(Repo { root });
+            let temp = Self(Repo {
+                root,
+                kind: RepoKind::Git,
+            });
             temp.0.git_text(&["init", "-q"]).unwrap();
             temp
         }
@@ -1582,5 +1778,95 @@ new file mode 100644
         assert_eq!(diff.row_for("src/main.rs", Side::New, 999), Some(2));
         assert_eq!(diff.row_for("other/main.rs", Side::New, 12), Some(2));
         assert_eq!(diff.row_for("nowhere.txt", Side::New, 12), None);
+    }
+
+    #[test]
+    fn jj_fileset_paths_escape_quotes_and_backslashes() {
+        assert_eq!(jj_fileset_path("src/main.rs"), "root:\"src/main.rs\"");
+        assert_eq!(
+            jj_fileset_path("dir/a \"b\"\\c.txt"),
+            "root:\"dir/a \\\"b\\\"\\\\c.txt\""
+        );
+    }
+
+    #[test]
+    fn jj_repo_supports_working_range_branch_and_path_diffs() {
+        if Command::new("jj")
+            .arg("--version")
+            .output()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            return;
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("leaf-jj-diff-{}-{stamp}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+
+        let status = Command::new("jj")
+            .args(["git", "init", "--no-colocate"])
+            .arg(&root)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let repo = Repo::discover(&root).unwrap();
+        assert_eq!(repo.kind, RepoKind::Jj);
+        assert!(repo.branch().is_some());
+
+        let write = |name: &str, text: &str| {
+            let path = repo.root.join(name);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(path, text).unwrap();
+        };
+
+        repo.jj_text(&["config", "set", "--repo", "user.name", "Leaf"])
+            .unwrap();
+        repo.jj_text(&["config", "set", "--repo", "user.email", "leaf@example.com"])
+            .unwrap();
+        write("sub/tracked.txt", "before\n");
+        repo.jj_text(&["commit", "-m", "init"]).unwrap();
+        repo.jj_text(&["bookmark", "create", "main", "-r", "@-"])
+            .unwrap();
+
+        // Working-copy edits + newly created file.
+        write("sub/tracked.txt", "after\n");
+        write("added.txt", "hello\n");
+
+        let working = Diff::parse(repo.working_patch(&[]).unwrap());
+        assert_eq!(working.files().len(), 2);
+
+        // Path filtering (both file and directory).
+        let filtered = Diff::parse(repo.working_patch(&["sub".to_owned()]).unwrap());
+        assert_eq!(filtered.files().len(), 1);
+        assert_eq!(filtered.files()[0].path(), "sub/tracked.txt");
+
+        // Revision diff (`@-`) and rev resolution (`has_rev`).
+        assert!(repo.has_rev("@-"));
+        assert!(!repo.has_rev("no-such-bookmark-xyz"));
+        let parent = Diff::parse(repo.range_patch("@-", &[]).unwrap());
+        assert_eq!(parent.files().len(), 1);
+        assert_eq!(parent.files()[0].path(), "sub/tracked.txt");
+
+        // Branch diff against `main` bookmark.
+        let (branch_raw, base) = repo.branch_patch(None, &[]).unwrap();
+        assert_eq!(base, "main");
+        let branch = Diff::parse(branch_raw);
+        assert_eq!(branch.files().len(), 2);
+
+        // Staging area is explicitly unsupported in Jujutsu.
+        assert!(matches!(repo.staged_patch(&[]), Err(DiffFailed::NoStaging)));
     }
 }
