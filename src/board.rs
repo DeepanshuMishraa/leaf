@@ -6,6 +6,7 @@
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Read as _, Write as _};
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -47,10 +48,33 @@ impl BoardVersion {
         Self::Contents(Sha256::digest(text.as_bytes()).into())
     }
 
+    /// Opens the board to hash it. Windows doesn't update a file's write time
+    /// until its writer closes the handle, so the stamps below can't show a
+    /// write of the same size that lands while the bytes are read. Opening
+    /// so that no one else can write until this handle closes rules that out.
+    fn open_for_hashing(path: &Path) -> io::Result<std::fs::File> {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_SHARE_READ: u32 = 1;
+            options.share_mode(FILE_SHARE_READ);
+        }
+        options.open(path)
+    }
+
     fn read(path: &Path) -> io::Result<Self> {
-        let mut file = match std::fs::File::open(path) {
+        let mut file = match Self::open_for_hashing(path) {
             Ok(file) => file,
             Err(cause) if cause.kind() == io::ErrorKind::NotFound => return Ok(Self::Missing),
+            // ERROR_SHARING_VIOLATION: another program has it open to write.
+            #[cfg(windows)]
+            Err(cause) if cause.raw_os_error() == Some(32) => {
+                return Err(io::Error::other(
+                    "the board is being written by another program, so it can't be checked yet",
+                ));
+            }
             Err(cause) => return Err(cause),
         };
         let before = file.metadata()?;
@@ -65,6 +89,7 @@ impl BoardVersion {
             }
         }
         let after = std::fs::metadata(path)?;
+        #[cfg(unix)]
         let stamp = |meta: &std::fs::Metadata| {
             (
                 meta.dev(),
@@ -74,6 +99,17 @@ impl BoardVersion {
                 meta.mtime_nsec(),
                 meta.ctime(),
                 meta.ctime_nsec(),
+            )
+        };
+        // Windows has no stable device and inode numbers in std; size and
+        // the write and creation times still catch a write or a replace.
+        #[cfg(windows)]
+        let stamp = |meta: &std::fs::Metadata| {
+            use std::os::windows::fs::MetadataExt;
+            (
+                meta.file_size(),
+                meta.last_write_time(),
+                meta.creation_time(),
             )
         };
         if stamp(&before) != stamp(&after) {
@@ -1393,6 +1429,8 @@ impl Board {
             let mut builder = tempfile::Builder::new();
             builder.prefix(".leaf-board-saving-");
             let permissions = if expected == BoardVersion::Missing {
+                // Windows has no mode bits; a new file takes the folder's ACL.
+                #[cfg(unix)]
                 builder.permissions(std::fs::Permissions::from_mode(0o666));
                 None
             } else {
@@ -2158,6 +2196,37 @@ mod tests {
             assert_eq!(version, BoardVersion::of(text));
             assert!(board.save(&path, version).unwrap().is_some());
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_board_being_hashed_cannot_be_written_until_the_hashing_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("held.excalidraw");
+        std::fs::write(&path, "{}").unwrap();
+        let writes = || std::fs::OpenOptions::new().write(true).open(&path);
+        let hashing = BoardVersion::open_for_hashing(&path).unwrap();
+        // ERROR_SHARING_VIOLATION
+        assert_eq!(writes().unwrap_err().raw_os_error(), Some(32));
+        drop(hashing);
+        assert!(writes().is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_board_another_program_is_writing_is_not_read_as_a_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("busy.excalidraw");
+        std::fs::write(&path, "{}").unwrap();
+        let writer = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        let error = BoardVersion::read(&path).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("being written by another program")
+        );
+        drop(writer);
+        assert_eq!(BoardVersion::read(&path).unwrap(), BoardVersion::of("{}"));
     }
 
     #[cfg(unix)]

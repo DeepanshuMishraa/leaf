@@ -52,6 +52,16 @@ pub fn decode_size(native: (u32, u32), width: u32) -> (u32, u32) {
 
 /// Whether an executable `ffmpeg` is on PATH. Looked up in the folders, not
 /// run, so asking from the UI thread costs no process start.
+#[cfg(windows)]
+pub fn has_ffmpeg() -> bool {
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|dir| dir.join("ffmpeg.exe").is_file())
+    })
+}
+
+/// Whether an executable `ffmpeg` is on PATH. Looked up in the folders, not
+/// run, so asking from the UI thread costs no process start.
+#[cfg(unix)]
 pub fn has_ffmpeg() -> bool {
     use std::os::unix::fs::PermissionsExt;
 

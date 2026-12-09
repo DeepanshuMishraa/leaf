@@ -1,0 +1,17 @@
+<svg viewBox="0 0 88 88" xmlns="http://www.w3.org/2000/svg" width="88" height="88">
+  <defs>
+    <linearGradient id="fill" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5fd4ff"/>
+      <stop offset=".55" stop-color="#00a4ef"/>
+      <stop offset="1" stop-color="#0067c0"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity=".6"/>
+      <stop offset=".5" stop-color="#fff" stop-opacity=".08"/>
+      <stop offset=".5" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <path id="panes" d="m0 12.402 35.687-4.86.016 34.423-35.67.203zm35.67 33.529.028 34.453L.028 75.48.026 45.7zm4.326-39.025L87.314 0v41.527l-47.318.376zm47.329 39.349-.011 41.34-47.318-6.678-.066-34.739z"/>
+  </defs>
+  <use href="#panes" fill="url(#fill)"/>
+  <use href="#panes" fill="url(#gloss)"/>
+</svg>

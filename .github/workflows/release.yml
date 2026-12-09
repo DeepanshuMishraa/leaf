@@ -1,17 +1,18 @@
-# Builds leaf for macOS and Linux and publishes a GitHub release.
+# Builds leaf for macOS, Linux and Windows and publishes a GitHub release.
 #
 # Release: bump `version` in Cargo.toml, commit, then push a matching tag:
 #   git tag v0.12.0 && git push origin v0.12.0
 #
 # The tag must match Cargo.toml, the tests must pass, and every target must
 # build and run before anything is published, so a release is never partial.
-# Each target ships as leaf-<target>.tar.gz beside a .sha256 file; the names
-# carry no version, which is what `leaf upgrade` and install.sh rely on.
+# Each target ships as leaf-<target>.tar.gz (.zip on Windows) beside a .sha256
+# file; the names carry no version, which is what `leaf upgrade`, install.sh
+# and install.ps1 rely on.
 #
 # A stable release also bumps Formula/leaf.rb in DeepanshuMishraa/homebrew-tap,
 # pushed with the HOMEBREW_TAP_DEPLOY_KEY secret (a write deploy key on the tap).
 #
-# Pull requests run only `cargo build --locked`. The complete release workflow
+# Pull requests run only `cargo build --locked`, on Linux and Windows. The complete release workflow
 # runs only when a v tag is pushed.
 
 name: Release
@@ -39,14 +40,19 @@ env:
 
 jobs:
   pull-request-build:
-    name: Build
+    name: Build (${{ matrix.os }})
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-22.04
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2025]
     steps:
       - uses: actions/checkout@v7
 
       - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config libclang-dev libasound2-dev zlib1g-dev
@@ -54,6 +60,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+
+      - name: Prepare the Windows build
+        if: runner.os == 'Windows'
+        shell: bash
+        run: sh .github/windows-setup.sh
 
       - name: Build
         run: cargo build --locked
@@ -85,8 +96,10 @@ jobs:
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "Building leaf ${version}"
 
-      - name: Check the install script parses
-        run: sh -n site/public/install.sh
+      - name: Check the install scripts parse
+        run: |
+          sh -n site/public/install.sh
+          pwsh -NoProfile -Command '$e = $null; [void][Management.Automation.Language.Parser]::ParseFile("site/public/install.ps1", [ref]$null, [ref]$e); if ($e) { $e; exit 1 }'
 
   # Runs beside the builds; the release job waits for both.
   test:
@@ -135,6 +148,8 @@ jobs:
             os: ubuntu-22.04
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-22.04-arm
+          - target: x86_64-pc-windows-msvc
+            os: windows-2025
     env:
       VERSION: ${{ needs.check.outputs.version }}
       TARGET: ${{ matrix.target }}
@@ -156,7 +171,13 @@ jobs:
           key: ${{ matrix.target }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Prepare the Windows build
+        if: runner.os == 'Windows'
+        shell: bash
+        run: sh .github/windows-setup.sh
+
       - name: Build
+        shell: bash
         run: cargo build --release --locked --target "$TARGET"
 
       - name: Package
@@ -164,9 +185,19 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist stage
-          cp "target/$TARGET/release/leaf" README.md LICENSE LICENSE.assimp stage/
-          archive="leaf-$TARGET.tar.gz"
-          tar -czf "dist/$archive" -C stage leaf README.md LICENSE LICENSE.assimp
+          if [ "$RUNNER_OS" = Windows ]; then
+            bin=leaf.exe
+            archive="leaf-$TARGET.zip"
+          else
+            bin=leaf
+            archive="leaf-$TARGET.tar.gz"
+          fi
+          cp "target/$TARGET/release/$bin" README.md LICENSE LICENSE.assimp stage/
+          if [ "$RUNNER_OS" = Windows ]; then
+            (cd stage && 7z a -tzip -bso0 "../dist/$archive" "$bin" README.md LICENSE LICENSE.assimp)
+          else
+            tar -czf "dist/$archive" -C stage "$bin" README.md LICENSE LICENSE.assimp
+          fi
           cd dist
           if command -v sha256sum >/dev/null; then
             sha256sum "$archive" > "$archive.sha256"
@@ -187,8 +218,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir smoke
-          tar -xzf "dist/leaf-$TARGET.tar.gz" -C smoke
-          said=$($RUN ./smoke/leaf version)
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z x -bso0 -osmoke "dist/leaf-$TARGET.zip"
+          else
+            tar -xzf "dist/leaf-$TARGET.tar.gz" -C smoke
+          fi
+          said=$($RUN ./smoke/leaf version | tr -d '\r')
           echo "$said"
           if [ "$said" != "leaf $VERSION" ]; then
             echo "::error::The packaged leaf says '$said', expected 'leaf $VERSION'."
@@ -198,7 +233,7 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then
             ldd ./smoke/leaf
             objdump -T ./smoke/leaf | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1
-          else
+          elif [ "$RUNNER_OS" = macOS ]; then
             otool -L ./smoke/leaf
             lipo -archs ./smoke/leaf
             # The browser ships inside leaf: unpack it and check it's built
@@ -269,9 +304,11 @@ jobs:
           set -euo pipefail
           cd dist
           ls -l
-          for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
-            test -f "leaf-$target.tar.gz" || { echo "::error::leaf-$target.tar.gz is missing."; exit 1; }
-            test -f "leaf-$target.tar.gz.sha256" || { echo "::error::leaf-$target.tar.gz.sha256 is missing."; exit 1; }
+          for archive in leaf-aarch64-apple-darwin.tar.gz leaf-x86_64-apple-darwin.tar.gz \
+            leaf-x86_64-unknown-linux-gnu.tar.gz leaf-aarch64-unknown-linux-gnu.tar.gz \
+            leaf-x86_64-pc-windows-msvc.zip; do
+            test -f "$archive" || { echo "::error::$archive is missing."; exit 1; }
+            test -f "$archive.sha256" || { echo "::error::$archive.sha256 is missing."; exit 1; }
           done
           cat *.sha256 > SHA256SUMS
           sha256sum -c SHA256SUMS
@@ -335,11 +372,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, ubuntu-22.04, ubuntu-24.04-arm]
+        os: [macos-15, ubuntu-22.04, ubuntu-24.04-arm, windows-2025]
     env:
       VERSION: ${{ needs.check.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+
+      # Windows PowerShell 5.1, which every Windows has, not pwsh 7.
+      - name: Install with install.ps1
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $env:LEAF_INSTALL_DIR = "$env:RUNNER_TEMP\bin"
+          $env:LEAF_VERSION = $env:VERSION
+          Get-Content -Raw site\public\install.ps1 | Invoke-Expression
+          $said = leaf version
+          $said
+          if ($said -ne "leaf $env:VERSION") { throw "leaf says '$said', expected 'leaf $env:VERSION'." }
 
       # leaf links the ALSA sound library on Linux, as a desktop has it.
       - name: Install the ALSA runtime
@@ -349,6 +398,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends libasound2t64 || sudo apt-get install -y --no-install-recommends libasound2
 
       - name: Install with install.sh
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail
@@ -363,6 +413,7 @@ jobs:
         run: codesign --verify --strict "$HOME/Library/Application Support/leaf/Leaf Links.app"
 
       - name: Run install.sh again over the installed leaf
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail

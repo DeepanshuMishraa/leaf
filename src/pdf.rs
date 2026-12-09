@@ -1393,7 +1393,7 @@ impl PdfSource {
             && let Some(path) = &self.path
         {
             // If it fails to open again, the open one carries on.
-            if let Ok(fresh) = Document::open(path.as_path()) {
+            if let Ok(fresh) = open_file(path) {
                 *document = (fresh, 0);
             }
         }
@@ -1606,12 +1606,16 @@ pub fn open(path: &Path) -> Result<Doc, PdfOpenFailed> {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    from_document(
-        Document::open(path),
-        Some(path.to_owned()),
-        &source,
-        &fallback,
-    )
+    from_document(open_file(path), Some(path.to_owned()), &source, &fallback)
+}
+
+/// Opens the PDF at `path`. mupdf takes a path as bytes on Unix and as
+/// UTF-8 on Windows, where a path that isn't UTF-8 can't be named to it.
+fn open_file(path: &Path) -> Result<Document, mupdf::Error> {
+    #[cfg(unix)]
+    return Document::open(path);
+    #[cfg(windows)]
+    return Document::open(&*path.to_string_lossy());
 }
 
 /// `open` for PDF bytes already in hand (a download, say). `source` names the
@@ -2249,13 +2253,8 @@ mod tests {
             .expect("the pdf is written");
         drop(pdf);
 
-        let doc = from_document(
-            Document::open(path.as_path()),
-            Some(path.clone()),
-            "test.pdf",
-            "test",
-        )
-        .expect("the pdf opens");
+        let doc = from_document(open_file(&path), Some(path.clone()), "test.pdf", "test")
+            .expect("the pdf opens");
         std::fs::remove_file(&path).ok();
         assert_eq!(
             doc.bookmarks,

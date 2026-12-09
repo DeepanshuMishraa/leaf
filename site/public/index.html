@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>leaf | Terminal PDF and Markdown Reader &amp; Git Review</title>
-<meta name="description" content="Read PDFs, Markdown, EPUBs and web articles in your terminal. Review Git diffs, GitHub pull requests and AI coding agent plans with leaf on macOS and Linux.">
+<meta name="description" content="Read PDFs, Markdown, EPUBs and web articles in your terminal. Review Git diffs, GitHub pull requests and AI coding agent plans with leaf on macOS, Linux and Windows.">
 <meta name="robots" content="max-image-preview:large">
 <link rel="canonical" href="https://leaf.dipxsy.app/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="leaf">
 <meta property="og:url" content="https://leaf.dipxsy.app/">
 <meta property="og:title" content="leaf | Terminal PDF and Markdown Reader &amp; Git Review">
-<meta property="og:description" content="Read PDFs, Markdown, EPUBs and web articles in your terminal. Review Git diffs, GitHub pull requests and AI coding agent plans with leaf on macOS and Linux.">
+<meta property="og:description" content="Read PDFs, Markdown, EPUBs and web articles in your terminal. Review Git diffs, GitHub pull requests and AI coding agent plans with leaf on macOS, Linux and Windows.">
 <meta property="og:image" content="https://leaf.dipxsy.app/shots/read.webp">
 <meta property="og:image:type" content="image/webp">
 <meta property="og:image:width" content="1600">
@@ -36,7 +36,7 @@
       "name": "leaf",
       "alternateName": "leaf-reader",
       "url": "https://leaf.dipxsy.app/",
-      "description": "An open-source terminal PDF and Markdown reader for macOS and Linux with Git diff, pull request and coding agent plan review.",
+      "description": "An open-source terminal PDF and Markdown reader for macOS, Linux and Windows with Git diff, pull request and coding agent plan review.",
       "applicationCategory": "DeveloperApplication",
       "operatingSystem": "macOS, Linux",
       "isAccessibleForFree": true,
@@ -388,6 +388,13 @@
   .via button[aria-selected="true"] { color: var(--ink); background: var(--surface); box-shadow: 0 0 0 1px rgba(var(--tint), .06), 0 1px 2px rgba(17, 17, 26, .08), 0 2px 6px -2px rgba(17, 17, 26, .12); }
   .install .cmd { padding: 0 8px 0 10px; white-space: nowrap; overflow-x: auto; scrollbar-width: none; min-width: 0; }
   .install .cmd::before { content: "$ "; color: var(--faint); }
+  .install[data-via="windows"] .cmd::before { content: "PS> "; }
+  .via .win {
+    width: 13px; height: 13px; margin: -2px 6px 0 0; vertical-align: middle;
+    filter: drop-shadow(0 1px 1.5px rgba(0, 103, 192, .35)) saturate(.55) opacity(.75);
+    transition: filter .2s var(--ease);
+  }
+  .via button:hover .win, .via button[aria-selected="true"] .win { filter: drop-shadow(0 1px 1.5px rgba(0, 103, 192, .35)); }
   .copy {
     position: relative; flex: none;
     width: 38px; height: 38px;
@@ -738,6 +745,19 @@
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <linearGradient id="win-fill" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5fd4ff"/>
+      <stop offset=".55" stop-color="#00a4ef"/>
+      <stop offset="1" stop-color="#0067c0"/>
+    </linearGradient>
+    <linearGradient id="win-gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity=".6"/>
+      <stop offset=".5" stop-color="#fff" stop-opacity=".08"/>
+      <stop offset=".5" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <symbol id="i-windows" viewBox="0 0 88 88"><g stroke="none"><path fill="url(#win-fill)" d="m0 12.402 35.687-4.86.016 34.423-35.67.203zm35.67 33.529.028 34.453L.028 75.48.026 45.7zm4.326-39.025L87.314 0v41.527l-47.318.376zm47.329 39.349-.011 41.34-47.318-6.678-.066-34.739z"/><path fill="url(#win-gloss)" d="m0 12.402 35.687-4.86.016 34.423-35.67.203zm35.67 33.529.028 34.453L.028 75.48.026 45.7zm4.326-39.025L87.314 0v41.527l-47.318.376zm47.329 39.349-.011 41.34-47.318-6.678-.066-34.739z"/></g></symbol>
   <symbol id="i-paper" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></symbol>
   <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 19V5a2 2 0 0 1 2-2h13v15H6a2 2 0 0 0-2 2v0a2 2 0 0 0 2 2h13"/></symbol>
   <symbol id="i-docs" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 15V9l2.5 3L12 9v6M16.5 9v6M14.5 13l2 2 2-2"/></symbol>
@@ -796,12 +816,13 @@
       <span class="line">Review <span class="chip" style="--c: var(--diff); --r: 1.5deg"><i class="tile"><svg><use href="#i-diff"/></svg></i>diffs</span> and <span class="chip" style="--c: var(--pr); --r: -1.5deg"><i class="tile"><svg><use href="#i-pr"/></svg></i>pull requests</span></span>
       <span class="line dim"><span class="ink" id="ink">All in your terminal<svg viewBox="0 0 300 12" preserveAspectRatio="none" aria-hidden="true"><path pathLength="1" d="M3 8 C 60 3, 120 10, 180 6 S 260 4, 297 7"/></svg></span></span>
     </h1>
-    <p class="lede">leaf is a free, open-source terminal app for macOS and Linux. Read PDFs, Markdown and EPUBs, review Git diffs and pull requests, or comment on your coding agent's plans before it builds.</p>
+    <p class="lede">leaf is a free, open-source terminal app for macOS, Linux and Windows. Read PDFs, Markdown and EPUBs, review Git diffs and pull requests, or comment on your coding agent's plans before it builds.</p>
 
     <div class="install">
       <div class="via" role="tablist" aria-label="Install with">
         <button type="button" role="tab" aria-selected="true" data-via="curl">curl</button>
         <button type="button" role="tab" aria-selected="false" data-via="brew">brew</button>
+        <button type="button" role="tab" aria-selected="false" data-via="windows"><svg class="win" aria-hidden="true"><use href="#i-windows"/></svg>Windows</button>
       </div>
       <code class="cmd">curl -fsSL https://leaf.dipxsy.app | sh</code>
       <button class="copy" type="button" aria-label="Copy install command">
@@ -809,7 +830,7 @@
         <svg class="tick" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>
       </button>
     </div>
-    <p class="note">macOS and Linux · <code>leaf upgrade</code> keeps it current</p>
+    <p class="note">macOS, Linux and Windows</p>
     <a class="rexlink" href="#rex"><img src="rex.png" width="20" height="20" alt="">Ships as a native Rex plugin →</a>
     <p class="co-hero" id="co-hero"><a class="co-join" href="/sponsor?as=company"><svg aria-hidden="true"><use href="#i-plus"/></svg>Your company here</a></p>
     </div>
@@ -1093,11 +1114,12 @@
   </section>
 
   <div class="end card" id="install">
-    <h2>Install <span class="hl" style="--hl: var(--hl-yellow)">leaf</span> on macOS or Linux.</h2>
+    <h2>Install <span class="hl" style="--hl: var(--hl-yellow)">leaf</span> on macOS, Linux or Windows.</h2>
     <div class="install">
       <div class="via" role="tablist" aria-label="Install with">
         <button type="button" role="tab" aria-selected="true" data-via="curl">curl</button>
         <button type="button" role="tab" aria-selected="false" data-via="brew">brew</button>
+        <button type="button" role="tab" aria-selected="false" data-via="windows"><svg class="win" aria-hidden="true"><use href="#i-windows"/></svg>Windows</button>
       </div>
       <code class="cmd">curl -fsSL https://leaf.dipxsy.app | sh</code>
       <button class="copy" type="button" aria-label="Copy install command">
@@ -1209,20 +1231,26 @@
       .catch(warn);
   }
 
-  // curl or brew: every install box follows the last pick.
+  // curl, brew or Windows: every install box follows the last pick.
   const installs = {
     curl: "curl -fsSL https://leaf.dipxsy.app | sh",
     brew: "brew install deepanshumishraa/tap/leaf",
+    windows: "irm https://leaf.dipxsy.app/install.ps1 | iex",
+  };
+  const pickInstall = (via) => {
+    for (const tab of document.querySelectorAll(".via button")) {
+      tab.setAttribute("aria-selected", String(tab.dataset.via === via));
+    }
+    for (const box of document.querySelectorAll(".install")) {
+      box.dataset.via = via;
+      const cmd = box.querySelector(".cmd");
+      if (cmd) cmd.textContent = installs[via];
+    }
   };
   for (const pick of document.querySelectorAll(".via button")) {
-    pick.addEventListener("click", () => {
-      const via = pick.dataset.via;
-      for (const tab of document.querySelectorAll(".via button")) {
-        tab.setAttribute("aria-selected", String(tab.dataset.via === via));
-      }
-      for (const cmd of document.querySelectorAll(".install .cmd")) cmd.textContent = installs[via];
-    });
+    pick.addEventListener("click", () => pickInstall(pick.dataset.via));
   }
+  if (/Windows/.test(navigator.userAgent)) pickInstall("windows");
 
   // Copy buttons
   for (const btn of document.querySelectorAll(".copy")) {

@@ -17,6 +17,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -35,7 +36,8 @@ const DUO_HINGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/leaf-duo-hing
 
 const USAGE: &str = "Usage: leaf sim install [--platform ios|android] [--yes]   download the selected platform’s models
        leaf sim list [--json]            installed iOS and Android simulators
-       leaf sim open [--overlay] <udid>  show one on a 3D phone in this pane
+       leaf sim open [--overlay] [udid]  show one on a 3D phone in this pane; with no udid, the
+                                         only one installed, or one you choose by number
        leaf sim info                     the device and its screen size in pixels
        leaf sim snapshot [-i] [--diff]   the screen's elements, each with a ref (@e3) to act on;
                                          -i only what can be acted on, --diff only what changed
@@ -450,6 +452,40 @@ fn pick_device(named: Option<String>) -> Result<String, String> {
 enum Answer {
     Ok(serde_json::Value),
     Failed { message: String },
+}
+
+/// Windows has no Unix sockets in std and runs no simulator panes, so leaf
+/// there never finds a pane listening.
+#[cfg(windows)]
+struct UnixStream;
+
+#[cfg(windows)]
+impl UnixStream {
+    fn connect(_path: impl AsRef<Path>) -> std::io::Result<Self> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    fn set_read_timeout(&self, _timeout: Option<Duration>) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+impl Read for UnixStream {
+    fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+        Ok(0)
+    }
+}
+
+#[cfg(windows)]
+impl Write for UnixStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Sends one request to the pane showing `udid` and returns its answer.
@@ -1044,6 +1080,75 @@ fn helper() -> Result<PathBuf, String> {
     Ok(dir.join("leaf-sim-host"))
 }
 
+/// The arguments of `leaf sim open`: at most one device and at most one
+/// `--overlay`, in any order. Whether to use the floating window, and the
+/// device if one is named.
+fn open_args<'a>(args: &[&'a str]) -> Result<(bool, Option<&'a str>), SimError> {
+    let mut overlay = false;
+    let mut udid = None;
+    for arg in args {
+        match (*arg, udid) {
+            ("--overlay", _) if !overlay => overlay = true,
+            (flag, _) if flag.starts_with('-') => return Err(SimError::Usage),
+            (_, Some(_)) => return Err(SimError::Usage),
+            (_, None) => udid = Some(*arg),
+        }
+    }
+    Ok((overlay, udid))
+}
+
+/// The simulators `leaf sim open` offers when none is named, those running
+/// first.
+fn open_choices() -> Result<Vec<Device>, String> {
+    let mut devices = devices()?;
+    devices.sort_by_key(|device| !device.booted());
+    Ok(devices)
+}
+
+/// The device `leaf sim open` shows when none is named: the only one there
+/// is, or the one `input` numbers on the list written to `out`. A Rex
+/// palette opens this in a pane on a remote host, where it can't list them.
+fn choose_device(
+    devices: &[Device],
+    mut input: impl BufRead,
+    mut out: impl Write,
+) -> Result<String, String> {
+    match devices {
+        [] => Err(NONE_INSTALLED.into()),
+        [only] => Ok(only.udid.clone()),
+        many => {
+            let write =
+                |error: std::io::Error| format!("couldn't write the list of simulators ({error}).");
+            writeln!(out, "Open which simulator?").map_err(write)?;
+            for (at, device) in many.iter().enumerate() {
+                let state = if device.booted() { ", running" } else { "" };
+                writeln!(
+                    out,
+                    "  {}) {} ({}{state})",
+                    at + 1,
+                    device.name,
+                    device.runtime
+                )
+                .map_err(write)?;
+            }
+            write!(out, "Number: ")
+                .and_then(|()| out.flush())
+                .map_err(write)?;
+            let mut line = String::new();
+            input
+                .read_line(&mut line)
+                .map_err(|error| format!("couldn't read your answer ({error})."))?;
+            let answer = line.trim();
+            answer
+                .parse::<usize>()
+                .ok()
+                .and_then(|number| many.get(number.checked_sub(1)?))
+                .map(|device| device.udid.clone())
+                .ok_or_else(|| format!("`{answer}` isn't one of the numbers listed. Run `leaf sim open` again, or give an id from `leaf sim list`."))
+        }
+    }
+}
+
 /// `leaf sim open <udid>`: the device in this Rex pane until it closes.
 fn open(udid: &str, overlay: bool) -> Result<(), String> {
     const KITTY_REQUIRED: &str = "the simulator needs a Kitty graphics terminal such as Rex. In Rex, `leaf sim open --overlay <udid>` can use a floating window instead.";
@@ -1253,8 +1358,16 @@ fn command(args: &[String]) -> Result<(), SimError> {
             println!("{reply}");
             Ok(())
         }
-        ["open", "--overlay", udid] | ["open", udid, "--overlay"] => Ok(open(udid, true)?),
-        ["open", udid] => Ok(open(udid, false)?),
+        ["open", rest @ ..] => {
+            let (overlay, udid) = open_args(rest)?;
+            let udid = match udid {
+                Some(udid) => udid.to_owned(),
+                None => {
+                    choose_device(&open_choices()?, std::io::stdin().lock(), std::io::stderr())?
+                }
+            };
+            Ok(open(&udid, overlay)?)
+        }
         // Unpack the helper and print where, so a release can prove the
         // pane it ships runs, outside Rex.
         ["--check"] => {
@@ -1768,6 +1881,60 @@ mod tests {
             body: Body::ProMax17,
             version: vec![26, 1],
         }
+    }
+
+    #[test]
+    fn open_takes_at_most_one_device_and_one_overlay_in_any_order() {
+        assert_eq!(open_args(&["ABC"]).ok(), Some((false, Some("ABC"))));
+        assert_eq!(open_args(&[]).ok(), Some((false, None)));
+        assert_eq!(
+            open_args(&["--overlay", "ABC"]).ok(),
+            Some((true, Some("ABC")))
+        );
+        assert_eq!(
+            open_args(&["ABC", "--overlay"]).ok(),
+            Some((true, Some("ABC")))
+        );
+        assert_eq!(open_args(&["--overlay"]).ok(), Some((true, None)));
+        for bad in [
+            &["--overlay", "--overlay", "ABC"][..],
+            &["ABC", "DEF"],
+            &["--surface", "ABC"],
+        ] {
+            assert_eq!(open_args(bad), Err(SimError::Usage), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn open_with_no_device_takes_the_only_one_and_asks_which_when_there_are_several() {
+        let phone = |udid: &str, name: &str, state: &str| Device {
+            udid: udid.into(),
+            name: name.into(),
+            state: state.into(),
+            ..device()
+        };
+        let phones = [
+            phone("A1", "iPhone 18 Pro Max", "Shutdown"),
+            phone("B2", "iPhone 17 Pro Max", "Booted"),
+        ];
+        let ask = |devices: &[Device], answer: &str| {
+            let mut shown = Vec::new();
+            let chosen = choose_device(devices, answer.as_bytes(), &mut shown);
+            (chosen, String::from_utf8(shown).unwrap())
+        };
+        assert_eq!(ask(&phones[..1], "").0, Ok("A1".into()));
+        let (chosen, shown) = ask(&phones, "2\n");
+        assert_eq!(chosen, Ok("B2".into()));
+        assert!(shown.contains("1) iPhone 18 Pro Max (iOS 26.1)"));
+        assert!(shown.contains("2) iPhone 17 Pro Max (iOS 26.1, running)"));
+        for bad in ["", "0", "3", "two"] {
+            let (chosen, _) = ask(&phones, bad);
+            assert!(
+                chosen.is_err_and(|e| e.contains("isn't one of the numbers")),
+                "{bad:?}"
+            );
+        }
+        assert!(ask(&[], "").0.is_err());
     }
 
     #[test]

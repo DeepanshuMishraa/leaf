@@ -574,6 +574,16 @@ fn board_command(path: &Path) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    // leaf keeps its config and data under HOME. Windows sets USERPROFILE
+    // instead, and a shell such as PowerShell leaves HOME unset, which would
+    // put them in whatever folder leaf started in.
+    #[cfg(windows)]
+    if std::env::var_os("HOME").is_none_or(|home| home.is_empty())
+        && let Some(profile) = std::env::var_os("USERPROFILE").filter(|p| !p.is_empty())
+    {
+        // SAFETY: nothing else runs yet; leaf starts its threads later.
+        unsafe { std::env::set_var("HOME", profile) };
+    }
     memory::without_large_cache();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let [mode, draft, browser_pane] = args.as_slice()
@@ -660,6 +670,13 @@ fn main() -> ExitCode {
         "font" => readerfont::command(rest),
         #[cfg(target_os = "macos")]
         "sim" | "simulator" => simulator::run(rest),
+        #[cfg(windows)]
+        "sim" | "simulator" => {
+            eprintln!(
+                "leaf: `leaf sim` runs on macOS only, where Xcode's simulators are. In Rex, open a session on a Mac host and use Leaf: Open Simulator… there."
+            );
+            ExitCode::from(1)
+        }
         "voices" => match rest {
             [] => voices_command(None),
             [flag, block] if flag == "--reader" => voices_command(Some(block)),

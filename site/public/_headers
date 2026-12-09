@@ -1,2 +1,7 @@
 /install.sh
   X-Robots-Tag: noindex
+
+# `irm` hands text to `iex` only when the server says it's text.
+/install.ps1
+  Content-Type: text/plain; charset=utf-8
+  X-Robots-Tag: noindex

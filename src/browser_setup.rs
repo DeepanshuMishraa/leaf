@@ -27,6 +27,14 @@ pub fn offer(explicit: bool) -> bool {
         }
         return true;
     }
+    if cfg!(windows) {
+        if explicit {
+            eprintln!(
+                "leaf: Terminal Browser's installer is a bash script for macOS and Linux, so `leaf browser setup` can't run it on Windows. Nothing was installed. leaf opens `terminal-browser` when it's on PATH."
+            );
+        }
+        return !explicit;
+    }
     // The curl installer reads its script from stdin, and older Leaf
     // upgraders pass /dev/null. Read the answer from the terminal itself.
     let tty = io::stderr()
@@ -56,6 +64,11 @@ pub fn post_install() {
         return;
     }
     offer(false);
+    // The installer is a bash script, so there is nothing to set up on Windows.
+    if cfg!(windows) && executable().is_none() {
+        eprintln!("Put `terminal-browser` on `PATH` to try Terminal Browser.");
+        return;
+    }
     let command = if executable().is_some() {
         "leaf browser"
     } else {
