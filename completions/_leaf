@@ -31,6 +31,7 @@ _leaf() {
     'agent:Set up agents, skills and plan review hooks'
     'browser:Open Terminal Browser in this pane'
     'sim:Open and drive iOS and Android simulators'
+    'design:Open and check .leaf designs on a canvas'
     'board:Draw on a whiteboard with the agent'
     'whiteboard:Draw on a whiteboard with the agent'
     'comments:List saved diff comments'
@@ -130,6 +131,20 @@ _leaf() {
           snapshot) _arguments '--device[choose a device]:device ID:' '-i[show interactive elements]' '--diff[show changes]' ;;
           screenshot) _arguments '--device[choose a device]:device ID:' '1:PNG file:_files -g "*.png"' ;;
           *) _arguments '--device[choose a device]:device ID:' ;;
+        esac
+      fi
+      ;;
+    design)
+      if (( CURRENT == 2 )); then
+        _alternative \
+          'actions:action:((new\:"start a design" check\:"list artboards, tokens and problems" tree\:"outline an artboard" comments\:"print the comments" shot\:"save artboards as PNG"))' \
+          'files:design:_files -g "*.leaf"'
+      else
+        case $words[2] in
+          new) _arguments '--title[the design title]:title:' '1:design:_files -g "*.leaf"' ;;
+          comments) _arguments '--json[machine-readable JSON]' '1:design:_files -g "*.leaf"' ;;
+          shot) _arguments '-o[PNG file]:PNG file:_files -g "*.png"' '--canvas[the whole canvas]' '--light[light theme]' '--dark[dark theme]' '1:design:_files -g "*.leaf"' ;;
+          *) _arguments '1:design:_files -g "*.leaf"' ;;
         esac
       fi
       ;;
