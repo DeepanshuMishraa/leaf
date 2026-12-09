@@ -1126,6 +1126,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_second_canvas_on_the_same_design_is_turned_away() {
         let dir = temp("claim");
         let notes = Notes::at(dir.join("comments.json"));

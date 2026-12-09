@@ -866,17 +866,22 @@ impl App {
 
     /// Whether a mouse report is on the design canvas's text rather than its
     /// picture, or the comment box is open and holds the pointer back.
+    /// The terminal row under the mouse, whether it reports cells or pixels.
+    fn cell_row(&self, event: &MouseEvent) -> u16 {
+        if self.pixel_mouse {
+            u16::try_from(u32::from(event.row.wrapping_add(1)) / u32::from(self.cell.1))
+                .unwrap_or(u16::MAX)
+        } else {
+            event.row
+        }
+    }
+
     fn off_picture(&mut self, event: &MouseEvent) -> bool {
         let (cols, rows) = self.size;
         let Pane::Design(chrome) = &self.pane else {
             return false;
         };
-        let row = if self.pixel_mouse {
-            u16::try_from(u32::from(event.row.wrapping_add(1)) / u32::from(self.cell.1))
-                .unwrap_or(u16::MAX)
-        } else {
-            event.row
-        };
+        let row = self.cell_row(event);
         let picture = designchrome::TOP
             ..rows.saturating_sub(designchrome::BOTTOM + chrome.covers(cols, rows));
         let pointing = matches!(
@@ -890,6 +895,24 @@ impl App {
     }
 
     fn mouse(&mut self, event: MouseEvent) {
+        // The wheel over the panel scrolls a long layer card.
+        let down = match event.kind {
+            MouseEventKind::ScrollDown => Some(true),
+            MouseEventKind::ScrollUp => Some(false),
+            _ => None,
+        };
+        if let Some(down) = down {
+            let row = self.cell_row(&event);
+            let (cols, rows) = self.size;
+            if let Pane::Design(chrome) = &mut self.pane {
+                let bottom = rows.saturating_sub(designchrome::BOTTOM);
+                let panel = bottom.saturating_sub(chrome.covers(cols, rows))..bottom;
+                if panel.contains(&row) {
+                    chrome.scroll_panel(down, cols, rows);
+                    return;
+                }
+            }
+        }
         if self.off_picture(&event) {
             return;
         }

@@ -12,7 +12,7 @@
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyEvent, KeyEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -21,7 +21,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget};
 use serde::Deserialize;
 use serde_json::json;
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::mono::Rgb;
 use crate::render::DIM;
@@ -151,6 +151,11 @@ pub struct Chrome {
     /// Every row gets drawn next time, the picture's as blanks, so text
     /// left from an earlier size goes.
     full: bool,
+    /// Lines of the layer card scrolled past, when it's taller than the
+    /// panel can be.
+    scroll: usize,
+    /// The pane's size when last drawn, for scrolling by key.
+    size: (u16, u16),
 }
 
 impl Chrome {
@@ -213,6 +218,15 @@ impl Chrome {
             self.toast = (!toast.text.is_empty()).then(|| (toast.clone(), Instant::now()));
         }
         if ui != self.ui {
+            // Another layer, or its CSS shown or hidden, starts at the top.
+            let card = |ui: &Ui| {
+                ui.card
+                    .as_ref()
+                    .map(|c| (c.title.clone(), c.path.clone(), c.css.is_some()))
+            };
+            if card(&ui) != card(&self.ui) {
+                self.scroll = 0;
+            }
             self.ui = ui;
             self.changed = true;
         }
@@ -238,7 +252,17 @@ impl Chrome {
             return if self.typing() { Key::Taken } else { Key::Page };
         }
         let Some((_, text)) = self.editing.as_mut() else {
-            return Key::Page;
+            let down = match key.code {
+                KeyCode::PageDown => true,
+                KeyCode::PageUp => false,
+                _ => return Key::Page,
+            };
+            let (cols, rows) = self.size;
+            return if self.scroll_panel(down, cols, rows) {
+                Key::Taken
+            } else {
+                Key::Page
+            };
         };
         self.changed = true;
         match text.key(key) {
@@ -286,6 +310,34 @@ impl Chrome {
             .min(self.most_panel_rows(rows))
     }
 
+    /// Whether the panel shows the layer card, the one panel that scrolls.
+    fn scrollable(&self) -> bool {
+        !self.typing() && !self.ui.help && self.ui.card.is_some()
+    }
+
+    /// Scrolls the layer card three lines when it's cut short. False when
+    /// there's nothing to scroll, so the key or wheel goes to the page.
+    pub fn scroll_panel(&mut self, down: bool, cols: u16, rows: u16) -> bool {
+        if !self.scrollable() {
+            return false;
+        }
+        let hidden = self
+            .panel(cols)
+            .len()
+            .saturating_sub(usize::from(self.covers(cols, rows)));
+        if hidden == 0 {
+            return false;
+        }
+        let scroll = if down {
+            (self.scroll + 3).min(hidden)
+        } else {
+            self.scroll.saturating_sub(3)
+        };
+        self.changed |= scroll != self.scroll;
+        self.scroll = scroll;
+        true
+    }
+
     fn most_panel_rows(&self, rows: u16) -> u16 {
         // The picture keeps at least a few rows, and half the pane at most
         // goes to the panel.
@@ -307,11 +359,29 @@ impl Chrome {
         let panel = self.panel(cols);
         let height = self.covers(cols, rows);
         let top = rows - BOTTOM - height;
-        // When the panel is cut short, its first lines go: they're the
-        // heading, and the last ones hold the keys and the cursor.
-        let skip = panel.len().saturating_sub(usize::from(height));
-        Paragraph::new(panel.into_iter().skip(skip).collect::<Vec<_>>())
-            .render(Rect::new(0, top, cols, height), &mut buffer);
+        self.size = (cols, rows);
+        let shown = usize::from(height);
+        let hidden = panel.len().saturating_sub(shown);
+        let lines: Vec<Line<'static>> = if hidden > 0 && self.scrollable() {
+            // The layer card scrolls from its heading down, with a line
+            // saying how much is below.
+            self.scroll = self.scroll.min(hidden);
+            let below = hidden - self.scroll;
+            let mut lines: Vec<_> = panel.into_iter().skip(self.scroll).take(shown).collect();
+            if below > 0 && shown > 1 {
+                lines.truncate(shown - 1);
+                lines.push(Line::from(Span::styled(
+                    format!(" ↓ {} more · scroll here or pgdn", below + 1),
+                    Style::new().fg(DIM),
+                )));
+            }
+            lines
+        } else {
+            // Cut short otherwise, the first lines go: the comment box and
+            // the keys keep their last lines, which hold the cursor.
+            panel.into_iter().skip(hidden).collect()
+        };
+        Paragraph::new(lines).render(Rect::new(0, top, cols, height), &mut buffer);
         // Rows the panel let go of are blanked; the picture covers them
         // again on its next flush.
         let freed = self.covered.saturating_sub(height);
@@ -428,7 +498,7 @@ impl Chrome {
     }
 }
 
-const HELP: [(&str, &str); 12] = [
+const HELP: [(&str, &str); 13] = [
     ("drag", "pan"),
     ("scroll", "zoom, also + and -"),
     ("0 1 f", "fit all, actual size, fit the selection"),
@@ -439,6 +509,7 @@ const HELP: [(&str, &str); 12] = [
         "select its parent; enter its first child, tab the next",
     ),
     ("i", "its CSS"),
+    ("pgup pgdn", "scroll a long layer card, or scroll over it"),
     ("y Y", "copy its HTML or selector"),
     ("c", "comment on it"),
     ("pin", "click a comment's pin to edit or delete it"),
@@ -604,10 +675,20 @@ fn textwrap(text: &str, width: usize) -> Vec<String> {
             }
             line.push_str(word);
             while line.width() > width {
-                let cut: String = fit(&line, width + 1).trim_end_matches('…').to_owned();
-                let rest = line[cut.len()..].to_owned();
-                lines.push(cut);
-                line = rest;
+                // The longest start that fits, and at least one character,
+                // so a word wider than the line always moves on.
+                let mut used = 0;
+                let mut end = 0;
+                for (at, c) in line.char_indices() {
+                    let wide = c.width().unwrap_or(0);
+                    if used + wide > width && end > 0 {
+                        break;
+                    }
+                    used += wide;
+                    end = at + c.len_utf8();
+                }
+                let rest = line.split_off(end);
+                lines.push(std::mem::replace(&mut line, rest));
             }
         }
         lines.push(line);
@@ -723,6 +804,43 @@ mod tests {
             .collect();
         ui(&mut chrome, json!({"card": {"title": "Bio", "css": css}}));
         assert_eq!(chrome.covers(80, 40), 19);
+    }
+
+    #[test]
+    fn a_long_layer_card_starts_at_its_heading_and_scrolls_to_its_last_line() {
+        let mut chrome = Chrome::new(None);
+        let css: Vec<_> = (0..60)
+            .map(|n| json!({"text": format!("a{n}: b;")}))
+            .collect();
+        ui(&mut chrome, json!({"card": {"title": "Bio", "css": css}}));
+        let drawn = |chrome: &mut Chrome| {
+            let mut out = Vec::new();
+            chrome.draw(&mut out, 80, 40).expect("draws");
+            String::from_utf8_lossy(&out).into_owned()
+        };
+        let first = drawn(&mut chrome);
+        assert!(first.contains("Bio"), "the heading shows first");
+        assert!(first.contains("more"), "a line says how much is below");
+        assert!(!first.contains("a59:"));
+        while chrome.scroll_panel(true, 80, 40) && chrome.changed {
+            drawn(&mut chrome);
+        }
+        let last = drawn(&mut chrome);
+        assert!(last.contains("a59:"), "the last declaration can be reached");
+        assert!(!last.contains("more"));
+        assert!(chrome.scroll_panel(false, 80, 40));
+        // Another layer starts at the top again.
+        ui(&mut chrome, json!({"card": {"title": "Name", "css": []}}));
+        assert_eq!(chrome.scroll, 0);
+    }
+
+    #[test]
+    fn wrapping_always_moves_on_even_through_a_run_of_ellipses() {
+        let text = "…".repeat(200);
+        let lines = textwrap(&text, 78);
+        assert_eq!(lines.concat(), text);
+        assert!(lines.iter().all(|l| l.width() <= 78));
+        assert_eq!(textwrap("abcdef", 4), ["abcd", "ef"]);
     }
 
     #[test]

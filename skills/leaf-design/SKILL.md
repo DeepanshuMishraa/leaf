@@ -68,7 +68,7 @@ The person watches the design on the canvas, not in your messages. **Always open
    leaf design designs/<name>.leaf
    ```
 
-   In Rex, tmux or Herdr this opens the canvas in a pane beside yours and returns at once. If the canvas is already open, it says so, and running it again is harmless. From here on, every save shows on the canvas by itself.
+   In Rex or Herdr this opens the canvas in a pane beside yours and returns at once. In tmux it can't: ask the person to open it in Rex or Herdr, outside tmux. If the canvas is already open, it says so, and running it again is harmless. From here on, every save shows on the canvas by itself.
 3. Write the design. Save as you go: the person watches it fill in.
 4. Check it: `leaf design check designs/<name>.leaf` lists the artboards and tokens and warns about tokens you used but didn't define.
 5. Look at what you made: `leaf design shot designs/<name>.leaf` saves one PNG per artboard beside the file (`<name>-<artboard>.png`). Read them and fix what looks wrong.

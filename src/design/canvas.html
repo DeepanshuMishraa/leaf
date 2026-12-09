@@ -299,7 +299,7 @@ window.addEventListener("error", (e) => {
     if (Array.isArray(doc.comments)) state.comments = doc.comments;
     // Each load of this page is a new page to leaf. Its saves count from
     // zero, and leaf refuses saves the last page left queued.
-    if (typeof doc.page === "number") {
+    if (typeof doc.page === "number" && doc.page >= state.page) {
       state.page = doc.page;
       state.seq = typeof doc.seq === "number" ? doc.seq : 0;
     }
