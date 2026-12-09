@@ -200,12 +200,11 @@ impl Design {
 /// The layers of artboard `id` in `source`, outermost first.
 pub fn outline(source: &str, id: &str) -> Option<Vec<Layer>> {
     let document = Document::from(source);
-    let node = document
+    let node = *document
         .select("leaf-artboard")
         .nodes()
         .iter()
-        .find(|node| node.attr("id").is_some_and(|value| &*value == id))?
-        .clone();
+        .find(|node| node.attr("id").is_some_and(|value| &*value == id))?;
     let mut layers = Vec::new();
     for child in node.element_children() {
         collect(&child, 0, &mut layers);
