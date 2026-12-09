@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `leaf design <file.leaf>` opens a design canvas pane on macOS. Your agent writes HTML and CSS designs, several takes side by side, and the canvas reloads as the file changes. Click a layer to inspect its spacing, colors and tokens, press `c` to comment on it, and `S` to send every comment to the agent. `leaf design new`, `check`, `tree`, `comments` and `shot` help the agent write and check designs, and the new `leaf-design` skill teaches it the format.
+- `leaf design <file.leaf>` opens a design canvas pane on macOS. Your agent writes HTML and CSS designs, several takes side by side, and the canvas reloads as the file changes. Click a layer to inspect its spacing, colors and tokens, press `c` to comment on it, and `S` to send every comment to the agent. `leaf design new`, `check`, `tree`, `comments` and `shot` help the agent write and check designs, and the new `leaf-design` skill teaches it the format (#155).
 
 - Zoom into SVGs, photos and original-layout Office pages with `+` or `=`, zoom out with `-`, and reset with `0`. In Rex, `cmd++` and `cmd+-` also zoom the image. Scroll to zoom a standalone picture and drag to pan. In kitty-graphics terminals the picture is sent once, and zooming or panning only moves the part shown instead of a new image each step. The reader sends the image and text together when the pane resizes (#152).
 
