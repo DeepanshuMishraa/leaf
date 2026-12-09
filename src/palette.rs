@@ -73,6 +73,10 @@ pub fn documents(path: &str, recent: Option<&[(String, usize)]>) -> Result<Listi
         if items.len() == RECENT {
             break;
         }
+        // Recents are kept under the canonical name, which starts with `\\?\`
+        // on Windows. The folder's rows don't, so a file would show twice.
+        #[cfg(windows)]
+        let target = &plain(target.into()).to_string_lossy().into_owned();
         if !picker::is_link(target) && !Path::new(target).is_file() {
             continue;
         }
@@ -316,6 +320,21 @@ mod tests {
         assert!(
             matches!(listing, Listing::Folder { ref title, .. } if title.starts_with("Open Document · "))
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_recent_document_saved_under_its_verbatim_windows_name_shows_once() {
+        let dir = tree("verbatim");
+        let notes = dir.join("notes.md").display().to_string();
+        let verbatim = format!(r"\\?\{notes}");
+        let listing = documents(&dir.display().to_string(), Some(&[(verbatim, 40)])).unwrap();
+        let opens: Vec<_> = ids(&listing)
+            .into_iter()
+            .filter(|id| id.ends_with("notes.md"))
+            .collect();
+        assert_eq!(opens, [format!("open:{notes}")]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

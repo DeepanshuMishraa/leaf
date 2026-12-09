@@ -64,6 +64,11 @@ pub fn post_install() {
         return;
     }
     offer(false);
+    // The installer is a bash script, so there is nothing to set up on Windows.
+    if cfg!(windows) && executable().is_none() {
+        eprintln!("Put `terminal-browser` on `PATH` to try Terminal Browser.");
+        return;
+    }
     let command = if executable().is_some() {
         "leaf browser"
     } else {

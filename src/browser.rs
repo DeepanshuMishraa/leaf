@@ -529,6 +529,12 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
+    if cfg!(windows) {
+        eprintln!(
+            "leaf: terminal-browser is missing from PATH. `leaf browser setup` can't install it on Windows. Put `terminal-browser` on PATH, then run `leaf browser` again."
+        );
+        return ExitCode::FAILURE;
+    }
     if !cfg!(target_os = "macos") {
         eprintln!(
             "leaf: terminal-browser is missing from PATH and the user install directory. Run `leaf browser setup` to install it."

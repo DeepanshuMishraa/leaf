@@ -204,9 +204,18 @@ pub(crate) fn find_executable(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
     if path.components().count() != 1 || path.file_name() != Some(path.as_os_str()) {
         return is_executable(path).then(|| path.to_owned());
     }
-    dirs.iter()
-        .map(|dir| dir.join(path))
-        .find(|path| is_executable(path))
+    dirs.iter().find_map(|dir| {
+        // Windows programs are `name.exe`, and callers name them without it.
+        #[cfg(windows)]
+        if path.extension().is_none() {
+            let exe = dir.join(path).with_extension("exe");
+            if is_executable(&exe) {
+                return Some(exe);
+            }
+        }
+        let path = dir.join(path);
+        is_executable(&path).then_some(path)
+    })
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -1175,6 +1184,23 @@ pub fn block_open(block: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_on_the_windows_path_is_found_by_its_name_without_exe() {
+        let dir = std::env::temp_dir().join(format!("leaf-find-exe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("tool.exe"), "").unwrap();
+        let dirs = [dir.clone()];
+        assert_eq!(find_executable(&dirs, "tool"), Some(dir.join("tool.exe")));
+        assert_eq!(
+            find_executable(&dirs, "tool.exe"),
+            Some(dir.join("tool.exe"))
+        );
+        assert_eq!(find_executable(&dirs, "other"), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let pairs: Vec<(String, String)> = pairs

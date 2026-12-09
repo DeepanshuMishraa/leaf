@@ -243,7 +243,9 @@ function M.setup(opts)
         if text:match("^[Hh][Tt][Tt][Pp][Ss]?://") then return text end
         if text == "" then return nil, "cancelled" end
         local first = text:sub(1, 1)
-        local absolute = first == "/" or first == "~" or first == "\\" or text:match("^%a:[/\\]") ~= nil
+        -- On Unix a backslash is part of a file name, and `a:` is a folder name.
+        local absolute = first == "/" or first == "~"
+          or (WINDOWS and (first == "\\" or text:match("^%a:[/\\]") ~= nil))
         next_path = absolute and text or (listing.dir .. "/" .. text)
       elseif answer:sub(1, 4) == "dir:" then
         next_path = answer:sub(5)

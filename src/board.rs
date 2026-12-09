@@ -55,16 +55,7 @@ impl BoardVersion {
             Err(cause) => return Err(cause),
         };
         let before = file.metadata()?;
-        let mut hash = Sha256::new();
-        let mut bytes = [0; 8192];
-        loop {
-            match file.read(&mut bytes) {
-                Ok(0) => break,
-                Ok(n) => hash.update(&bytes[..n]),
-                Err(cause) if cause.kind() == io::ErrorKind::Interrupted => continue,
-                Err(cause) => return Err(cause),
-            }
-        }
+        let digest = Self::digest(&mut file)?;
         let after = std::fs::metadata(path)?;
         #[cfg(unix)]
         let stamp = |meta: &std::fs::Metadata| {
@@ -94,7 +85,30 @@ impl BoardVersion {
                 "the board changed while it was being checked",
             ));
         }
-        Ok(Self::Contents(hash.finalize().into()))
+        // Windows doesn't update the write time until the writer closes its
+        // handle, so a write of the same size that lands during the first
+        // pass can leave the stamp as it was. Reading again shows it.
+        #[cfg(windows)]
+        if Self::digest(&mut std::fs::File::open(path)?)? != digest {
+            return Err(io::Error::other(
+                "the board changed while it was being checked",
+            ));
+        }
+        Ok(Self::Contents(digest))
+    }
+
+    fn digest(file: &mut std::fs::File) -> io::Result<[u8; 32]> {
+        let mut hash = Sha256::new();
+        let mut bytes = [0; 8192];
+        loop {
+            match file.read(&mut bytes) {
+                Ok(0) => break,
+                Ok(n) => hash.update(&bytes[..n]),
+                Err(cause) if cause.kind() == io::ErrorKind::Interrupted => continue,
+                Err(cause) => return Err(cause),
+            }
+        }
+        Ok(hash.finalize().into())
     }
 }
 
