@@ -227,6 +227,8 @@ leaf pr owner/repo#12
 
 Tabs for summary, timeline, comments, code and checks. Merge, approve, comment, close and re-run jobs from the terminal. Needs `gh` signed in.
 
+In Rex, the tab and session picker show the open pull request's state: a spinner while checks run, an error when one fails, blocked when it conflicts with or is behind its base, and done when it's ready to merge. leaf reads the pull request again every 10 seconds, so the state follows CI.
+
 ### Forgejo
 
 Forgejo does not require `gh`. In a Forgejo checkout, `leaf pr` lists that repository's pull requests and issues. `leaf pr 12` opens a pull request; a full `/pulls/12` or `/issues/12` link works from any folder. Browse the summary, timeline, comments and diff. Forgejo is read-only in Leaf, and its checks are not loaded yet. Press `o` to open the item in your browser.

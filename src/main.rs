@@ -89,6 +89,7 @@ mod prefs;
 mod prkeys;
 mod prmedia;
 mod progress;
+mod prstatus;
 mod prview;
 mod readerfont;
 mod readerkeys;

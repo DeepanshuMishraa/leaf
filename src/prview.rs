@@ -51,6 +51,7 @@ use crate::pr::{
 };
 use crate::prkeys::{PrAction, PrListAction};
 use crate::prmedia::{self, Gallery, Shown};
+use crate::prstatus;
 use crate::render::{self, DIM, Figure};
 use crate::usage;
 use crate::video::PlayFailed;
@@ -1018,6 +1019,9 @@ struct App {
     now: i64,
     /// The keys it answers to, as `[keys.pr_list]` and `[keys.pr]` set them.
     keys: KeysConfig,
+    /// The program status record last sent to Rex, so it's sent only when it
+    /// changes. `None` while there's none, or outside Rex.
+    status: Option<String>,
 }
 
 /// Runs the pull request viewer until it's closed.
@@ -1056,12 +1060,17 @@ pub fn run(
         gallery,
         now: pr::now(),
         keys,
+        status: None,
     };
     match start {
         Start::List => app.open_list(),
         Start::Item(pr, kind) => app.open_page(pr, kind),
     }
     let result = setup.and_then(|_| app.event_loop(&mut terminal));
+    // Nothing watches the pull request once leaf quits.
+    if app.status.is_some() {
+        send_status(&prstatus::clearing());
+    }
     let _ = app.gallery.clear();
     let _ = execute!(io::stdout(), DisableMouseCapture);
     ratatui::restore();
@@ -1599,6 +1608,24 @@ impl App {
         }
     }
 
+    /// Tells Rex about the open pull request shown: its checks and whether it
+    /// can be merged. The record goes when the list or anything else is shown.
+    fn report_status(&mut self) {
+        if !crate::agent::inside_rex() {
+            return;
+        }
+        let shown = match self.page.as_ref().map(|p| &p.detail) {
+            Some(Load::Ready(detail)) => prstatus::Report::of(detail)
+                .map(|report| report.sequence(&format!("#{} {}", detail.pr.number, detail.title))),
+            _ => None,
+        };
+        if shown == self.status {
+            return;
+        }
+        send_status(shown.as_deref().unwrap_or(&prstatus::clearing()));
+        self.status = shown;
+    }
+
     fn event_loop(&mut self, terminal: &mut DefaultTerminal) -> io::Result<()> {
         loop {
             while let Ok(msg) = self.rx.try_recv() {
@@ -1616,6 +1643,7 @@ impl App {
             }
             self.prefetch();
             self.poll();
+            self.report_status();
             self.now = pr::now();
             // Following the theme reads a reply from stdin, so only with no key waiting.
             let idle = !event::poll(Duration::ZERO)?;
@@ -2501,6 +2529,13 @@ fn copy(text: &str) {
     let encoded = base64::engine::general_purpose::STANDARD.encode(text);
     let mut out = io::stdout();
     let _ = write!(out, "\x1b]52;c;{encoded}\x07").and_then(|_| out.flush());
+}
+
+/// Writes a program status sequence. A failed write only leaves Rex's
+/// indicator stale; the view carries on.
+fn send_status(sequence: &str) {
+    let mut out = io::stdout();
+    let _ = out.write_all(sequence.as_bytes()).and_then(|_| out.flush());
 }
 
 fn state_color(state: State) -> Color {
@@ -5299,6 +5334,7 @@ mod tests {
             gallery: Gallery::plain(),
             now: 0,
             keys: KeysConfig::default(),
+            status: None,
         }
     }
 
