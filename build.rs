@@ -41,6 +41,7 @@ const HELPERS: [Helper; 5] = [
         sources: &[
             "src/pane.swift",
             "src/rex-layout.swift",
+            "src/scrcpy.swift",
             "src/simulator.swift",
             "src/simagent.swift",
             "src/pane-output.swift",

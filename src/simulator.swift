@@ -1139,7 +1139,9 @@ final class AndroidDisplay {
     private let textures: MTKTextureLoader?
     // Owned by the capture queue.
     private var stream: AndroidFrameStream?
+    private var scrcpy: ScrcpyFrameStream?
     private var triedStreaming = false
+    private var triedScrcpy = false
     private var decorationDeadline: TimeInterval?
     private var nextDecorationCheck: TimeInterval = -.infinity
     private var lastADBFrameAt: TimeInterval = -.infinity
@@ -1186,15 +1188,25 @@ final class AndroidDisplay {
 
     func frame() -> MTLTexture? {
         let now = ProcessInfo.processInfo.systemUptime
-        if !triedStreaming, now >= nextDecorationCheck {
-            let deadline = decorationDeadline ?? now + 60
-            decorationDeadline = deadline
-            nextDecorationCheck = now + 1
-            if now >= deadline {
+        let isEmulator = id.hasPrefix("android-")
+        if !triedStreaming {
+            if isEmulator {
+                if now >= nextDecorationCheck {
+                    let deadline = decorationDeadline ?? now + 60
+                    decorationDeadline = deadline
+                    nextDecorationCheck = now + 1
+                    if now >= deadline {
+                        triedStreaming = true
+                    } else if Self.makeScreenDecorationsTransparent(command: { run(adb, ["-s", serial, "shell", $0]) }) {
+                        triedStreaming = true
+                        stream = try? AndroidFrameStream(leaf: leaf, id: id)
+                    }
+                }
+            } else {
+                // Non-emulator ADB devices don't expose emulator gRPC; hide
+                // screen decorations best-effort and stream via scrcpy-server.
+                _ = Self.makeScreenDecorationsTransparent(command: { run(adb, ["-s", serial, "shell", $0]) })
                 triedStreaming = true
-            } else if Self.makeScreenDecorationsTransparent(command: { run(adb, ["-s", serial, "shell", $0]) }) {
-                triedStreaming = true
-                stream = try? AndroidFrameStream(leaf: leaf, id: id)
             }
         }
         if let stream {
@@ -1212,6 +1224,25 @@ final class AndroidDisplay {
             if !alive {
                 stream.stop()
                 self.stream = nil
+            }
+        }
+        // Start scrcpy-server for non-emulator ADB devices, or as a fast
+        // fallback when an emulator wasn't booted with gRPC.
+        if triedStreaming && stream == nil && !triedScrcpy {
+            triedScrcpy = true
+            if let metal {
+                scrcpy = ScrcpyFrameStream(adb: adb, serial: serial, metal: metal)
+            }
+        }
+        if let scrcpy {
+            let (tex, active, alive) = scrcpy.take()
+            if let tex {
+                lastFrame = tex
+            }
+            if alive && active, let lastFrame { return lastFrame }
+            if !alive {
+                scrcpy.stop()
+                self.scrcpy = nil
             }
         }
         if now - lastADBFrameAt < 0.1 { return lastFrame }
@@ -1320,6 +1351,8 @@ final class AndroidDisplay {
         frames.async {
             self.stream?.stop()
             self.stream = nil
+            self.scrcpy?.stop()
+            self.scrcpy = nil
         }
     }
 
