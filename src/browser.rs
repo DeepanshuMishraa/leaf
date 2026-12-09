@@ -12,6 +12,7 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, IsTerminal, Write};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
@@ -462,6 +463,22 @@ enum WebKitMode {
     Check,
 }
 
+/// Replaces leaf with `command`, returning only the error that stopped it.
+#[cfg(unix)]
+fn run_in_place(command: &mut Command) -> std::io::Error {
+    command.exec()
+}
+
+/// Windows can't replace a process, so leaf waits for `command` and exits
+/// with its status.
+#[cfg(not(unix))]
+fn run_in_place(command: &mut Command) -> std::io::Error {
+    match command.status() {
+        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+        Err(error) => error,
+    }
+}
+
 pub fn run(args: &[String]) -> ExitCode {
     if args == ["setup"] || args == ["install"] {
         return ExitCode::from(u8::from(!crate::browser_setup::offer(true)));
@@ -501,10 +518,10 @@ pub fn run(args: &[String]) -> ExitCode {
                     Err(error) => error,
                 }
             }
-            Ok(None) => command.exec(),
+            Ok(None) => run_in_place(&mut command),
             Err(error) => {
                 eprintln!("leaf: couldn't start the browser question panel ({error}).");
-                command.exec()
+                run_in_place(&mut command)
             }
         };
         if error.kind() != ErrorKind::NotFound {
