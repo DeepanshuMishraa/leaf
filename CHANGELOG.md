@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.21.1
 
 - In Rex, `leaf pr` reports the open pull request with a program status record. The tab shows a spinner while its checks run, an error when one fails, blocked when it conflicts with or is behind its base, and done when it's ready to merge. The record goes when you return to the list or quit (#164).
 - The whiteboard is sharp when `leaf board` starts in a split Rex has just opened. It measured the pane's cells once at start, while the new split still reported 8×16 pixels per cell, and painted at that size on a Retina display. It now measures them again each time the pane resizes (#163).
