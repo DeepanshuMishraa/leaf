@@ -100,6 +100,95 @@ impl Encoded {
             &to_rgb(bgra, width as usize, height as usize)?,
         )
     }
+
+    /// Premultiplied BGRA pixels that may be see-through, as the window
+    /// server keeps a clear window. Sent as RGB when every pixel is opaque,
+    /// else as straight RGBA, so the terminal's background shows through.
+    pub fn bgra_see_through(width: u32, height: u32, bgra: &[u8]) -> Option<Encoded> {
+        if bgra.as_chunks::<4>().0.iter().all(|p| p[3] == u8::MAX) {
+            return Encoded::bgra(width, height, bgra);
+        }
+        let pixels = u64::from(width) * u64::from(height);
+        if width == 0
+            || height == 0
+            || !bgra.len().is_multiple_of(4)
+            || bgra.len() as u64 / 4 != pixels
+        {
+            return None;
+        }
+        Encoded::new(
+            width,
+            height,
+            32,
+            &to_straight_rgba(bgra, width as usize, height as usize)?,
+        )
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn to_straight_rgba(bgra: &[u8], _: usize, _: usize) -> Option<Vec<u8>> {
+    let mut rgba = Vec::with_capacity(bgra.len());
+    for &[b, g, r, a] in bgra.as_chunks::<4>().0 {
+        let straight = |c: u8| match a {
+            0 => 0,
+            _ => ((u16::from(c) * 255 + u16::from(a) / 2) / u16::from(a)).min(255) as u8,
+        };
+        rgba.extend_from_slice(&[straight(r), straight(g), straight(b), a]);
+    }
+    Some(rgba)
+}
+
+/// Two passes of vImage over the strip: undo the premultiplying, then put
+/// the channels in RGBA order. Both work in place on one copy. The RGBA
+/// unpremultiply serves BGRA too: it only needs alpha last.
+#[cfg(target_os = "macos")]
+fn to_straight_rgba(bgra: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    struct Buffer {
+        data: *mut c_void,
+        height: usize,
+        width: usize,
+        row_bytes: usize,
+    }
+
+    #[link(name = "Accelerate", kind = "framework")]
+    unsafe extern "C" {
+        fn vImageUnpremultiplyData_RGBA8888(
+            src: *const Buffer,
+            dst: *const Buffer,
+            flags: u32,
+        ) -> isize;
+        fn vImagePermuteChannels_ARGB8888(
+            src: *const Buffer,
+            dst: *const Buffer,
+            map: *const u8,
+            flags: u32,
+        ) -> isize;
+    }
+
+    const DO_NOT_TILE: u32 = 16;
+    let mut rgba = bgra.to_vec();
+    let buffer = Buffer {
+        data: rgba.as_mut_ptr().cast(),
+        height,
+        width,
+        row_bytes: width * 4,
+    };
+    // B, G, R, A to R, G, B, A.
+    let order = [2u8, 1, 0, 3];
+    // SAFETY: `buffer` covers exactly the initialized bytes of `rgba`, which
+    // Encoded::bgra_see_through sized to width × height pixels. Both calls
+    // may work in place.
+    unsafe {
+        if vImageUnpremultiplyData_RGBA8888(&buffer, &buffer, DO_NOT_TILE) != 0
+            || vImagePermuteChannels_ARGB8888(&buffer, &buffer, order.as_ptr(), DO_NOT_TILE) != 0
+        {
+            return None;
+        }
+    }
+    Some(rgba)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -403,6 +492,34 @@ mod tests {
             .read_to_end(&mut raw)
             .unwrap();
         assert_eq!(raw, pixels.into_raw());
+    }
+
+    #[test]
+    fn see_through_pixels_keep_their_alpha_and_lose_the_premultiplying() {
+        use std::io::Read as _;
+        let decode = |encoded: &Encoded| {
+            let compressed = base64::engine::general_purpose::STANDARD
+                .decode(&encoded.base64)
+                .unwrap();
+            let mut raw = Vec::new();
+            flate2::read::ZlibDecoder::new(compressed.as_slice())
+                .read_to_end(&mut raw)
+                .unwrap();
+            raw
+        };
+        // Opaque blue, half-clear red (premultiplied), and clear.
+        let clear =
+            Encoded::bgra_see_through(3, 1, &[200, 0, 0, 255, 0, 0, 64, 128, 0, 0, 0, 0]).unwrap();
+        assert_eq!(clear.format, 32);
+        let raw = decode(&clear);
+        assert_eq!(raw[..4], [0, 0, 200, 255]);
+        // 64 of 128 is half: 127 or 128, depending on rounding.
+        assert!((127..=128).contains(&raw[4]), "{raw:?}");
+        assert_eq!(raw[5..], [0, 0, 128, 0, 0, 0, 0]);
+        // A row with nothing clear in it stays the smaller RGB.
+        let opaque = Encoded::bgra_see_through(1, 1, &[1, 2, 3, 255]).unwrap();
+        assert_eq!(opaque.format, 24);
+        assert_eq!(decode(&opaque), [3, 2, 1]);
     }
 
     #[test]

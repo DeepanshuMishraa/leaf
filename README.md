@@ -252,6 +252,21 @@ An Excalidraw-compatible board in the terminal. `@` asks your agent, which draws
 
 If the file changes on disk while you edit, leaf keeps that file and switches to a separate `.excalidraw` draft beside it. The footer names the draft, and leaf prints its path when you quit. If the draft can't be written, make the board's folder writable and press `q` to retry and quit.
 
+## Design canvas
+
+```sh
+leaf design new hero.leaf     # tokens and two starter artboards
+leaf design hero.leaf         # open the canvas (macOS)
+```
+
+Your agent writes designs as `.leaf` files: plain HTML and CSS, with design tokens in `<style data-leaf-tokens>` and each screen in a `<leaf-artboard id="…" width="…">`. Artboards with the same `group` sit in one row, so several takes line up side by side. `leaf design` opens them on a canvas pane, beside the agent when the agent runs it. The canvas reloads when the file changes.
+
+Scroll to zoom at the pointer, drag to pan, `+` and `-` to zoom, `0` to fit everything and `]` to step through artboards. Click a layer to inspect its size, spacing, colors and the tokens behind them; `i` shows its CSS rules. `esc` selects the parent, `enter` the first child and `tab` the next sibling. `c` opens a comment box on the selected layer: `enter` saves, `alt+enter` starts a new line and `esc` cancels. `S` sends every new comment to the agent in one message, with each layer's selector, HTML and styles. `?` lists every key.
+
+The title, zoom, layer details, comment box and messages are terminal text, in your terminal's font and theme. The canvas is see-through: the terminal's own background shows behind the artboards.
+
+`leaf design check` lists artboards, tokens and problems, `leaf design tree` outlines an artboard's layers, `leaf design comments` prints the comments, and `leaf design shot` saves artboards as PNG (macOS). Scripts in a design don't run.
+
 ## Choose an agent for questions
 
 Run `leaf agents` or **Leaf: Choose Agent…** in Rex. **Any agent pane**
