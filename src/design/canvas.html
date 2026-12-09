@@ -147,7 +147,7 @@
   <div id="toast"></div>
   <div id="composer">
     <div class="on" id="on-what"></div>
-    <textarea id="note" placeholder="What should change?" spellcheck="true"></textarea>
+    <textarea id="note" placeholder="What should change?" spellcheck="true" maxlength="4000"></textarea>
     <div class="bar">
       <span class="keys">↵ save · ⇧↵ new line · esc</span>
       <button id="note-del" hidden>Delete</button>
@@ -185,6 +185,8 @@ window.addEventListener("error", (e) => {
   const stage = $("stage"), world = $("world"), overlay = $("overlay"), card = $("card");
   const native = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.leafDesign;
   const post = (message) => { if (native) native.postMessage(message); };
+  // The longest note leaf keeps, in characters. Matches NOTE_LIMIT in designnotes.rs.
+  const NOTE_LIMIT = 4000;
   const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
 
   // ---- State -------------------------------------------------------------
@@ -886,7 +888,9 @@ window.addEventListener("error", (e) => {
     dirty();
   }
   function saveComposer() {
-    const text = noteEl.value.trim(), editing = state.editing;
+    // leaf keeps 4000 characters of a note, so the canvas keeps the same, and
+    // a delivered note still matches the one here when the reply comes back.
+    const text = Array.from(noteEl.value.trim()).slice(0, NOTE_LIMIT).join(""), editing = state.editing;
     if (!editing) return;
     if (editing.id) {
       const comment = state.comments.find((c) => c.id === editing.id);
@@ -1122,7 +1126,13 @@ window.addEventListener("error", (e) => {
       move({ x: -b.x, y: -b.y, z: 1 }, false);
       // The helper calls this after resizing to the artboard: artboards
       // sized by the viewport above it may have moved it.
-      window.__leafDesignAnchor = () => { layoutBoards(); move({ x: -b.x, y: -b.y, z: 1 }, false); };
+      // It also returns the artboard's size then, since one sized by the
+      // viewport has grown with it.
+      window.__leafDesignAnchor = () => {
+        layoutBoards();
+        move({ x: -b.x, y: -b.y, z: 1 }, false);
+        return { width: Math.ceil(b.w), height: Math.ceil(b.h) };
+      };
       await frames();
       post({ shot: { width: Math.ceil(b.w), height: Math.ceil(b.h) } });
     } else {

@@ -88,11 +88,25 @@ final class DesignShot: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         let size = NSSize(width: width, height: height)
         window.setContentSize(size)
         web.frame = NSRect(origin: .zero, size: size)
-        // Artboards sized by the viewport move when it grows, so the page
-        // puts the camera back on its artboard, then gets a turn to draw.
-        let settle = "(window.__leafDesignAnchor && window.__leafDesignAnchor(), new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))"
-        web.evaluateJavaScript(settle) { [weak self] _, _ in
-            self?.snapshot(size)
+        // Artboards sized by the viewport move and grow when it does. Once the
+        // page has the new size, it puts the camera back on its artboard,
+        // measures it again, and gets a turn to draw.
+        let settle = """
+            const frames = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+            await frames();
+            const measured = window.__leafDesignAnchor ? window.__leafDesignAnchor() : null;
+            await frames();
+            return measured;
+            """
+        web.callAsyncJavaScript(settle, arguments: [:], in: nil, in: .page) { [weak self] result in
+            guard let self else { return }
+            if case .success(let value) = result, let measured = value as? [String: Any],
+               let nowWidth = (measured["width"] as? NSNumber).map({ CGFloat(truncating: $0) }),
+               let nowHeight = (measured["height"] as? NSNumber).map({ CGFloat(truncating: $0) }),
+               nowWidth != width || nowHeight != height {
+                DesignShot.fail("leaf: the artboard measured \(Int(width))x\(Int(height)) pixels, then \(Int(nowWidth))x\(Int(nowHeight)) once the window was that size, because part of it is sized by the window (`vh`, `vw` or `%` of the page). No picture was saved. Give the artboard a fixed height, or size its layers without window units.")
+            }
+            self.snapshot(size)
         }
     }
 

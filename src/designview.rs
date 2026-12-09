@@ -683,15 +683,22 @@ impl Session {
         // Comments and the agent come once. After that the canvas holds the
         // comments, and a reload of the file must not undo an edit in flight.
         if first {
-            let comments = self.notes.load().unwrap_or_else(|error| {
-                eprintln!("leaf: {error}");
-                Vec::new()
-            });
+            // A reloaded page carries on from `seq`, so its saves aren't taken
+            // for ones older than its last page's. Read it with the comments
+            // under one lock, or a save landing between the two would give
+            // the page old comments with a new `seq`, and its next save would
+            // drop that save's comments.
+            let (comments, seq) = {
+                let applied = self.applied.lock();
+                let comments = self.notes.load().unwrap_or_else(|error| {
+                    eprintln!("leaf: {error}");
+                    Vec::new()
+                });
+                (comments, applied.map_or(0, |applied| *applied))
+            };
             doc["comments"] = json!(comments);
+            doc["seq"] = json!(seq);
             doc["agent"] = json!(self.agent_name());
-            // A reloaded page carries on from here, so its saves aren't
-            // taken for ones older than its last page's.
-            doc["seq"] = json!(self.applied.lock().map_or(0, |applied| *applied));
         }
         json!({"design": {"doc": doc}})
     }
@@ -704,16 +711,24 @@ impl Session {
     }
 
     /// Keeps `comments` unless newer ones were kept already.
+    ///
+    /// A comment already stored as sent stays sent while its note is the
+    /// same. A save the page made before a send finished still has those
+    /// comments unsent, and would otherwise undo the send's marks.
     fn keep(&self, seq: u64, comments: Vec<Comment>) -> Result<Vec<Comment>, String> {
         let mut applied = self
             .applied
             .lock()
             .map_err(|_| "the comment store is unavailable after an earlier failure".to_owned())?;
+        let stored = self.notes.load().map_err(|e| e.to_string())?;
         if seq < *applied {
-            return self.notes.load().map_err(|e| e.to_string());
+            return Ok(stored);
         }
         *applied = seq;
-        self.notes.save(comments).map_err(|e| e.to_string())
+        let sent: Vec<Comment> = stored.into_iter().filter(|c| c.sent).collect();
+        self.notes
+            .save(designnotes::mark_delivered(comments, &sent))
+            .map_err(|e| e.to_string())
     }
 
     fn send(&self, seq: u64, comments: Vec<Comment>) -> Value {
@@ -925,6 +940,29 @@ mod tests {
         let stored = session.notes.load().expect("loads");
         let sent: Vec<(&str, bool)> = stored.iter().map(|c| (c.id.as_str(), c.sent)).collect();
         assert_eq!(sent, [("a", true), ("b", false)]);
+        let _ = session.notes.save(Vec::new());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_save_made_before_a_send_finished_keeps_its_sent_marks_until_the_note_changes() {
+        let dir = temp("late");
+        let session = session(&dir);
+        let first = session.keep(1, vec![note("a", "Bigger")]).expect("keeps");
+        session.mark_delivered(&first).expect("marks");
+        // The page saved B before the send's reply reached it, so A is unsent here.
+        session
+            .keep(2, vec![note("a", "Bigger"), note("b", "Bluer")])
+            .expect("keeps");
+        let stored = session.notes.load().expect("loads");
+        let sent: Vec<(&str, bool)> = stored.iter().map(|c| (c.id.as_str(), c.sent)).collect();
+        assert_eq!(sent, [("a", true), ("b", false)]);
+        // An edit makes it a new note, to send again.
+        session
+            .keep(3, vec![note("a", "Smaller"), note("b", "Bluer")])
+            .expect("keeps");
+        let stored = session.notes.load().expect("loads");
+        assert!(!stored[0].sent);
         let _ = session.notes.save(Vec::new());
         let _ = std::fs::remove_dir_all(dir);
     }
