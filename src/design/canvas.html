@@ -9,11 +9,10 @@
     color-scheme: light dark;
     --ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
     --mono: ui-monospace, "SF Mono", Menlo, monospace;
-    --canvas: #e9e9e7;
-    --panel: #ffffff;
-    --panel-2: #f6f6f4;
-    --line: #00000014;
-    --line-2: #00000024;
+    --canvas: #e8e8e6;
+    --card: #fffffff5;
+    --card-solid: #ffffff;
+    --line: #0000001a;
     --text: #1d1d1b;
     --text-2: #6b6b67;
     --text-3: #9a9a95;
@@ -23,260 +22,154 @@
     --sent: #8d8d88;
     --good: #23a55a;
     --bad: #e5484d;
-    --shadow: 0 8px 28px #0000001f, 0 1px 3px #00000014;
+    --shadow: 0 6px 24px #0000001f, 0 1px 3px #00000014;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --canvas: #1b1b1c;
-      --panel: #242426;
-      --panel-2: #2c2c2f;
-      --line: #ffffff12;
-      --line-2: #ffffff22;
+      --card: #262628f5;
+      --card-solid: #262628;
+      --line: #ffffff17;
       --text: #ececea;
       --text-2: #a3a39f;
       --text-3: #75756f;
       --accent: #3ba0ff;
       --accent-soft: #3ba0ff26;
-      --shadow: 0 10px 32px #00000066, 0 1px 3px #00000040;
+      --shadow: 0 8px 28px #00000066, 0 1px 3px #00000040;
     }
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; overflow: hidden; background: var(--canvas); color: var(--text);
     font: 12px/1.4 var(--ui); -webkit-font-smoothing: antialiased; user-select: none; -webkit-user-select: none; }
-  button { font: inherit; color: inherit; }
-  #app { position: fixed; inset: 0; display: grid; grid-template-columns: 248px 1fr 272px; }
-  #app.bare { grid-template-columns: 0 1fr 0; }
-  #app.bare aside { visibility: hidden; }
-  aside { background: var(--panel); min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
-  #left { border-right: 1px solid var(--line); }
-  #right { border-left: 1px solid var(--line); }
-
-  /* Panels */
-  .tabs { display: flex; gap: 2px; padding: 8px 8px 0; border-bottom: 1px solid var(--line); flex: none; }
-  .tab { border: 0; background: none; padding: 6px 10px 8px; color: var(--text-2); font-weight: 500; cursor: default;
-    border-bottom: 2px solid transparent; margin-bottom: -1px; }
-  .tab.on { color: var(--text); border-bottom-color: var(--text); }
-  .tab .count { display: inline-block; min-width: 16px; padding: 0 4px; margin-left: 4px; border-radius: 8px;
-    background: var(--pin); color: #fff; font-size: 10px; line-height: 16px; text-align: center; }
-  .tab .count.zero { background: var(--line-2); color: var(--text-2); }
-  .scroll { overflow: auto; flex: 1; min-height: 0; padding: 4px 0 24px; }
-  .scroll::-webkit-scrollbar { width: 8px; }
-  .scroll::-webkit-scrollbar-thumb { background: var(--line-2); border-radius: 4px; }
-
-  /* Layers */
-  .row { display: flex; align-items: center; gap: 6px; height: 26px; padding-right: 8px; white-space: nowrap;
-    color: var(--text); cursor: default; }
-  .row:hover { background: var(--panel-2); }
-  .row.on { background: var(--accent-soft); }
-  .row.artboard-row { font-weight: 600; height: 30px; }
-  .row .twist { width: 14px; flex: none; text-align: center; color: var(--text-3); font-size: 9px; }
-  .row .kind { width: 14px; flex: none; text-align: center; color: var(--text-3); font: 10px var(--mono); }
-  .row .name { overflow: hidden; text-overflow: ellipsis; }
-  .row .hint { overflow: hidden; text-overflow: ellipsis; color: var(--text-3); flex: 1; min-width: 0; }
-  .row .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--pin); flex: none; }
-  .row .dot.sent { background: var(--sent); }
-  .more { padding: 4px 0; color: var(--text-3); }
-  .group-head { padding: 12px 12px 4px; color: var(--text-3); font-size: 10.5px; text-transform: uppercase;
-    letter-spacing: 0.06em; font-weight: 600; }
-
-  /* Comments list */
-  .send { margin: 10px 10px 6px; display: flex; gap: 8px; align-items: center; }
-  .send button { flex: 1; border: 0; border-radius: 7px; padding: 8px 10px; background: var(--text); color: var(--panel);
-    font-weight: 600; }
-  .send button:disabled { background: var(--line-2); color: var(--text-3); }
-  .note-card { margin: 6px 10px; padding: 9px 10px; border-radius: 8px; background: var(--panel-2); border: 1px solid transparent; }
-  .note-card.on { border-color: var(--accent); }
-  .note-card.sent { opacity: 0.62; }
-  .note-card .head { display: flex; align-items: center; gap: 6px; color: var(--text-2); font-size: 11px; }
-  .note-card .num { width: 18px; height: 18px; border-radius: 50%; background: var(--pin); color: #fff; font-size: 10px;
-    font-weight: 700; display: grid; place-items: center; flex: none; }
-  .note-card.sent .num { background: var(--sent); }
-  .note-card .where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
-  .note-card .body { margin-top: 5px; white-space: pre-wrap; word-break: break-word; user-select: text; -webkit-user-select: text; }
-  .note-card .lost { margin-top: 5px; color: var(--bad); font-size: 11px; }
-  .empty { padding: 18px 14px; color: var(--text-3); line-height: 1.55; }
-  .empty kbd, .help kbd, .hint-line kbd { font: 11px var(--mono); padding: 1px 5px; border-radius: 4px; background: var(--panel-2);
-    border: 1px solid var(--line-2); color: var(--text); }
-
-  /* Inspector */
-  .insp-head { padding: 12px 12px 10px; border-bottom: 1px solid var(--line); flex: none; }
-  .insp-head .title { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .insp-head .path { margin-top: 4px; font: 11px var(--mono); color: var(--text-2); word-break: break-all; user-select: text;
-    -webkit-user-select: text; }
-  .sec { padding: 10px 12px 8px; border-bottom: 1px solid var(--line); }
-  .sec h4 { margin: 0 0 7px; font-size: 11px; font-weight: 600; color: var(--text-2); }
-  .kv { display: grid; grid-template-columns: 84px 1fr; gap: 4px 8px; align-items: center; }
-  .kv .k { color: var(--text-3); }
-  .kv .v { font: 11px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text;
-    -webkit-user-select: text; display: flex; align-items: center; gap: 6px; }
-  .grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
-  .cell { background: var(--panel-2); border-radius: 6px; padding: 5px 7px; }
-  .cell .k { color: var(--text-3); font-size: 10px; }
-  .cell .v { font: 11px var(--mono); }
-  .swatch { width: 12px; height: 12px; border-radius: 3px; flex: none; box-shadow: inset 0 0 0 1px var(--line-2);
-    background-image: linear-gradient(45deg, #ccc 25%, transparent 25%, transparent 75%, #ccc 75%),
-      linear-gradient(45deg, #ccc 25%, transparent 25%, transparent 75%, #ccc 75%);
-    background-size: 6px 6px; background-position: 0 0, 3px 3px; position: relative; overflow: hidden; }
-  .swatch i { position: absolute; inset: 0; }
-  .token { display: inline-block; font: 10.5px var(--mono); color: var(--accent); background: var(--accent-soft);
-    padding: 0 5px; border-radius: 4px; }
-  .rule { margin: 0 0 8px; font: 11px/1.5 var(--mono); }
-  .rule .sel { color: var(--text-2); }
-  .rule .decl { padding-left: 12px; white-space: pre-wrap; word-break: break-word; user-select: text; -webkit-user-select: text; }
-  .rule .decl.over { text-decoration: line-through; color: var(--text-3); }
-  .rule .p { color: var(--text-2); }
-  .tok-row { display: flex; align-items: center; gap: 7px; padding: 3px 0; font: 11px var(--mono); }
-  .tok-row .n { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .tok-row .val { color: var(--text-2); max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .actions { display: flex; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--line); flex: none; }
-  .actions button { flex: 1; border: 1px solid var(--line-2); background: var(--panel); border-radius: 7px; padding: 6px 8px;
-    white-space: nowrap; }
-  .actions button i { font: 10px var(--mono); font-style: normal; opacity: 0.6; margin-left: 3px; }
-  .actions button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-
-  /* Stage */
-  #stage { position: relative; overflow: hidden; cursor: default; }
+  #stage { position: fixed; inset: 0; overflow: hidden; }
   #stage.panning, #stage.panning * { cursor: grabbing !important; }
   #world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
   /* No background here: a document rule would beat the design's own
      `:host` background inside the shadow root. */
   .board { position: absolute; left: 0; top: 0; box-shadow: 0 1px 3px #00000026, 0 0 0 1px #0000000d; }
   #overlay { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
-  .box { position: absolute; border: 1px solid var(--accent); pointer-events: none; }
-  .box.hover { border-style: solid; opacity: 0.8; }
-  .box.sel { border-width: 1.5px; box-shadow: 0 0 0 1px #ffffffaa; }
-  .tag { position: absolute; background: var(--accent); color: #fff; font: 600 10.5px/16px var(--ui); padding: 0 6px;
-    border-radius: 4px; white-space: nowrap; pointer-events: none; }
-  .label { position: absolute; font-size: 11.5px; color: var(--text-2); white-space: nowrap; pointer-events: auto;
-    cursor: default; overflow: hidden; text-overflow: ellipsis; }
-  .label.on { color: var(--accent); font-weight: 600; }
-  .label .size { color: var(--text-3); margin-left: 6px; font-weight: 400; }
-  .group-label { position: absolute; font-size: 13px; font-weight: 700; color: var(--text); white-space: nowrap; }
-  .pin { position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 11px 11px 11px 2px;
-    background: var(--pin); color: #fff; font: 700 11px/22px var(--ui); text-align: center; pointer-events: auto;
-    box-shadow: 0 2px 6px #00000040, 0 0 0 2px #fff; cursor: default; }
+  .box { position: absolute; border: 1px solid var(--accent); }
+  .box.sel { border-width: 1.5px; }
+  .tag { position: absolute; background: var(--accent); color: #fff; font: 600 10.5px/16px var(--ui); padding: 0 5px;
+    border-radius: 3px; white-space: nowrap; }
+  .label { position: absolute; font-size: 11px; color: var(--text-2); white-space: nowrap; pointer-events: auto;
+    overflow: hidden; text-overflow: ellipsis; }
+  .label.on { color: var(--accent); }
+  .label .group { color: var(--text); font-weight: 600; margin-right: 6px; }
+  .pin { position: absolute; width: 20px; height: 20px; margin: -10px 0 0 -10px; border-radius: 10px 10px 10px 2px;
+    background: var(--pin); color: #fff; font: 700 10.5px/20px var(--ui); text-align: center; pointer-events: auto;
+    box-shadow: 0 2px 6px #00000040, 0 0 0 2px #fff; }
   .pin.sent { background: var(--sent); }
   .pin.lost { background: var(--bad); }
   .pin.on { transform: scale(1.18); }
 
-  #topbar { position: absolute; left: 12px; top: 10px; right: 12px; display: flex; gap: 8px; align-items: center;
-    pointer-events: none; }
-  .chip { pointer-events: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 5px 10px;
-    box-shadow: 0 1px 2px #0000000f; display: flex; align-items: center; gap: 7px; white-space: nowrap; overflow: hidden;
-    text-overflow: ellipsis; }
-  .chip .live { width: 7px; height: 7px; border-radius: 50%; background: var(--good); }
-  .chip .live.off { background: var(--text-3); }
-  .chip.title { font-weight: 600; min-width: 0; }
-  .chip.title .file { color: var(--text-3); font-weight: 400; overflow: hidden; text-overflow: ellipsis; }
-  .spacer { flex: 1; }
-  #hud { position: absolute; right: 12px; bottom: 12px; display: flex; gap: 6px; }
-  #hud .chip { font: 11px var(--mono); }
-  #banner { position: absolute; left: 50%; top: 52px; transform: translateX(-50%); max-width: 70%; background: var(--bad);
-    color: #fff; padding: 8px 12px; border-radius: 8px; box-shadow: var(--shadow); display: none; line-height: 1.45; }
+  .chip { position: absolute; background: var(--card); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    border: 1px solid var(--line); border-radius: 7px; padding: 4px 9px; box-shadow: 0 1px 2px #0000000f;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 6px; }
+  #title { left: 10px; top: 10px; max-width: calc(100% - 140px); }
+  #title .live { width: 6px; height: 6px; border-radius: 50%; background: var(--good); flex: none; }
+  #title .live.off { background: var(--text-3); }
+  #title .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+  #title .state { color: var(--text-3); }
+  #notes { right: 10px; top: 10px; display: none; }
+  #notes b { color: var(--pin); }
+  #notes kbd, .keys kbd, #help kbd { font: 10.5px var(--mono); padding: 0 4px; border-radius: 3px; border: 1px solid var(--line);
+    color: var(--text); background: transparent; }
+  #zoom { right: 10px; bottom: 10px; font: 11px var(--mono); color: var(--text-2); }
+
+  /* The inspect card: the selected layer, small enough to sit beside a terminal. */
+  #card { position: absolute; left: 10px; bottom: 10px; width: min(300px, calc(100% - 80px)); max-height: calc(100% - 64px);
+    background: var(--card); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); border: 1px solid var(--line);
+    border-radius: 10px; box-shadow: var(--shadow); display: none; flex-direction: column; overflow: hidden; }
+  #card .head { padding: 9px 11px 7px; }
+  #card .title { display: flex; gap: 8px; align-items: baseline; }
+  #card .title b { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #card .title span { color: var(--text-3); font: 11px var(--mono); flex: none; }
+  #card .path { margin-top: 2px; font: 10.5px var(--mono); color: var(--text-3); overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; direction: rtl; text-align: left; }
+  #card .rows { padding: 0 11px 8px; display: grid; grid-template-columns: 64px 1fr; gap: 3px 8px; }
+  #card .k { color: var(--text-3); }
+  #card .v { font: 11px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; gap: 5px;
+    align-items: center; user-select: text; -webkit-user-select: text; }
+  #card .css { border-top: 1px solid var(--line); padding: 8px 11px; overflow: auto; font: 11px/1.5 var(--mono); }
+  #card .css .sel { color: var(--text-2); }
+  #card .css .d { padding-left: 12px; white-space: pre-wrap; word-break: break-word; user-select: text; -webkit-user-select: text; }
+  #card .css .d.over { text-decoration: line-through; color: var(--text-3); }
+  #card .css .p { color: var(--text-2); }
+  #card .keys { border-top: 1px solid var(--line); padding: 6px 11px; color: var(--text-3); font-size: 10.5px; }
+  .swatch { width: 11px; height: 11px; border-radius: 3px; flex: none; box-shadow: inset 0 0 0 1px var(--line); }
+  .token { font: 10.5px var(--mono); color: var(--accent); background: var(--accent-soft); padding: 0 4px; border-radius: 3px; }
+
+  #banner { position: absolute; left: 50%; top: 44px; transform: translateX(-50%); width: max-content; max-width: calc(100% - 24px);
+    background: var(--bad); color: #fff; padding: 7px 11px; border-radius: 8px; box-shadow: var(--shadow); display: none; line-height: 1.45; }
   #banner.warn { background: #b4690e; }
-  #toast { position: absolute; left: 50%; bottom: 18px; transform: translate(-50%, 8px); background: var(--text); color: var(--panel);
-    padding: 8px 14px; border-radius: 8px; opacity: 0; transition: opacity .16s, transform .16s; pointer-events: none;
-    box-shadow: var(--shadow); max-width: 80%; font-weight: 500; }
+  #toast { position: absolute; left: 50%; top: 44px; transform: translate(-50%, -6px); background: var(--text); color: var(--card-solid);
+    padding: 6px 12px; border-radius: 8px; opacity: 0; transition: opacity .16s, transform .16s; pointer-events: none;
+    box-shadow: var(--shadow); width: max-content; max-width: calc(100% - 24px); font-weight: 500; }
   #toast.show { opacity: 1; transform: translate(-50%, 0); }
   #toast.bad { background: var(--bad); color: #fff; }
 
-  /* Composer */
-  #composer { position: absolute; width: 300px; background: var(--panel); border-radius: 12px; box-shadow: var(--shadow);
-    border: 1px solid var(--line); padding: 10px; display: none; z-index: 5; }
-  #composer .on-what { font-size: 11px; color: var(--text-2); margin-bottom: 7px; overflow: hidden; text-overflow: ellipsis;
-    white-space: nowrap; }
-  #composer .on-what b { color: var(--text); font-weight: 600; }
-  #composer textarea { width: 100%; min-height: 68px; max-height: 220px; resize: none; border: 1px solid var(--line-2);
-    border-radius: 8px; background: var(--panel-2); color: var(--text); font: 13px/1.45 var(--ui); padding: 8px 9px;
+  #composer { position: absolute; width: min(280px, calc(100% - 20px)); background: var(--card-solid); border-radius: 10px;
+    box-shadow: var(--shadow); border: 1px solid var(--line); padding: 9px; display: none; z-index: 5; }
+  #composer .on { font-size: 11px; color: var(--text-2); margin-bottom: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #composer .on b { color: var(--text); }
+  #composer textarea { width: 100%; min-height: 60px; max-height: 200px; resize: none; border: 1px solid var(--line);
+    border-radius: 7px; background: transparent; color: var(--text); font: 13px/1.45 var(--ui); padding: 7px 8px;
     outline: none; user-select: text; -webkit-user-select: text; }
-  #composer textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-  #composer .bar { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
-  #composer .bar .keys { flex: 1; color: var(--text-3); font-size: 10.5px; }
-  #composer button { border: 0; border-radius: 7px; padding: 6px 11px; background: var(--panel-2); }
+  #composer textarea:focus { border-color: var(--accent); }
+  #composer .bar { display: flex; align-items: center; gap: 6px; margin-top: 7px; }
+  #composer .bar .keys { flex: 1; color: var(--text-3); font-size: 10.5px; border: 0; padding: 0; }
+  #composer button { border: 0; border-radius: 6px; padding: 5px 10px; background: transparent; font: inherit; color: var(--bad); }
   #composer button.save { background: var(--accent); color: #fff; font-weight: 600; }
-  #composer button.del { color: var(--bad); }
 
-  /* Help */
   #help { position: absolute; inset: 0; background: #00000059; display: none; place-items: center; z-index: 10; }
-  #help .card { background: var(--panel); border-radius: 14px; padding: 18px 22px; box-shadow: var(--shadow); min-width: 520px;
-    max-height: 86%; overflow: auto; }
-  #help h3 { margin: 0 0 12px; font-size: 14px; }
-  #help .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 28px; }
-  #help .k { display: flex; justify-content: space-between; gap: 18px; padding: 3px 0; }
+  #help .card { background: var(--card-solid); border-radius: 12px; padding: 14px 18px; box-shadow: var(--shadow);
+    width: min(360px, calc(100% - 24px)); max-height: calc(100% - 24px); overflow: auto; }
+  #help .k { display: flex; justify-content: space-between; gap: 14px; padding: 2.5px 0; }
   #help .k span:first-child { color: var(--text-2); }
-  #help .sub { grid-column: 1 / -1; margin: 10px 0 2px; font-weight: 600; color: var(--text-3); font-size: 10.5px;
-    text-transform: uppercase; letter-spacing: .06em; }
-  #loading { position: absolute; inset: 0; display: grid; place-items: center; color: var(--text-3); }
-  body.shot #app { display: block; }
-  body.shot #stage { position: fixed; inset: 0; background: transparent; }
-  body.shot aside, body.shot #overlay, body.shot #topbar, body.shot #hud, body.shot #toast, body.shot #banner { display: none; }
+  #loading { position: absolute; inset: 0; display: grid; place-items: center; color: var(--text-3); padding: 24px; text-align: center; }
+
+  body.shot #overlay, body.shot .chip, body.shot #card, body.shot #toast, body.shot #banner { display: none !important; }
+  body.shot #stage { background: transparent; }
   body.shot .board { box-shadow: none; }
-  body.shot-canvas #toast, body.shot-canvas #banner { display: none; }
+  body.shot-canvas #toast, body.shot-canvas #banner { display: none !important; }
 </style>
 </head>
 <body>
-<div id="app">
-  <aside id="left">
-    <div class="tabs">
-      <button class="tab on" data-tab="layers">Layers</button>
-      <button class="tab" data-tab="comments">Comments<span class="count zero" id="count">0</span></button>
+<main id="stage">
+  <div id="world"></div>
+  <div id="overlay"></div>
+  <div class="chip" id="title"><span class="live off"></span><span class="name">leaf design</span><span class="state">Connecting…</span></div>
+  <div class="chip" id="notes"></div>
+  <div class="chip" id="zoom">100%</div>
+  <div id="card"></div>
+  <div id="banner"></div>
+  <div id="toast"></div>
+  <div id="composer">
+    <div class="on" id="on-what"></div>
+    <textarea id="note" placeholder="What should change?" spellcheck="true"></textarea>
+    <div class="bar">
+      <span class="keys">↵ save · ⇧↵ new line · esc</span>
+      <button id="note-del" hidden>Delete</button>
+      <button class="save" id="note-save">Save</button>
     </div>
-    <div class="scroll" id="layers"></div>
-    <div class="scroll" id="comments" hidden></div>
-  </aside>
-  <main id="stage">
-    <div id="world"></div>
-    <div id="overlay"></div>
-    <div id="topbar">
-      <div class="chip title" id="title">leaf design</div>
-      <div class="chip" id="live"><span class="live off"></span><span>Connecting…</span></div>
-      <div class="spacer"></div>
-      <div class="chip" id="helpchip"><kbd style="font:11px var(--mono)">?</kbd> Keys</div>
-    </div>
-    <div id="banner"></div>
-    <div id="hud"><div class="chip" id="zoom">100%</div></div>
-    <div id="toast"></div>
-    <div id="composer">
-      <div class="on-what" id="on-what"></div>
-      <textarea id="note" placeholder="What should change?" spellcheck="true"></textarea>
-      <div class="bar">
-        <span class="keys">↵ save · ⇧↵ new line · esc cancel</span>
-        <button class="del" id="note-del" hidden>Delete</button>
-        <button class="save" id="note-save">Save</button>
-      </div>
-    </div>
-    <div id="loading">Opening the design…</div>
-  </main>
-  <aside id="right"><div class="scroll" id="inspector"></div></aside>
-</div>
-<div id="help"><div class="card">
-  <h3>leaf design keys</h3>
-  <div class="cols">
-    <div class="sub">Canvas</div>
-    <div class="k"><span>Pan</span><span>drag, scroll, arrows</span></div>
-    <div class="k"><span>Zoom</span><span><kbd>+</kbd> <kbd>-</kbd>, ctrl+scroll</span></div>
-    <div class="k"><span>Fit everything</span><kbd>0</kbd></div>
-    <div class="k"><span>Actual size</span><kbd>1</kbd></div>
-    <div class="k"><span>Fit selection</span><kbd>f</kbd></div>
-    <div class="k"><span>Next / previous artboard</span><span><kbd>]</kbd> <kbd>[</kbd></span></div>
-    <div class="sub">Layers</div>
-    <div class="k"><span>Select</span><span>click</span></div>
-    <div class="k"><span>Parent / clear</span><kbd>esc</kbd></div>
-    <div class="k"><span>First child</span><kbd>enter</kbd></div>
-    <div class="k"><span>Next / previous sibling</span><span><kbd>tab</kbd> <kbd>⇧tab</kbd></span></div>
-    <div class="k"><span>Copy layer HTML</span><kbd>y</kbd></div>
-    <div class="k"><span>Copy selector</span><kbd>Y</kbd></div>
-    <div class="sub">Comments</div>
-    <div class="k"><span>Comment on selection</span><kbd>c</kbd></div>
-    <div class="k"><span>Show comments</span><kbd>m</kbd></div>
-    <div class="k"><span>Send all to the agent</span><kbd>S</kbd></div>
-    <div class="k"><span>Delete a comment</span><span>click its pin, Delete</span></div>
-    <div class="sub">View</div>
-    <div class="k"><span>Hide panels</span><kbd>p</kbd></div>
-    <div class="k"><span>This help</span><kbd>?</kbd></div>
-    <div class="k"><span>Close</span><span><kbd>q</kbd>, ⌘W</span></div>
   </div>
-</div></div>
+  <div id="help"><div class="card">
+    <div class="k"><span>Pan</span><span>drag, scroll, arrows</span></div>
+    <div class="k"><span>Zoom</span><span><kbd>+</kbd> <kbd>-</kbd> or ctrl+scroll</span></div>
+    <div class="k"><span>Fit all · actual size · fit selection</span><span><kbd>0</kbd> <kbd>1</kbd> <kbd>f</kbd></span></div>
+    <div class="k"><span>Next or previous artboard</span><span><kbd>]</kbd> <kbd>[</kbd></span></div>
+    <div class="k"><span>Select a layer</span><span>click</span></div>
+    <div class="k"><span>Parent · first child · sibling</span><span><kbd>esc</kbd> <kbd>↵</kbd> <kbd>tab</kbd></span></div>
+    <div class="k"><span>Show its CSS</span><kbd>i</kbd></div>
+    <div class="k"><span>Copy its HTML · selector</span><span><kbd>y</kbd> <kbd>Y</kbd></span></div>
+    <div class="k"><span>Comment on it</span><kbd>c</kbd></div>
+    <div class="k"><span>Edit or delete a comment</span><span>click its pin</span></div>
+    <div class="k"><span>Send comments to the agent</span><kbd>S</kbd></div>
+    <div class="k"><span>Close</span><span><kbd>q</kbd> or ⌘W</span></div>
+  </div></div>
+  <div id="loading">Opening the design…</div>
+</main>
 <script>
 "use strict";
 // A fault in the canvas is said plainly rather than leaving a still pane.
@@ -289,24 +182,25 @@ window.addEventListener("error", (e) => {
 });
 (() => {
   const $ = (id) => document.getElementById(id);
-  const stage = $("stage"), world = $("world"), overlay = $("overlay");
+  const stage = $("stage"), world = $("world"), overlay = $("overlay"), card = $("card");
   const native = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.leafDesign;
   const post = (message) => { if (native) native.postMessage(message); };
+  const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
 
   // ---- State -------------------------------------------------------------
   const state = {
     path: "", title: "", stamp: null, agent: null,
-    boards: [],           // { id, name, group, width, height, x, y, host, root, el, w, h }
+    boards: [],           // { id, name, group, width, height, at, x, y, w, h, host, root }
+    groups: [],
     tokens: [],           // { name, value }
     comments: [],
     selected: null,       // { board, el }  el null: the whole artboard
-    hovered: null,        // { board, el }
+    hovered: null,
     camera: { x: 0, y: 0, z: 1 },
     fitted: false,
     touched: false,       // the person moved the camera; don't fit for them
-    expanded: new Set(),  // layer rows open in the tree, by key
-    tab: "layers",
-    editing: null,        // { id } or { new: {board, el} }
+    css: false,           // the card shows the layer's CSS
+    editing: null,        // { id } or { new: { board, el } }
     seq: 0,
   };
   const boardById = (id) => state.boards.find((b) => b.id === id);
@@ -317,18 +211,17 @@ window.addEventListener("error", (e) => {
     if (!d) return;
     if (d.doc) loaded(d.doc);
     else if (d.same) { live(true); poll(); }
-    else if (d.missing) { live(false, "File missing"); banner(d.missing.message, false); setTimeout(poll, 600); }
-    else if (d.saved) { /* the store matches the canvas */ }
+    else if (d.missing) { live(false, "file missing"); banner(d.missing.message, false); setTimeout(poll, 600); }
     else if (d.sent) sent(d.sent);
-    else if (d.failed) { toast(d.failed.message, true); if (d.failed.comments) { state.comments = d.failed.comments; refreshComments(); } }
-    else if (d.gone) { live(false, "leaf stopped"); }
+    else if (d.failed) { toast(d.failed.message, true); if (d.failed.comments) { state.comments = d.failed.comments; refreshNotes(); dirty(); } }
+    else if (d.gone) live(false, "leaf stopped");
   };
   const poll = () => post({ load: { since: state.stamp } });
 
   function live(on, text) {
-    const chip = $("live");
-    chip.firstElementChild.className = on ? "live" : "live off";
-    chip.lastElementChild.textContent = text || (on ? "Live" : "Offline");
+    const chip = $("title");
+    chip.querySelector(".live").className = on ? "live" : "live off";
+    chip.querySelector(".state").textContent = text || (on ? "" : "offline");
   }
 
   // ---- Loading a design ---------------------------------------------------
@@ -344,22 +237,17 @@ window.addEventListener("error", (e) => {
     else if (doc.warnings && doc.warnings.length) banner(doc.warnings.join(". "), true);
     else banner("");
     $("loading").style.display = "none";
-    live(true, first ? "Live" : "Updated");
-    if (!first) setTimeout(() => live(true), 1600);
-    if (keep && boardById(keep.board)) {
-      const b = boardById(keep.board);
-      const el = keep.path ? safeQuery(b.root, keep.path) : null;
-      select({ board: b.id, el }, { quiet: true });
-    } else {
-      select(null, { quiet: true });
-    }
+    live(true, first ? "" : "updated");
+    if (!first) setTimeout(() => live(true), 1500);
+    const b = keep && boardById(keep.board);
+    select(b ? { board: b.id, el: keep.path ? safeQuery(b.root, keep.path) : null } : null);
     if (!state.fitted) {
-      // Fonts and pictures change sizes; fit once they've had a moment.
+      // Fonts and pictures change sizes; fit again once they've had a moment.
       fitAll(false);
       state.fitted = true;
       setTimeout(() => { layoutBoards(); if (!state.touched) fitAll(false); }, 120);
     }
-    if (first) toast(state.boards.length ? `${state.boards.length} artboard${state.boards.length === 1 ? "" : "s"} · press ? for keys` : "No artboards yet");
+    if (first) toast(state.boards.length ? "Click a layer to inspect it · ? for keys" : "No artboards yet");
     poll();
   }
 
@@ -372,6 +260,7 @@ window.addEventListener("error", (e) => {
 
   // ---- Rendering artboards -----------------------------------------------
   const dropTags = "script,iframe,frame,frameset,object,embed,base,meta,noscript,template,portal";
+  const fontFaces = new Set();
 
   /** The design's CSS with `:root`, `html` and `body` made `:host`, so a
    *  design written as a page styles its artboard. */
@@ -382,22 +271,18 @@ window.addEventListener("error", (e) => {
     const walk = (rules, sink) => {
       for (const rule of rules) {
         if (rule instanceof CSSStyleRule) {
-          rule.selectorText = rule.selectorText.split(",").map((part) => {
-            let s = part.trim()
-              .replace(/(^|[\s>+~(])(?::root|html|body)(?=$|[\s>+~.:#\[)])/g, "$1:host")
-              .replace(/:host\s+:host/g, ":host");
+          rule.selectorText = rule.selectorText.split(",").map((part) => part.trim()
+            .replace(/(^|[\s>+~(])(?::root|html|body)(?=$|[\s>+~.:#\[)])/g, "$1:host")
+            .replace(/:host\s+:host/g, ":host")
             // `:host.dark` means the host with that class.
-            s = s.replace(/^:host([.#\[][^\s>+~]*)/, ":host($1)");
-            return s;
-          }).join(", ");
+            .replace(/^:host([.#\[][^\s>+~]*)/, ":host($1)")).join(", ");
           sink.push(rule.cssText);
         } else if (rule instanceof CSSFontFaceRule) {
           fontFaces.add(rule.cssText);
         } else if (rule.cssRules) {
           const inner = [];
           walk(rule.cssRules, inner);
-          const head = rule.cssText.slice(0, rule.cssText.indexOf("{"));
-          sink.push(`${head}{\n${inner.join("\n")}\n}`);
+          sink.push(`${rule.cssText.slice(0, rule.cssText.indexOf("{"))}{\n${inner.join("\n")}\n}`);
         } else {
           sink.push(rule.cssText);
         }
@@ -406,34 +291,27 @@ window.addEventListener("error", (e) => {
     walk(sheet.cssRules, out);
     return out.join("\n");
   }
-  const fontFaces = new Set();
 
+  /** Takes out what could act: scripts, frames, event handlers and
+   *  `javascript:` links. Designs are HTML and CSS only. */
   function clean(node) {
     node.querySelectorAll(dropTags).forEach((el) => el.remove());
     for (const el of node.querySelectorAll("*")) {
       for (const attr of [...el.attributes]) {
         const name = attr.name.toLowerCase();
-        const value = attr.value.trim().toLowerCase();
-        if (name.startsWith("on") || ((name === "href" || name === "src" || name === "action" || name === "formaction" || name === "xlink:href") && value.startsWith("javascript:"))) {
+        if (name.startsWith("on") || name === "autofocus" ||
+          (/^(href|src|action|formaction|xlink:href)$/.test(name) && attr.value.trim().toLowerCase().startsWith("javascript:"))) {
           el.removeAttribute(attr.name);
         }
       }
-      if (el.hasAttribute("autofocus")) el.removeAttribute("autofocus");
     }
   }
 
   function render(source) {
     const doc = new DOMParser().parseFromString(source, "text/html");
-    state.title = (doc.querySelector("head > title") || {}).textContent || "";
+    state.title = ((doc.querySelector("head > title") || {}).textContent || "").trim();
     const file = state.path.split("/").pop() || "";
-    $("title").innerHTML = "";
-    $("title").append(document.createTextNode(state.title || file || "Untitled design"));
-    if (state.title && file) {
-      const f = document.createElement("span");
-      f.className = "file";
-      f.textContent = file;
-      $("title").append(f);
-    }
+    $("title").querySelector(".name").textContent = state.title || file || "Untitled design";
     const dir = state.path.slice(0, state.path.lastIndexOf("/") + 1);
     if (dir) document.querySelector("base").href = "file://" + encodeURI(dir);
 
@@ -445,13 +323,11 @@ window.addEventListener("error", (e) => {
     state.tokens = tokensIn(tokenCss);
     const base = `:host{display:block;position:relative;background:#fff;color:#000;overflow:hidden;contain:layout paint;` +
       `font-family:-apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif}`;
-    const scopedTokens = scoped(tokenCss), scopedShared = scoped(shared);
+    const common = [base, scoped(tokenCss), scoped(shared)].join("\n");
 
-    // Fonts load once, for the whole page: @font-face rules and font CSS
-    // from links. The canvas's own styles don't depend on any of it.
+    // Font CSS loads once for the page, so every artboard can use it.
     document.querySelectorAll("[data-design-font]").forEach((el) => el.remove());
-    for (const href of links) {
-      if (!/font/i.test(href)) continue;
+    for (const href of links.filter((h) => /font/i.test(h))) {
       const link = document.createElement("link");
       link.rel = "stylesheet"; link.href = href; link.dataset.designFont = "";
       document.head.append(link);
@@ -460,23 +336,22 @@ window.addEventListener("error", (e) => {
     resizes.disconnect();
     world.textContent = "";
     state.boards = [];
-    const artboards = [...doc.querySelectorAll("leaf-artboard")];
-    artboards.forEach((node, index) => {
+    [...doc.querySelectorAll("leaf-artboard")].forEach((node, index) => {
       const id = (node.getAttribute("id") || `artboard-${index + 1}`).trim();
       if (boardById(id)) return;
       const number = (name) => { const v = parseFloat(node.getAttribute(name) || ""); return Number.isFinite(v) ? v : null; };
       const width = Math.max(1, Math.min(20000, number("width") || 1280));
-      const heightAttr = number("height");
+      const height = number("height");
       const host = document.createElement("div");
       host.className = "board";
       host.dataset.board = id;
       host.style.width = width + "px";
-      if (heightAttr) host.style.height = heightAttr + "px";
+      if (height) host.style.height = height + "px";
       const root = host.attachShadow({ mode: "open" });
-      const own = [...node.querySelectorAll(":scope > style, :scope style")].map((s) => { const t = s.textContent; s.remove(); return t; }).join("\n");
+      const own = [...node.querySelectorAll("style")].map((s) => { const t = s.textContent; s.remove(); return t; }).join("\n");
       clean(node);
       const style = document.createElement("style");
-      style.textContent = [base, scopedTokens, scopedShared, scoped(own)].join("\n");
+      style.textContent = common + "\n" + scoped(own);
       root.append(style);
       for (const href of links) {
         const link = document.createElement("link");
@@ -486,12 +361,11 @@ window.addEventListener("error", (e) => {
       for (const child of [...node.childNodes]) root.append(document.importNode(child, true));
       world.append(host);
       state.boards.push({
-        id, host, root,
+        id, host, root, width, height,
         name: (node.getAttribute("name") || id).trim(),
         group: (node.getAttribute("group") || "").trim(),
-        width, height: heightAttr,
         at: number("x") !== null && number("y") !== null ? { x: number("x"), y: number("y") } : null,
-        x: 0, y: 0, w: width, h: heightAttr || 0,
+        x: 0, y: 0, w: width, h: height || 0,
       });
     });
     if (fontFaces.size) {
@@ -502,14 +376,12 @@ window.addEventListener("error", (e) => {
     }
     layoutBoards();
     for (const b of state.boards) resizes.observe(b.host);
-    refreshLayers();
-    refreshComments();
+    refreshNotes();
   }
 
   function tokensIn(css) {
     const out = [];
-    const text = css.replace(/\/\*[\s\S]*?\*\//g, "");
-    for (const m of text.matchAll(/--([\w-]+)\s*:\s*([^;}]+)/g)) {
+    for (const m of css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/--([\w-]+)\s*:\s*([^;}]+)/g)) {
       const t = { name: m[1], value: m[2].trim() };
       const at = out.findIndex((o) => o.name === t.name);
       if (at >= 0) out[at] = t; else out.push(t);
@@ -519,7 +391,7 @@ window.addEventListener("error", (e) => {
 
   /** Places artboards: where the file says, else in rows, one per group. */
   function layoutBoards() {
-    const gap = 96, rowGap = 160;
+    const gap = 80, rowGap = 120;
     for (const b of state.boards) { b.w = b.host.offsetWidth || b.width; b.h = b.host.offsetHeight || b.height || 0; }
     const placed = state.boards.filter((b) => b.at);
     let top = placed.length ? Math.max(...placed.map((b) => b.at.y + b.h)) + rowGap : 0;
@@ -530,19 +402,15 @@ window.addEventListener("error", (e) => {
       if (!g) groups.push(g = { name: b.group, boards: [] });
       g.boards.push(b);
     }
-    state.groups = [];
-    const named = groups.some((g) => g.name);
     for (const g of groups) {
       let x = 0;
-      const y = top + (named ? 34 : 0);
-      for (const b of g.boards) { b.x = x; b.y = y; x += b.w + gap; }
-      state.groups.push({ name: g.name, x: 0, y });
-      top = y + Math.max(...g.boards.map((b) => b.h)) + rowGap;
+      for (const b of g.boards) { b.x = x; b.y = top; x += b.w + gap; }
+      top += Math.max(...g.boards.map((b) => b.h)) + rowGap;
     }
     for (const b of state.boards) b.host.style.transform = `translate(${b.x}px, ${b.y}px)`;
     dirty();
   }
-  const resizes = new ResizeObserver(() => { layoutBoards(); });
+  const resizes = new ResizeObserver(() => layoutBoards());
 
   // ---- Camera --------------------------------------------------------------
   function applyCamera() {
@@ -563,16 +431,15 @@ window.addEventListener("error", (e) => {
   function fitRect(r, animate, maxZoom = 1) {
     const w = stage.clientWidth, h = stage.clientHeight;
     if (!r || r.w <= 0 || w <= 0) return;
-    const pad = 64;
-    const z = clampZoom(Math.min((w - pad * 2) / r.w, (h - pad * 2 - 30) / Math.max(1, r.h), maxZoom));
-    const target = { z, x: (w - r.w * z) / 2 - r.x * z, y: (h - r.h * z) / 2 - r.y * z + 15 };
-    move(target, animate);
+    const pad = Math.min(48, w / 12);
+    const z = clampZoom(Math.min((w - pad * 2) / r.w, (h - pad * 2 - 40) / Math.max(1, r.h), maxZoom));
+    move({ z, x: (w - r.w * z) / 2 - r.x * z, y: (h - r.h * z) / 2 - r.y * z + 16 }, animate);
   }
-  let flight = null;
+  let flight = 0;
   function move(target, animate) {
     cancelAnimationFrame(flight);
     if (!animate) { Object.assign(state.camera, target); applyCamera(); return; }
-    const from = { ...state.camera }, start = performance.now(), span = 220;
+    const from = { ...state.camera }, start = performance.now(), span = 200;
     const step = (now) => {
       const t = Math.min(1, (now - start) / span), e = 1 - Math.pow(1 - t, 3);
       state.camera.x = from.x + (target.x - from.x) * e;
@@ -585,7 +452,7 @@ window.addEventListener("error", (e) => {
   }
   function allBounds() {
     if (!state.boards.length) return null;
-    const x = Math.min(...state.boards.map((b) => b.x)), y = Math.min(...state.boards.map((b) => b.y - 30));
+    const x = Math.min(...state.boards.map((b) => b.x)), y = Math.min(...state.boards.map((b) => b.y));
     const r = Math.max(...state.boards.map((b) => b.x + b.w)), btm = Math.max(...state.boards.map((b) => b.y + b.h));
     return { x, y, w: r - x, h: btm - y };
   }
@@ -594,22 +461,20 @@ window.addEventListener("error", (e) => {
     const s = state.selected;
     if (!s) return fitAll(animate);
     const r = worldRect(s);
-    if (r) fitRect({ x: r.x, y: r.y, w: r.w, h: r.h }, animate, s.el ? 4 : 1);
+    if (r) fitRect(r, animate, s.el ? 4 : 1);
   }
   /** Brings the selection into view when it's off screen, keeping the zoom. */
   function reveal(sel) {
     const r = screenRect(sel);
     if (!r) return;
     const w = stage.clientWidth, h = stage.clientHeight;
-    const inside = r.x + r.w > 40 && r.y + r.h > 40 && r.x < w - 40 && r.y < h - 40;
-    if (inside) return;
+    if (r.x + r.w > 30 && r.y + r.h > 30 && r.x < w - 30 && r.y < h - 30) return;
     const c = state.camera;
     move({ z: c.z, x: c.x + (w / 2 - (r.x + r.w / 2)), y: c.y + (h / 2 - (r.y + r.h / 2)) }, true);
   }
 
   // ---- Geometry ------------------------------------------------------------
-  const stageBox = () => stage.getBoundingClientRect();
-  /** Where a selection sits on screen, in stage pixels. */
+  /** Where a selection sits on screen. */
   function screenRect(sel) {
     const b = sel && boardById(sel.board);
     if (!b) return null;
@@ -618,8 +483,8 @@ window.addEventListener("error", (e) => {
       return { x: b.x * c.z + c.x, y: b.y * c.z + c.y, w: b.w * c.z, h: b.h * c.z };
     }
     if (!sel.el.isConnected) return null;
-    const r = sel.el.getBoundingClientRect(), s = stageBox();
-    return { x: r.left - s.left, y: r.top - s.top, w: r.width, h: r.height };
+    const r = sel.el.getBoundingClientRect();
+    return { x: r.left, y: r.top, w: r.width, h: r.height };
   }
   function worldRect(sel) {
     const r = screenRect(sel);
@@ -627,35 +492,34 @@ window.addEventListener("error", (e) => {
     const c = state.camera;
     return { x: (r.x - c.x) / c.z, y: (r.y - c.y) / c.z, w: r.w / c.z, h: r.h / c.z };
   }
-  /** The layer under a point on screen: the deepest element in an artboard. */
-  function layerAt(clientX, clientY) {
-    const hit = document.elementFromPoint(clientX, clientY);
+  /** The layer under a point: the deepest element in an artboard. */
+  function layerAt(x, y) {
+    const hit = document.elementFromPoint(x, y);
     const host = hit && hit.closest && hit.closest(".board");
-    if (!host) return null;
-    const b = boardById(host.dataset.board);
+    const b = host && boardById(host.dataset.board);
     if (!b) return null;
-    let el = b.root.elementFromPoint(clientX, clientY);
+    let el = b.root.elementFromPoint(x, y);
     if (el && el.getRootNode() !== b.root) el = null;
-    // Drawing inside an SVG is part of the SVG.
     if (el && el instanceof SVGElement && !(el instanceof SVGSVGElement)) el = el.ownerSVGElement || el;
     return { board: b.id, el: el && el !== b.host ? el : null };
   }
 
-  // ---- Layer naming -------------------------------------------------------
+  // ---- Layer names ----------------------------------------------------------
   const tagOf = (el) => el.tagName.toLowerCase();
   function selectorPart(el) {
     let s = tagOf(el);
     if (el.id) return s + "#" + CSS.escape(el.id);
     const classes = [...el.classList].slice(0, 3);
-    if (classes.length) s += classes.map((c) => "." + CSS.escape(c)).join("");
-    const parent = el.parentElement;
-    const siblings = parent ? [...parent.children] : [...el.getRootNode().children];
-    const same = siblings.filter((x) => x.tagName === el.tagName && (classes.length ? classes.every((c) => x.classList.contains(c)) : true));
-    if (same.length > 1) s += `:nth-of-type(${siblings.filter((x) => x.tagName === el.tagName).indexOf(el) + 1})`;
+    s += classes.map((c) => "." + CSS.escape(c)).join("");
+    const siblings = el.parentElement ? [...el.parentElement.children] : [...el.getRootNode().children];
+    const like = siblings.filter((x) => x.tagName === el.tagName);
+    if (like.filter((x) => classes.every((c) => x.classList.contains(c))).length > 1) {
+      s += `:nth-of-type(${like.indexOf(el) + 1})`;
+    }
     return s;
   }
-  /** A selector for the layer from the artboard's root, the way the agent
-   *  finds it in the file. */
+  /** A selector for the layer from the artboard's root, as the agent finds
+   *  it in the file. */
   function pathOf(el) {
     const parts = [];
     for (let at = el; at && at.nodeType === 1; at = at.parentElement) {
@@ -671,257 +535,97 @@ window.addEventListener("error", (e) => {
     const named = el.getAttribute("data-name");
     if (named) return named;
     if (el.id) return "#" + el.id;
-    const cls = el.classList[0];
-    return cls ? `${tagOf(el)}.${cls}` : tagOf(el);
+    return el.classList[0] ? `${tagOf(el)}.${el.classList[0]}` : tagOf(el);
   }
-  function kindOf(el) {
-    const t = tagOf(el);
-    if (t === "img" || t === "picture" || t === "video") return "▣";
-    if (t === "svg") return "◇";
-    if (/^(h[1-6]|p|span|a|label|strong|em|b|i|small|li|blockquote|code|button)$/.test(t) && el.children.length === 0) return "T";
-    return "#";
-  }
-  function textOf(el) {
-    let text = "";
-    for (const n of el.childNodes) if (n.nodeType === 3) text += n.textContent;
-    text = text.replace(/\s+/g, " ").trim();
-    return text.length > 36 ? text.slice(0, 35) + "…" : text;
-  }
-  const layerChildren = (el) => [...el.children].filter((c) => !/^(style|link|script|template)$/i.test(c.tagName));
+  const layerChildren = (el) => [...el.children].filter((c) => !/^(style|link)$/i.test(c.tagName));
   const rootChildren = (b) => [...b.root.children].filter((c) => !/^(style|link)$/i.test(c.tagName));
-  const keyOf = (sel) => sel.board + "|" + (sel.el ? pathOf(sel.el) : "");
 
   // ---- Selection -----------------------------------------------------------
   function select(sel, opts = {}) {
-    if (sel && sel.el && sel.el instanceof SVGElement && !(sel.el instanceof SVGSVGElement)) sel.el = sel.el.ownerSVGElement;
+    if (sel && sel.el instanceof SVGElement && !(sel.el instanceof SVGSVGElement)) sel.el = sel.el.ownerSVGElement;
     state.selected = sel;
-    if (sel) {
-      // Open the tree down to the selection.
-      state.expanded.add(sel.board + "|");
-      if (sel.el) for (let at = sel.el.parentElement; at; at = at.parentElement) state.expanded.add(sel.board + "|" + pathOf(at));
-    }
-    refreshLayers(!opts.quiet);
-    refreshInspector();
-    refreshComments();
+    refreshCard();
     if (sel && opts.reveal) reveal(sel);
     dirty();
   }
   function parentOf(sel) {
     if (!sel || !sel.el) return null;
-    const p = sel.el.parentElement;
-    return { board: sel.board, el: p || null };
+    return { board: sel.board, el: sel.el.parentElement || null };
   }
   function firstChildOf(sel) {
     if (!sel) return null;
-    const b = boardById(sel.board);
-    const kids = sel.el ? layerChildren(sel.el) : rootChildren(b);
+    const kids = sel.el ? layerChildren(sel.el) : rootChildren(boardById(sel.board));
     return kids.length ? { board: sel.board, el: kids[0] } : null;
   }
   function siblingOf(sel, step) {
     if (!sel) return null;
     if (!sel.el) {
-      const i = state.boards.findIndex((b) => b.id === sel.board);
-      const b = state.boards[(i + step + state.boards.length) % state.boards.length];
-      return b ? { board: b.id, el: null } : null;
+      const i = state.boards.findIndex((b) => b.id === sel.board), n = state.boards.length;
+      return n ? { board: state.boards[(i + step + n) % n].id, el: null } : null;
     }
-    const b = boardById(sel.board);
-    const kids = sel.el.parentElement ? layerChildren(sel.el.parentElement) : rootChildren(b);
+    const kids = sel.el.parentElement ? layerChildren(sel.el.parentElement) : rootChildren(boardById(sel.board));
     const i = kids.indexOf(sel.el);
-    const next = kids[(i + step + kids.length) % kids.length];
-    return next ? { board: sel.board, el: next } : null;
+    return kids.length ? { board: sel.board, el: kids[(i + step + kids.length) % kids.length] } : null;
   }
 
-  // ---- Overlay -------------------------------------------------------------
+  // ---- Overlay: labels, boxes and pins ----------------------------------
   let frame = 0;
   function dirty() { if (!frame) frame = requestAnimationFrame(draw); }
   function draw() {
     frame = 0;
     const c = state.camera;
     const parts = [];
-    const html = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
-    for (const g of state.groups || []) {
-      if (!g.name) continue;
-      // Above the artboard labels, at a fixed distance on screen.
-      parts.push(`<div class="group-label" style="left:${g.x * c.z + c.x}px;top:${g.y * c.z + c.y - 44}px">${html(g.name)}</div>`);
-    }
+    let group = null;
     for (const b of state.boards) {
       const on = state.selected && state.selected.board === b.id && !state.selected.el;
-      const width = Math.max(40, b.w * c.z);
-      parts.push(`<div class="label${on ? " on" : ""}" data-label="${html(b.id)}" style="left:${b.x * c.z + c.x}px;top:${b.y * c.z + c.y - 20}px;max-width:${width}px">${html(b.name)}<span class="size">${Math.round(b.w)}×${Math.round(b.h)}</span></div>`);
+      const head = b.group && b.group !== group ? `<span class="group">${esc(b.group)}</span>` : "";
+      group = b.group;
+      parts.push(`<div class="label${on ? " on" : ""}" data-label="${esc(b.id)}" style="left:${b.x * c.z + c.x}px;top:${b.y * c.z + c.y - 18}px;max-width:${Math.max(60, b.w * c.z)}px">${head}${esc(b.name)}</div>`);
     }
     const box = (sel, cls) => {
       const r = screenRect(sel);
       if (!r) return;
       parts.push(`<div class="box ${cls}" style="left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px"></div>`);
       if (cls === "sel" && sel.el) {
-        const label = `${nameOf(sel.el)} · ${Math.round(r.w / c.z)}×${Math.round(r.h / c.z)}`;
-        const below = r.y + r.h + 22 < stage.clientHeight;
-        parts.push(`<div class="tag" style="left:${r.x}px;top:${below ? r.y + r.h + 4 : r.y - 20}px">${html(label)}</div>`);
+        const label = `${nameOf(sel.el)} ${Math.round(r.w / c.z)}×${Math.round(r.h / c.z)}`;
+        const below = r.y + r.h + 20 < stage.clientHeight;
+        parts.push(`<div class="tag" style="left:${r.x}px;top:${below ? r.y + r.h + 3 : r.y - 19}px">${esc(label)}</div>`);
       }
     };
     const h = state.hovered, s = state.selected;
     if (h && !(s && h.board === s.board && h.el === s.el)) box(h, "hover");
     if (s) box(s, "sel");
     const pinned = [];
-    numbered().forEach(({ comment, n, el }) => {
-      const b = boardById(comment.board || comment.artboard);
+    numbered().forEach(({ comment, n, el, board: b }) => {
       if (!b) return;
       let x, y, lost = false;
       if (comment.path) {
-        if (el && el.isConnected) {
-          const r = screenRect({ board: b.id, el });
-          x = r.x + r.w; y = r.y;
-        } else { lost = true; }
+        const r = el && el.isConnected ? screenRect({ board: b.id, el }) : null;
+        if (r) { x = r.x + r.w; y = r.y; } else lost = true;
       }
       if (x === undefined) { x = (b.x + b.w) * c.z + c.x; y = b.y * c.z + c.y; }
       // Pins on the same spot sit side by side, so each can be clicked.
-      while (pinned.some((p) => Math.abs(p.x - x) < 20 && Math.abs(p.y - y) < 20)) x += 24;
+      while (pinned.some((p) => Math.abs(p.x - x) < 18 && Math.abs(p.y - y) < 18)) x += 22;
       pinned.push({ x, y });
       const on = state.editing && state.editing.id === comment.id;
-      parts.push(`<div class="pin${comment.sent ? " sent" : ""}${lost ? " lost" : ""}${on ? " on" : ""}" data-pin="${html(comment.id)}" style="left:${x}px;top:${y}px">${n}</div>`);
+      parts.push(`<div class="pin${comment.sent ? " sent" : ""}${lost ? " lost" : ""}${on ? " on" : ""}" data-pin="${esc(comment.id)}" title="${esc(comment.note)}" style="left:${x}px;top:${y}px">${n}</div>`);
     });
     overlay.innerHTML = parts.join("");
     if (state.editing) placeComposer();
   }
 
-  /** Comments in order with their numbers and where their layers are now. */
+  /** Comments in order, with their numbers and where their layers are now. */
   function numbered() {
     return state.comments.map((comment, i) => {
-      const b = boardById(comment.artboard);
-      const el = b && comment.path ? safeQuery(b.root, comment.path) : null;
-      return { comment, n: i + 1, el, board: b };
+      const board = boardById(comment.artboard);
+      const el = board && comment.path ? safeQuery(board.root, comment.path) : null;
+      return { comment, n: i + 1, el, board };
     });
   }
 
-  // ---- Panels: layers -----------------------------------------------------
-  const layersEl = $("layers");
-  function refreshLayers(scroll) {
-    const rows = [];
-    const sel = state.selected;
-    const selKey = sel ? keyOf(sel) : null;
-    const commented = new Map();
-    for (const c of state.comments) {
-      const k = c.artboard + "|" + c.path;
-      // Lit while any comment on the layer is unsent.
-      commented.set(k, commented.get(k) === true || !c.sent);
-    }
-    const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
-    const dot = (key) => commented.has(key) ? `<span class="dot${commented.get(key) ? "" : " sent"}"></span>` : "";
-    const walk = (b, el, depth) => {
-      const kids = layerChildren(el);
-      const key = b.id + "|" + pathOf(el);
-      const open = state.expanded.has(key);
-      rows.push(`<div class="row${key === selKey ? " on" : ""}" data-key="${esc(key)}" style="padding-left:${10 + depth * 14}px">` +
-        `<span class="twist" data-twist="${esc(key)}">${kids.length && tagOf(el) !== "svg" ? (open ? "▾" : "▸") : ""}</span>` +
-        `<span class="kind">${kindOf(el)}</span><span class="name">${esc(nameOf(el))}</span>` +
-        `<span class="hint">${esc(textOf(el))}</span>${dot(key)}</div>`);
-      if (!open || tagOf(el) === "svg") return;
-      kids.slice(0, 300).forEach((k) => walk(b, k, depth + 1));
-      if (kids.length > 300) rows.push(`<div class="more" style="padding-left:${24 + depth * 14}px">${kids.length - 300} more layers</div>`);
-    };
-    let group = null;
-    for (const b of state.boards) {
-      if (b.group && b.group !== group) { group = b.group; rows.push(`<div class="group-head">${esc(group)}</div>`); }
-      const key = b.id + "|";
-      const open = state.expanded.has(key);
-      rows.push(`<div class="row artboard-row${key === selKey ? " on" : ""}" data-key="${esc(key)}" style="padding-left:6px">` +
-        `<span class="twist" data-twist="${esc(key)}">${open ? "▾" : "▸"}</span><span class="kind">▢</span>` +
-        `<span class="name">${esc(b.name)}</span><span class="hint">${Math.round(b.w)}×${Math.round(b.h)}</span>${dot(key)}</div>`);
-      if (open) rootChildren(b).forEach((el) => walk(b, el, 1));
-    }
-    if (!state.boards.length) rows.push(`<div class="empty">No artboards. Add <kbd>&lt;leaf-artboard id width&gt;</kbd> to the file and it shows here.</div>`);
-    layersEl.innerHTML = rows.join("");
-    if (scroll) {
-      const on = layersEl.querySelector(".row.on");
-      if (on) on.scrollIntoView({ block: "nearest" });
-    }
-  }
-  function fromKey(key) {
-    const bar = key.indexOf("|");
-    const b = boardById(key.slice(0, bar));
-    if (!b) return null;
-    const path = key.slice(bar + 1);
-    return { board: b.id, el: path ? safeQuery(b.root, path) : null };
-  }
-  layersEl.addEventListener("mousedown", (e) => {
-    e.preventDefault();
-    const twist = e.target.closest("[data-twist]");
-    const row = e.target.closest("[data-key]");
-    if (twist && twist.textContent) {
-      const key = twist.dataset.twist;
-      if (state.expanded.has(key)) state.expanded.delete(key); else state.expanded.add(key);
-      refreshLayers();
-      return;
-    }
-    if (row) {
-      const sel = fromKey(row.dataset.key);
-      if (sel) select(sel, { reveal: true });
-    }
-  });
-  layersEl.addEventListener("mousemove", (e) => {
-    const row = e.target.closest("[data-key]");
-    const sel = row ? fromKey(row.dataset.key) : null;
-    if ((sel && sel.el) !== (state.hovered && state.hovered.el) || (sel && sel.board) !== (state.hovered && state.hovered.board)) {
-      state.hovered = sel; dirty();
-    }
-  });
-  layersEl.addEventListener("mouseleave", () => { state.hovered = null; dirty(); });
-
-  // ---- Panels: comments ---------------------------------------------------
-  const commentsEl = $("comments");
-  function refreshComments() {
-    const open = state.comments.filter((c) => !c.sent).length;
-    const count = $("count");
-    count.textContent = open;
-    count.className = open ? "count" : "count zero";
-    const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
-    const agent = state.agent || "the agent";
-    const parts = [`<div class="send"><button id="send-all" ${open ? "" : "disabled"}>${open ? `Send ${open} to ${esc(agent)}` : "Nothing to send"}</button></div>`];
-    if (!state.comments.length) {
-      parts.push(`<div class="empty">Select a layer on the canvas and press <kbd>c</kbd> to comment on it. Comments are saved as you write them. Press <kbd>S</kbd> to send them all to ${esc(agent)}.</div>`);
-    }
-    for (const { comment, n, el, board } of numbered()) {
-      const on = state.editing && state.editing.id === comment.id;
-      const lost = comment.path && !el;
-      const where = comment.path ? `${comment.layer || comment.path} · ${board ? board.name : comment.artboard}` : (board ? board.name : comment.artboard);
-      parts.push(`<div class="note-card${comment.sent ? " sent" : ""}${on ? " on" : ""}" data-note="${esc(comment.id)}">` +
-        `<div class="head"><span class="num">${n}</span><span class="where">${esc(where)}</span><span>${comment.sent ? "sent" : ""}</span></div>` +
-        `<div class="body">${esc(comment.note)}</div>` +
-        (lost ? `<div class="lost">This layer isn't in the design now.</div>` : "") + `</div>`);
-    }
-    commentsEl.innerHTML = parts.join("");
-    const button = $("send-all");
-    if (button) button.addEventListener("click", sendAll);
-    refreshTabs();
-  }
-  commentsEl.addEventListener("mousedown", (e) => {
-    const card = e.target.closest("[data-note]");
-    if (!card || e.target.closest("button")) return;
-    if (e.target.closest(".body") && e.detail < 2) { /* allow text selection */ }
-    openComment(card.dataset.note);
-  });
-  function refreshTabs() {
-    document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("on", t.dataset.tab === state.tab));
-    layersEl.hidden = state.tab !== "layers";
-    commentsEl.hidden = state.tab !== "comments";
-  }
-  document.querySelectorAll(".tab").forEach((t) => t.addEventListener("mousedown", (e) => {
-    e.preventDefault(); state.tab = t.dataset.tab; refreshTabs();
-  }));
-
-  // ---- Panels: inspector ---------------------------------------------------
-  const inspectorEl = $("inspector");
-  const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
-  const px = (v) => { const n = parseFloat(v); return Number.isFinite(n) ? (Math.round(n * 10) / 10).toString() : v; };
-  const isColor = (v) => /^(#|rgb|hsl|oklch|oklab|lab|lch|color\()/.test(v) && !/^rgba\(0, 0, 0, 0\)$/.test(v);
-  const swatch = (v) => `<span class="swatch"><i style="background:${esc(v)}"></i></span>`;
-  const valueHtml = (v) => isColor(v) ? `${swatch(v)}<span>${esc(v)}</span>` : `<span>${esc(v)}</span>`;
-  function kv(rows) {
-    const body = rows.filter(([, v]) => v !== undefined && v !== null && v !== "").map(([k, v, raw]) =>
-      `<span class="k">${esc(k)}</span><span class="v" title="${esc(raw || v)}">${raw === true ? v : valueHtml(v)}</span>`).join("");
-    return body ? `<div class="kv">${body}</div>` : "";
-  }
-  function sec(title, body) { return body ? `<div class="sec"><h4>${esc(title)}</h4>${body}</div>` : ""; }
+  // ---- The inspect card ----------------------------------------------------
+  const px = (v) => { const n = parseFloat(v); return Number.isFinite(n) ? String(Math.round(n * 10) / 10) : v; };
+  const isColor = (v) => /^(#|rgb|hsl|oklch|oklab|lab|lch|color\()/.test(v) && v !== "rgba(0, 0, 0, 0)";
 
   /** A rule's declarations as written, shorthands kept whole. Reading
    *  property by property would split `padding: var(--x)` into longhands
@@ -940,15 +644,15 @@ window.addEventListener("error", (e) => {
     return out;
   }
 
-  /** The rules in the artboard that apply to `el`, in cascade order, with
-   *  each declaration and whether a later one overrides it. */
+  /** The artboard's rules that apply to `el`, in cascade order, each
+   *  declaration marked when a later one overrides it. */
   function matchedRules(b, el) {
     const out = [];
     const visit = (rules) => {
       for (const rule of rules) {
         if (rule instanceof CSSStyleRule) {
           let hit = false;
-          try { hit = el.matches(rule.selectorText); } catch (_) { hit = false; }
+          try { hit = el.matches(rule.selectorText); } catch (_) {}
           if (!hit || rule.selectorText.trim() === "*") continue;
           const decls = declarations(rule.style);
           if (decls.length) out.push({ selector: rule.selectorText, decls });
@@ -962,9 +666,8 @@ window.addEventListener("error", (e) => {
     for (const sheet of b.root.styleSheets) { try { visit(sheet.cssRules); } catch (_) {} }
     if (el.getAttribute("style")) {
       const decls = declarations(el.style);
-      if (decls.length) out.push({ selector: "style=\"…\"", decls, inline: true });
+      if (decls.length) out.push({ selector: "style", decls });
     }
-    // Later declarations of a property override earlier ones.
     const seen = new Set();
     for (let i = out.length - 1; i >= 0; i--) {
       for (let j = out[i].decls.length - 1; j >= 0; j--) {
@@ -976,161 +679,138 @@ window.addEventListener("error", (e) => {
     return out;
   }
 
-  function refreshInspector() {
-    const s = state.selected;
-    if (!s) { inspectorEl.innerHTML = designSummary(); return; }
-    const b = boardById(s.board);
-    if (!b) { inspectorEl.innerHTML = designSummary(); return; }
-    const comments = state.comments.filter((c) => c.artboard === b.id && c.path === (s.el ? pathOf(s.el) : ""));
-    const act = `<div class="actions"><button class="primary" data-act="comment">Comment <i>c</i></button><button data-act="fit">Fit <i>f</i></button>${s.el ? `<button data-act="copy">Copy <i>y</i></button>` : ""}</div>`;
-    if (!s.el) {
-      inspectorEl.innerHTML = `<div class="insp-head"><div class="title">${esc(b.name)}</div><div class="path">&lt;leaf-artboard id="${esc(b.id)}"&gt;</div></div>` + act +
-        sec("Artboard", kv([["Width", Math.round(b.w) + "px"], ["Height", Math.round(b.h) + "px" + (b.height ? "" : " (auto)")], ["Group", b.group], ["Layers", String(b.root.querySelectorAll("*").length)]])) +
-        commentsSection(comments) + tokensSection(b, null);
-      return;
+  /** The token behind a property, when the winning declaration uses one. */
+  function tokenFor(rules, props) {
+    for (let i = rules.length - 1; i >= 0; i--) {
+      for (const d of rules[i].decls) {
+        if (d.over || !props.includes(d.p)) continue;
+        const m = d.v.match(/var\(--([\w-]+)/);
+        if (m) return m[1];
+      }
     }
-    const el = s.el;
-    const cs = getComputedStyle(el);
-    const c = state.camera;
-    const r = el.getBoundingClientRect(), hb = b.host.getBoundingClientRect();
-    const x = (r.left - hb.left) / c.z, y = (r.top - hb.top) / c.z;
-    const four = (prop) => {
-      const v = ["top", "right", "bottom", "left"].map((side) => px(cs.getPropertyValue(`${prop}-${side}`)));
-      return v.every((n) => n === v[0]) ? v[0] : v.join(" ");
-    };
-    const box = `<div class="grid4">` + [["X", px(x)], ["Y", px(y)], ["W", px(r.width / c.z)], ["H", px(r.height / c.z)]]
-      .map(([k, v]) => `<div class="cell"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("") + `</div>`;
-    const flex = /flex/.test(cs.display), grid = /grid/.test(cs.display);
-    const layout = kv([
-      ["Display", cs.display],
-      ["Direction", flex ? cs.flexDirection : ""],
-      ["Wrap", flex && cs.flexWrap !== "nowrap" ? cs.flexWrap : ""],
-      ["Justify", flex || grid ? cs.justifyContent : ""],
-      ["Align", flex || grid ? cs.alignItems : ""],
-      ["Gap", (flex || grid) && cs.gap !== "normal" ? cs.gap : ""],
-      ["Columns", grid ? cs.gridTemplateColumns : ""],
-      ["Rows", grid && cs.gridTemplateRows !== "none" ? cs.gridTemplateRows : ""],
-      ["Position", cs.position !== "static" ? cs.position : ""],
-      ["Padding", four("padding") !== "0" ? four("padding") : ""],
-      ["Margin", four("margin") !== "0" ? four("margin") : ""],
-      ["Overflow", cs.overflow !== "visible" ? cs.overflow : ""],
-    ]);
-    const hasText = textOf(el) || ["T"].includes(kindOf(el));
-    const text = hasText ? kv([
-      ["Font", cs.fontFamily.split(",")[0].replace(/["']/g, "")],
-      ["Size", cs.fontSize],
-      ["Weight", cs.fontWeight],
-      ["Line height", cs.lineHeight],
-      ["Tracking", cs.letterSpacing !== "normal" ? cs.letterSpacing : ""],
-      ["Color", cs.color],
-      ["Align", cs.textAlign !== "start" ? cs.textAlign : ""],
-      ["Transform", cs.textTransform !== "none" ? cs.textTransform : ""],
-    ]) : "";
-    const border = cs.borderTopStyle !== "none" && parseFloat(cs.borderTopWidth) > 0 ? `${cs.borderTopWidth} ${cs.borderTopStyle} ${cs.borderTopColor}` : "";
-    const fill = kv([
-      ["Background", isColor(cs.backgroundColor) ? cs.backgroundColor : ""],
-      ["Image", cs.backgroundImage !== "none" ? cs.backgroundImage : ""],
-      ["Border", border, true],
-      ["Radius", cs.borderRadius !== "0px" ? cs.borderRadius : ""],
-      ["Shadow", cs.boxShadow !== "none" ? cs.boxShadow : ""],
-      ["Opacity", cs.opacity !== "1" ? cs.opacity : ""],
-      ["Filter", cs.filter !== "none" ? cs.filter : ""],
-    ]);
-    const rules = matchedRules(b, el);
-    const css = rules.length ? rules.map((rule) => `<div class="rule"><div class="sel">${esc(rule.selector)} {</div>` +
-      rule.decls.map((d) => `<div class="decl${d.over ? " over" : ""}"><span class="p">${esc(d.p)}</span>: ${tokenized(d.v)}${d.important ? " !important" : ""};</div>`).join("") +
-      `<div class="sel">}</div></div>`).join("") : "";
-    inspectorEl.innerHTML = `<div class="insp-head"><div class="title">${esc(nameOf(el))}</div><div class="path">${esc(pathOf(el))}</div></div>` + act +
-      sec("Box", box) + sec("Layout", layout) + sec("Text", text) + sec("Fill and border", fill) +
-      commentsSection(comments) + tokensSection(b, rules) + sec("CSS", css);
+    return null;
   }
-  function tokenized(value) {
-    return esc(value).replace(/var\((--[\w-]+)/g, (_, name) => `var(<span class="token">${name}</span>`);
-  }
-  function commentsSection(list) {
-    if (!list.length) return "";
-    return sec("Comments", list.map((c) => `<div class="note-card${c.sent ? " sent" : ""}" data-note="${esc(c.id)}"><div class="body">${esc(c.note)}</div></div>`).join(""));
-  }
-  /** Tokens: the ones the layer uses when one is picked, else all of them. */
-  function tokensSection(b, rules) {
-    const host = getComputedStyle(b.host);
-    let names = state.tokens.map((t) => t.name);
-    let title = "Tokens";
-    if (rules) {
-      const used = new Set();
-      for (const rule of rules) for (const d of rule.decls) if (!d.over) for (const m of d.v.matchAll(/var\(--([\w-]+)/g)) used.add(m[1]);
-      names = [...used];
-      title = "Tokens used";
-    }
-    if (!names.length) return "";
-    return sec(title, names.map((name) => {
-      const value = host.getPropertyValue("--" + name).trim() || (state.tokens.find((t) => t.name === name) || {}).value || "undefined";
-      return `<div class="tok-row">${isColor(value) ? swatch(value) : ""}<span class="n">--${esc(name)}</span><span class="val" title="${esc(value)}">${esc(value)}</span></div>`;
-    }).join(""));
-  }
-  function designSummary() {
-    const total = state.boards.length;
-    let out = `<div class="insp-head"><div class="title">${esc(state.title || "Design")}</div><div class="path">${esc(state.path)}</div></div>`;
-    out += sec("Design", kv([["Artboards", String(total)], ["Tokens", String(state.tokens.length)], ["Comments", String(state.comments.length)]]));
-    if (state.tokens.length) {
-      out += sec("Tokens", state.tokens.map((t) => `<div class="tok-row">${isColor(t.value) ? swatch(t.value) : ""}<span class="n">--${esc(t.name)}</span><span class="val" title="${esc(t.value)}">${esc(t.value)}</span></div>`).join(""));
-    }
-    out += `<div class="empty">Click a layer to inspect it. Press <kbd>?</kbd> for keys.</div>`;
-    return out;
-  }
-  inspectorEl.addEventListener("mousedown", (e) => {
-    const act = e.target.closest("[data-act]");
-    if (act) {
-      e.preventDefault();
-      if (act.dataset.act === "comment") startComment();
-      if (act.dataset.act === "fit") fitSelection(true);
-      if (act.dataset.act === "copy") copyLayer(false);
-      return;
-    }
-    const note = e.target.closest("[data-note]");
-    if (note) { e.preventDefault(); openComment(note.dataset.note); }
-  });
 
-  // ---- Comments -----------------------------------------------------------
+  function refreshCard() {
+    const s = state.selected;
+    const b = s && boardById(s.board);
+    if (!b) { card.style.display = "none"; return; }
+    const rows = [];
+    const row = (k, v, token, color) => {
+      if (!v) return;
+      const sw = color ? `<span class="swatch" style="background:${esc(color)}"></span>` : "";
+      rows.push(`<span class="k">${esc(k)}</span><span class="v" title="${esc(v)}">${sw}${token ? `<span class="token">--${esc(token)}</span>` : `<span>${esc(v)}</span>`}</span>`);
+    };
+    let title, size, path, css = "";
+    if (!s.el) {
+      title = b.name;
+      size = `${Math.round(b.w)}×${Math.round(b.h)}`;
+      path = `<leaf-artboard id="${b.id}">`;
+      if (b.group) row("Group", b.group);
+      const host = getComputedStyle(b.host);
+      if (state.css) {
+        css = state.tokens.map((t) => {
+          const value = host.getPropertyValue("--" + t.name).trim() || t.value;
+          return `<div class="d"><span class="p">--${esc(t.name)}</span>: ${esc(value)}</div>`;
+        }).join("") || `<div class="d">No tokens in this design.</div>`;
+      } else if (state.tokens.length) {
+        row("Tokens", `${state.tokens.length}, press i to list`);
+      }
+    } else {
+      const el = s.el, cs = getComputedStyle(el), c = state.camera;
+      const r = el.getBoundingClientRect();
+      title = nameOf(el);
+      size = `${px(r.width / c.z)}×${px(r.height / c.z)}`;
+      path = pathOf(el);
+      const rules = matchedRules(b, el);
+      const four = (prop) => {
+        const v = ["top", "right", "bottom", "left"].map((side) => px(cs.getPropertyValue(`${prop}-${side}`)));
+        return v.every((n) => n === v[0]) ? v[0] : v.join(" ");
+      };
+      const flex = /flex/.test(cs.display), grid = /grid/.test(cs.display);
+      if (flex || grid) {
+        const how = flex ? `flex ${cs.flexDirection}` : `grid ${cs.gridTemplateColumns.split(" ").length} col`;
+        row("Layout", `${how}${cs.gap !== "normal" && cs.gap !== "0px" ? " · gap " + px(cs.gap) : ""}`, null);
+      }
+      const pad = four("padding");
+      if (pad !== "0") row("Padding", pad, tokenFor(rules, ["padding"]));
+      const ownText = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
+      if (ownText) {
+        const family = cs.fontFamily.split(",")[0].replace(/["']/g, "");
+        row("Font", `${family} ${px(cs.fontSize)}/${px(cs.lineHeight) || cs.lineHeight} ${cs.fontWeight}`, tokenFor(rules, ["font-family", "font"]) && null);
+        row("Color", cs.color, tokenFor(rules, ["color"]), cs.color);
+      }
+      if (isColor(cs.backgroundColor)) row("Fill", cs.backgroundColor, tokenFor(rules, ["background", "background-color"]), cs.backgroundColor);
+      else if (cs.backgroundImage !== "none") row("Fill", cs.backgroundImage);
+      if (cs.borderTopStyle !== "none" && parseFloat(cs.borderTopWidth) > 0) {
+        row("Border", `${px(cs.borderTopWidth)} ${cs.borderTopStyle} ${cs.borderTopColor}`, tokenFor(rules, ["border", "border-color"]), cs.borderTopColor);
+      }
+      if (cs.borderRadius !== "0px") row("Radius", cs.borderRadius, tokenFor(rules, ["border-radius"]));
+      if (cs.boxShadow !== "none") row("Shadow", cs.boxShadow, tokenFor(rules, ["box-shadow"]));
+      if (cs.opacity !== "1") row("Opacity", cs.opacity);
+      if (state.css) {
+        const tokenized = (v) => esc(v).replace(/var\((--[\w-]+)/g, (_, name) => `var(<span class="token">${name}</span>`);
+        css = rules.map((rule) => `<div class="sel">${esc(rule.selector)} {</div>` +
+          rule.decls.map((d) => `<div class="d${d.over ? " over" : ""}"><span class="p">${esc(d.p)}</span>: ${tokenized(d.v)}${d.important ? " !important" : ""};</div>`).join("") +
+          `<div class="sel">}</div>`).join("") || `<div class="d">No CSS rules of the design apply here.</div>`;
+      }
+    }
+    const notes = state.comments.filter((cm) => cm.artboard === b.id && cm.path === (s.el ? pathOf(s.el) : "")).length;
+    card.innerHTML = `<div class="head"><div class="title"><b>${esc(title)}</b><span>${esc(size)}</span></div>` +
+      `<div class="path" title="${esc(path)}"><bdi>${esc(path)}</bdi></div></div>` +
+      (rows.length ? `<div class="rows">${rows.join("")}</div>` : "") +
+      (css ? `<div class="css">${css}</div>` : "") +
+      `<div class="keys"><kbd>c</kbd> comment${notes ? ` (${notes})` : ""} · <kbd>i</kbd> ${state.css ? "less" : "CSS"} · <kbd>esc</kbd> up</div>`;
+    card.style.display = "flex";
+  }
+  card.addEventListener("mousedown", (e) => e.stopPropagation());
+  card.addEventListener("wheel", (e) => e.stopPropagation());
+
+  // ---- Comments ------------------------------------------------------------
   const composer = $("composer"), noteEl = $("note");
-  function snapshotOf(b, el) {
+
+  function refreshNotes() {
+    const open = state.comments.filter((c) => !c.sent).length;
+    const chip = $("notes");
+    chip.style.display = open ? "flex" : "none";
+    chip.innerHTML = `<b>●</b> ${open} to send · <kbd>S</kbd>`;
+    chip.title = `Send ${open} comment${open === 1 ? "" : "s"} to ${state.agent || "the agent"}`;
+  }
+  function snapshotOf(el) {
     if (!el) return { html: "", styles: "" };
     let html = el.outerHTML.replace(/\s+/g, " ");
     if (html.length > 1500) html = html.slice(0, 1499) + "…";
-    const cs = getComputedStyle(el);
-    const props = ["display", "width", "height", "padding", "margin", "gap", "font-family", "font-size", "font-weight", "line-height", "letter-spacing", "color", "background-color", "border", "border-radius", "box-shadow"];
-    const rect = el.getBoundingClientRect(), z = state.camera.z;
-    const lines = [`size: ${Math.round(rect.width / z)}×${Math.round(rect.height / z)}px`];
-    for (const p of props) {
+    const cs = getComputedStyle(el), r = el.getBoundingClientRect(), z = state.camera.z;
+    const lines = [`size: ${Math.round(r.width / z)}×${Math.round(r.height / z)}px`];
+    for (const p of ["display", "padding", "margin", "gap", "font-family", "font-size", "font-weight", "line-height", "letter-spacing", "color", "background-color", "border", "border-radius", "box-shadow"]) {
       const v = cs.getPropertyValue(p);
-      if (!v || v === "none" || v === "normal" || v === "0px" || v === "rgba(0, 0, 0, 0)" || (p === "border" && /^0px/.test(v))) continue;
-      if (p === "width" || p === "height") continue;
+      if (!v || ["none", "normal", "0px", "rgba(0, 0, 0, 0)"].includes(v) || (p === "border" && /^0px/.test(v))) continue;
       lines.push(`${p}: ${v}`);
     }
     return { html, styles: lines.join("\n") };
   }
   function startComment() {
     const s = state.selected;
-    if (!s) { toast("Select a layer first: click it on the canvas or in Layers"); return; }
+    if (!s) { toast("Click a layer first, then press c"); return; }
+    const b = boardById(s.board);
     state.editing = { new: { board: s.board, el: s.el } };
     noteEl.value = "";
     $("note-del").hidden = true;
-    const b = boardById(s.board);
-    $("on-what").innerHTML = `Comment on <b>${esc(s.el ? nameOf(s.el) : b.name)}</b>${s.el ? " · " + esc(b.name) : ""}`;
+    $("on-what").innerHTML = `On <b>${esc(s.el ? nameOf(s.el) : b.name)}</b>${s.el ? " · " + esc(b.name) : ""}`;
     showComposer();
   }
   function openComment(id) {
     const comment = state.comments.find((c) => c.id === id);
     if (!comment) return;
     const b = boardById(comment.artboard);
-    const el = b && comment.path ? safeQuery(b.root, comment.path) : null;
-    if (b) select({ board: b.id, el }, { reveal: true, quiet: true });
+    if (b) select({ board: b.id, el: comment.path ? safeQuery(b.root, comment.path) : null }, { reveal: true });
     state.editing = { id };
     noteEl.value = comment.note;
     $("note-del").hidden = false;
-    $("on-what").innerHTML = `${comment.sent ? "Sent comment" : "Comment"} on <b>${esc(comment.layer || (b ? b.name : comment.artboard))}</b>${comment.path && b ? " · " + esc(b.name) : ""}`;
+    const where = comment.layer || (b ? b.name : comment.artboard);
+    const lost = comment.path && b && !safeQuery(b.root, comment.path) ? " · layer gone" : "";
+    $("on-what").innerHTML = `${comment.sent ? "Sent, on" : "On"} <b>${esc(where)}</b>${esc(lost)}`;
     showComposer();
-    refreshComments();
   }
   function showComposer() {
     composer.style.display = "block";
@@ -1139,65 +819,57 @@ window.addEventListener("error", (e) => {
     dirty();
   }
   function placeComposer() {
-    const s = state.selected;
-    const r = s ? screenRect(s) : null;
+    const r = state.selected ? screenRect(state.selected) : null;
     const w = stage.clientWidth, h = stage.clientHeight;
-    const cw = composer.offsetWidth || 300, ch = composer.offsetHeight || 150;
-    let x = r ? r.x + r.w + 14 : (w - cw) / 2, y = r ? r.y : (h - ch) / 2;
-    if (x + cw > w - 10) x = r ? r.x - cw - 14 : x;
+    const cw = composer.offsetWidth || 280, ch = composer.offsetHeight || 140;
+    let x = r ? r.x + r.w + 12 : (w - cw) / 2, y = r ? r.y : (h - ch) / 2;
+    if (x + cw > w - 10) x = r ? r.x - cw - 12 : x;
     if (x < 10) x = Math.max(10, Math.min(w - cw - 10, r ? r.x : 10));
-    y = Math.max(52, Math.min(h - ch - 10, y));
     composer.style.left = x + "px";
-    composer.style.top = y + "px";
+    composer.style.top = Math.max(44, Math.min(h - ch - 10, y)) + "px";
   }
   function closeComposer() {
     state.editing = null;
     composer.style.display = "none";
     noteEl.blur();
-    refreshComments();
     dirty();
   }
   function saveComposer() {
-    const text = noteEl.value.trim();
-    const editing = state.editing;
+    const text = noteEl.value.trim(), editing = state.editing;
     if (!editing) return;
     if (editing.id) {
       const comment = state.comments.find((c) => c.id === editing.id);
-      if (comment && !text) { removeComment(editing.id); return; }
+      if (comment && !text) return removeComment(editing.id);
       if (comment && comment.note !== text) { comment.note = text; comment.sent = false; }
     } else if (text) {
-      const b = boardById(editing.new.board);
-      const el = editing.new.el;
-      const snap = snapshotOf(b, el);
+      const b = boardById(editing.new.board), el = editing.new.el, snap = snapshotOf(el);
       state.comments.push({
         id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
         artboard: b.id, artboard_name: b.name,
         path: el ? pathOf(el) : "", layer: el ? nameOf(el) : b.name,
         html: snap.html, styles: snap.styles, note: text, sent: false, created: Date.now(),
       });
-      toast(`Saved. ${state.comments.filter((c) => !c.sent).length} to send · press S to send`);
+      const open = state.comments.filter((c) => !c.sent).length;
+      toast(`Saved · ${open} to send · press S to send to ${state.agent || "the agent"}`);
     }
     closeComposer();
     save();
-    refreshLayers();
-    refreshInspector();
   }
   function removeComment(id) {
     state.comments = state.comments.filter((c) => c.id !== id);
     closeComposer();
     save();
-    refreshLayers();
-    refreshInspector();
     toast("Comment deleted");
   }
   function save() {
     state.seq += 1;
     post({ save: { seq: state.seq, comments: state.comments } });
-    refreshComments();
+    refreshNotes();
+    refreshCard();
   }
   function sendAll() {
     const open = state.comments.filter((c) => !c.sent).length;
-    if (!open) { toast("No unsent comments. Select a layer and press c to write one"); return; }
+    if (!open) { toast("Nothing to send. Click a layer and press c to comment"); return; }
     if (!native) { toast("leaf isn't connected, so nothing was sent", true); return; }
     state.seq += 1;
     post({ send: { seq: state.seq, comments: state.comments } });
@@ -1206,27 +878,30 @@ window.addEventListener("error", (e) => {
   function sent(d) {
     if (Array.isArray(d.comments)) state.comments = d.comments;
     if (d.agent) state.agent = d.agent;
-    refreshComments();
-    refreshLayers();
-    refreshInspector();
+    refreshNotes();
+    refreshCard();
     dirty();
-    toast(`Sent ${d.count} comment${d.count === 1 ? "" : "s"} to ${d.agent || "the agent"}. Its answer is in its pane.`);
+    toast(`Sent ${d.count} comment${d.count === 1 ? "" : "s"} to ${d.agent || "the agent"}`);
   }
   noteEl.addEventListener("keydown", (e) => {
+    e.stopPropagation();
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); saveComposer(); }
     else if (e.key === "Escape") { e.preventDefault(); closeComposer(); }
-    e.stopPropagation();
   });
-  noteEl.addEventListener("input", () => { noteEl.style.height = "auto"; noteEl.style.height = Math.min(220, noteEl.scrollHeight + 2) + "px"; placeComposer(); });
+  noteEl.addEventListener("input", () => {
+    noteEl.style.height = "auto";
+    noteEl.style.height = Math.min(200, noteEl.scrollHeight + 2) + "px";
+    placeComposer();
+  });
   $("note-save").addEventListener("mousedown", (e) => { e.preventDefault(); saveComposer(); });
   $("note-del").addEventListener("mousedown", (e) => { e.preventDefault(); if (state.editing && state.editing.id) removeComment(state.editing.id); });
   composer.addEventListener("mousedown", (e) => e.stopPropagation());
 
   function copyLayer(selector) {
     const s = state.selected;
-    if (!s || !s.el) { toast("Select a layer to copy it"); return; }
+    if (!s || !s.el) { toast("Click a layer to copy it"); return; }
     post({ copy: selector ? pathOf(s.el) : s.el.outerHTML });
-    toast(selector ? "Copied the selector" : "Copied the layer's HTML");
+    toast(selector ? "Copied the selector" : "Copied the HTML");
   }
 
   // ---- Toasts -------------------------------------------------------------
@@ -1236,24 +911,22 @@ window.addEventListener("error", (e) => {
     el.textContent = text;
     el.className = "show" + (bad ? " bad" : "");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { el.className = ""; }, bad ? 5200 : 2600);
+    toastTimer = setTimeout(() => { el.className = ""; }, bad ? 5200 : 2400);
   }
 
   // ---- Pointer -------------------------------------------------------------
   let press = null;
   stage.addEventListener("mousedown", (e) => {
-    if (e.target.closest("#composer, #topbar .chip")) {
-      if (e.target.closest("#helpchip")) { e.preventDefault(); toggleHelp(); }
-      return;
-    }
     e.preventDefault();
     if (state.editing) closeComposer();
+    if ($("help").style.display === "grid") { toggleHelp(false); return; }
     const pin = e.target.closest("[data-pin]");
     if (pin) { openComment(pin.dataset.pin); return; }
-    const label = e.target.closest("[data-label]");
+    if (e.target.closest("#notes")) { sendAll(); return; }
     state.touched = true;
-    press = { x: e.clientX, y: e.clientY, cx: state.camera.x, cy: state.camera.y, moved: false, button: e.button, label: label && label.dataset.label, shift: e.shiftKey };
-  }, true);
+    const label = e.target.closest("[data-label]");
+    press = { x: e.clientX, y: e.clientY, cx: state.camera.x, cy: state.camera.y, moved: false, label: label && label.dataset.label, shift: e.shiftKey };
+  });
   window.addEventListener("mousemove", (e) => {
     if (press) {
       const dx = e.clientX - press.x, dy = e.clientY - press.y;
@@ -1266,7 +939,7 @@ window.addEventListener("error", (e) => {
       }
       return;
     }
-    if (!stage.contains(e.target) || e.target.closest("#composer, #topbar, #hud")) return;
+    if (e.target.closest("#composer, #card, .chip")) return;
     const hit = layerAt(e.clientX, e.clientY);
     const same = hit && state.hovered && hit.board === state.hovered.board && hit.el === state.hovered.el;
     if (!same && (hit || state.hovered)) { state.hovered = hit; dirty(); }
@@ -1276,26 +949,24 @@ window.addEventListener("error", (e) => {
     press = null;
     stage.classList.remove("panning");
     if (!p || p.moved) return;
-    if (p.label) { select({ board: p.label, el: null }); return; }
+    if (p.label) return select({ board: p.label, el: null });
     const hit = layerAt(e.clientX, e.clientY);
-    if (!hit) { select(null); return; }
-    // Clicking the selected layer again picks its parent, like stepping out.
-    if (p.shift && hit.el) { select(parentOf(hit) || hit); return; }
-    select(hit);
+    if (!hit) return select(null);
+    // Shift-click picks the parent of what's under the pointer.
+    select(p.shift && hit.el ? parentOf(hit) : hit);
   });
   stage.addEventListener("click", (e) => { if (!e.target.closest("#composer")) e.preventDefault(); }, true);
   stage.addEventListener("dblclick", (e) => {
-    if (e.target.closest("#composer")) return;
+    if (e.target.closest("#composer, #card")) return;
     e.preventDefault();
     fitSelection(true);
   });
   stage.addEventListener("wheel", (e) => {
     if (e.target.closest("#composer")) return;
-    state.touched = true;
     e.preventDefault();
-    const s = stageBox();
+    state.touched = true;
     if (e.ctrlKey || e.metaKey || e.altKey) {
-      zoomAt(Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0025)), e.clientX - s.left, e.clientY - s.top);
+      zoomAt(Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0025)), e.clientX, e.clientY);
     } else {
       const k = e.deltaMode === 1 ? 16 : 1;
       cancelAnimationFrame(flight);
@@ -1312,54 +983,51 @@ window.addEventListener("error", (e) => {
   // ---- Keys ----------------------------------------------------------------
   function toggleHelp(show) {
     const help = $("help");
-    const on = show === undefined ? help.style.display !== "grid" : show;
-    help.style.display = on ? "grid" : "none";
+    help.style.display = (show === undefined ? help.style.display !== "grid" : show) ? "grid" : "none";
   }
-  $("help").addEventListener("mousedown", () => toggleHelp(false));
   document.addEventListener("keydown", (e) => {
     if (e.target === noteEl) return;
     state.touched = true;
+    const cx = stage.clientWidth / 2, cy = stage.clientHeight / 2;
     if (e.metaKey) {
-      if (e.key === "=" || e.key === "+") { e.preventDefault(); zoomAt(1.25, stage.clientWidth / 2, stage.clientHeight / 2); }
-      else if (e.key === "-") { e.preventDefault(); zoomAt(0.8, stage.clientWidth / 2, stage.clientHeight / 2); }
+      if (e.key === "=" || e.key === "+") { e.preventDefault(); zoomAt(1.25, cx, cy); }
+      else if (e.key === "-") { e.preventDefault(); zoomAt(0.8, cx, cy); }
       else if (e.key === "0") { e.preventDefault(); fitAll(true); }
       return;
     }
     if ($("help").style.display === "grid") { e.preventDefault(); toggleHelp(false); return; }
-    const k = e.key, cx = stage.clientWidth / 2, cy = stage.clientHeight / 2;
-    const step = e.shiftKey ? 400 : 80;
+    const k = e.key, step = e.shiftKey ? 400 : 80, c = state.camera;
     let handled = true;
     switch (k) {
       case "+": case "=": zoomAt(1.25, cx, cy); break;
       case "-": case "_": zoomAt(0.8, cx, cy); break;
       case "0": fitAll(true); break;
-      case "1": { const c = state.camera; move({ z: 1, x: cx - (cx - c.x) / c.z, y: cy - (cy - c.y) / c.z }, true); break; }
+      case "1": move({ z: 1, x: cx - (cx - c.x) / c.z, y: cy - (cy - c.y) / c.z }, true); break;
       case "f": fitSelection(true); break;
-      case "ArrowLeft": case "h": move({ ...state.camera, x: state.camera.x + step }, true); break;
-      case "ArrowRight": case "l": move({ ...state.camera, x: state.camera.x - step }, true); break;
-      case "ArrowUp": case "k": move({ ...state.camera, y: state.camera.y + step }, true); break;
-      case "ArrowDown": case "j": move({ ...state.camera, y: state.camera.y - step }, true); break;
+      case "ArrowLeft": case "h": move({ ...c, x: c.x + step }, true); break;
+      case "ArrowRight": case "l": move({ ...c, x: c.x - step }, true); break;
+      case "ArrowUp": case "k": move({ ...c, y: c.y + step }, true); break;
+      case "ArrowDown": case "j": move({ ...c, y: c.y - step }, true); break;
       case "]": case "[": {
-        const cur = state.selected ? state.boards.findIndex((b) => b.id === state.selected.board) : -1;
         const n = state.boards.length;
         if (!n) break;
+        const cur = state.selected ? state.boards.findIndex((b) => b.id === state.selected.board) : -1;
         const next = state.boards[cur < 0 ? (k === "]" ? 0 : n - 1) : (cur + (k === "]" ? 1 : -1) + n) % n];
         select({ board: next.id, el: null });
         fitSelection(true);
         break;
       }
       case "Escape":
-        if (state.selected && state.selected.el) select(parentOf(state.selected) || { board: state.selected.board, el: null }, { reveal: true });
+        if (state.selected && state.selected.el) select(parentOf(state.selected), { reveal: true });
         else select(null);
         break;
-      case "Enter": { const c = firstChildOf(state.selected); if (c) select(c, { reveal: true }); break; }
+      case "Enter": { const s = firstChildOf(state.selected); if (s) select(s, { reveal: true }); break; }
       case "Tab": { const s = siblingOf(state.selected, e.shiftKey ? -1 : 1); if (s) select(s, { reveal: true }); break; }
+      case "i": state.css = !state.css; refreshCard(); break;
       case "c": startComment(); break;
-      case "m": state.tab = state.tab === "comments" ? "layers" : "comments"; refreshTabs(); break;
       case "S": sendAll(); break;
       case "y": copyLayer(false); break;
       case "Y": copyLayer(true); break;
-      case "p": $("app").classList.toggle("bare"); setTimeout(dirty, 0); break;
       case "?": toggleHelp(); break;
       case "q": post({ close: {} }); break;
       default: handled = false;
@@ -1372,9 +1040,10 @@ window.addEventListener("error", (e) => {
    *  canvas, then tell the helper what size to save. */
   async function shoot(shot) {
     try { await document.fonts.ready; } catch (_) {}
-    await Promise.all([...document.images, ...state.boards.flatMap((b) => [...b.root.querySelectorAll("img")])]
+    await Promise.all(state.boards.flatMap((b) => [...b.root.querySelectorAll("img")])
       .filter((img) => !img.complete).map((img) => new Promise((r) => { img.onload = img.onerror = r; })));
     layoutBoards();
+    const frames = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     if (shot.artboard) {
       const b = boardById(shot.artboard);
       if (!b) {
@@ -1383,14 +1052,14 @@ window.addEventListener("error", (e) => {
       }
       document.body.classList.add("shot");
       state.touched = true;
-      state.selected = null;
+      select(null);
       move({ x: -b.x, y: -b.y, z: 1 }, false);
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      await frames();
       post({ shot: { width: Math.ceil(b.w), height: Math.ceil(b.h) } });
     } else {
       document.body.classList.add("shot-canvas");
       fitAll(false);
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      await frames();
       post({ shot: { width: innerWidth, height: innerHeight } });
     }
   }
@@ -1400,13 +1069,12 @@ window.addEventListener("error", (e) => {
     loaded(window.__leafDesignInitial);
     setTimeout(() => shoot(window.__leafDesignShot), 60);
   } else if (window.__leafDesignInitial) {
-    // A copy of the design built into the page (for pictures, and for
-    // trying the canvas in a browser).
+    // A copy of the design built into the page, for trying the canvas in a browser.
     loaded(window.__leafDesignInitial);
   } else if (native) {
     poll();
   } else {
-    $("loading").textContent = "This page is leaf's design canvas. Open a design with `leaf design <file.leaf>`.";
+    $("loading").textContent = "This is leaf's design canvas. Open a design with `leaf design <file.leaf>`.";
   }
 })();
 </script>
