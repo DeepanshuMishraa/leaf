@@ -74,10 +74,14 @@ final class DesignShot: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         if let problem = body["problem"] as? String {
             DesignShot.fail("leaf: \(problem)")
         }
-        guard !taken, let shot = body["shot"] as? [String: Any],
-              let width = (shot["width"] as? NSNumber).map({ CGFloat(truncating: $0) }),
+        guard !taken, let shot = body["shot"] as? [String: Any] else { return }
+        let artboard = shot["artboard"] as? String
+        guard let width = (shot["width"] as? NSNumber).map({ CGFloat(truncating: $0) }),
               let height = (shot["height"] as? NSNumber).map({ CGFloat(truncating: $0) }),
-              width >= 1, height >= 1 else { return }
+              width >= 1, height >= 1 else {
+            let name = artboard.map { "artboard \"\($0)\"" } ?? "canvas"
+            DesignShot.fail("leaf: the \(name) has nothing to draw: it measures less than 1 pixel on a side. No picture was saved. Give the artboard a `height`, or add content to it.")
+        }
         taken = true
         // WebKit can't draw a bigger picture in one piece; a cropped one
         // would pass for the whole artboard.
@@ -100,10 +104,16 @@ final class DesignShot: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             """
         web.callAsyncJavaScript(settle, arguments: [:], in: nil, in: .page) { [weak self] result in
             guard let self else { return }
-            if case .success(let value) = result, let measured = value as? [String: Any],
-               let nowWidth = (measured["width"] as? NSNumber).map({ CGFloat(truncating: $0) }),
-               let nowHeight = (measured["height"] as? NSNumber).map({ CGFloat(truncating: $0) }),
-               nowWidth != width || nowHeight != height {
+            var measured: [String: Any]?
+            if case .success(let value) = result { measured = value as? [String: Any] }
+            let nowWidth = (measured?["width"] as? NSNumber).map { CGFloat(truncating: $0) }
+            let nowHeight = (measured?["height"] as? NSNumber).map { CGFloat(truncating: $0) }
+            // An artboard's picture is right only if the artboard still
+            // measures the size the window took. A canvas shot has no anchor.
+            if let artboard, nowWidth == nil || nowHeight == nil {
+                DesignShot.fail("leaf: the canvas couldn't measure artboard \"\(artboard)\" again after resizing to it, so the picture could be cut off. No picture was saved. Run `leaf design check` on the file, then try again.")
+            }
+            if let nowWidth, let nowHeight, nowWidth != width || nowHeight != height {
                 DesignShot.fail("leaf: the artboard measured \(Int(width))x\(Int(height)) pixels, then \(Int(nowWidth))x\(Int(nowHeight)) once the window was that size, because part of it is sized by the window (`vh`, `vw` or `%` of the page). No picture was saved. Give the artboard a fixed height, or size its layers without window units.")
             }
             self.snapshot(size)

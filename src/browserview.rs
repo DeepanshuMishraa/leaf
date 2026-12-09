@@ -43,6 +43,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::browserkeys::BrowserAction;
 use crate::browserlog::{self, BrowserLog};
+use crate::designchrome::{self, Chrome};
 use crate::keymap::Keymap;
 use crate::kitty::{self, Encoded, Kitty};
 
@@ -347,9 +348,20 @@ struct Rows {
     /// The rows of the last frame, which the terminal holds.
     known: HashSet<RowKey>,
     grid: Option<Grid>,
+    /// Frames keep their alpha, so the terminal shows through clear
+    /// pixels (the design canvas).
+    see_through: bool,
 }
 
 impl Rows {
+    fn encoder(&self) -> fn(u32, u32, &[u8]) -> Option<Encoded> {
+        if self.see_through {
+            Encoded::bgra_see_through
+        } else {
+            Encoded::bgra
+        }
+    }
+
     fn update(&mut self, grid: Grid, frame: &Frame) -> Option<Update> {
         if grid.cols == 0 || grid.rows == 0 {
             return None;
@@ -357,7 +369,7 @@ impl Rows {
         if (frame.width, frame.height) != grid.pixels() {
             self.known.clear();
             self.grid = None;
-            return Encoded::bgra(frame.width, frame.height, &frame.pixels).map(Update::Whole);
+            return (self.encoder())(frame.width, frame.height, &frame.pixels).map(Update::Whole);
         }
         if self.grid != Some(grid) {
             self.known.clear();
@@ -373,7 +385,7 @@ impl Rows {
             }
         }
         let height = u32::from(grid.cell.1);
-        let pictures = encode_all(&fresh, frame.width, height);
+        let pictures = encode_all(&fresh, frame.width, height, self.encoder());
         self.known = rows.iter().copied().collect();
         Some(Update::Rows { rows, pictures })
     }
@@ -384,9 +396,14 @@ fn keys_of(rows: &[&[u8]]) -> Vec<RowKey> {
     rows.par_iter().map(|row| row_key(row)).collect()
 }
 
-fn encode_all(rows: &[(RowKey, &[u8])], width: u32, height: u32) -> HashMap<RowKey, Encoded> {
+fn encode_all(
+    rows: &[(RowKey, &[u8])],
+    width: u32,
+    height: u32,
+    encode: fn(u32, u32, &[u8]) -> Option<Encoded>,
+) -> HashMap<RowKey, Encoded> {
     rows.par_iter()
-        .filter_map(|(key, pixels)| Some((*key, Encoded::bgra(width, height, pixels)?)))
+        .filter_map(|(key, pixels)| Some((*key, encode(width, height, pixels)?)))
         .collect()
 }
 
@@ -426,11 +443,12 @@ fn read_helper(
     grid: Arc<Mutex<Grid>>,
     log: BrowserLog,
     simulator: bool,
+    see_through: bool,
 ) {
     let latest = Arc::new(Latest::default());
     let frames = Arc::clone(&latest);
     let wake = to.clone();
-    std::thread::spawn(move || cut_frames(&frames, &grid, &slot, &wake, simulator));
+    std::thread::spawn(move || cut_frames(&frames, &grid, &slot, &wake, simulator, see_through));
     std::thread::spawn(move || {
         let mut from = BufReader::with_capacity(1 << 20, from);
         let mut frames: u64 = 0;
@@ -503,8 +521,12 @@ fn cut_frames(
     slot: &Mutex<Option<(u64, Update)>>,
     to: &Sender<Incoming>,
     simulator: bool,
+    see_through: bool,
 ) {
-    let mut rows = Rows::default();
+    let mut rows = Rows {
+        see_through,
+        ..Rows::default()
+    };
     loop {
         let frame = {
             let Ok(waiting) = latest.frame.lock() else {
@@ -604,9 +626,38 @@ fn shortcut(action: BrowserAction) -> Option<Command> {
 
 // MARK: The view
 
+/// What the helper shows, which decides how keys, frames and the rows
+/// around the picture work.
+pub(crate) enum Pane {
+    /// A web page, with leaf's browser keys.
+    Browser(Keymap<BrowserAction>),
+    /// The live phone: every key goes to it, and its frames are kept small
+    /// enough to stream.
+    Simulator,
+    /// The design canvas, with leaf's panels drawn as text around it.
+    Design(Box<Chrome>),
+}
+
+impl Pane {
+    fn chrome(&mut self) -> Option<&mut Chrome> {
+        match self {
+            Pane::Design(chrome) => Some(chrome),
+            _ => None,
+        }
+    }
+
+    /// Rows above and below the picture that leaf draws text in.
+    fn rows_around(&self) -> (u16, u16) {
+        match self {
+            Pane::Design(_) => (designchrome::TOP, designchrome::BOTTOM),
+            _ => (0, 0),
+        }
+    }
+}
+
 struct App {
     helper: ChildStdin,
-    keys: Option<Keymap<BrowserAction>>,
+    pane: Pane,
     answer: Answer,
     grid: Arc<Mutex<Grid>>,
     /// Columns and rows of the terminal, and the pixels of one cell.
@@ -655,8 +706,23 @@ impl App {
         if self.cell.1 >= 24 { 2 } else { 1 }
     }
 
+    /// A reply for the page, one JSON line, as answers to its requests go.
+    fn reply(&mut self, reply: &str) {
+        let _ = self
+            .helper
+            .write_all(reply.as_bytes())
+            .and_then(|()| self.helper.write_all(b"\n"))
+            .and_then(|()| self.helper.flush());
+    }
+
     fn resize(&mut self, cols: u16, rows: u16) {
         self.size = (cols, rows);
+        if let Some(chrome) = self.pane.chrome() {
+            chrome.touch();
+        }
+        // The picture leaves the rows leaf draws text in.
+        let (above, below) = self.pane.rows_around();
+        let rows = rows.saturating_sub(above + below).max(1);
         if let Ok(window) = crossterm::terminal::window_size()
             && window.width > 0
             && window.height > 0
@@ -668,10 +734,10 @@ impl App {
                 (window.height / window.rows).max(1),
             );
         }
-        let cell = if self.keys.is_none() {
-            simulator_cell(cols, rows, self.cell)
-        } else {
-            self.cell
+        let cell = match self.pane {
+            Pane::Simulator => simulator_cell(cols, rows, self.cell),
+            Pane::Design(_) => design_cell(self.cell),
+            Pane::Browser(_) => self.cell,
         };
         self.frame_cell = cell;
         let Ok(mut shared) = self.grid.lock() else {
@@ -718,11 +784,26 @@ impl App {
         if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
             return;
         }
-        let Some(keys) = &self.keys else {
-            if let Some(command) = page_key(&key) {
-                self.send(&command);
+        let keys = match &mut self.pane {
+            Pane::Browser(keys) => keys,
+            Pane::Design(chrome) => {
+                match chrome.key(&key) {
+                    designchrome::Key::Page => {
+                        if let Some(command) = page_key(&key) {
+                            self.send(&command);
+                        }
+                    }
+                    designchrome::Key::Taken => {}
+                    designchrome::Key::Reply(reply) => self.reply(&reply),
+                }
+                return;
             }
-            return;
+            Pane::Simulator => {
+                if let Some(command) = page_key(&key) {
+                    self.send(&command);
+                }
+                return;
+            }
         };
         // `cmd` belongs to the page. Key bindings can't name it, so a plain
         // `z` binding would otherwise take `cmd+z` too.
@@ -757,6 +838,8 @@ impl App {
     /// The pixel a mouse report points at, in the frames the helper draws.
     fn pixel(&self, event: &MouseEvent) -> (u32, u32) {
         let (x, y) = self.pane_pixel(event);
+        // The picture starts below the rows of text above it.
+        let y = y.saturating_sub(u32::from(self.pane.rows_around().0) * u32::from(self.cell.1));
         (
             frame_pixel(x, self.cell.0, self.frame_cell.0) / self.reduce,
             frame_pixel(y, self.cell.1, self.frame_cell.1) / self.reduce,
@@ -781,7 +864,35 @@ impl App {
         }
     }
 
+    /// Whether a mouse report is on the design canvas's text rather than its
+    /// picture, or the comment box is open and holds the pointer back.
+    fn off_picture(&mut self, event: &MouseEvent) -> bool {
+        let (cols, rows) = self.size;
+        let Pane::Design(chrome) = &self.pane else {
+            return false;
+        };
+        let row = if self.pixel_mouse {
+            u16::try_from(u32::from(event.row.wrapping_add(1)) / u32::from(self.cell.1))
+                .unwrap_or(u16::MAX)
+        } else {
+            event.row
+        };
+        let picture = designchrome::TOP
+            ..rows.saturating_sub(designchrome::BOTTOM + chrome.covers(cols, rows));
+        let pointing = matches!(
+            event.kind,
+            MouseEventKind::Down(_) | MouseEventKind::Up(_) | MouseEventKind::Drag(_)
+        );
+        // A press that began on the picture still ends there.
+        let held = self.pressed.is_some()
+            && matches!(event.kind, MouseEventKind::Up(_) | MouseEventKind::Drag(_));
+        (!picture.contains(&row) && !held) || (chrome.typing() && pointing)
+    }
+
     fn mouse(&mut self, event: MouseEvent) {
+        if self.off_picture(&event) {
+            return;
+        }
         let (x, y) = self.pixel(&event);
         let held = mods(event.modifiers);
         let step = 3 * i32::from(self.frame_cell.1) / self.reduce as i32;
@@ -838,7 +949,16 @@ impl App {
 
     /// Answers a request on a thread: sending a question to the agent can
     /// take a moment. The reply goes back to the helper by `replies`.
-    fn request(&self, line: String) {
+    fn request(&mut self, line: String) {
+        // The design canvas's panels are leaf's to draw, not a question.
+        if let Some(chrome) = self.pane.chrome()
+            && let Some(reply) = chrome.take(&line)
+        {
+            if let Some(reply) = reply {
+                self.reply(&reply);
+            }
+            return;
+        }
         let replies = self.replies.clone();
         let answer = Arc::clone(&self.answer);
         std::thread::spawn(move || {
@@ -908,19 +1028,45 @@ impl App {
 
     fn flush_pixels(&mut self) -> io::Result<()> {
         let (cols, rows) = self.size;
+        let (above, below) = self.pane.rows_around();
+        let tall = rows.saturating_sub(above + below);
+        // Rows at the bottom of the picture that the design panel covers.
+        let covered = match &self.pane {
+            Pane::Design(chrome) => chrome.covers(cols, rows),
+            _ => 0,
+        };
+        let shown = tall.saturating_sub(covered);
         let wanted: Vec<(kitty::Image, Rect)> = match self.whole {
-            Some(image) => vec![(image, Rect::new(0, 0, cols, rows))],
+            // A whole frame can't leave the panel's rows; it waits for rows.
+            Some(_) if covered > 0 => Vec::new(),
+            Some(image) => vec![(image, Rect::new(0, above, cols, tall))],
             None => self
                 .rows
                 .iter()
                 .enumerate()
                 .filter_map(|(row, key)| {
+                    let row = u16::try_from(row).ok()?;
+                    if row >= shown {
+                        return None;
+                    }
                     let image = self.pictures.get(key)?;
-                    Some((*image, Rect::new(0, u16::try_from(row).ok()?, cols, 1)))
+                    Some((*image, Rect::new(0, above + row, cols, 1)))
                 })
                 .collect(),
         };
         self.kitty.flush(&mut io::stdout(), &wanted)
+    }
+
+    /// Draws the design canvas's panels when they changed.
+    fn draw_chrome(&mut self) -> io::Result<()> {
+        let (cols, rows) = self.size;
+        let Some(chrome) = self.pane.chrome() else {
+            return Ok(());
+        };
+        if !chrome.due() {
+            return Ok(());
+        }
+        chrome.draw(&mut io::stdout(), cols, rows)
     }
 }
 
@@ -938,6 +1084,19 @@ fn simulator_cell(cols: u16, rows: u16, native: (u16, u16)) -> (u16, u16) {
 
 fn frame_pixel(pixel: u32, native: u16, drawn: u16) -> u32 {
     (u64::from(pixel) * u64::from(drawn) / u64::from(native)) as u32
+}
+
+/// The cell the design canvas is drawn at: the terminal's own, at full size,
+/// unlike the simulator's. A cell under 24 pixels tall comes from a 1x
+/// screen or a terminal that reports points, and a Retina screen shows it
+/// at twice that, so the canvas is drawn at twice the size there to keep
+/// its text sharp. The page lays out the same either way.
+fn design_cell(cell: (u16, u16)) -> (u16, u16) {
+    if cell.1 < 24 {
+        (cell.0.saturating_mul(2), cell.1.saturating_mul(2))
+    } else {
+        cell
+    }
 }
 
 /// The smallest whole factor that brings a `width` × `height` pane under
@@ -999,7 +1158,7 @@ pub fn run(
     run_helper(
         command,
         "leaf browser",
-        Some(keys),
+        Pane::Browser(keys),
         Arc::new(|line| serde_json::to_string(&crate::browser::answer(line, |_| {})?).ok()),
         |_| Ok(()),
         log,
@@ -1013,7 +1172,7 @@ pub(crate) type Answer = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 pub(crate) fn run_helper(
     mut command: Process,
     title: &str,
-    keys: Option<Keymap<BrowserAction>>,
+    mut pane: Pane,
     answer: Answer,
     started: impl FnOnce(u32) -> Result<(), String>,
     log: &BrowserLog,
@@ -1059,12 +1218,23 @@ pub(crate) fn run_helper(
         path
     ));
     if let Some(light) = light {
-        let variable = if keys.is_some() {
+        let variable = if matches!(pane, Pane::Browser(_)) {
             "LEAF_BROWSER_DARK"
         } else {
             "LEAF_TERMINAL_DARK"
         };
         command.env(variable, if light { "0" } else { "1" });
+    }
+    if let Some(chrome) = pane.chrome() {
+        // The canvas behind the designs takes the terminal's own colors.
+        chrome.set_colors(
+            crate::viewer::query_color(11)
+                .zip(crate::viewer::query_color(10))
+                .map(|(background, foreground)| designchrome::Colors {
+                    background,
+                    foreground,
+                }),
+        );
     }
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -1106,11 +1276,12 @@ pub(crate) fn run_helper(
         Arc::clone(&slot),
         Arc::clone(&grid),
         log.clone(),
-        keys.is_none(),
+        matches!(pane, Pane::Simulator),
+        matches!(pane, Pane::Design(_)),
     );
     let mut app = App {
         helper: to_helper,
-        keys,
+        pane,
         answer,
         grid,
         size: (cols, rows),
@@ -1138,7 +1309,7 @@ pub(crate) fn run_helper(
         SetTitle(title)
     )
     .and_then(|()| {
-        if app.keys.is_none() {
+        if matches!(app.pane, Pane::Simulator) {
             execute!(io::stdout(), EnableFocusChange)?;
         }
         if enhanced {
@@ -1204,9 +1375,14 @@ fn event_loop(
             match incoming {
                 Incoming::Terminal(TermEvent::Key(key)) => app.key(key),
                 Incoming::Terminal(TermEvent::Mouse(mouse)) => app.mouse(mouse),
-                Incoming::Terminal(TermEvent::Paste(text)) => app.send(&Command::Text { text }),
+                Incoming::Terminal(TermEvent::Paste(text)) => {
+                    // The design canvas's comment box takes a paste while open.
+                    if !app.pane.chrome().is_some_and(|chrome| chrome.paste(&text)) {
+                        app.send(&Command::Text { text });
+                    }
+                }
                 Incoming::Terminal(TermEvent::Resize(cols, rows)) => app.resize(cols, rows),
-                Incoming::Terminal(TermEvent::FocusLost) if app.keys.is_none() => {
+                Incoming::Terminal(TermEvent::FocusLost) if matches!(app.pane, Pane::Simulator) => {
                     app.pressed = None;
                     app.send(&Command::FocusLost);
                 }
@@ -1230,11 +1406,12 @@ fn event_loop(
                 break;
             }
         }
-        if app.take_update(slot) {
-            // One synchronized update covers every row, so the terminal
-            // never shows half of a change.
+        let chrome_due = app.pane.chrome().is_some_and(Chrome::due);
+        if app.take_update(slot) || chrome_due {
+            // One synchronized update covers every row and the panels, so
+            // the terminal never shows half of a change.
             queue!(io::stdout(), BeginSynchronizedUpdate)?;
-            let drawn = app.flush_pixels();
+            let drawn = app.draw_chrome().and_then(|()| app.flush_pixels());
             let ended = execute!(io::stdout(), EndSynchronizedUpdate);
             drawn.and(ended)?;
         } else {

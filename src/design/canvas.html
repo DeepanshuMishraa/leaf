@@ -129,6 +129,15 @@
   #help .k span:first-child { color: var(--text-2); }
   #loading { position: absolute; inset: 0; display: grid; place-items: center; color: var(--text-3); padding: 24px; text-align: center; }
 
+  /* In a leaf pane the terminal draws the panels, in its own font and colors. */
+  body.tui .chip, body.tui #card, body.tui #banner, body.tui #toast, body.tui #composer, body.tui #help,
+  body.tui .tag { display: none !important; }
+  body.tui .label { font-family: var(--mono); }
+  /* In a leaf pane the terminal's own background shows through. Not quite
+     clear: a fully clear picture is how the window server says it drew
+     nothing, and at 1/255 the terminal's color looks the same. */
+  html:has(body.tui), body.tui { background: rgb(0 0 0 / 0.5%); }
+
   body.shot #overlay, body.shot .chip, body.shot #card, body.shot #toast, body.shot #banner { display: none !important; }
   body.shot #stage { background: transparent; }
   body.shot .board { box-shadow: none; }
@@ -155,8 +164,8 @@
     </div>
   </div>
   <div id="help"><div class="card">
-    <div class="k"><span>Pan</span><span>drag, scroll, arrows</span></div>
-    <div class="k"><span>Zoom</span><span><kbd>+</kbd> <kbd>-</kbd> or ctrl+scroll</span></div>
+    <div class="k"><span>Pan</span><span>drag, arrows</span></div>
+    <div class="k"><span>Zoom</span><span>scroll, <kbd>+</kbd> <kbd>-</kbd></span></div>
     <div class="k"><span>Fit all · actual size · fit selection</span><span><kbd>0</kbd> <kbd>1</kbd> <kbd>f</kbd></span></div>
     <div class="k"><span>Next or previous artboard</span><span><kbd>]</kbd> <kbd>[</kbd></span></div>
     <div class="k"><span>Select a layer</span><span>click</span></div>
@@ -203,8 +212,13 @@ window.addEventListener("error", (e) => {
     touched: false,       // the person moved the camera; don't fit for them
     css: false,           // the card shows the layer's CSS
     editing: null,        // { id } or { new: { board, path } }
+    page: 0,
     seq: 0,
     sending: false,       // a send is on its way; another waits for it
+    // What the terminal's panels show, in a leaf pane.
+    cardUi: null,
+    toastUi: null,
+    composeUi: null,
   };
   const boardById = (id) => state.boards.find((b) => b.id === id);
 
@@ -220,13 +234,60 @@ window.addEventListener("error", (e) => {
     // than the ones the failed request carried.
     else if (d.failed) { state.sending = false; toast(d.failed.message, true); }
     else if (d.gone) { state.sending = false; live(false, "leaf stopped"); }
+    // The terminal's comment box saved or closed.
+    else if (d.note) {
+      if (d.note.cancel) closeComposer();
+      else if (state.editing) { noteEl.value = String(d.note.text || ""); saveComposer(); }
+    }
+    else if (d.theme) theme(d.theme);
   };
+
+  // ---- The terminal's panels ---------------------------------------------
+  // In a leaf pane, leaf draws the title, zoom, card, messages and comment
+  // box as terminal text. The page sends what they say whenever it changes.
+  const tui = !!native && !window.__leafDesignShot;
+  if (tui) document.body.classList.add("tui");
+  let uiFrame = 0, uiSent = "", toastId = 0, composeId = 0;
+  function pushUi() { if (tui && !uiFrame) uiFrame = requestAnimationFrame(sendUi); }
+  function sendUi() {
+    uiFrame = 0;
+    const chip = $("title"), banner = $("banner");
+    const ui = {
+      title: chip.querySelector(".name").textContent,
+      live: chip.querySelector(".live").className === "live",
+      state: chip.querySelector(".state").textContent,
+      zoom: Math.round(state.camera.z * 100),
+      open: state.comments.filter((c) => !c.sent).length,
+      agent: state.agent || null,
+      card: state.cardUi,
+      help: $("help").style.display === "grid",
+      banner: banner.style.display === "block" && banner.textContent ? { text: banner.textContent, warn: banner.className === "warn" } : null,
+      toast: state.toastUi,
+      compose: state.composeUi,
+    };
+    const text = JSON.stringify(ui);
+    if (text !== uiSent) { uiSent = text; post({ ui }); }
+  }
+  /** The canvas behind the designs in the terminal's own colors. */
+  function theme(t) {
+    const rgb = (hex) => [1, 3, 5].map((i) => parseInt(String(hex).slice(i, i + 2), 16));
+    const bg = rgb(t.background), fg = rgb(t.foreground);
+    if ([...bg, ...fg].some(isNaN)) return;
+    const mix = (amount) => `rgb(${bg.map((b, i) => Math.round(b + (fg[i] - b) * amount)).join(",")})`;
+    const root = document.documentElement.style;
+    root.setProperty("--canvas", t.background);
+    root.setProperty("--text", t.foreground);
+    root.setProperty("--text-2", mix(0.62));
+    root.setProperty("--text-3", mix(0.42));
+    dirty();
+  }
   const poll = () => post({ load: { since: state.stamp } });
 
   function live(on, text) {
     const chip = $("title");
     chip.querySelector(".live").className = on ? "live" : "live off";
     chip.querySelector(".state").textContent = text || (on ? "" : "offline");
+    pushUi();
   }
 
   // ---- Loading a design ---------------------------------------------------
@@ -236,8 +297,12 @@ window.addEventListener("error", (e) => {
     state.path = doc.path || state.path;
     if (doc.agent !== undefined) state.agent = doc.agent;
     if (Array.isArray(doc.comments)) state.comments = doc.comments;
-    // After a reload of this page, saves carry on from the last page's.
-    if (typeof doc.seq === "number") state.seq = Math.max(state.seq, doc.seq);
+    // Each load of this page is a new page to leaf. Its saves count from
+    // zero, and leaf refuses saves the last page left queued.
+    if (typeof doc.page === "number") {
+      state.page = doc.page;
+      state.seq = typeof doc.seq === "number" ? doc.seq : 0;
+    }
     const keep = state.selected && { board: state.selected.board, path: state.selected.el ? pathOf(state.selected.el) : "" };
     render(doc.source || "");
     if (doc.problem) banner(doc.problem, false);
@@ -263,6 +328,7 @@ window.addEventListener("error", (e) => {
     el.textContent = text;
     el.className = warn ? "warn" : "";
     el.style.display = text ? "block" : "none";
+    pushUi();
   }
 
   // ---- Rendering artboards -----------------------------------------------
@@ -320,7 +386,7 @@ window.addEventListener("error", (e) => {
     const file = state.path.split("/").pop() || "";
     $("title").querySelector(".name").textContent = state.title || file || "Untitled design";
     const dir = state.path.slice(0, state.path.lastIndexOf("/") + 1);
-    if (dir) document.querySelector("base").href = "file://" + encodeURI(dir);
+    if (dir) document.querySelector("base").href = "file://" + dir.split("/").map(encodeURIComponent).join("/");
 
     fontFaces.clear();
     const tokenCss = [...doc.querySelectorAll("style[data-leaf-tokens]")].map((s) => s.textContent).join("\n");
@@ -426,10 +492,12 @@ window.addEventListener("error", (e) => {
     $("zoom").textContent = Math.round(c.z * 100) + "%";
     dirty();
   }
-  const clampZoom = (z) => Math.min(8, Math.max(0.02, z));
+  // The floor for zooming by hand. A fit can go below it to show a wide
+  // design whole, and zooming out from there stays where it is.
+  const clampZoom = (z, floor = 0.02) => Math.min(8, Math.max(floor, z));
   function zoomAt(factor, sx, sy) {
     const c = state.camera;
-    const z = clampZoom(c.z * factor);
+    const z = clampZoom(c.z * factor, Math.min(0.02, c.z));
     c.x = sx - (sx - c.x) * (z / c.z);
     c.y = sy - (sy - c.y) * (z / c.z);
     c.z = z;
@@ -439,8 +507,10 @@ window.addEventListener("error", (e) => {
     const w = stage.clientWidth, h = stage.clientHeight;
     if (!r || r.w <= 0 || w <= 0) return;
     const pad = Math.min(48, w / 12);
-    const z = clampZoom(Math.min((w - pad * 2) / r.w, (h - pad * 2 - 40) / Math.max(1, r.h), maxZoom));
-    move({ z, x: (w - r.w * z) / 2 - r.x * z, y: (h - r.h * z) / 2 - r.y * z + 16 }, animate);
+    // Room for the title chip, which a leaf pane draws as terminal text instead.
+    const chip = tui ? 0 : 40;
+    const z = clampZoom(Math.min((w - pad * 2) / r.w, (h - pad * 2 - chip) / Math.max(1, r.h), maxZoom), 1e-4);
+    move({ z, x: (w - r.w * z) / 2 - r.x * z, y: (h - r.h * z) / 2 - r.y * z + (tui ? 0 : 16) }, animate);
   }
   let flight = 0;
   function move(target, animate) {
@@ -535,8 +605,13 @@ window.addEventListener("error", (e) => {
     }
     return parts.join(" > ");
   }
+  /** The layer a path names, from the artboard's root down. A path such as
+   *  `div.card` also matches a nested `div.card`, so the match whose own path
+   *  is this one wins. The first match stands in once the file has changed. */
   function safeQuery(root, path) {
-    try { return root.querySelector(path); } catch (_) { return null; }
+    let found;
+    try { found = [...root.querySelectorAll(path)]; } catch (_) { return null; }
+    return found.find((el) => pathOf(el) === path) || found[0] || null;
   }
   function nameOf(el) {
     const named = el.getAttribute("data-name");
@@ -602,7 +677,18 @@ window.addEventListener("error", (e) => {
     const h = state.hovered, s = state.selected;
     if (h && !(s && h.board === s.board && h.el === s.el)) box(h, "hover");
     if (s) box(s, "sel");
-    const pinned = [];
+    // Pins on the same spot sit side by side, so each can be clicked. Placed
+    // pins go in a grid of 18px cells, and each spot remembers where its
+    // next pin goes, so many pins on one spot don't rescan each other.
+    const grid = new Map(), next = new Map();
+    const cellOf = (x, y) => `${Math.floor(x / 18)},${Math.floor(y / 18)}`;
+    const taken = (x, y) => {
+      for (let gx = -1; gx <= 1; gx++) for (let gy = -1; gy <= 1; gy++) {
+        const near = grid.get(cellOf(x + gx * 18, y + gy * 18));
+        if (near && near.some((p) => Math.abs(p.x - x) < 18 && Math.abs(p.y - y) < 18)) return true;
+      }
+      return false;
+    };
     numbered().forEach(({ comment, n, el, board: b }) => {
       if (!b) return;
       let x, y, lost = false;
@@ -611,14 +697,19 @@ window.addEventListener("error", (e) => {
         if (r) { x = r.x + r.w; y = r.y; } else lost = true;
       }
       if (x === undefined) { x = (b.x + b.w) * c.z + c.x; y = b.y * c.z + c.y; }
-      // Pins on the same spot sit side by side, so each can be clicked.
-      while (pinned.some((p) => Math.abs(p.x - x) < 18 && Math.abs(p.y - y) < 18)) x += 22;
-      pinned.push({ x, y });
+      const spot = `${Math.round(x)},${Math.round(y)}`;
+      x = next.get(spot) ?? x;
+      while (taken(x, y)) x += 22;
+      next.set(spot, x + 22);
+      const cell = cellOf(x, y);
+      if (!grid.has(cell)) grid.set(cell, []);
+      grid.get(cell).push({ x, y });
       const on = state.editing && state.editing.id === comment.id;
       parts.push(`<div class="pin${comment.sent ? " sent" : ""}${lost ? " lost" : ""}${on ? " on" : ""}" data-pin="${esc(comment.id)}" title="${esc(comment.note)}" style="left:${x}px;top:${y}px">${n}</div>`);
     });
     overlay.innerHTML = parts.join("");
     if (state.editing) placeComposer();
+    pushUi();
   }
 
   /** Comments in order, with their numbers and where their layers are now. */
@@ -700,6 +791,8 @@ window.addEventListener("error", (e) => {
           if (decls.length) out.push({ selector: rule.selectorText, decls, rank: ruleSpecificity(el, rule.selectorText) });
         } else if (rule instanceof CSSMediaRule) {
           if (matchMedia(rule.media.mediaText).matches) visit(rule.cssRules);
+        } else if (rule instanceof CSSSupportsRule) {
+          if (CSS.supports(rule.conditionText)) visit(rule.cssRules);
         } else if (rule.cssRules) {
           visit(rule.cssRules);
         }
@@ -745,10 +838,13 @@ window.addEventListener("error", (e) => {
   function refreshCard() {
     const s = state.selected;
     const b = s && boardById(s.board);
-    if (!b) { card.style.display = "none"; return; }
-    const rows = [];
+    if (!b) { card.style.display = "none"; state.cardUi = null; pushUi(); return; }
+    const rows = [], data = [];
+    // The same card as data, for the terminal to draw.
+    let cssUi = null;
     const row = (k, v, token, color) => {
       if (!v) return;
+      data.push({ k, v: String(v), token: token || null, color: color || null });
       const sw = color ? `<span class="swatch" style="background:${esc(color)}"></span>` : "";
       rows.push(`<span class="k">${esc(k)}</span><span class="v" title="${esc(v)}">${sw}${token ? `<span class="token">--${esc(token)}</span>` : `<span>${esc(v)}</span>`}</span>`);
     };
@@ -760,10 +856,10 @@ window.addEventListener("error", (e) => {
       if (b.group) row("Group", b.group);
       const host = getComputedStyle(b.host);
       if (state.css) {
-        css = state.tokens.map((t) => {
-          const value = host.getPropertyValue("--" + t.name).trim() || t.value;
-          return `<div class="d"><span class="p">--${esc(t.name)}</span>: ${esc(value)}</div>`;
-        }).join("") || `<div class="d">No tokens in this design.</div>`;
+        const tokens = state.tokens.map((t) => ({ name: t.name, value: host.getPropertyValue("--" + t.name).trim() || t.value }));
+        cssUi = tokens.length ? tokens.map((t) => ({ text: `--${t.name}: ${t.value}` })) : [{ text: "No tokens in this design." }];
+        css = tokens.map((t) => `<div class="d"><span class="p">--${esc(t.name)}</span>: ${esc(t.value)}</div>`).join("") ||
+          `<div class="d">No tokens in this design.</div>`;
       } else if (state.tokens.length) {
         row("Tokens", `${state.tokens.length}, press i to list`);
       }
@@ -771,7 +867,7 @@ window.addEventListener("error", (e) => {
       const el = s.el, cs = getComputedStyle(el), c = state.camera;
       const r = el.getBoundingClientRect();
       title = nameOf(el);
-      size = `${px(r.width / c.z)}×${px(r.height / c.z)}`;
+      size = `${Math.round(r.width / c.z)}×${Math.round(r.height / c.z)}`;
       path = pathOf(el);
       const rules = matchedRules(b, el);
       const four = (prop) => {
@@ -800,6 +896,12 @@ window.addEventListener("error", (e) => {
       if (cs.boxShadow !== "none") row("Shadow", cs.boxShadow, tokenFor(rules, ["box-shadow"]));
       if (cs.opacity !== "1") row("Opacity", cs.opacity);
       if (state.css) {
+        cssUi = rules.flatMap((rule) => [
+          { text: `${rule.selector} {`, selector: true },
+          ...rule.decls.map((d) => ({ text: `${d.p}: ${d.v}${d.important ? " !important" : ""};`, over: !!d.over })),
+          { text: "}", selector: true },
+        ]);
+        if (!cssUi.length) cssUi = [{ text: "No CSS rules of the design apply here." }];
         const tokenized = (v) => esc(v).replace(/var\((--[\w-]+)/g, (_, name) => `var(<span class="token">${name}</span>`);
         css = rules.map((rule) => `<div class="sel">${esc(rule.selector)} {</div>` +
           rule.decls.map((d) => `<div class="d${d.over ? " over" : ""}"><span class="p">${esc(d.p)}</span>: ${tokenized(d.v)}${d.important ? " !important" : ""};</div>`).join("") +
@@ -813,6 +915,8 @@ window.addEventListener("error", (e) => {
       (css ? `<div class="css">${css}</div>` : "") +
       `<div class="keys"><kbd>c</kbd> comment${notes ? ` (${notes})` : ""} · <kbd>i</kbd> ${state.css ? "less" : "CSS"} · <kbd>esc</kbd> up</div>`;
     card.style.display = "flex";
+    state.cardUi = { title, size, path, rows: data, css: cssUi, notes };
+    pushUi();
   }
   card.addEventListener("mousedown", (e) => e.stopPropagation());
   card.addEventListener("wheel", (e) => e.stopPropagation());
@@ -826,6 +930,7 @@ window.addEventListener("error", (e) => {
     chip.style.display = open ? "flex" : "none";
     chip.innerHTML = `<b>●</b> ${open} to send · <kbd>S</kbd>`;
     chip.title = `Send ${open} comment${open === 1 ? "" : "s"} to ${state.agent || "the agent"}`;
+    pushUi();
   }
   function snapshotOf(el) {
     if (!el) return { html: "", styles: "" };
@@ -866,6 +971,12 @@ window.addEventListener("error", (e) => {
     showComposer();
   }
   function showComposer() {
+    if (tui) {
+      // The terminal runs the box and sends back what was typed.
+      state.composeUi = { id: ++composeId, on: $("on-what").textContent, text: noteEl.value, existing: !$("note-del").hidden };
+      dirty();
+      return;
+    }
     composer.style.display = "block";
     placeComposer();
     setTimeout(() => { noteEl.focus(); noteEl.setSelectionRange(noteEl.value.length, noteEl.value.length); }, 0);
@@ -883,6 +994,7 @@ window.addEventListener("error", (e) => {
   }
   function closeComposer() {
     state.editing = null;
+    state.composeUi = null;
     composer.style.display = "none";
     noteEl.blur();
     dirty();
@@ -924,7 +1036,7 @@ window.addEventListener("error", (e) => {
   }
   function save() {
     state.seq += 1;
-    post({ save: { seq: state.seq, comments: state.comments } });
+    post({ save: { page: state.page, seq: state.seq, comments: state.comments } });
     refreshNotes();
     refreshCard();
   }
@@ -935,7 +1047,7 @@ window.addEventListener("error", (e) => {
     if (state.sending) { toast("Still sending the last comments…"); return; }
     state.sending = true;
     state.seq += 1;
-    post({ send: { seq: state.seq, comments: state.comments } });
+    post({ send: { page: state.page, seq: state.seq, comments: state.comments } });
     toast(`Sending ${open} comment${open === 1 ? "" : "s"}…`);
   }
   function sent(d) {
@@ -982,6 +1094,8 @@ window.addEventListener("error", (e) => {
     el.className = "show" + (bad ? " bad" : "");
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { el.className = ""; }, bad ? 5200 : 2400);
+    state.toastUi = { id: ++toastId, text: String(text), bad: !!bad };
+    pushUi();
   }
 
   // ---- Pointer -------------------------------------------------------------
@@ -1035,25 +1149,30 @@ window.addEventListener("error", (e) => {
     if (e.target.closest("#composer")) return;
     e.preventDefault();
     state.touched = true;
-    if (e.ctrlKey || e.metaKey || e.altKey) {
-      zoomAt(Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0025)), e.clientX, e.clientY);
-    } else {
-      const k = e.deltaMode === 1 ? 16 : 1;
-      cancelAnimationFrame(flight);
-      state.camera.x -= (e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX) * k;
-      state.camera.y -= (e.shiftKey && !e.deltaX ? 0 : e.deltaY) * k;
+    // Scrolling up and down zooms at the pointer; dragging pans. A sideways
+    // scroll still pans sideways.
+    cancelAnimationFrame(flight);
+    // A terminal reports each step of the wheel or trackpad as one large
+    // scroll, so one step zooms by about 10% at most.
+    const dy = e.deltaY * (e.deltaMode === 1 ? 20 : 1);
+    if (dy) zoomAt(Math.exp(-Math.sign(dy) * Math.min(Math.abs(dy), 40) * 0.0025), e.clientX, e.clientY);
+    if (e.deltaX) {
+      state.camera.x -= e.deltaX * (e.deltaMode === 1 ? 16 : 1);
       applyCamera();
     }
   }, { passive: false });
   document.addEventListener("contextmenu", (e) => e.preventDefault());
   // Links, forms and fields in a design never act.
   document.addEventListener("submit", (e) => e.preventDefault(), true);
-  window.addEventListener("resize", () => dirty());
+  // Until the person pans or zooms, the designs stay fitted to the pane,
+  // which settles its size after the page has loaded.
+  window.addEventListener("resize", () => { if (!state.touched && state.boards.length) fitAll(false); dirty(); });
 
   // ---- Keys ----------------------------------------------------------------
   function toggleHelp(show) {
     const help = $("help");
     help.style.display = (show === undefined ? help.style.display !== "grid" : show) ? "grid" : "none";
+    pushUi();
   }
   document.addEventListener("keydown", (e) => {
     if (e.target === noteEl) return;
@@ -1110,7 +1229,9 @@ window.addEventListener("error", (e) => {
    *  canvas, then tell the helper what size to save. */
   async function shoot(shot) {
     try { await document.fonts.ready; } catch (_) {}
-    await Promise.all(state.boards.flatMap((b) => [...b.root.querySelectorAll("img")])
+    // Only the boards in the picture: a lazy image elsewhere may never load.
+    const shown = shot.artboard ? [boardById(shot.artboard)].filter(Boolean) : state.boards;
+    await Promise.all(shown.flatMap((b) => [...b.root.querySelectorAll("img")])
       .filter((img) => !img.complete).map((img) => new Promise((r) => { img.onload = img.onerror = r; })));
     layoutBoards();
     const frames = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
@@ -1134,7 +1255,7 @@ window.addEventListener("error", (e) => {
         return { width: Math.ceil(b.w), height: Math.ceil(b.h) };
       };
       await frames();
-      post({ shot: { width: Math.ceil(b.w), height: Math.ceil(b.h) } });
+      post({ shot: { artboard: b.id, width: Math.ceil(b.w), height: Math.ceil(b.h) } });
     } else {
       document.body.classList.add("shot-canvas");
       fitAll(false);

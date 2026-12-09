@@ -511,6 +511,8 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         web.configuration.userContentController.add(self, name: "leaf")
         if Browser.design {
             web.configuration.userContentController.add(self, name: "leafDesign")
+            // No white page behind the canvas: its empty space stays clear.
+            web.setValue(false, forKey: "drawsBackground")
         }
         web.configuration.userContentController.addUserScript(
             WKUserScript(source: Browser.focusScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -673,7 +675,9 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
 
     func applyAppearance() {
         root.effectiveAppearance.performAsCurrentDrawingAppearance {
-            root.layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
+            // The design canvas is see-through, so the terminal's own
+            // background shows behind the artboards, as on the whiteboard.
+            root.layer?.backgroundColor = Browser.design ? NSColor.clear.cgColor : NSColor.textBackgroundColor.cgColor
             bar.layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
             pill.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06).cgColor
             progress.backgroundColor = NSColor.controlAccentColor.cgColor

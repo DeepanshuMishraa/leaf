@@ -52,7 +52,18 @@ pub struct Comment {
     pub created: u64,
 }
 
+/// Held while a canvas writes a design's comments; the lock goes with it.
+pub struct Claim {
+    _file: std::fs::File,
+}
+
 impl Comment {
+    /// Whether `note`, as the canvas sent it, is the `stored` note: the
+    /// store keeps notes cut to `NOTE_LIMIT`.
+    pub fn same_note(note: &str, stored: &str) -> bool {
+        cut(note, NOTE_LIMIT) == stored
+    }
+
     /// The comment with its text fields cut to size, so a page can't grow
     /// the store or the message without bound.
     fn bounded(mut self) -> Self {
@@ -98,8 +109,36 @@ impl Notes {
     }
 
     #[cfg(test)]
-    fn at(file: PathBuf) -> Self {
+    pub(crate) fn at(file: PathBuf) -> Self {
         Notes { file }
+    }
+
+    /// Makes this process the one canvas writing these comments until the
+    /// returned guard drops. Two canvases on one design would each save
+    /// their own list over the other's.
+    pub fn claim(&self) -> Result<Claim, String> {
+        if let Some(dir) = self.file.parent() {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| format!("couldn't create {} ({e})", dir.display()))?;
+        }
+        let path = self.file.with_extension("lock");
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(|e| format!("couldn't open {} ({e})", path.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            // SAFETY: `file` is open for the call, and flock takes no pointers.
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+                return Err(
+                    "this design is already open in another canvas, and both would save comments over each other".into(),
+                );
+            }
+        }
+        Ok(Claim { _file: file })
     }
 
     /// The saved comments, oldest first. None saved yet is an empty list.

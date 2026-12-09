@@ -104,19 +104,29 @@ fn new(args: &[String]) -> Result<ExitCode, String> {
     if file.extension().is_none() {
         file.set_extension("leaf");
     }
-    if file.exists() {
-        return Err(format!(
+    let exists = || {
+        format!(
             "{} already exists, so it was left as it is. Open it with `leaf design {}`, or pick another name.",
             file.display(),
             file.display()
-        ));
-    }
+        )
+    };
     let title = title.unwrap_or_else(|| title_from(&file));
     if let Some(dir) = file.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)
             .map_err(|e| format!("couldn't create {} ({e})", dir.display()))?;
     }
-    std::fs::write(&file, design::starter(&title))
+    // Only a new file: a design written there meanwhile stays as it is.
+    let mut out = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&file)
+    {
+        Ok(out) => out,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(exists()),
+        Err(e) => return Err(format!("couldn't create {} ({e})", file.display())),
+    };
+    std::io::Write::write_all(&mut out, design::starter(&title).as_bytes())
         .map_err(|e| format!("couldn't write {} ({e})", file.display()))?;
     println!(
         "Wrote {} with tokens and two artboards. Open it with `leaf design {}`.",
@@ -157,9 +167,10 @@ fn tree(args: &[String]) -> Result<ExitCode, String> {
         [file, id] => (PathBuf::from(file), Some(id.as_str())),
         _ => return Err("usage: leaf design tree <file.leaf> [artboard]".into()),
     };
-    let design = Design::read(&file).map_err(|e| e.to_string())?;
+    // One read, so the artboards and their layers come from the same save.
     let source = std::fs::read_to_string(&file)
         .map_err(|e| format!("couldn't read {} ({e})", file.display()))?;
+    let design = Design::parse(&source, &file.display().to_string()).map_err(|e| e.to_string())?;
     let ids: Vec<&str> = match only {
         Some(id) => {
             if design.artboard(id).is_none() {
@@ -480,12 +491,31 @@ fn beside(file: &Path, reply_to: Option<String>) -> Result<ExitCode, String> {
     })?;
     if let Ok(pane) = std::fs::read_to_string(pane_file(file)) {
         let pane = pane.trim();
-        if !pane.is_empty() && host.is_open(pane) {
+        // Only a pane known to be open counts: one that couldn't be checked
+        // may be left from a canvas that was killed.
+        let open = if pane.is_empty() {
+            false
+        } else {
+            host.check_open(pane).map_err(|e| {
+                format!(
+                    "couldn't tell whether the canvas in pane {pane} is still open ({e}). Nothing was opened. Run `leaf design {shown}` again once that works."
+                )
+            })?
+        };
+        if open {
             println!(
                 "{shown} is already open in a pane beside you, and it shows your edits as you save them. Comments arrive as your next message: end your turn now."
             );
             return Ok(ExitCode::SUCCESS);
         }
+    }
+    // The canvas draws with Kitty graphics, which don't pass through tmux:
+    // a pane opened there would close at once. Rex and Herdr open panes of
+    // their own, outside any tmux the agent runs in.
+    if matches!(host, crate::host::Host::Tmux) {
+        return Err(format!(
+            "the canvas can't open in tmux: it draws with Kitty graphics, which tmux doesn't pass through. Nothing was opened. Ask the person to run `leaf design {shown}` in Rex, Ghostty, kitty or WezTerm outside tmux."
+        ));
     }
     let exe = std::env::current_exe()
         .map(|exe| exe.display().to_string())
@@ -513,14 +543,29 @@ fn run(file: &Path, reply_to: Option<String>) -> Result<(), String> {
         crate::plugin::fnv1a(CANVAS)
     ));
     if !canvas.exists() {
-        std::fs::write(&canvas, CANVAS).map_err(|e| {
-            format!(
-                "couldn't write the canvas page to {} ({e})",
-                canvas.display()
-            )
-        })?;
+        // Written whole under another name, then renamed: another canvas
+        // starting now never finds half a page.
+        let partial = canvas.with_extension(format!("{}.partial", std::process::id()));
+        std::fs::write(&partial, CANVAS)
+            .and_then(|()| std::fs::rename(&partial, &canvas))
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&partial);
+                format!(
+                    "couldn't write the canvas page to {} ({e})",
+                    canvas.display()
+                )
+            })?;
     }
     let path = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+    // Before the pane marker: a canvas turned away leaves the open one's.
+    let notes = Notes::for_design(&path);
+    let _claim = notes.claim().map_err(|e| {
+        format!(
+            "{e}. Nothing was opened: close the other canvas on {}, then run `leaf design {}` again.",
+            path.display(),
+            file.display()
+        )
+    })?;
     let marker = pane_file(&path);
     if let Some(pane) = crate::host::Host::detect().and_then(|host| host.own_pane()) {
         if let Some(dir) = marker.parent() {
@@ -555,15 +600,15 @@ fn run(file: &Path, reply_to: Option<String>) -> Result<(), String> {
         );
     let session = Arc::new(Session {
         path: path.clone(),
-        notes: Notes::for_design(&path),
+        notes,
         reply_to,
-        applied: Mutex::new(0),
+        applied: Mutex::new(Applied::default()),
     });
     let asked = log.clone();
     let result = crate::browserview::run_helper(
         command,
         &title,
-        None,
+        crate::browserview::Pane::Design(Box::new(crate::designchrome::Chrome::new(None))),
         Arc::new(move |line| {
             let reply = session.answer(line).map(|reply| reply.to_string());
             asked.line(&format!(
@@ -602,10 +647,37 @@ enum Request {
 enum DesignRequest {
     /// The design, once its file differs from `since`.
     Load { since: Option<String> },
-    /// Keep these comments. `seq` orders saves that race on their threads.
-    Save { seq: u64, comments: Vec<Comment> },
-    /// Keep these comments, then send the unsent ones to the agent.
-    Send { seq: u64, comments: Vec<Comment> },
+    /// Keep these comments. `page` and `seq` order saves that race on their
+    /// threads.
+    Save {
+        #[serde(default)]
+        page: u64,
+        seq: u64,
+        comments: Vec<Comment>,
+    },
+    /// Keep these comments, then send the unsent ones among them.
+    Send {
+        #[serde(default)]
+        page: u64,
+        seq: u64,
+        comments: Vec<Comment>,
+    },
+}
+
+/// Which page of the canvas may save, and the newest save kept from it.
+/// Each load of the page (`cmd+r` makes one) is a new page and starts its
+/// saves over, so a save the last page queued can't undo the new one's.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Applied {
+    page: u64,
+    seq: u64,
+}
+
+impl Applied {
+    /// Whether a save from `page` numbered `seq` comes after what was kept.
+    fn admits(self, page: u64, seq: u64) -> bool {
+        page == self.page && seq >= self.seq
+    }
 }
 
 /// What one open canvas knows. Requests are answered on their own threads.
@@ -613,9 +685,7 @@ struct Session {
     path: PathBuf,
     notes: Notes,
     reply_to: Option<String>,
-    /// The `seq` of the newest comments kept, so an older save that lands
-    /// late doesn't undo a newer one.
-    applied: Mutex<u64>,
+    applied: Mutex<Applied>,
 }
 
 impl Session {
@@ -631,15 +701,19 @@ impl Session {
         match request {
             Request::Agent {} => Some(json!({"agent": {"name": crate::agent::current()}})),
             Request::Design(DesignRequest::Load { since }) => Some(self.load(since)),
-            Request::Design(DesignRequest::Save { seq, comments }) => {
-                Some(match self.keep(seq, comments) {
-                    Ok(_) => json!({"design": {"saved": {}}}),
-                    Err(message) => json!({"design": {"failed": {"message": message}}}),
-                })
-            }
-            Request::Design(DesignRequest::Send { seq, comments }) => {
-                Some(self.send(seq, comments))
-            }
+            Request::Design(DesignRequest::Save {
+                page,
+                seq,
+                comments,
+            }) => Some(match self.keep(page, seq, comments) {
+                Ok(_) => json!({"design": {"saved": {}}}),
+                Err(message) => json!({"design": {"failed": {"message": message}}}),
+            }),
+            Request::Design(DesignRequest::Send {
+                page,
+                seq,
+                comments,
+            }) => Some(self.send(page, seq, comments)),
         }
     }
 
@@ -683,21 +757,26 @@ impl Session {
         // Comments and the agent come once. After that the canvas holds the
         // comments, and a reload of the file must not undo an edit in flight.
         if first {
-            // A reloaded page carries on from `seq`, so its saves aren't taken
-            // for ones older than its last page's. Read it with the comments
-            // under one lock, or a save landing between the two would give
-            // the page old comments with a new `seq`, and its next save would
-            // drop that save's comments.
-            let (comments, seq) = {
-                let applied = self.applied.lock();
-                let comments = self.notes.load().unwrap_or_else(|error| {
-                    eprintln!("leaf: {error}");
-                    Vec::new()
-                });
-                (comments, applied.map_or(0, |applied| *applied))
+            // A new page: from here on only its saves are kept. The comments
+            // it starts from are read under the same lock, so none of the
+            // last page's saves lands between the two.
+            let (comments, page) = match self.applied.lock() {
+                Ok(mut applied) => {
+                    *applied = Applied {
+                        page: applied.page + 1,
+                        seq: 0,
+                    };
+                    let comments = self.notes.load().unwrap_or_else(|error| {
+                        eprintln!("leaf: {error}");
+                        Vec::new()
+                    });
+                    (comments, applied.page)
+                }
+                Err(_) => (Vec::new(), 0),
             };
             doc["comments"] = json!(comments);
-            doc["seq"] = json!(seq);
+            doc["page"] = json!(page);
+            doc["seq"] = json!(0);
             doc["agent"] = json!(self.agent_name());
         }
         json!({"design": {"doc": doc}})
@@ -715,40 +794,65 @@ impl Session {
     /// A comment already stored as sent stays sent while its note is the
     /// same. A save the page made before a send finished still has those
     /// comments unsent, and would otherwise undo the send's marks.
-    fn keep(&self, seq: u64, comments: Vec<Comment>) -> Result<Vec<Comment>, String> {
+    fn keep(&self, page: u64, seq: u64, comments: Vec<Comment>) -> Result<Vec<Comment>, String> {
         let mut applied = self
             .applied
             .lock()
             .map_err(|_| "the comment store is unavailable after an earlier failure".to_owned())?;
         let stored = self.notes.load().map_err(|e| e.to_string())?;
-        if seq < *applied {
+        if !applied.admits(page, seq) {
             return Ok(stored);
         }
-        *applied = seq;
         let sent: Vec<Comment> = stored.into_iter().filter(|c| c.sent).collect();
-        self.notes
+        let kept = self
+            .notes
             .save(designnotes::mark_delivered(comments, &sent))
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        // Only a save that's on disk holds back older ones: after a failed
+        // write, an earlier save still waiting may store its comments.
+        applied.seq = seq;
+        Ok(kept)
     }
 
-    fn send(&self, seq: u64, comments: Vec<Comment>) -> Value {
-        let comments = match self.keep(seq, comments) {
-            Ok(comments) => comments,
+    fn send(&self, page: u64, seq: u64, comments: Vec<Comment>) -> Value {
+        // Only what this Send carried goes: a comment saved while it was on
+        // its way waits for the next `S`.
+        let asked: Vec<(String, String)> = comments
+            .iter()
+            .filter(|c| !c.sent && !c.note.trim().is_empty())
+            .map(|c| (c.id.clone(), c.note.clone()))
+            .collect();
+        let stored = match self.keep(page, seq, comments) {
+            Ok(stored) => stored,
             Err(message) => return json!({"design": {"failed": {"message": message}}}),
         };
+        // As they're stored now: one deleted or edited since isn't sent.
+        let comments: Vec<Comment> = stored
+            .into_iter()
+            .filter(|c| {
+                !c.sent
+                    && asked
+                        .iter()
+                        .any(|(id, note)| *id == c.id && Comment::same_note(note, &c.note))
+            })
+            .collect();
         let shown = self.path.display().to_string();
         let Some(message) = designnotes::message(&shown, &comments) else {
             return json!({"design": {"failed": {
                 "message": "There are no unsent comments. Select a layer and press c to write one.",
             }}});
         };
-        let count = comments
-            .iter()
-            .filter(|c| !c.sent && !c.note.trim().is_empty())
-            .count();
+        let count = comments.len();
+        // The agent that opened the canvas gets them while its pane is open.
+        // Otherwise they go where the diff view's would: the open agent, or
+        // a new one started beside this pane.
         let delivered = match &self.reply_to {
-            Some(pane) => crate::agent::deliver_to_pane(pane, &message),
-            None => crate::agent::deliver(&message),
+            Some(pane)
+                if crate::host::Host::for_pane(pane).is_some_and(|host| host.is_open(pane)) =>
+            {
+                crate::agent::deliver_to_pane(pane, &message)
+            }
+            _ => crate::agent::deliver(&message),
         };
         let delivered_comments: Vec<Comment> = comments
             .into_iter()
@@ -811,12 +915,13 @@ mod tests {
     fn session(dir: &Path) -> Session {
         let path = dir.join("d.leaf");
         std::fs::write(&path, design::starter("D")).expect("writes");
-        let notes = Notes::for_design(&dir.join("unique-not-shared.leaf"));
+        // The store sits in the test's folder, which the test removes.
+        let notes = Notes::at(dir.join("comments.json"));
         Session {
             path,
             notes,
             reply_to: None,
-            applied: Mutex::new(0),
+            applied: Mutex::new(Applied::default()),
         }
     }
 
@@ -904,8 +1009,8 @@ mod tests {
             sent: false,
             created: 0,
         };
-        session.keep(2, vec![comment("newer")]).expect("keeps");
-        let kept = session.keep(1, vec![comment("older")]).expect("answers");
+        session.keep(0, 2, vec![comment("newer")]).expect("keeps");
+        let kept = session.keep(0, 1, vec![comment("older")]).expect("answers");
         assert_eq!(kept[0].note, "newer");
         assert_eq!(session.notes.load().expect("loads")[0].note, "newer");
         let _ = session.notes.save(Vec::new());
@@ -931,10 +1036,12 @@ mod tests {
     fn a_comment_saved_while_sending_stays_unsent_and_the_sent_one_is_marked() {
         let dir = temp("race");
         let session = session(&dir);
-        let first = session.keep(1, vec![note("a", "Bigger")]).expect("keeps");
+        let first = session
+            .keep(0, 1, vec![note("a", "Bigger")])
+            .expect("keeps");
         // B lands while the message with A is on its way.
         session
-            .keep(2, vec![note("a", "Bigger"), note("b", "Bluer")])
+            .keep(0, 2, vec![note("a", "Bigger"), note("b", "Bluer")])
             .expect("keeps");
         session.mark_delivered(&first).expect("marks");
         let stored = session.notes.load().expect("loads");
@@ -948,18 +1055,20 @@ mod tests {
     fn a_save_made_before_a_send_finished_keeps_its_sent_marks_until_the_note_changes() {
         let dir = temp("late");
         let session = session(&dir);
-        let first = session.keep(1, vec![note("a", "Bigger")]).expect("keeps");
+        let first = session
+            .keep(0, 1, vec![note("a", "Bigger")])
+            .expect("keeps");
         session.mark_delivered(&first).expect("marks");
         // The page saved B before the send's reply reached it, so A is unsent here.
         session
-            .keep(2, vec![note("a", "Bigger"), note("b", "Bluer")])
+            .keep(0, 2, vec![note("a", "Bigger"), note("b", "Bluer")])
             .expect("keeps");
         let stored = session.notes.load().expect("loads");
         let sent: Vec<(&str, bool)> = stored.iter().map(|c| (c.id.as_str(), c.sent)).collect();
         assert_eq!(sent, [("a", true), ("b", false)]);
         // An edit makes it a new note, to send again.
         session
-            .keep(3, vec![note("a", "Smaller"), note("b", "Bluer")])
+            .keep(0, 3, vec![note("a", "Smaller"), note("b", "Bluer")])
             .expect("keeps");
         let stored = session.notes.load().expect("loads");
         assert!(!stored[0].sent);
@@ -968,13 +1077,62 @@ mod tests {
     }
 
     #[test]
-    fn a_reloaded_page_starts_from_the_last_kept_save() {
-        let dir = temp("baseline");
+    fn a_save_the_last_page_queued_cannot_undo_the_reloaded_pages_comments() {
+        let dir = temp("reload");
         let session = session(&dir);
-        session.keep(10, vec![note("a", "Bigger")]).expect("keeps");
+        let first = session.load(None);
+        let old = first["design"]["doc"]["page"].as_u64().expect("a page");
+        session
+            .keep(old, 10, vec![note("a", "Bigger")])
+            .expect("keeps");
+        // cmd+r: a new page, starting from what's stored.
         let doc = session.load(None);
-        assert_eq!(doc["design"]["doc"]["seq"], 10);
-        let _ = session.notes.save(Vec::new());
+        let new = doc["design"]["doc"]["page"].as_u64().expect("a page");
+        assert_ne!(new, old);
+        assert_eq!(doc["design"]["doc"]["seq"], 0);
+        session
+            .keep(new, 1, vec![note("a", "Bigger"), note("b", "Bluer")])
+            .expect("keeps");
+        // The old page's save 11 lands late and is refused.
+        let kept = session
+            .keep(old, 11, vec![note("a", "Smaller")])
+            .expect("answers");
+        let ids: Vec<&str> = kept.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_send_delivers_only_the_comments_it_carried() {
+        let dir = temp("carried");
+        let session = session(&dir);
+        // B was saved while the Send with A was on its way.
+        session
+            .keep(0, 2, vec![note("a", "Bigger"), note("b", "Bluer")])
+            .expect("keeps");
+        let stored = session.notes.load().expect("loads");
+        let asked: Vec<(String, String)> = vec![("a".into(), "Bigger".into())];
+        let carried: Vec<&Comment> = stored
+            .iter()
+            .filter(|c| {
+                asked
+                    .iter()
+                    .any(|(id, n)| *id == c.id && Comment::same_note(n, &c.note))
+            })
+            .collect();
+        assert_eq!(carried.len(), 1);
+        assert_eq!(carried[0].id, "a");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_second_canvas_on_the_same_design_is_turned_away() {
+        let dir = temp("claim");
+        let notes = Notes::at(dir.join("comments.json"));
+        let held = notes.claim().expect("the first canvas claims it");
+        assert!(Notes::at(dir.join("comments.json")).claim().is_err());
+        drop(held);
+        assert!(Notes::at(dir.join("comments.json")).claim().is_ok());
         let _ = std::fs::remove_dir_all(dir);
     }
 
