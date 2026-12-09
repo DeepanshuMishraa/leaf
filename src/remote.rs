@@ -198,9 +198,39 @@ impl Readers {
     }
 }
 
-fn alive(pid: i32) -> bool {
+#[cfg(unix)]
+pub(crate) fn alive(pid: i32) -> bool {
     // Signal 0 checks the process exists without touching it.
     pid > 0 && unsafe { libc::kill(pid, 0) } == 0
+}
+
+/// Whether process `pid` is running. Windows has no signal 0, so this opens
+/// the process for a query and asks whether it has exited.
+#[cfg(windows)]
+pub(crate) fn alive(pid: i32) -> bool {
+    use std::ffi::c_void;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const STILL_ACTIVE: u32 = 259;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn GetExitCodeProcess(process: *mut c_void, code: *mut u32) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: the handle is checked, used for one query and closed.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid as u32);
+        if process.is_null() {
+            return false;
+        }
+        let mut code = 0;
+        let ok = GetExitCodeProcess(process, &mut code) != 0;
+        CloseHandle(process);
+        ok && code == STILL_ACTIVE
+    }
 }
 
 /// Re-runs the plugin's setup in the background; a reader never waits on it.

@@ -405,11 +405,13 @@ fn unpack_and_swap(
 /// Makes the staged binary executable and runs it, so one that can't run
 /// here (wrong architecture, too old a glibc) is never installed.
 fn prepare(staged: &Path, version: Version) -> Result<(), UpgradeFailed> {
-    use std::os::unix::fs::PermissionsExt;
-
     let broken = |cause: String| UpgradeFailed::Broken { version, cause };
-    std::fs::set_permissions(staged, std::fs::Permissions::from_mode(0o755))
-        .map_err(|e| broken(e.to_string()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(staged, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| broken(e.to_string()))?;
+    }
     let output = Command::new(staged)
         .arg("version")
         .stdin(Stdio::null())

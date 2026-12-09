@@ -398,7 +398,8 @@ mod tests {
         );
 
         std::fs::copy(sample, &path).unwrap();
-        let file = std::fs::File::open(&path).unwrap();
+        // Windows sets a file's times only through a handle that can write.
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
         file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(42))
             .unwrap();
         for _ in 0..2 {

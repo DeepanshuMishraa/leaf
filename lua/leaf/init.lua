@@ -1,7 +1,8 @@
 -- leaf for Rex: read documents in a pane, ask an agent pane about a
 -- selection, review diffs, and read aloud in a voice picked from the palette.
 --
--- `leaf rex install` loads this from Rex's config (~/.config/rex/init.lua):
+-- `leaf rex install` loads this from Rex's config (~/.config/rex/init.lua,
+-- or %AppData%\rex\init.lua on Windows):
 --
 --   dofile("/path/to/plugins/leaf/init.lua").setup({ bin = { "/path/to/leaf" } })
 --
@@ -17,10 +18,16 @@ local SHELL = "com.superlogical.terminal.shell"
 local TERMINAL = "com.superlogical.terminal"
 local RECORD = "leaf/reader"
 local DIFF_RECORD = "leaf/diff"
--- Asks the agent pane about the selection, in a document or a diff.
-local ASK_KEY = "shift+cmd+a"
+-- Asks the agent pane about the selection, in a document or a diff. `cmd`
+-- is the Mac's key; a Windows client uses `ctrl`. `setup` takes `ask_key` to
+-- change it.
+local WINDOWS = os.getenv("OS") == "Windows_NT"
+local ASK_KEY = WINDOWS and "shift+ctrl+a" or "shift+cmd+a"
 local WAKE = "\27[24~"
 
+-- Where this machine looks for leaf and rex. A Windows client keeps the PATH
+-- it has, since these are Unix folders; `bin` names its leaf.exe. Actions in
+-- a session on a remote host run leaf on that host.
 local DEFAULT_PATH = table.concat({
   (os.getenv("HOME") or "") .. "/.local/bin",
   (os.getenv("HOME") or "") .. "/.cargo/bin",
@@ -54,7 +61,8 @@ function M.setup(opts)
   opts = opts or {}
   local bin = opts.bin or { "leaf" }
   if type(bin) == "string" then bin = { bin } end
-  local env = { PATH = opts.path or DEFAULT_PATH }
+  local env = {}
+  if opts.path ~= nil or not WINDOWS then env.PATH = opts.path or DEFAULT_PATH end
 
   local function argv(...)
     local out = {}
@@ -75,9 +83,11 @@ function M.setup(opts)
     if type(url) ~= "string" then return nil end
     local path = url:match("^file://[^/]*(/.*)$")
     if path == nil then return nil end
-    return (path:gsub("%%(%x%x)", function(hex)
+    path = path:gsub("%%(%x%x)", function(hex)
       return string.char(tonumber(hex, 16))
-    end))
+    end)
+    -- A Windows path comes as /C:/Users/...
+    return path:match("^/(%a:/.*)$") or path
   end
 
   -- Where the program in front works, which is right for a reader too; or
@@ -233,7 +243,10 @@ function M.setup(opts)
         if text:match("^[Hh][Tt][Tt][Pp][Ss]?://") then return text end
         if text == "" then return nil, "cancelled" end
         local first = text:sub(1, 1)
-        next_path = (first == "/" or first == "~") and text or (listing.dir .. "/" .. text)
+        -- On Unix a backslash is part of a file name, and `a:` is a folder name.
+        local absolute = first == "/" or first == "~"
+          or (WINDOWS and (first == "\\" or text:match("^%a:[/\\]") ~= nil))
+        next_path = absolute and text or (listing.dir .. "/" .. text)
       elseif answer:sub(1, 4) == "dir:" then
         next_path = answer:sub(5)
       else
@@ -262,7 +275,8 @@ function M.setup(opts)
     if record == nil then return nil end
     local info = rex.block.call(TERMINAL, "process", { block_id = block_id })
     local front = type(info) == "table" and info.foreground or nil
-    if type(front) ~= "table" or front.name ~= "leaf" then return nil end
+    -- Rex on Windows names a process by its file.
+    if type(front) ~= "table" or (front.name ~= "leaf" and front.name ~= "leaf.exe") then return nil end
     local owner = record.owner
     if type(owner) == "table" and owner.pid ~= front.pid then return nil end
     return { block_id = block_id }
@@ -312,14 +326,13 @@ function M.setup(opts)
     keywords = "leaf browser web webkit safari website url localhost",
     args = { url = "string?" },
     run = function(ctx, args)
-      if ctx.server ~= nil then
-        error("leaf: the browser runs on this Mac, so it isn't available in a session on a remote host.", 0)
-      end
+      -- The terminal draws the browser, so on a remote host it runs there
+      -- and shows here, if the host is a Mac.
       local url = args and args.url
       if url ~= nil and url ~= "" then
-        open_pane(ctx, "browser", argv("browser", url), cwd(ctx))
+        open_pane(ctx, "browser", pane_command(ctx, "browser", url), cwd(ctx))
       else
-        open_pane(ctx, "browser", argv("browser"), cwd(ctx))
+        open_pane(ctx, "browser", pane_command(ctx, "browser"), cwd(ctx))
       end
     end,
   }
@@ -342,10 +355,10 @@ function M.setup(opts)
     return result ~= nil and result.ok and (result.stdout or ""):match("^%s*true") ~= nil
   end
 
-  local function open_simulator(ctx, udid)
-    -- Rex closes command panes when their program exits. Leave a failed
-    -- launch visible so the person can read the error before dismissing it.
-    local command = { "/bin/sh", "-c", [[
+  -- Rex closes command panes when their program exits. Leave a failed
+  -- launch visible so the person can read the error before dismissing it.
+  local function hold_on_failure(command)
+    local out = { "/bin/sh", "-c", [[
 "$@"
 status=$?
 if [ "$status" -ne 0 ]; then
@@ -354,8 +367,23 @@ if [ "$status" -ne 0 ]; then
 fi
 exit "$status"
 ]], "leaf-sim-open" }
-    for _, word in ipairs(argv("sim", "open", udid)) do command[#command + 1] = word end
-    open_pane(ctx, "simulator", command, cwd(ctx))
+    for _, word in ipairs(command) do out[#out + 1] = word end
+    return out
+  end
+
+  local function open_simulator(ctx, udid)
+    open_pane(ctx, "simulator", hold_on_failure(argv("sim", "open", udid)), cwd(ctx))
+  end
+
+  -- In a session on a remote host the pane draws the simulator itself (the
+  -- terminal shows it wherever the client is), and the host picks the
+  -- device: it can't be listed from here. pane_command puts its words last,
+  -- so the udid can follow them. Not table.unpack: Rex runs Lua 5.1, which
+  -- doesn't have it.
+  local function open_simulator_on_host(ctx, udid)
+    local command = pane_command(ctx, "sim", "open")
+    if udid ~= nil and udid ~= "" then command[#command + 1] = udid end
+    open_pane(ctx, "simulator", hold_on_failure(command), cwd(ctx))
   end
 
   -- What to create for each platform when none of its phones is installed.
@@ -423,7 +451,11 @@ exit "$status"
     return nil
   end
 
-  if on_mac() and simulator_enabled() then
+  -- Offered on every client: in a session on a remote host it runs there,
+  -- whether or not this client has the simulator set up (a client that isn't
+  -- a Mac never does, and has no 3D models to install).
+  local set_up = on_mac() and simulator_enabled()
+  do
     rex.action{
       name = "leaf_simulator",
       title = "Leaf: Open Simulator…",
@@ -433,25 +465,35 @@ exit "$status"
       keywords = "leaf simulator ios iphone xcode android emulator adb pixel galaxy device app simctl 3d",
       args = { udid = "string?" },
       run = function(ctx, args)
-        if ctx.server ~= nil then
-          error("leaf: simulators run on this Mac, so they aren't available in a session on a remote host.", 0)
-        end
         local udid = args and args.udid
+        if ctx.server ~= nil then
+          open_simulator_on_host(ctx, udid)
+          return
+        end
+        if not on_mac() then
+          error("leaf: simulators run on a Mac. Open this in a session on a Mac host.", 0)
+        end
+        if not set_up then
+          error("leaf: no simulator is set up on this Mac yet. Run Leaf: Install Simulator… first,"
+            .. " or open this in a session on a Mac host that has one.", 0)
+        end
         if udid == nil or udid == "" then udid = pick_simulator() end
         if udid ~= nil then open_simulator(ctx, udid) end
       end,
     }
-  elseif on_mac() then
+  end
+  if on_mac() and not set_up then
     rex.action{
       name = "leaf_simulator_install",
       title = "Leaf: Install Simulator…",
       description = "Choose iPhone (iOS) or Android and download its 3D phone models."
-        .. " Leaf: Open Simulator… appears here after install.",
+        .. " Leaf: Open Simulator… opens them here after install.",
       category = "Leaf",
       keywords = "leaf simulator ios iphone xcode android emulator install download 3d models",
       run = function(ctx)
         if ctx.server ~= nil then
-          error("leaf: simulators run on this Mac, so they aren't available in a session on a remote host.", 0)
+          error("leaf: Install Simulator… downloads the 3D phones on this Mac. In a session on a remote host,"
+            .. " run `leaf sim install` in a pane there.", 0)
         end
         -- Kept open after leaf exits, so its last words can be read.
         local command = { "/bin/sh", "-c",
@@ -486,7 +528,7 @@ exit "$status"
           return
         end
       end
-      place(ctx, target:match("([^/]+)$") or "leaf", "open", target)
+      place(ctx, target:match("([^/\\]+)$") or "leaf", "open", target)
     end,
   }
 
@@ -547,7 +589,7 @@ exit "$status"
     keywords = "leaf plan review margin spec design agent approve request changes",
     args = { target = "string" },
     run = function(ctx, args)
-      place(ctx, args.target:match("([^/]+)$") or "plan", "plan", args.target)
+      place(ctx, args.target:match("([^/\\]+)$") or "plan", "plan", args.target)
     end,
   }
 
@@ -702,7 +744,7 @@ exit "$status"
         if question == "" then focus(reader.block_id) end
       end,
     }
-    rex.bind(ASK_KEY, "leaf_ask")
+    rex.bind(opts.ask_key or ASK_KEY, "leaf_ask")
   end
 
   local function reading_actions()

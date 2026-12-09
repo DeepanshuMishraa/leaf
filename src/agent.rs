@@ -204,9 +204,18 @@ pub(crate) fn find_executable(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
     if path.components().count() != 1 || path.file_name() != Some(path.as_os_str()) {
         return is_executable(path).then(|| path.to_owned());
     }
-    dirs.iter()
-        .map(|dir| dir.join(path))
-        .find(|path| is_executable(path))
+    dirs.iter().find_map(|dir| {
+        // Windows programs are `name.exe`, and callers name them without it.
+        #[cfg(windows)]
+        if path.extension().is_none() {
+            let exe = dir.join(path).with_extension("exe");
+            if is_executable(&exe) {
+                return Some(exe);
+            }
+        }
+        let path = dir.join(path);
+        is_executable(&path).then_some(path)
+    })
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -621,6 +630,35 @@ fn session_in_whoami(said: &str) -> Result<String, String> {
         .ok_or_else(|| "rex whoami named no session for this pane".to_owned())
 }
 
+/// The rex command line on Windows. The Rex app keeps it beside its own
+/// `rex.exe` as `rex.com`, a console program, which a shell finds first for
+/// `rex`; REX_BIN_DIR there holds only the server.
+#[cfg(windows)]
+pub(crate) fn rex_program() -> Result<PathBuf, String> {
+    if let Some(path) = std::env::var_os("LEAF_REX").filter(|path| !path.is_empty()) {
+        return Ok(PathBuf::from(path));
+    }
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default();
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|dir| !dir.is_empty()) {
+        dirs.push(PathBuf::from(local).join("Superlogical").join("Rex"));
+    }
+    for dir in dirs.iter().filter(|dir| !dir.as_os_str().is_empty()) {
+        for name in ["rex.com", "rex.exe"] {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    Err(
+        "rex isn't on PATH or in %LOCALAPPDATA%\\Superlogical\\Rex. Install Rex, or set LEAF_REX to rex.com."
+            .into(),
+    )
+}
+
+#[cfg(not(windows))]
 pub(crate) fn rex_program() -> Result<PathBuf, String> {
     if let Some(path) = std::env::var_os("LEAF_REX").filter(|path| !path.is_empty()) {
         return Ok(PathBuf::from(path));
@@ -1146,6 +1184,23 @@ pub fn block_open(block: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_on_the_windows_path_is_found_by_its_name_without_exe() {
+        let dir = std::env::temp_dir().join(format!("leaf-find-exe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("tool.exe"), "").unwrap();
+        let dirs = [dir.clone()];
+        assert_eq!(find_executable(&dirs, "tool"), Some(dir.join("tool.exe")));
+        assert_eq!(
+            find_executable(&dirs, "tool.exe"),
+            Some(dir.join("tool.exe"))
+        );
+        assert_eq!(find_executable(&dirs, "other"), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let pairs: Vec<(String, String)> = pairs

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- leaf builds and runs on Windows: the readers, the diff and pull request viewers, the whiteboard and `leaf config`. `leaf rex install` there puts Leaf in the Windows Rex app's command palette (`ctrl+shift+p`), with the config in `%AppData%\rex`. Its actions run this `leaf.exe` in local sessions and leaf on the host in remote ones. `leaf sim` says it runs on macOS only. `leaf browser` opens Terminal Browser when it's on `PATH`, and `leaf browser setup` says its installer doesn't run on Windows (#154).
+- Install leaf on Windows from PowerShell with `irm https://leaf.dipxsy.app/install.ps1 | iex`. It downloads the prebuilt `leaf.exe` that releases now include, checks it, and adds its folder to your `PATH` (#154).
 - Zoom into SVGs, photos and original-layout Office pages with `+` or `=`, zoom out with `-`, and reset with `0`. In Rex, `cmd++` and `cmd+-` also zoom the image. Scroll to zoom a standalone picture and drag to pan. In kitty-graphics terminals the picture is sent once, and zooming or panning only moves the part shown instead of a new image each step. The reader sends the image and text together when the pane resizes (#152).
 
 - In a Terminal Browser pane opened by Leaf in Rex, selecting an element with React Grab opens a question box. Enter sends the question and element to the agent chosen in Leaf. Esc cancels.
@@ -12,6 +14,8 @@
 
 - With Amber, add `-- leaf palette state: idle` to Rex’s `init.lua` so Leaf updates the palette as documents and diffs open or close (#148).
 - `[links] placement = "floating"` opens a Markdown path `cmd`-clicked in Rex in a floating pane over the window, which takes the focus. The default, `"beside"`, opens it to the right of the focused pane as before (#147).
+- In a Rex session on a remote host, **Leaf: Open Browser** and **Leaf: Open Simulator…** open in the pane, on the host, instead of saying they run on this Mac. **Leaf: Open Simulator…** is in every client's palette, so a Windows client, or a Mac with no simulators installed of its own, can open one on a Mac host. On a Mac with none installed, it says to run **Leaf: Install Simulator…** first. A Windows client's palette no longer overrides `PATH` with Mac folders. **Ask Agent About Selection** is `shift+ctrl+a` on a Windows client (#154).
+- `leaf sim open` with no device opens the only installed simulator, or asks which by number (#154).
 - A long question in the Ask dialog wraps to new lines, and the dialog grows down to show it. `alt+enter` starts a new line in the dialog. When the question is taller than the screen, the last lines show, with the cursor (#146).
 - After a pane beside the reader opens and closes, the reader draws the whole page again. Before, part of the page could stay blank until you resized the pane (#145).
 
