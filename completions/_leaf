@@ -140,7 +140,10 @@ _leaf() {
           'actions:action:((new\:"start a design" check\:"list artboards, tokens and problems" tree\:"outline an artboard" comments\:"print the comments" shot\:"save artboards as PNG"))' \
           'files:design:_files -g "*.leaf"'
       else
-        case $words[2] in
+        local action=$words[2]
+        words=("${(@)words[2,-1]}")
+        (( CURRENT-- ))
+        case $action in
           new) _arguments '--title[the design title]:title:' '1:design:_files -g "*.leaf"' ;;
           comments) _arguments '--json[machine-readable JSON]' '1:design:_files -g "*.leaf"' ;;
           shot) _arguments '-o[PNG file]:PNG file:_files -g "*.png"' '--canvas[the whole canvas]' '--light[light theme]' '--dark[dark theme]' '1:design:_files -g "*.leaf"' ;;

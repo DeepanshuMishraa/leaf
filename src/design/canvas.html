@@ -200,8 +200,9 @@ window.addEventListener("error", (e) => {
     fitted: false,
     touched: false,       // the person moved the camera; don't fit for them
     css: false,           // the card shows the layer's CSS
-    editing: null,        // { id } or { new: { board, el } }
+    editing: null,        // { id } or { new: { board, path } }
     seq: 0,
+    sending: false,       // a send is on its way; another waits for it
   };
   const boardById = (id) => state.boards.find((b) => b.id === id);
 
@@ -213,8 +214,10 @@ window.addEventListener("error", (e) => {
     else if (d.same) { live(true); poll(); }
     else if (d.missing) { live(false, "file missing"); banner(d.missing.message, false); setTimeout(poll, 600); }
     else if (d.sent) sent(d.sent);
-    else if (d.failed) { toast(d.failed.message, true); if (d.failed.comments) { state.comments = d.failed.comments; refreshNotes(); dirty(); } }
-    else if (d.gone) live(false, "leaf stopped");
+    // The canvas keeps its own comments on a failure: they may be newer
+    // than the ones the failed request carried.
+    else if (d.failed) { state.sending = false; toast(d.failed.message, true); }
+    else if (d.gone) { state.sending = false; live(false, "leaf stopped"); }
   };
   const poll = () => post({ load: { since: state.stamp } });
 
@@ -231,6 +234,8 @@ window.addEventListener("error", (e) => {
     state.path = doc.path || state.path;
     if (doc.agent !== undefined) state.agent = doc.agent;
     if (Array.isArray(doc.comments)) state.comments = doc.comments;
+    // After a reload of this page, saves carry on from the last page's.
+    if (typeof doc.seq === "number") state.seq = Math.max(state.seq, doc.seq);
     const keep = state.selected && { board: state.selected.board, path: state.selected.el ? pathOf(state.selected.el) : "" };
     render(doc.source || "");
     if (doc.problem) banner(doc.problem, false);
@@ -644,8 +649,43 @@ window.addEventListener("error", (e) => {
     return out;
   }
 
-  /** The artboard's rules that apply to `el`, in cascade order, each
-   *  declaration marked when a later one overrides it. */
+  /** A selector's specificity as [ids, classes, types]. Close to the
+   *  standard's: `:where()` counts nothing, and `:is()`, `:not()` and
+   *  `:has()` count what they hold, here all of it rather than the most
+   *  specific argument. */
+  function specificity(selector) {
+    let s = selector;
+    for (let at; (at = s.indexOf(":where(")) >= 0;) {
+      let depth = 0, end = at + 6;
+      for (; end < s.length; end++) {
+        if (s[end] === "(") depth++;
+        else if (s[end] === ")" && --depth === 0) break;
+      }
+      s = s.slice(0, at) + s.slice(end + 1);
+    }
+    s = s.replace(/:(is|not|has|matches)\(/g, " (").replace(/\[[^\]]*\]/g, ".a").replace(/"[^"]*"|'[^']*'/g, "");
+    const ids = (s.match(/#[\w-]+/g) || []).length;
+    const elements = (s.match(/::[\w-]+/g) || []).length;
+    const classes = (s.replace(/::[\w-]+/g, "").match(/\.[\w-]+|:[\w-]+/g) || []).length;
+    const types = (s.replace(/[.#:]+[\w-]+/g, "").match(/(^|[\s>+~(])[a-zA-Z][\w-]*/g) || []).length;
+    return [ids, classes, types + elements];
+  }
+  /** The specificity a rule applies to `el` with: its highest matching part. */
+  function ruleSpecificity(el, selectorText) {
+    let best = [0, 0, 0];
+    for (const part of selectorText.split(/,(?![^(]*\))/)) {
+      let hit = false;
+      try { hit = el.matches(part); } catch (_) {}
+      const s = hit ? specificity(part.trim()) : null;
+      if (s && (s[0] - best[0] || s[1] - best[1] || s[2] - best[2]) > 0) best = s;
+    }
+    return best;
+  }
+
+  /** The artboard's rules that apply to `el`, in source order, each
+   *  declaration marked when another one wins the cascade for its
+   *  property: by `!important`, then inline style, then specificity, then
+   *  source order. */
   function matchedRules(b, el) {
     const out = [];
     const visit = (rules) => {
@@ -655,7 +695,7 @@ window.addEventListener("error", (e) => {
           try { hit = el.matches(rule.selectorText); } catch (_) {}
           if (!hit || rule.selectorText.trim() === "*") continue;
           const decls = declarations(rule.style);
-          if (decls.length) out.push({ selector: rule.selectorText, decls });
+          if (decls.length) out.push({ selector: rule.selectorText, decls, rank: ruleSpecificity(el, rule.selectorText) });
         } else if (rule instanceof CSSMediaRule) {
           if (matchMedia(rule.media.mediaText).matches) visit(rule.cssRules);
         } else if (rule.cssRules) {
@@ -666,16 +706,25 @@ window.addEventListener("error", (e) => {
     for (const sheet of b.root.styleSheets) { try { visit(sheet.cssRules); } catch (_) {} }
     if (el.getAttribute("style")) {
       const decls = declarations(el.style);
-      if (decls.length) out.push({ selector: "style", decls });
+      if (decls.length) out.push({ selector: "style", decls, inline: true, rank: [0, 0, 0] });
     }
-    const seen = new Set();
-    for (let i = out.length - 1; i >= 0; i--) {
-      for (let j = out[i].decls.length - 1; j >= 0; j--) {
-        const d = out[i].decls[j];
-        d.over = seen.has(d.p);
-        seen.add(d.p);
+    // Each property's winner; ties go to the later declaration.
+    const beats = (a, b) => {
+      if (a.d.important !== b.d.important) return a.d.important;
+      if (!!a.rule.inline !== !!b.rule.inline) return !!a.rule.inline;
+      for (let k = 0; k < 3; k++) if (a.rule.rank[k] !== b.rule.rank[k]) return a.rule.rank[k] > b.rule.rank[k];
+      return a.order > b.order;
+    };
+    const winners = new Map();
+    let order = 0;
+    for (const rule of out) {
+      for (const d of rule.decls) {
+        const entry = { rule, d, order: order++ };
+        const current = winners.get(d.p);
+        if (!current || beats(entry, current)) winners.set(d.p, entry);
       }
     }
+    for (const rule of out) for (const d of rule.decls) d.over = winners.get(d.p).d !== d;
     return out;
   }
 
@@ -794,7 +843,8 @@ window.addEventListener("error", (e) => {
     const s = state.selected;
     if (!s) { toast("Click a layer first, then press c"); return; }
     const b = boardById(s.board);
-    state.editing = { new: { board: s.board, el: s.el } };
+    // By path, not element: the file can reload while the comment is written.
+    state.editing = { new: { board: s.board, path: s.el ? pathOf(s.el) : "" } };
     noteEl.value = "";
     $("note-del").hidden = true;
     $("on-what").innerHTML = `On <b>${esc(s.el ? nameOf(s.el) : b.name)}</b>${s.el ? " · " + esc(b.name) : ""}`;
@@ -843,11 +893,17 @@ window.addEventListener("error", (e) => {
       if (comment && !text) return removeComment(editing.id);
       if (comment && comment.note !== text) { comment.note = text; comment.sent = false; }
     } else if (text) {
-      const b = boardById(editing.new.board), el = editing.new.el, snap = snapshotOf(el);
+      const b = boardById(editing.new.board);
+      const el = b && editing.new.path ? safeQuery(b.root, editing.new.path) : null;
+      if (!b || (editing.new.path && !el)) {
+        toast(`The ${b ? "layer" : "artboard"} this comment is on is gone from the file. Your text is still here: copy it, press esc, and select a layer again.`, true);
+        return;
+      }
+      const snap = snapshotOf(el);
       state.comments.push({
         id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
         artboard: b.id, artboard_name: b.name,
-        path: el ? pathOf(el) : "", layer: el ? nameOf(el) : b.name,
+        path: editing.new.path, layer: el ? nameOf(el) : b.name,
         html: snap.html, styles: snap.styles, note: text, sent: false, created: Date.now(),
       });
       const open = state.comments.filter((c) => !c.sent).length;
@@ -872,16 +928,25 @@ window.addEventListener("error", (e) => {
     const open = state.comments.filter((c) => !c.sent).length;
     if (!open) { toast("Nothing to send. Click a layer and press c to comment"); return; }
     if (!native) { toast("leaf isn't connected, so nothing was sent", true); return; }
+    if (state.sending) { toast("Still sending the last comments…"); return; }
+    state.sending = true;
     state.seq += 1;
     post({ send: { seq: state.seq, comments: state.comments } });
     toast(`Sending ${open} comment${open === 1 ? "" : "s"}…`);
   }
   function sent(d) {
-    if (Array.isArray(d.comments)) state.comments = d.comments;
+    state.sending = false;
+    // Only what was delivered, unchanged since: a comment written or edited
+    // while sending stays unsent.
+    const delivered = Array.isArray(d.delivered) ? d.delivered : [];
+    for (const c of state.comments) {
+      if (delivered.some((m) => m.id === c.id && m.note === c.note)) c.sent = true;
+    }
     if (d.agent) state.agent = d.agent;
     refreshNotes();
     refreshCard();
     dirty();
+    if (d.unsaved) { toast(d.unsaved, true); save(); return; }
     toast(`Sent ${d.count} comment${d.count === 1 ? "" : "s"} to ${d.agent || "the agent"}`);
   }
   noteEl.addEventListener("keydown", (e) => {
@@ -1055,6 +1120,9 @@ window.addEventListener("error", (e) => {
       state.touched = true;
       select(null);
       move({ x: -b.x, y: -b.y, z: 1 }, false);
+      // The helper calls this after resizing to the artboard: artboards
+      // sized by the viewport above it may have moved it.
+      window.__leafDesignAnchor = () => { layoutBoards(); move({ x: -b.x, y: -b.y, z: 1 }, false); };
       await frames();
       post({ shot: { width: Math.ceil(b.w), height: Math.ceil(b.h) } });
     } else {

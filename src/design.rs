@@ -204,7 +204,7 @@ pub fn outline(source: &str, id: &str) -> Option<Vec<Layer>> {
         .select("leaf-artboard")
         .nodes()
         .iter()
-        .find(|node| node.attr("id").is_some_and(|value| &*value == id))?;
+        .find(|node| node.attr("id").is_some_and(|value| value.trim() == id))?;
     let mut layers = Vec::new();
     for child in node.element_children() {
         collect(&child, 0, &mut layers);
@@ -641,6 +641,13 @@ mod tests {
             "nav#top.bar.dark  \"Nav\"\n  a  · Sign in\n  svg\n"
         );
         assert_eq!(outline(source, "missing"), None);
+    }
+
+    #[test]
+    fn an_artboard_id_with_spaces_around_it_is_found_by_its_trimmed_id() {
+        let source = r#"<leaf-artboard id=" a " width="10"><p>Hi</p></leaf-artboard>"#;
+        let layers = outline(source, "a").expect("artboard a");
+        assert_eq!(layers.len(), 1);
     }
 
     #[test]

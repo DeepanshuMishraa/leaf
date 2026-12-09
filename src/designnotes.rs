@@ -209,12 +209,16 @@ pub fn message(shown: &str, comments: &[Comment]) -> Option<String> {
     Some(out)
 }
 
-/// The comments with every unsent one marked sent.
-pub fn mark_sent(comments: Vec<Comment>) -> Vec<Comment> {
+/// `comments` with each one `delivered` marked sent. A comment counts only
+/// while its note is the one delivered, so one edited or written while the
+/// message was on its way stays unsent.
+pub fn mark_delivered(comments: Vec<Comment>, delivered: &[Comment]) -> Vec<Comment> {
     comments
         .into_iter()
         .map(|mut c| {
-            c.sent = true;
+            if delivered.iter().any(|d| d.id == c.id && d.note == c.note) {
+                c.sent = true;
+            }
             c
         })
         .collect()
@@ -320,9 +324,20 @@ mod tests {
         assert_eq!(saved[0].note.chars().count(), NOTE_LIMIT);
         assert!(saved[0].html.ends_with('…'));
         assert_eq!(notes.load().expect("reads"), saved);
-        let sent = mark_sent(saved);
-        assert!(sent.iter().all(|c| c.sent));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn only_delivered_unchanged_comments_are_marked_sent() {
+        let delivered = vec![comment("a", "Bigger"), comment("b", "Bluer")];
+        let now = vec![
+            comment("a", "Bigger"),
+            comment("b", "Greener, after all"),
+            comment("c", "Written while sending"),
+        ];
+        let marked = mark_delivered(now, &delivered);
+        let sent: Vec<bool> = marked.iter().map(|c| c.sent).collect();
+        assert_eq!(sent, [true, false, false]);
     }
 
     #[test]

@@ -1573,6 +1573,8 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
             } else if let text = body["copy"] as? String {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(text, forType: .string)
+                // The terminal may be on another device; leaf passes it on.
+                if case .terminal = host { _ = tellLeaf(["clipboard": ["text": text]]) }
             } else if !tellLeaf(["design": body]) {
                 web.evaluateJavaScript("window.__leafDesignReceive && window.__leafDesignReceive({design:{gone:{}}})")
             }

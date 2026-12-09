@@ -304,6 +304,13 @@ fn shot(args: &[String]) -> Result<ExitCode, String> {
         let target = out
             .clone()
             .unwrap_or_else(|| default_shot_path(&path, &shot));
+        if same_file(&path, &target) {
+            return Err(format!(
+                "-o {} is the design itself, and the picture would replace it. The design is untouched. Name a PNG file, as in `-o {}`.",
+                target.display(),
+                default_shot_path(&path, &shot).display()
+            ));
+        }
         let page = executable.with_file_name(format!("design-shot-{}.html", std::process::id()));
         std::fs::write(&page, shot_page(&path, &source, &shot))
             .map_err(|e| format!("couldn't write {} ({e})", page.display()))?;
@@ -340,6 +347,24 @@ fn shot(args: &[String]) -> Result<ExitCode, String> {
         println!("Saved {} ({size} pixels).", target.display());
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Whether `target` names the file at `design`, through any alias. A target
+/// that doesn't exist yet is compared by its folder and name.
+fn same_file(design: &Path, target: &Path) -> bool {
+    let resolved = std::fs::canonicalize(target).ok().or_else(|| {
+        let folder = match target.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        Some(
+            std::fs::canonicalize(folder)
+                .ok()?
+                .join(target.file_name()?),
+        )
+    });
+    let design = std::fs::canonicalize(design).unwrap_or_else(|_| design.to_path_buf());
+    resolved.is_some_and(|t| t == design)
 }
 
 /// `landing.leaf` and artboard `hero` save beside it as `landing-hero.png`.
@@ -664,6 +689,9 @@ impl Session {
             });
             doc["comments"] = json!(comments);
             doc["agent"] = json!(self.agent_name());
+            // A reloaded page carries on from here, so its saves aren't
+            // taken for ones older than its last page's.
+            doc["seq"] = json!(self.applied.lock().map_or(0, |applied| *applied));
         }
         json!({"design": {"doc": doc}})
     }
@@ -707,17 +735,45 @@ impl Session {
             Some(pane) => crate::agent::deliver_to_pane(pane, &message),
             None => crate::agent::deliver(&message),
         };
+        let delivered_comments: Vec<Comment> = comments
+            .into_iter()
+            .filter(|c| !c.sent && !c.note.trim().is_empty())
+            .collect();
+        // The canvas marks these itself, by id and note, so a comment
+        // written or edited while this one was sending stays as it is.
+        let marks: Vec<Value> = delivered_comments
+            .iter()
+            .map(|c| json!({"id": c.id, "note": c.note}))
+            .collect();
         match delivered {
             Ok(agent) => {
-                let sent = designnotes::mark_sent(comments);
-                let kept = self.keep(seq, sent.clone()).unwrap_or(sent);
-                json!({"design": {"sent": {"count": count, "agent": agent.command, "comments": kept}}})
+                let mut sent = json!({"count": count, "agent": agent.command, "delivered": marks});
+                if let Err(message) = self.mark_delivered(&delivered_comments) {
+                    sent["unsaved"] = json!(format!(
+                        "Sent to {}, but leaf couldn't record them as sent ({message}). The canvas shows them as sent and records it with your next comment; until then reopening the design shows them unsent.",
+                        agent.command
+                    ));
+                }
+                json!({"design": {"sent": sent}})
             }
             Err(error) => json!({"design": {"failed": {
                 "message": format!("{error} The comments are kept: send them again, or run `leaf design comments {shown}` to print them."),
-                "comments": comments,
             }}}),
         }
+    }
+
+    /// Marks `delivered` sent in the newest stored comments, which may hold
+    /// saves that landed while the message was on its way.
+    fn mark_delivered(&self, delivered: &[Comment]) -> Result<(), String> {
+        let _applied = self
+            .applied
+            .lock()
+            .map_err(|_| "the comment store is unavailable after an earlier failure".to_owned())?;
+        let stored = self.notes.load().map_err(|e| e.to_string())?;
+        self.notes
+            .save(designnotes::mark_delivered(stored, delivered))
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -838,6 +894,59 @@ mod tests {
         assert_eq!(kept[0].note, "newer");
         assert_eq!(session.notes.load().expect("loads")[0].note, "newer");
         let _ = session.notes.save(Vec::new());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn note(id: &str, text: &str) -> Comment {
+        Comment {
+            id: id.into(),
+            artboard: "hero-a".into(),
+            artboard_name: String::new(),
+            path: String::new(),
+            layer: String::new(),
+            html: String::new(),
+            styles: String::new(),
+            note: text.into(),
+            sent: false,
+            created: 0,
+        }
+    }
+
+    #[test]
+    fn a_comment_saved_while_sending_stays_unsent_and_the_sent_one_is_marked() {
+        let dir = temp("race");
+        let session = session(&dir);
+        let first = session.keep(1, vec![note("a", "Bigger")]).expect("keeps");
+        // B lands while the message with A is on its way.
+        session
+            .keep(2, vec![note("a", "Bigger"), note("b", "Bluer")])
+            .expect("keeps");
+        session.mark_delivered(&first).expect("marks");
+        let stored = session.notes.load().expect("loads");
+        let sent: Vec<(&str, bool)> = stored.iter().map(|c| (c.id.as_str(), c.sent)).collect();
+        assert_eq!(sent, [("a", true), ("b", false)]);
+        let _ = session.notes.save(Vec::new());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_reloaded_page_starts_from_the_last_kept_save() {
+        let dir = temp("baseline");
+        let session = session(&dir);
+        session.keep(10, vec![note("a", "Bigger")]).expect("keeps");
+        let doc = session.load(None);
+        assert_eq!(doc["design"]["doc"]["seq"], 10);
+        let _ = session.notes.save(Vec::new());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_shot_cannot_be_written_over_its_design() {
+        let dir = temp("over");
+        let session = session(&dir);
+        let alias = dir.join(".").join("d.leaf");
+        assert!(same_file(&session.path, &alias));
+        assert!(!same_file(&session.path, &dir.join("d.png")));
         let _ = std::fs::remove_dir_all(dir);
     }
 

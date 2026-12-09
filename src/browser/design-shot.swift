@@ -79,11 +79,19 @@ final class DesignShot: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
               let height = (shot["height"] as? NSNumber).map({ CGFloat(truncating: $0) }),
               width >= 1, height >= 1 else { return }
         taken = true
-        let size = NSSize(width: min(width, 16000), height: min(height, 16000))
+        // WebKit can't draw a bigger picture in one piece; a cropped one
+        // would pass for the whole artboard.
+        let limit: CGFloat = 16000
+        if width > limit || height > limit {
+            DesignShot.fail("leaf: the artboard is \(Int(width))x\(Int(height)) pixels, and `leaf design shot` saves up to \(Int(limit)) pixels on a side. No picture was saved. Make the artboard smaller, or split it into several.")
+        }
+        let size = NSSize(width: width, height: height)
         window.setContentSize(size)
         web.frame = NSRect(origin: .zero, size: size)
-        // One more turn for the page to lay out at the new size.
-        web.evaluateJavaScript("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))") { [weak self] _, _ in
+        // Artboards sized by the viewport move when it grows, so the page
+        // puts the camera back on its artboard, then gets a turn to draw.
+        let settle = "(window.__leafDesignAnchor && window.__leafDesignAnchor(), new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))"
+        web.evaluateJavaScript(settle) { [weak self] _, _ in
             self?.snapshot(size)
         }
     }
