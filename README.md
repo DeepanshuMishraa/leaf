@@ -26,14 +26,13 @@ Homebrew:
 brew install deepanshumishraa/tap/leaf
 ```
 
-Windows 10 or later, x86_64, in PowerShell or `cmd`:
+Windows 10 or later, in PowerShell:
 
-```sh
-curl.exe -fsSLO https://github.com/DeepanshuMishraa/leaf/releases/latest/download/leaf-x86_64-pc-windows-msvc.zip
-tar.exe -xf leaf-x86_64-pc-windows-msvc.zip leaf.exe
+```powershell
+irm https://leaf.dipxsy.app/install.ps1 | iex
 ```
 
-Move `leaf.exe` to a folder on your `PATH`. It needs the Microsoft Visual C++ runtime, which most Windows installs have. `leaf upgrade` doesn't run on Windows yet, so run the two commands again to update.
+Installs a prebuilt `leaf.exe` to `%LOCALAPPDATA%\Programs\leaf` and adds that folder to your `PATH`. The download is checked against its SHA-256. `$env:LEAF_INSTALL_DIR` and `$env:LEAF_VERSION` override the location and release. leaf needs the Microsoft Visual C++ runtime, which most Windows installs have. `leaf upgrade` doesn't run on Windows yet, so run the command again to update.
 
 From source (Linux also needs `build-essential cmake pkg-config libclang-dev libasound2-dev libfontconfig1 zlib1g-dev`. On macOS, install CMake and the Xcode Command Line Tools. The iPhone Duo's hinge also needs Xcode's iOS Simulator SDK):
 

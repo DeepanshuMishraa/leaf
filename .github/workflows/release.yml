@@ -7,7 +7,7 @@
 # build and run before anything is published, so a release is never partial.
 # Each target ships as leaf-<target>.tar.gz (.zip on Windows) beside a .sha256
 # file; the names carry no version, which is what `leaf upgrade`, install.sh
-# and the README's Windows curl command rely on.
+# and install.ps1 rely on.
 #
 # A stable release also bumps Formula/leaf.rb in DeepanshuMishraa/homebrew-tap,
 # pushed with the HOMEBREW_TAP_DEPLOY_KEY secret (a write deploy key on the tap).
@@ -96,8 +96,10 @@ jobs:
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "Building leaf ${version}"
 
-      - name: Check the install script parses
-        run: sh -n site/public/install.sh
+      - name: Check the install scripts parse
+        run: |
+          sh -n site/public/install.sh
+          pwsh -NoProfile -Command '$e = $null; [void][Management.Automation.Language.Parser]::ParseFile("site/public/install.ps1", [ref]$null, [ref]$e); if ($e) { $e; exit 1 }'
 
   # Runs beside the builds; the release job waits for both.
   test:
@@ -374,21 +376,19 @@ jobs:
     env:
       VERSION: ${{ needs.check.outputs.version }}
     steps:
-      # The README's Windows install, with the version pinned.
-      - name: Download with curl and run (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          curl.exe -fsSLO "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$env:VERSION/leaf-x86_64-pc-windows-msvc.zip"
-          tar.exe -xf leaf-x86_64-pc-windows-msvc.zip
-          $said = .\leaf.exe version
-          $said
-          if ($said -ne "leaf $env:VERSION") { throw "leaf.exe says '$said', expected 'leaf $env:VERSION'." }
-
       - uses: actions/checkout@v7
-        if: runner.os != 'Windows'
+
+      # Windows PowerShell 5.1, which every Windows has, not pwsh 7.
+      - name: Install with install.ps1
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $env:LEAF_INSTALL_DIR = "$env:RUNNER_TEMP\bin"
+          $env:LEAF_VERSION = $env:VERSION
+          Get-Content -Raw site\public\install.ps1 | Invoke-Expression
+          $said = leaf version
+          $said
+          if ($said -ne "leaf $env:VERSION") { throw "leaf says '$said', expected 'leaf $env:VERSION'." }
 
       # leaf links the ALSA sound library on Linux, as a desktop has it.
       - name: Install the ALSA runtime
