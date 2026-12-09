@@ -240,7 +240,7 @@
       <div class="on-what" id="on-what"></div>
       <textarea id="note" placeholder="What should change?" spellcheck="true"></textarea>
       <div class="bar">
-        <span class="keys">Enter saves · Shift+Enter new line · Esc cancels</span>
+        <span class="keys">↵ save · ⇧↵ new line · esc cancel</span>
         <button class="del" id="note-del" hidden>Delete</button>
         <button class="save" id="note-save">Save</button>
       </div>
@@ -762,6 +762,7 @@ window.addEventListener("error", (e) => {
     const h = state.hovered, s = state.selected;
     if (h && !(s && h.board === s.board && h.el === s.el)) box(h, "hover");
     if (s) box(s, "sel");
+    const pinned = [];
     numbered().forEach(({ comment, n, el }) => {
       const b = boardById(comment.board || comment.artboard);
       if (!b) return;
@@ -773,6 +774,9 @@ window.addEventListener("error", (e) => {
         } else { lost = true; }
       }
       if (x === undefined) { x = (b.x + b.w) * c.z + c.x; y = b.y * c.z + c.y; }
+      // Pins on the same spot sit side by side, so each can be clicked.
+      while (pinned.some((p) => Math.abs(p.x - x) < 20 && Math.abs(p.y - y) < 20)) x += 24;
+      pinned.push({ x, y });
       const on = state.editing && state.editing.id === comment.id;
       parts.push(`<div class="pin${comment.sent ? " sent" : ""}${lost ? " lost" : ""}${on ? " on" : ""}" data-pin="${html(comment.id)}" style="left:${x}px;top:${y}px">${n}</div>`);
     });
@@ -919,6 +923,23 @@ window.addEventListener("error", (e) => {
   }
   function sec(title, body) { return body ? `<div class="sec"><h4>${esc(title)}</h4>${body}</div>` : ""; }
 
+  /** A rule's declarations as written, shorthands kept whole. Reading
+   *  property by property would split `padding: var(--x)` into longhands
+   *  with no values. */
+  function declarations(style) {
+    const out = [];
+    for (const part of style.cssText.split(/;(?![^(]*\))/)) {
+      const at = part.indexOf(":");
+      if (at < 0) continue;
+      const p = part.slice(0, at).trim();
+      let v = part.slice(at + 1).trim();
+      const important = /!\s*important$/i.test(v);
+      if (important) v = v.replace(/\s*!\s*important$/i, "");
+      if (p) out.push({ p, v, important });
+    }
+    return out;
+  }
+
   /** The rules in the artboard that apply to `el`, in cascade order, with
    *  each declaration and whether a later one overrides it. */
   function matchedRules(b, el) {
@@ -929,11 +950,7 @@ window.addEventListener("error", (e) => {
           let hit = false;
           try { hit = el.matches(rule.selectorText); } catch (_) { hit = false; }
           if (!hit || rule.selectorText.trim() === "*") continue;
-          const decls = [];
-          for (let i = 0; i < rule.style.length; i++) {
-            const p = rule.style[i];
-            decls.push({ p, v: rule.style.getPropertyValue(p).trim(), important: rule.style.getPropertyPriority(p) === "important" });
-          }
+          const decls = declarations(rule.style);
           if (decls.length) out.push({ selector: rule.selectorText, decls });
         } else if (rule instanceof CSSMediaRule) {
           if (matchMedia(rule.media.mediaText).matches) visit(rule.cssRules);
@@ -944,11 +961,7 @@ window.addEventListener("error", (e) => {
     };
     for (const sheet of b.root.styleSheets) { try { visit(sheet.cssRules); } catch (_) {} }
     if (el.getAttribute("style")) {
-      const decls = [];
-      for (let i = 0; i < el.style.length; i++) {
-        const p = el.style[i];
-        decls.push({ p, v: el.style.getPropertyValue(p).trim(), important: false });
-      }
+      const decls = declarations(el.style);
       if (decls.length) out.push({ selector: "style=\"…\"", decls, inline: true });
     }
     // Later declarations of a property override earlier ones.
