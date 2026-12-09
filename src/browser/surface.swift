@@ -150,7 +150,10 @@ final class Surface: NSObject {
         browser.web.configuration.userContentController.addUserScript(
             WKUserScript(source: Surface.videoScript, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         browser.onContextMenu = { [weak self] menu in self?.showMenu(menu) }
-        if let dark = ProcessInfo.processInfo.environment["LEAF_BROWSER_DARK"] {
+        // A design pane gets the terminal's theme as `LEAF_TERMINAL_DARK`,
+        // since it takes no browser keys (see `run_helper`).
+        let environment = ProcessInfo.processInfo.environment
+        if let dark = environment["LEAF_BROWSER_DARK"] ?? (Browser.design ? environment["LEAF_TERMINAL_DARK"] : nil) {
             NSApp.appearance = NSAppearance(named: dark == "1" ? .darkAqua : .aqua)
             browser.applyAppearance()
         }

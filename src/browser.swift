@@ -480,6 +480,10 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     }()
 
     static let barHeight: CGFloat = 40
+    /// `leaf design`: the page is leaf's design canvas, drawn edge to edge
+    /// with no address bar, find bar or pointing. It talks to leaf through
+    /// the `leafDesign` message handler and `window.__leafDesignReceive`.
+    static let design = ProcessInfo.processInfo.environment["LEAF_DESIGN"] == "1"
     /// How close to the top, in points, the pointer has to be before a hidden bar returns.
     static let revealHeight: CGFloat = 28
 
@@ -505,6 +509,9 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         // React Grab runs in the page's own world, where it can read React's
         // component tree; its messages only ever add picks to the composer.
         web.configuration.userContentController.add(self, name: "leaf")
+        if Browser.design {
+            web.configuration.userContentController.add(self, name: "leafDesign")
+        }
         web.configuration.userContentController.addUserScript(
             WKUserScript(source: Browser.focusScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         build()
@@ -722,6 +729,11 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
 
     /// Picks up `leaf browser bar` while this pane is open.
     func pollBarMode(animated: Bool) {
+        if Browser.design {
+            minimalBar = true
+            setAddressBarShown(false, animated: false)
+            return
+        }
         let text = currentBarFile()
         guard text != barModeStamp else { return }
         barModeStamp = text
@@ -764,6 +776,7 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     /// Whether the pointer is over this pane's top strip. The page keeps the
     /// clicks there; only the position is read, so the strip isn't a view.
     func pointerInTopRegion() -> Bool {
+        if Browser.design { return false }
         let zone = addressBarShown ? Browser.barHeight : Browser.revealHeight
         if case .terminal = host {
             guard let pointer = terminalPointer else { return false }
@@ -968,7 +981,11 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     func load(_ url: URL) {
         failedURL = nil
         if url.isFileURL {
-            web.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+            // The canvas sits in leaf's cache, and a design's pictures sit
+            // beside the design, anywhere on disk. The canvas never runs a
+            // design's scripts, so only leaf's own code reads files.
+            let access = Browser.design ? URL(fileURLWithPath: "/") : url.deletingLastPathComponent()
+            web.loadFileURL(url, allowingReadAccessTo: access)
         } else {
             web.load(URLRequest(url: url))
         }
@@ -992,6 +1009,7 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     }
     @objc func hardReload() { web.reloadFromOrigin() }
     @objc func focusAddress() {
+        if Browser.design { return }
         revealAddressBar()
         window.makeFirstResponder(address)
     }
@@ -1013,6 +1031,7 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     // MARK: Find
 
     @objc func showFind() {
+        if Browser.design { return }
         revealAddressBar()
         if !findShown {
             findShown = true
@@ -1058,6 +1077,13 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         // mailto:, zoommtg:, App Store links and the like belong to their apps.
         if !["http", "https", "file", "about", "data", "blob", "javascript"].contains(scheme) {
             NSWorkspace.shared.open(url)
+            decisionHandler(.cancel)
+            return
+        }
+        // The canvas is the only page a design pane shows. A link in a
+        // design would replace it.
+        if Browser.design, navigationAction.targetFrame?.isMainFrame != false,
+           webView.url != nil, url != webView.url {
             decisionHandler(.cancel)
             return
         }
@@ -1539,6 +1565,19 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "leafDesign" {
+            guard Browser.design, message.frameInfo.isMainFrame,
+                  let body = message.body as? [String: Any] else { return }
+            if body["close"] != nil {
+                closePane()
+            } else if let text = body["copy"] as? String {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            } else if !tellLeaf(["design": body]) {
+                web.evaluateJavaScript("window.__leafDesignReceive && window.__leafDesignReceive({design:{gone:{}}})")
+            }
+            return
+        }
         // A `<select>` pressed in the terminal-drawn browser, in any frame.
         // Like a pick, it follows the person's own press.
         if case .terminal = host, let body = message.body as? [String: Any],
@@ -1678,6 +1717,11 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     /// leaf's answer to a question, one JSON line.
     func replied(_ line: Data) {
         guard let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { return }
+        // leaf's JSON line is a JavaScript expression as it stands.
+        if Browser.design, object["design"] != nil, let text = String(data: line, encoding: .utf8) {
+            web.evaluateJavaScript("window.__leafDesignReceive && window.__leafDesignReceive(\(text))")
+            return
+        }
         if let agent = object["agent"] as? [String: Any] {
             let name = agent["name"] as? String ?? ""
             agentName = name.isEmpty ? "your agent" : name
