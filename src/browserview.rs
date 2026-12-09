@@ -166,8 +166,9 @@ enum Message {
     },
 }
 
-/// The requests `browser::answer` handles, by their key.
-const REQUESTS: [&str; 3] = ["ask", "agent", "pane_address"];
+/// The requests the view's `answer` handles, by their key: `browser::answer`
+/// for web pages, `designview` for the design canvas.
+const REQUESTS: [&str; 4] = ["ask", "agent", "pane_address", "design"];
 
 /// Swift draws at this size. Only a deliberately reduced frame is
 /// stretched across the grid, so resizing can't put an old frame under
@@ -1327,6 +1328,17 @@ mod tests {
             Some(Message::Request(r#"{"agent":{}}"#.into()))
         );
         assert_eq!(Message::read(&mut reader).unwrap(), None);
+    }
+
+    #[test]
+    fn design_canvas_messages_are_requests_for_leaf_to_answer() {
+        let stream = message(b'J', br#"{"design":{"load":{"since":null}}}"#);
+        assert_eq!(
+            Message::read(&mut stream.as_slice()).unwrap(),
+            Some(Message::Request(
+                r#"{"design":{"load":{"since":null}}}"#.into()
+            ))
+        );
     }
 
     #[test]

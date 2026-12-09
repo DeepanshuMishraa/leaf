@@ -785,7 +785,8 @@ window.addEventListener("error", (e) => {
     for (const p of ["display", "padding", "margin", "gap", "font-family", "font-size", "font-weight", "line-height", "letter-spacing", "color", "background-color", "border", "border-radius", "box-shadow"]) {
       const v = cs.getPropertyValue(p);
       if (!v || ["none", "normal", "0px", "rgba(0, 0, 0, 0)"].includes(v) || (p === "border" && /^0px/.test(v))) continue;
-      lines.push(`${p}: ${v}`);
+      // Computed lengths carry float noise, such as 18.200001px.
+      lines.push(`${p}: ${v.replace(/\d+\.\d+(?=px)/g, (n) => String(Math.round(parseFloat(n) * 100) / 100))}`);
     }
     return { html, styles: lines.join("\n") };
   }

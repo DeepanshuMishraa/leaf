@@ -534,11 +534,25 @@ fn run(file: &Path, reply_to: Option<String>) -> Result<(), String> {
         reply_to,
         applied: Mutex::new(0),
     });
+    let asked = log.clone();
     let result = crate::browserview::run_helper(
         command,
         &title,
         None,
-        Arc::new(move |line| session.answer(line).map(|reply| reply.to_string())),
+        Arc::new(move |line| {
+            let reply = session.answer(line).map(|reply| reply.to_string());
+            asked.line(&format!(
+                "canvas asked {} → {}",
+                line.chars().take(160).collect::<String>(),
+                reply
+                    .as_deref()
+                    .unwrap_or("")
+                    .chars()
+                    .take(160)
+                    .collect::<String>()
+            ));
+            reply
+        }),
         |_| Ok(()),
         &log,
     );
