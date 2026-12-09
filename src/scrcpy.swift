@@ -30,6 +30,8 @@ final class ScrcpyFrameStream {
     private var serverProcess: Process?
     private var forwardedPort: UInt16?
     private var socketFD: Int32 = -1
+    private var controlFD: Int32 = -1
+    private let controlLock = NSLock()
 
     private var sps: Data?
     private var pps: Data?
@@ -71,9 +73,18 @@ final class ScrcpyFrameStream {
         forwardedPort = nil
         lock.unlock()
 
+        controlLock.lock()
+        let ctl = controlFD
+        controlFD = -1
+        controlLock.unlock()
+
         if fd >= 0 {
             Darwin.shutdown(fd, SHUT_RDWR)
             Darwin.close(fd)
+        }
+        if ctl >= 0 {
+            Darwin.shutdown(ctl, SHUT_RDWR)
+            Darwin.close(ctl)
         }
         if let proc, proc.isRunning {
             proc.terminate()
@@ -81,6 +92,72 @@ final class ScrcpyFrameStream {
         if let port {
             _ = Self.runCommand(adb, ["-s", serial, "forward", "--remove", "tcp:\(port)"])
         }
+    }
+
+    /// Sends a 32-byte `SC_CONTROL_MSG_TYPE_INJECT_TOUCH_EVENT` over scrcpy's
+    /// control socket. Returns false if the control socket isn't ready so the
+    /// caller can fall back to `adb shell input motionevent`.
+    func sendTouch(_ phase: String, x: Int, y: Int, width: Int, height: Int) -> Bool {
+        let action: UInt8
+        let pressure: UInt16
+        switch phase {
+        case "DOWN":
+            action = 0
+            pressure = 0xffff
+        case "UP":
+            action = 1
+            pressure = 0
+        case "MOVE":
+            action = 2
+            pressure = 0xffff
+        default:
+            return false
+        }
+        guard width > 0, width <= Int(UInt16.max),
+              height > 0, height <= Int(UInt16.max) else { return false }
+
+        var packet = Data(capacity: 32)
+        packet.append(2) // SC_CONTROL_MSG_TYPE_INJECT_TOUCH_EVENT
+        packet.append(action)
+        // POINTER_ID_GENERIC_FINGER (-2)
+        var pointerId = Int64(-2).bigEndian
+        withUnsafeBytes(of: &pointerId) { packet.append(contentsOf: $0) }
+        var px = Int32(x).bigEndian
+        withUnsafeBytes(of: &px) { packet.append(contentsOf: $0) }
+        var py = Int32(y).bigEndian
+        withUnsafeBytes(of: &py) { packet.append(contentsOf: $0) }
+        var sw = UInt16(width).bigEndian
+        withUnsafeBytes(of: &sw) { packet.append(contentsOf: $0) }
+        var sh = UInt16(height).bigEndian
+        withUnsafeBytes(of: &sh) { packet.append(contentsOf: $0) }
+        var pr = pressure.bigEndian
+        withUnsafeBytes(of: &pr) { packet.append(contentsOf: $0) }
+        var actionButton = Int32(0).bigEndian
+        withUnsafeBytes(of: &actionButton) { packet.append(contentsOf: $0) }
+        var buttons = UInt32(0).bigEndian
+        withUnsafeBytes(of: &buttons) { packet.append(contentsOf: $0) }
+
+        controlLock.lock()
+        defer { controlLock.unlock() }
+        let fd = controlFD
+        guard fd >= 0 else { return false }
+
+        let ok = packet.withUnsafeBytes { buf -> Bool in
+            guard let base = buf.baseAddress else { return false }
+            var offset = 0
+            while offset < buf.count {
+                let n = Darwin.write(fd, base.advanced(by: offset), buf.count - offset)
+                if n < 0 && errno == EINTR { continue }
+                guard n > 0 else { return false }
+                offset += n
+            }
+            return true
+        }
+        if !ok {
+            Darwin.close(fd)
+            controlFD = -1
+        }
+        return ok
     }
 
     // MARK: - Server discovery
@@ -195,7 +272,8 @@ final class ScrcpyFrameStream {
             "log_level=error",
             "tunnel_forward=true",
             "audio=false",
-            "control=false",
+            "control=true",
+            "clipboard_autosync=false",
             "send_device_meta=false",
             "send_frame_meta=true",
             "video_codec=h264",
@@ -230,6 +308,19 @@ final class ScrcpyFrameStream {
         }
         socketFD = fd
         lock.unlock()
+
+        // Second socket on the same forwarded port is the control channel.
+        if let ctl = connectControlSocket(port: port) {
+            _ = fcntl(ctl, F_SETNOSIGPIPE, 1)
+            controlLock.lock()
+            if stopped {
+                controlLock.unlock()
+                Darwin.close(ctl)
+                return
+            }
+            controlFD = ctl
+            controlLock.unlock()
+        }
 
         // Codec metadata header:
         // - scrcpy 2.x/3.x: [4B codec_id][4B width][4B height] (12 bytes)
@@ -285,6 +376,26 @@ final class ScrcpyFrameStream {
             Thread.sleep(forTimeInterval: 0.05)
         }
         return nil
+    }
+
+    private func connectControlSocket(port: UInt16) -> Int32? {
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+        let connected = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
+            }
+        }
+        guard connected else {
+            Darwin.close(fd)
+            return nil
+        }
+        return fd
     }
 
     private func readExactly(fd: Int32, count: Int) -> Data? {

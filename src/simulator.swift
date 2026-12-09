@@ -1137,7 +1137,8 @@ final class AndroidDisplay {
     var loadingFrame = false
     private let metal: MTLDevice?
     private let textures: MTKTextureLoader?
-    // Owned by the capture queue.
+    // Owned by the capture queue; `scrcpyLock` lets `touch()` read `scrcpy` safely.
+    private let scrcpyLock = NSLock()
     private var stream: AndroidFrameStream?
     private var scrcpy: ScrcpyFrameStream?
     private var triedStreaming = false
@@ -1231,7 +1232,10 @@ final class AndroidDisplay {
         if triedStreaming && stream == nil && !triedScrcpy {
             triedScrcpy = true
             if let metal {
-                scrcpy = ScrcpyFrameStream(adb: adb, serial: serial, metal: metal)
+                let started = ScrcpyFrameStream(adb: adb, serial: serial, metal: metal)
+                scrcpyLock.lock()
+                scrcpy = started
+                scrcpyLock.unlock()
             }
         }
         if let scrcpy {
@@ -1242,7 +1246,9 @@ final class AndroidDisplay {
             if alive && active, let lastFrame { return lastFrame }
             if !alive {
                 scrcpy.stop()
+                scrcpyLock.lock()
                 self.scrcpy = nil
+                scrcpyLock.unlock()
             }
         }
         if now - lastADBFrameAt < 0.1 { return lastFrame }
@@ -1310,10 +1316,18 @@ final class AndroidDisplay {
     }
 
     func touch(_ phase: String, at point: CGPoint, size: CGSize, failed: @escaping () -> Void) {
-        let x = min(Int(size.width) - 1, max(0, Int(point.x * size.width)))
-        let y = min(Int(size.height) - 1, max(0, Int(point.y * size.height)))
+        let width = Int(size.width)
+        let height = Int(size.height)
+        let x = min(width - 1, max(0, Int(point.x * size.width)))
+        let y = min(height - 1, max(0, Int(point.y * size.height)))
         let line = Data("input motionevent \(phase) \(x) \(y)\n".utf8)
         input.async {
+            self.scrcpyLock.lock()
+            let activeScrcpy = self.scrcpy
+            self.scrcpyLock.unlock()
+            if let activeScrcpy, activeScrcpy.sendTouch(phase, x: x, y: y, width: width, height: height) {
+                return
+            }
             for _ in 0..<2 {
                 do {
                     let writer = try self.touchShell()
@@ -1351,8 +1365,11 @@ final class AndroidDisplay {
         frames.async {
             self.stream?.stop()
             self.stream = nil
-            self.scrcpy?.stop()
+            self.scrcpyLock.lock()
+            let activeScrcpy = self.scrcpy
             self.scrcpy = nil
+            self.scrcpyLock.unlock()
+            activeScrcpy?.stop()
         }
     }
 
