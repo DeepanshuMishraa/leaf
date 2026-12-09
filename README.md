@@ -26,7 +26,7 @@ Homebrew:
 brew install deepanshumishraa/tap/leaf
 ```
 
-Windows 10 or later, in PowerShell:
+<img src="site/public/windows.svg" alt="" width="14" height="14"> Windows 10 or later, in PowerShell:
 
 ```powershell
 irm https://leaf.dipxsy.app/install.ps1 | iex
