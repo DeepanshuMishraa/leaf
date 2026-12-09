@@ -36,7 +36,9 @@ const DUO_HINGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/leaf-duo-hing
 
 const USAGE: &str = "Usage: leaf sim install [--platform ios|android] [--yes]   download the selected platform’s models
        leaf sim list [--json]            installed iOS and Android simulators
-       leaf sim open [--overlay] [udid]  show one on a 3D phone in this pane; with no udid, the
+       leaf sim open [--overlay] [--stay-awake] [--turn-screen-off] [--screen-off-timeout <secs>]
+                     [--power-off-on-close] [--scrcpy-arg <key=value>] [udid]
+                                         show one on a 3D phone in this pane; with no udid, the
                                          only one installed, or one you choose by number
        leaf sim info                     the device and its screen size in pixels
        leaf sim snapshot [-i] [--diff]   the screen's elements, each with a ref (@e3) to act on;
@@ -1080,21 +1082,82 @@ fn helper() -> Result<PathBuf, String> {
     Ok(dir.join("leaf-sim-host"))
 }
 
-/// The arguments of `leaf sim open`: at most one device and at most one
-/// `--overlay`, in any order. Whether to use the floating window, and the
-/// device if one is named.
-fn open_args<'a>(args: &[&'a str]) -> Result<(bool, Option<&'a str>), SimError> {
-    let mut overlay = false;
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct OpenOptions {
+    overlay: bool,
+    stay_awake: bool,
+    turn_screen_off: bool,
+    screen_off_timeout: Option<u64>,
+    power_off_on_close: bool,
+    scrcpy_args: Vec<String>,
+}
+
+fn valid_scrcpy_arg(arg: &str) -> bool {
+    let Some((key, value)) = arg.split_once('=') else {
+        return false;
+    };
+    !key.is_empty()
+        && !value.is_empty()
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.:,-".contains(&b))
+}
+
+/// The arguments of `leaf sim open`: at most one device plus optional flags
+/// (`--overlay`, `--stay-awake`, `--turn-screen-off`, `--screen-off-timeout`,
+/// `--power-off-on-close`, `--scrcpy-arg`), in any order.
+fn open_args<'a>(args: &[&'a str]) -> Result<(OpenOptions, Option<&'a str>), SimError> {
+    let mut opts = OpenOptions::default();
     let mut udid = None;
-    for arg in args {
-        match (*arg, udid) {
-            ("--overlay", _) if !overlay => overlay = true,
-            (flag, _) if flag.starts_with('-') => return Err(SimError::Usage),
-            (_, Some(_)) => return Err(SimError::Usage),
-            (_, None) => udid = Some(*arg),
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i];
+        if arg == "--overlay" {
+            if opts.overlay {
+                return Err(SimError::Usage);
+            }
+            opts.overlay = true;
+        } else if arg == "--stay-awake" || arg == "-w" {
+            opts.stay_awake = true;
+        } else if arg == "--turn-screen-off" || arg == "-S" {
+            opts.turn_screen_off = true;
+        } else if arg == "--power-off-on-close" {
+            opts.power_off_on_close = true;
+        } else if arg == "--screen-off-timeout" {
+            i += 1;
+            let raw = args.get(i).ok_or(SimError::Usage)?;
+            opts.screen_off_timeout = Some(raw.parse::<u64>().map_err(|_| SimError::Usage)?);
+        } else if let Some(raw) = arg.strip_prefix("--screen-off-timeout=") {
+            opts.screen_off_timeout = Some(raw.parse::<u64>().map_err(|_| SimError::Usage)?);
+        } else if arg == "--scrcpy-arg" {
+            i += 1;
+            let raw = args.get(i).ok_or(SimError::Usage)?;
+            if !valid_scrcpy_arg(raw) {
+                return Err(SimError::Message(format!(
+                    "Invalid --scrcpy-arg `{raw}` (expected key=value with safe ASCII characters)."
+                )));
+            }
+            opts.scrcpy_args.push((*raw).to_owned());
+        } else if let Some(raw) = arg.strip_prefix("--scrcpy-arg=") {
+            if !valid_scrcpy_arg(raw) {
+                return Err(SimError::Message(format!(
+                    "Invalid --scrcpy-arg `{raw}` (expected key=value with safe ASCII characters)."
+                )));
+            }
+            opts.scrcpy_args.push(raw.to_owned());
+        } else if arg.starts_with('-') {
+            return Err(SimError::Usage);
+        } else if udid.is_some() {
+            return Err(SimError::Usage);
+        } else {
+            udid = Some(arg);
         }
+        i += 1;
     }
-    Ok((overlay, udid))
+    Ok((opts, udid))
 }
 
 /// The simulators `leaf sim open` offers when none is named, those running
@@ -1150,7 +1213,8 @@ fn choose_device(
 }
 
 /// `leaf sim open <udid>`: the device in this Rex pane until it closes.
-fn open(udid: &str, overlay: bool) -> Result<(), String> {
+fn open(udid: &str, options: &OpenOptions) -> Result<(), String> {
+    let overlay = options.overlay;
     const KITTY_REQUIRED: &str = "the simulator needs a Kitty graphics terminal such as Rex. In Rex, `leaf sim open --overlay <udid>` can use a floating window instead.";
     if !overlay && (!std::io::stdin().is_terminal() || !std::io::stdout().is_terminal()) {
         return Err(KITTY_REQUIRED.into());
@@ -1208,7 +1272,44 @@ fn open(udid: &str, overlay: bool) -> Result<(), String> {
         .env("LEAF_SIM_SOCKET", &socket)
         .env("LEAF_SIM_MODEL", model)
         .env_remove("LEAF_SIM_ADB")
-        .env_remove("LEAF_SIM_ANDROID_SERIAL");
+        .env_remove("LEAF_SIM_ANDROID_SERIAL")
+        .env_remove("LEAF_SIM_SCRCPY_STAY_AWAKE")
+        .env_remove("LEAF_SIM_SCRCPY_TURN_SCREEN_OFF")
+        .env_remove("LEAF_SIM_SCRCPY_SCREEN_OFF_TIMEOUT")
+        .env_remove("LEAF_SIM_SCRCPY_POWER_OFF_ON_CLOSE")
+        .env_remove("LEAF_SIM_SCRCPY_ARGS");
+    // Merge [simulator] defaults from config.toml with CLI flags.
+    let sim_cfg = crate::config::load()
+        .map(|c| c.simulator)
+        .unwrap_or_default();
+    let stay_awake = sim_cfg.stay_awake || options.stay_awake;
+    let turn_screen_off = sim_cfg.turn_screen_off || options.turn_screen_off;
+    let screen_off_timeout = options.screen_off_timeout.or(sim_cfg.screen_off_timeout);
+    let power_off_on_close = sim_cfg.power_off_on_close || options.power_off_on_close;
+    let mut scrcpy_args = Vec::new();
+    for arg in sim_cfg.scrcpy_args.iter().chain(options.scrcpy_args.iter()) {
+        if !valid_scrcpy_arg(arg) {
+            return Err(format!(
+                "Invalid scrcpy_args entry `{arg}` in config (expected key=value with safe ASCII characters)."
+            ));
+        }
+        scrcpy_args.push(arg.as_str());
+    }
+    if stay_awake {
+        command.env("LEAF_SIM_SCRCPY_STAY_AWAKE", "1");
+    }
+    if turn_screen_off {
+        command.env("LEAF_SIM_SCRCPY_TURN_SCREEN_OFF", "1");
+    }
+    if let Some(secs) = screen_off_timeout {
+        command.env("LEAF_SIM_SCRCPY_SCREEN_OFF_TIMEOUT", secs.to_string());
+    }
+    if power_off_on_close {
+        command.env("LEAF_SIM_SCRCPY_POWER_OFF_ON_CLOSE", "1");
+    }
+    if !scrcpy_args.is_empty() {
+        command.env("LEAF_SIM_SCRCPY_ARGS", scrcpy_args.join("\n"));
+    }
     // Hold the Android boot guard until the pane exits.
     let android_boot = if androidsim::parse_id(&device.udid).is_some() {
         let boot = androidsim::Boot::open(&device.udid, &socket_dir()?)?;
@@ -1362,14 +1463,14 @@ fn command(args: &[String]) -> Result<(), SimError> {
             Ok(())
         }
         ["open", rest @ ..] => {
-            let (overlay, udid) = open_args(rest)?;
+            let (options, udid) = open_args(rest)?;
             let udid = match udid {
                 Some(udid) => udid.to_owned(),
                 None => {
                     choose_device(&open_choices()?, std::io::stdin().lock(), std::io::stderr())?
                 }
             };
-            Ok(open(&udid, overlay)?)
+            Ok(open(&udid, &options)?)
         }
         // Unpack the helper and print where, so a release can prove the
         // pane it ships runs, outside Rex.
@@ -1888,24 +1989,78 @@ mod tests {
 
     #[test]
     fn open_takes_at_most_one_device_and_one_overlay_in_any_order() {
-        assert_eq!(open_args(&["ABC"]).ok(), Some((false, Some("ABC"))));
-        assert_eq!(open_args(&[]).ok(), Some((false, None)));
+        let plain = OpenOptions::default();
+        let overlay = OpenOptions {
+            overlay: true,
+            ..OpenOptions::default()
+        };
+        assert_eq!(open_args(&["ABC"]).ok(), Some((plain.clone(), Some("ABC"))));
+        assert_eq!(open_args(&[]).ok(), Some((plain.clone(), None)));
         assert_eq!(
             open_args(&["--overlay", "ABC"]).ok(),
-            Some((true, Some("ABC")))
+            Some((overlay.clone(), Some("ABC")))
         );
         assert_eq!(
             open_args(&["ABC", "--overlay"]).ok(),
-            Some((true, Some("ABC")))
+            Some((overlay.clone(), Some("ABC")))
         );
-        assert_eq!(open_args(&["--overlay"]).ok(), Some((true, None)));
+        assert_eq!(open_args(&["--overlay"]).ok(), Some((overlay, None)));
+        assert_eq!(
+            open_args(&[
+                "--stay-awake",
+                "--turn-screen-off",
+                "--screen-off-timeout",
+                "600",
+                "--power-off-on-close",
+                "--scrcpy-arg",
+                "show_touches=true",
+                "adb-123",
+            ])
+            .ok(),
+            Some((
+                OpenOptions {
+                    overlay: false,
+                    stay_awake: true,
+                    turn_screen_off: true,
+                    screen_off_timeout: Some(600),
+                    power_off_on_close: true,
+                    scrcpy_args: vec!["show_touches=true".into()],
+                },
+                Some("adb-123")
+            ))
+        );
+        assert_eq!(
+            open_args(&[
+                "-w",
+                "-S",
+                "--screen-off-timeout=120",
+                "--scrcpy-arg=max_fps=30"
+            ])
+            .ok(),
+            Some((
+                OpenOptions {
+                    overlay: false,
+                    stay_awake: true,
+                    turn_screen_off: true,
+                    screen_off_timeout: Some(120),
+                    power_off_on_close: false,
+                    scrcpy_args: vec!["max_fps=30".into()],
+                },
+                None
+            ))
+        );
         for bad in [
             &["--overlay", "--overlay", "ABC"][..],
             &["ABC", "DEF"],
             &["--surface", "ABC"],
+            &["--screen-off-timeout", "abc"],
         ] {
             assert_eq!(open_args(bad), Err(SimError::Usage), "{bad:?}");
         }
+        assert!(matches!(
+            open_args(&["--scrcpy-arg", "bad;rm"]),
+            Err(SimError::Message(_))
+        ));
     }
 
     #[test]

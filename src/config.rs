@@ -116,12 +116,22 @@ fn check_agents(agents: &[AgentConfig]) -> Result<(), String> {
     Ok(())
 }
 
-/// `[simulator]`: the iOS Simulator pane, on macOS. `leaf sim install`
+/// `[simulator]`: the iOS/Android simulator pane, on macOS. `leaf sim install`
 /// downloads its models and turns it on; Rex's palette offers it only then.
-#[derive(Debug, Default, Clone, Copy, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SimulatorConfig {
     pub enabled: bool,
+    /// Keep Android devices awake while plugged in (scrcpy `stay_awake=true`).
+    pub stay_awake: bool,
+    /// Turn the physical Android screen off while mirroring (scrcpy `-S`).
+    pub turn_screen_off: bool,
+    /// Override Android screen-off timeout in seconds while connected, restored on exit.
+    pub screen_off_timeout: Option<u64>,
+    /// Turn the Android device screen off when closing the pane (`power_off_on_close=true`).
+    pub power_off_on_close: bool,
+    /// Extra `key=value` options passed to `com.genymobile.scrcpy.Server`.
+    pub scrcpy_args: Vec<String>,
 }
 
 /// `[links]`: where `leaf rex links` opens a Markdown path `cmd`-clicked in Rex.
