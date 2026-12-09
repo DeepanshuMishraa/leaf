@@ -2343,6 +2343,7 @@ dependencies = [
  "calamine",
  "crossterm",
  "dither-ratatui",
+ "dom_query",
  "dom_smoothie",
  "flate2",
  "font-kit",

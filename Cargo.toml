@@ -64,6 +64,7 @@ ureq = "3"
 url = "2"
 wasmtime = { version = "50.0.0", default-features = false, features = ["cranelift", "parallel-compilation", "runtime", "std"] }
 zip = { version = "9.7", default-features = false, features = ["deflate"] }
+dom_query = { version = "0.28", default-features = false }
 
 # Load fontconfig at run time instead of linking it, so building on Linux
 # doesn't need its development package (libfontconfig1-dev). mupdf's

@@ -24,6 +24,8 @@ mod config;
 mod csvfile;
 mod database;
 mod dbkeys;
+mod design;
+mod designnotes;
 mod diff;
 mod diffkeys;
 mod diffreview;
