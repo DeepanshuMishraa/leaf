@@ -792,9 +792,18 @@ pub struct Repo {
     pub kind: RepoKind,
 }
 
-fn has_jj_dir(start: &Path) -> bool {
+fn jj_workspace_root(start: &Path) -> Option<PathBuf> {
     let resolved = std::fs::canonicalize(start).unwrap_or_else(|_| start.to_owned());
-    resolved.ancestors().any(|dir| dir.join(".jj").is_dir())
+    for dir in resolved.ancestors() {
+        if dir.join(".jj").is_dir() {
+            return Some(dir.to_owned());
+        }
+        let git = dir.join(".git");
+        if git.is_dir() || git.is_file() {
+            break;
+        }
+    }
+    None
 }
 
 fn jj_fileset_path(path: &str) -> String {
@@ -806,14 +815,17 @@ impl Repo {
     /// The repository holding `start`, which may be a file or a directory.
     pub fn discover(start: &Path) -> Result<Self, DiffFailed> {
         let start = if start.is_file() {
-            start.parent().unwrap_or(start)
+            start
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."))
         } else {
             start
         };
-        if has_jj_dir(start) {
+        if let Some(workspace_root) = jj_workspace_root(start) {
             match Command::new("jj")
                 .arg("--repository")
-                .arg(start)
+                .arg(workspace_root)
                 .arg("root")
                 .output()
             {
@@ -1065,7 +1077,8 @@ impl Repo {
                         ),
                     });
                 }
-                let from = format!("fork_point(({base}) | @)");
+                // Criss-cross merges can yield several fork points. Use the latest committer timestamp.
+                let from = format!("latest(fork_point(({base}) | @))");
                 let patch = self.jj_diff(&["--from", &from, "--to", "@"], paths)?;
                 Ok((patch, base))
             }
@@ -1076,6 +1089,7 @@ impl Repo {
         let mut args = vec![
             "diff".to_owned(),
             "--git".to_owned(),
+            "--config=diff.git.show-path-prefix=true".to_owned(),
             "--color=never".to_owned(),
         ];
         args.extend(extra.iter().map(|arg| (*arg).to_owned()));
@@ -1789,76 +1803,101 @@ new file mode 100644
         );
     }
 
-    #[test]
-    fn jj_repo_supports_working_range_branch_and_path_diffs() {
+    fn jj_test_repo(colocation: &str) -> Option<(tempfile::TempDir, Repo)> {
         if Command::new("jj")
             .arg("--version")
             .output()
             .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
         {
-            return;
+            return None;
         }
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root =
-            std::env::temp_dir().join(format!("leaf-jj-diff-{}-{stamp}", std::process::id()));
-        std::fs::create_dir(&root).unwrap();
-        struct Cleanup(PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let _cleanup = Cleanup(root.clone());
-
+        let dir = tempfile::tempdir().unwrap();
         let status = Command::new("jj")
-            .args(["git", "init", "--no-colocate"])
-            .arg(&root)
+            .args(["git", "init", colocation])
+            .arg(dir.path())
             .status()
             .unwrap();
         assert!(status.success());
 
-        let repo = Repo::discover(&root).unwrap();
+        let repo = Repo::discover(dir.path()).unwrap();
         assert_eq!(repo.kind, RepoKind::Jj);
-        assert!(repo.branch().is_some());
-
-        let write = |name: &str, text: &str| {
-            let path = repo.root.join(name);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).unwrap();
-            }
-            std::fs::write(path, text).unwrap();
-        };
-
         repo.jj_text(&["config", "set", "--repo", "user.name", "Leaf"])
             .unwrap();
         repo.jj_text(&["config", "set", "--repo", "user.email", "leaf@example.com"])
             .unwrap();
-        write("sub/tracked.txt", "before\n");
+        Some((dir, repo))
+    }
+
+    #[test]
+    fn jj_discovery_uses_the_workspace_root_unless_git_is_closer() {
+        for colocation in ["--no-colocate", "--colocate"] {
+            let Some((dir, workspace)) = jj_test_repo(colocation) else {
+                return;
+            };
+            let nested = dir.path().join("nested");
+            let file = nested.join("file.txt");
+            std::fs::create_dir(&nested).unwrap();
+            std::fs::write(&file, "hello\n").unwrap();
+
+            for start in [&nested, &file] {
+                let found = Repo::discover(start).unwrap();
+                assert_eq!(found.kind, RepoKind::Jj);
+                assert_eq!(found.root, workspace.root);
+            }
+
+            let status = Command::new("git")
+                .args(["init", "--quiet"])
+                .arg(&nested)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let found = Repo::discover(&file).unwrap();
+            assert_eq!(found.kind, RepoKind::Git);
+            assert_eq!(found.root, nested.canonicalize().unwrap());
+        }
+    }
+
+    #[test]
+    fn jj_repo_supports_working_range_branch_and_path_diffs() {
+        let Some((_dir, repo)) = jj_test_repo("--no-colocate") else {
+            return;
+        };
+        assert!(repo.branch().is_some());
+        repo.jj_text(&[
+            "config",
+            "set",
+            "--repo",
+            "diff.git.show-path-prefix",
+            "false",
+        ])
+        .unwrap();
+        std::fs::create_dir(repo.root.join("a")).unwrap();
+        let tracked = repo.root.join("a/tracked.txt");
+        std::fs::write(&tracked, "before\n").unwrap();
         repo.jj_text(&["commit", "-m", "init"]).unwrap();
         repo.jj_text(&["bookmark", "create", "main", "-r", "@-"])
             .unwrap();
 
         // Working-copy edits + newly created file.
-        write("sub/tracked.txt", "after\n");
-        write("added.txt", "hello\n");
+        std::fs::write(&tracked, "after\n").unwrap();
+        std::fs::write(repo.root.join("added.txt"), "hello\n").unwrap();
 
         let working = Diff::parse(repo.working_patch(&[]).unwrap());
         assert_eq!(working.files().len(), 2);
 
         // Path filtering (both file and directory).
-        let filtered = Diff::parse(repo.working_patch(&["sub".to_owned()]).unwrap());
-        assert_eq!(filtered.files().len(), 1);
-        assert_eq!(filtered.files()[0].path(), "sub/tracked.txt");
+        for path in ["a", "a/tracked.txt"] {
+            let filtered = Diff::parse(repo.working_patch(&[path.to_owned()]).unwrap());
+            assert_eq!(filtered.files().len(), 1);
+            assert_eq!(filtered.files()[0].path(), "a/tracked.txt");
+        }
 
         // Revision diff (`@-`) and rev resolution (`has_rev`).
         assert!(repo.has_rev("@-"));
         assert!(!repo.has_rev("no-such-bookmark-xyz"));
         let parent = Diff::parse(repo.range_patch("@-", &[]).unwrap());
         assert_eq!(parent.files().len(), 1);
-        assert_eq!(parent.files()[0].path(), "sub/tracked.txt");
+        assert_eq!(parent.files()[0].path(), "a/tracked.txt");
 
         // Branch diff against `main` bookmark.
         let (branch_raw, base) = repo.branch_patch(None, &[]).unwrap();
@@ -1868,5 +1907,43 @@ new file mode 100644
 
         // Staging area is explicitly unsupported in Jujutsu.
         assert!(matches!(repo.staged_patch(&[]), Err(DiffFailed::NoStaging)));
+    }
+
+    #[test]
+    fn jj_branch_diff_accepts_multiple_merge_bases() {
+        let Some((_dir, repo)) = jj_test_repo("--no-colocate") else {
+            return;
+        };
+        for side in ["left", "right"] {
+            repo.jj_text(&["new", "root()", "-m", side]).unwrap();
+            std::fs::write(repo.root.join(side), format!("{side}\n")).unwrap();
+            repo.jj_text(&["bookmark", "create", side, "-r", "@"])
+                .unwrap();
+        }
+        repo.jj_text(&["new", "left", "right", "-m", "base"])
+            .unwrap();
+        repo.jj_text(&["bookmark", "create", "base", "-r", "@"])
+            .unwrap();
+        repo.jj_text(&["new", "right", "left", "-m", "working"])
+            .unwrap();
+        std::fs::write(repo.root.join("working.txt"), "working\n").unwrap();
+
+        let ancestors = repo
+            .jj_text(&[
+                "log",
+                "--no-graph",
+                "-r",
+                "fork_point(base | @)",
+                "-T",
+                "commit_id ++ \"\\n\"",
+            ])
+            .unwrap();
+        assert_eq!(ancestors.lines().count(), 2);
+
+        let (patch, base) = repo.branch_patch(Some("base"), &[]).unwrap();
+        assert_eq!(base, "base");
+        let diff = Diff::parse(patch);
+        let paths: Vec<_> = diff.files().iter().map(|file| file.path()).collect();
+        assert!(paths == ["left", "working.txt"] || paths == ["right", "working.txt"]);
     }
 }
