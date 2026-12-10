@@ -1143,9 +1143,7 @@ fn open_args<'a>(args: &[&'a str]) -> Result<(OpenOptions, Option<&'a str>), Sim
         } else if let Some(raw) = arg.strip_prefix("--scrcpy-arg=") {
             crate::config::SimulatorConfig::check_scrcpy_arg(raw)?;
             opts.scrcpy_args.push(raw.to_owned());
-        } else if arg.starts_with('-') {
-            return Err(SimError::Usage);
-        } else if udid.is_some() {
+        } else if arg.starts_with('-') || udid.is_some() {
             return Err(SimError::Usage);
         } else {
             udid = Some(arg);
