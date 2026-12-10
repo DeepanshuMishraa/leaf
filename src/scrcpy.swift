@@ -17,7 +17,8 @@ final class ScrcpyFrameStream {
     private let adb: String
     private let serial: String
     private let metal: MTLDevice
-    private var textureCache: CVMetalTextureCache?
+    private let textureCache: CVMetalTextureCache
+    private let frameCopies: MTLCommandQueue
 
     private let lock = NSLock()
     private var latestTexture: MTLTexture?
@@ -40,11 +41,12 @@ final class ScrcpyFrameStream {
     init?(adb: String, serial: String, metal: MTLDevice) {
         var cache: CVMetalTextureCache?
         guard CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, metal, nil, &cache) == kCVReturnSuccess,
-              let cache else { return nil }
+              let cache, let frameCopies = metal.makeCommandQueue() else { return nil }
         self.adb = adb
         self.serial = serial
         self.metal = metal
         self.textureCache = cache
+        self.frameCopies = frameCopies
 
         DispatchQueue.global(qos: .userInteractive).async {
             self.runLoop()
@@ -566,7 +568,6 @@ final class ScrcpyFrameStream {
     }
 
     private func publish(pixelBuffer: CVPixelBuffer) {
-        guard let cache = textureCache else { return }
         let width = CVPixelBufferGetWidth(pixelBuffer)
         let height = CVPixelBufferGetHeight(pixelBuffer)
         guard width > 0, height > 0 else { return }
@@ -574,7 +575,7 @@ final class ScrcpyFrameStream {
         var cvTexture: CVMetalTexture?
         guard CVMetalTextureCacheCreateTextureFromImage(
             kCFAllocatorDefault,
-            cache,
+            textureCache,
             pixelBuffer,
             nil,
             .bgra8Unorm_srgb,
@@ -584,12 +585,32 @@ final class ScrcpyFrameStream {
             &cvTexture
         ) == kCVReturnSuccess,
               let cvTexture,
-              let mtlTexture = CVMetalTextureGetTexture(cvTexture) else { return }
+              let source = CVMetalTextureGetTexture(cvTexture) else { return }
 
-        lock.lock()
-        latestTexture = mtlTexture
-        receivedFrame = true
-        lock.unlock()
+        // SceneKit draws later. Hold the decoder's buffer through a GPU copy so
+        // it can reuse the surface without changing a frame SceneKit still holds.
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: source.pixelFormat, width: width, height: height, mipmapped: false
+        )
+        descriptor.storageMode = .private
+        descriptor.usage = .shaderRead
+        guard let frame = metal.makeTexture(descriptor: descriptor),
+              let commands = frameCopies.makeCommandBuffer(),
+              let blit = commands.makeBlitCommandEncoder() else { return }
+        blit.copy(from: source, to: frame)
+        blit.endEncoding()
+        commands.addCompletedHandler { [weak self] commands in
+            withExtendedLifetime(cvTexture) {
+                guard let self, commands.status == .completed else { return }
+                self.lock.lock()
+                if !self.stopped {
+                    self.latestTexture = frame
+                    self.receivedFrame = true
+                }
+                self.lock.unlock()
+            }
+        }
+        commands.commit()
     }
 
     private func cleanupDecoder() {
