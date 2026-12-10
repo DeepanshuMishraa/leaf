@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Dragging with the mouse copies the selection to the clipboard when you let go in `leaf plan`, `leaf diff`, `leaf review`, spreadsheets and `leaf db`. In `leaf plan`, dragging can cross blocks to copy multiple paragraphs, while single-block selections still take notes with `c`, `x` and `r`. In `leaf diff`, dragging in split view copies lines from the side you grabbed. The reader now shows a short copied notice when a drag copies text (#166).
+
 ## 0.21.1
 
 - In Rex, `leaf pr` reports the open pull request with a program status record. The tab shows a spinner while its checks run, an error when one fails, blocked when it conflicts with or is behind its base, and done when it's ready to merge. The record goes when you return to the list or quit (#164).
