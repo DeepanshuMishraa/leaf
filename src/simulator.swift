@@ -1607,6 +1607,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         home.isEnabled = live
         lock.isEnabled = live
         ask.isEnabled = !didShutDown
+        turn.isEnabled = !flat
         turn.setSymbol(orbit.front ? "rotate.3d" : "iphone", label: orbit.front ? "Turn in 3D (⌘0)" : "Face Front (⌘0)")
         let open = pose == .open
         fold.setSymbol(open ? "book.closed" : "book",
@@ -1894,6 +1895,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     }
 
     @objc func toggleFront() {
+        guard !flat else { return }
         orbit.front.toggle()
         orbit.velocity = .zero
         if orbit.front {
@@ -1917,6 +1919,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     @objc func zoomOut() { magnify(by: 1 / 1.15) }
 
     @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(toggleFront) { return !flat }
         guard item.action == #selector(toggleFold) else { return true }
         item.title = pose == .open ? "Fold iPhone Duo" : "Expand iPhone Duo"
         return canFold
