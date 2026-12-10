@@ -122,6 +122,8 @@ fn check_agents(agents: &[AgentConfig]) -> Result<(), String> {
 #[serde(default, deny_unknown_fields)]
 pub struct SimulatorConfig {
     pub enabled: bool,
+    /// Draw a flat 2D screen instead of a 3D phone model (`--2d` / `--flat`).
+    pub flat: bool,
     /// Keep Android devices awake while plugged in (scrcpy `stay_awake=true`).
     pub stay_awake: bool,
     /// Turn the physical Android screen off while mirroring (scrcpy `-S`).

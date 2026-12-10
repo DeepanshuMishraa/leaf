@@ -482,14 +482,48 @@ struct Phone {
     let pivot: SCNNode
     /// The main screen. In `pivot`'s space it spans ±width/2 across and
     /// ±0.5 up and down, at z = 0.
-    let screen: Glass
+    var screen: Glass
     /// Shows the simulator. Glass not in use is `dark`.
     let material: SCNMaterial
     let dark: SCNMaterial
     /// The whole phone's size, screen heights.
-    let size: CGSize
+    var size: CGSize
     /// Present on the iPhone Duo.
     let fold: Fold?
+
+    /// A flat 2D screen with no 3D phone chassis (`--2d` / `--flat`).
+    static func flat(aspect: CGFloat = 9.0 / 20.0) -> Phone {
+        let scene = SCNScene()
+        let pivot = SCNNode()
+        scene.rootNode.addChildNode(pivot)
+
+        let material = SCNMaterial()
+        material.lightingModel = .constant
+        material.diffuse.contents = NSColor(white: 0.05, alpha: 1)
+        material.diffuse.wrapS = .clamp
+        material.diffuse.wrapT = .clamp
+
+        let dark = SCNMaterial()
+        dark.lightingModel = .constant
+        dark.diffuse.contents = NSColor(white: 0.03, alpha: 1)
+
+        let plane = SCNPlane(width: aspect, height: 1.0)
+        plane.materials = [material]
+        let node = SCNNode(geometry: plane)
+        node.categoryBitMask = clickable
+        pivot.addChildNode(node)
+
+        let size = CGSize(width: aspect, height: 1.0)
+        return Phone(
+            scene: scene,
+            pivot: pivot,
+            screen: Glass(nodes: [node], size: size),
+            material: material,
+            dark: dark,
+            size: size,
+            fold: nil
+        )
+    }
 
     /// What leaf needs to know about one of its phone models.
     struct Model {
@@ -1679,7 +1713,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     /// True when the picture lies a quarter turn from the glass: the Duo's
     /// inner screen is portrait in its framebuffer but held landscape.
     var quarterTurned: Bool {
-        guard let glass, let surface else { return false }
+        guard !flat, let glass, let surface else { return false }
         return (surface.width < surface.height) != (glass.size.width < glass.size.height)
     }
 
@@ -1702,8 +1736,23 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         return CGRect(x: 0, y: (1 - 1 / ratio) / 2, width: 1, height: 1 / ratio)
     }
 
+    let flat = ProcessInfo.processInfo.environment["LEAF_SIM_FLAT"] == "1"
+
     /// Lights the glass in use and darkens the rest.
     func dressGlass() {
+        if flat, var current = phone, let size = frameSize, size.width > 0, size.height > 0 {
+            let aspect = size.width / size.height
+            if abs(aspect - current.size.width) > 0.001,
+               let plane = current.screen.nodes.first?.geometry as? SCNPlane {
+                plane.width = aspect
+                plane.height = 1.0
+                let updated = CGSize(width: aspect, height: 1.0)
+                current.screen = Glass(nodes: current.screen.nodes, size: updated)
+                current.size = updated
+                self.phone = current
+                frameCamera()
+            }
+        }
         guard let phone, let live = glass else { return }
         for glass in [phone.screen] + (phone.fold.map { [$0.cover] } ?? []) {
             let lit = glass.nodes.first === live.nodes.first
@@ -1748,11 +1797,16 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     }
 
     func loadPhone() {
-        guard let url = modelURL() else {
-            fail(SimFailure(message: "leaf didn't say which 3D phone to draw. Run `leaf sim install`, then open the simulator again with `leaf sim open`."))
+        let loaded: Result<Phone, SimFailure>
+        if flat {
+            loaded = .success(Phone.flat())
+        } else if let url = modelURL() {
+            loaded = Phone.load(url, foldable: pose != nil)
+        } else {
+            fail(SimFailure(message: "leaf didn't say which 3D phone to draw. Run `leaf sim install`, then open the simulator again with `leaf sim open` (or pass `--2d`)."))
             return
         }
-        switch Phone.load(url, foldable: pose != nil) {
+        switch loaded {
         case .success(let phone):
             self.phone = phone
             phoneView.scene = phone.scene
@@ -1850,7 +1904,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         guard phone != nil, let camera = phoneView.pointOfView, phoneView.bounds.width > 0, phoneView.bounds.height > 0 else { return }
         let aspect = phoneView.bounds.width / phoneView.bounds.height
         let tangent = tan(26 * CGFloat.pi / 180 / 2)
-        let margin: CGFloat = 1.14
+        let margin: CGFloat = flat ? 1.02 : 1.14
         let forHeight = bodySize.height * margin / (2 * tangent)
         let forWidth = bodySize.width * margin / (2 * tangent * aspect)
         let distance = max(forHeight, forWidth) / orbit.zoom
@@ -1859,6 +1913,10 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
 
     func applyOrbit(animated: Bool) {
         guard let phone else { return }
+        if flat {
+            phone.pivot.simdEulerAngles = SIMD3(0, 0, 0)
+            return
+        }
         SCNTransaction.begin()
         SCNTransaction.animationDuration = animated ? 0.45 : 0
         SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -1872,6 +1930,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         let nativeView = terminalSurface == nil && shown
         if phoneView.rendersContinuously != nativeView { phoneView.rendersContinuously = nativeView }
         guard phone != nil, nativeView || terminalSurface != nil else { return }
+        if flat { return }
         if case .turning = dragging { return }
         let speed = hypot(orbit.velocity.x, orbit.velocity.y)
         if speed > 0.0004 {
@@ -1970,6 +2029,10 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
                 hid.touch(.down, at: point)
                 return
             }
+        }
+        if flat {
+            dragging = .none
+            return
         }
         if event.clickCount == 2 {
             toggleFront()
@@ -2553,7 +2616,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     /// Whether the Duo can open now: iOS's hinge has to move with the
     /// model, or the pane would show the inner screen iOS isn't using.
     /// Folding an open one is always allowed.
-    var canFold: Bool { !didShutDown && pose != nil && !folding && (pose == .open || Simulator.hingeHelper != nil) }
+    var canFold: Bool { !flat && !didShutDown && pose != nil && !folding && (pose == .open || Simulator.hingeHelper != nil) }
 
     func startHinge() {
         guard hingeInput == nil, let pose else { return }

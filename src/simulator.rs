@@ -36,10 +36,10 @@ const DUO_HINGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/leaf-duo-hing
 
 const USAGE: &str = "Usage: leaf sim install [--platform ios|android] [--yes]   download the selected platform’s models
        leaf sim list [--json]            installed iOS and Android simulators
-       leaf sim open [--overlay] [--stay-awake] [--turn-screen-off] [--screen-off-timeout <secs>]
+       leaf sim open [--2d] [--overlay] [--stay-awake] [--turn-screen-off] [--screen-off-timeout <secs>]
                      [--power-off-on-close] [--scrcpy-arg <key=value>] [udid]
-                                         show one on a 3D phone in this pane; with no udid, the
-                                         only one installed, or one you choose by number
+                                         show one in this pane (3D phone by default, or flat 2D);
+                                         with no udid, the only one installed, or choose by number
        leaf sim info                     the device and its screen size in pixels
        leaf sim snapshot [-i] [--diff]   the screen's elements, each with a ref (@e3) to act on;
                                          -i only what can be acted on, --diff only what changed
@@ -1085,6 +1085,7 @@ fn helper() -> Result<PathBuf, String> {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct OpenOptions {
     overlay: bool,
+    flat: bool,
     stay_awake: bool,
     turn_screen_off: bool,
     screen_off_timeout: Option<u64>,
@@ -1104,7 +1105,7 @@ fn scrcpy_timeout(raw: &str) -> Result<u64, SimError> {
 }
 
 /// The arguments of `leaf sim open`: at most one device plus optional flags
-/// (`--overlay`, `--stay-awake`, `--turn-screen-off`, `--screen-off-timeout`,
+/// (`--overlay`, `--2d`, `--stay-awake`, `--turn-screen-off`, `--screen-off-timeout`,
 /// `--power-off-on-close`, `--scrcpy-arg`), in any order.
 fn open_args<'a>(args: &[&'a str]) -> Result<(OpenOptions, Option<&'a str>), SimError> {
     let mut opts = OpenOptions::default();
@@ -1117,6 +1118,11 @@ fn open_args<'a>(args: &[&'a str]) -> Result<(OpenOptions, Option<&'a str>), Sim
                 return Err(SimError::Usage);
             }
             opts.overlay = true;
+        } else if arg == "--2d" || arg == "--flat" {
+            if opts.flat {
+                return Err(SimError::Usage);
+            }
+            opts.flat = true;
         } else if arg == "--stay-awake" || arg == "-w" {
             opts.stay_awake = true;
         } else if arg == "--turn-screen-off" || arg == "-S" {
@@ -1202,7 +1208,11 @@ fn choose_device(
 }
 
 /// `leaf sim open <udid>`: the device in this Rex pane until it closes.
-fn open(udid: &str, options: &OpenOptions) -> Result<(), String> {
+fn open(
+    udid: &str,
+    options: OpenOptions,
+    sim_cfg: crate::config::SimulatorConfig,
+) -> Result<(), String> {
     let overlay = options.overlay;
     const KITTY_REQUIRED: &str = "the simulator needs a Kitty graphics terminal such as Rex. In Rex, `leaf sim open --overlay <udid>` can use a floating window instead.";
     if !overlay && (!std::io::stdin().is_terminal() || !std::io::stdout().is_terminal()) {
@@ -1238,10 +1248,18 @@ fn open(udid: &str, options: &OpenOptions) -> Result<(), String> {
             device.name
         ));
     }
-    let model = crate::simmodels::path(device.body.model())?.ok_or_else(|| {
-        format!("The {} model is missing. Run `leaf sim install --platform {}`, then open the simulator again.",
-            device.platform().name(), device.platform().name().to_ascii_lowercase())
-    })?;
+    let flat = sim_cfg.flat || options.flat;
+    let model = if flat {
+        None
+    } else {
+        Some(crate::simmodels::path(device.body.model())?.ok_or_else(|| {
+            format!(
+                "The {} model is missing. Run `leaf sim install --platform {}`, then open the simulator again (or pass `--2d` for a flat screen).",
+                device.platform().name(),
+                device.platform().name().to_ascii_lowercase()
+            )
+        })?)
+    };
     let executable = helper()?;
     let rex = crate::agent::rex_program()?;
     let mut command = Command::new(&executable);
@@ -1259,7 +1277,8 @@ fn open(udid: &str, options: &OpenOptions) -> Result<(), String> {
         .env("LEAF_SIM_NAME", &device.name)
         .env("LEAF_SIM_RUNTIME", &device.runtime)
         .env("LEAF_SIM_SOCKET", &socket)
-        .env("LEAF_SIM_MODEL", model)
+        .env_remove("LEAF_SIM_MODEL")
+        .env_remove("LEAF_SIM_FLAT")
         .env_remove("LEAF_SIM_ADB")
         .env_remove("LEAF_SIM_ANDROID_SERIAL")
         .env_remove("LEAF_SIM_SCRCPY_STAY_AWAKE")
@@ -1267,10 +1286,6 @@ fn open(udid: &str, options: &OpenOptions) -> Result<(), String> {
         .env_remove("LEAF_SIM_SCRCPY_SCREEN_OFF_TIMEOUT")
         .env_remove("LEAF_SIM_SCRCPY_POWER_OFF_ON_CLOSE")
         .env_remove("LEAF_SIM_SCRCPY_ARGS");
-    // Merge [simulator] defaults from config.toml with CLI flags.
-    let sim_cfg = crate::config::load()
-        .map_err(|error| error.to_string())?
-        .simulator;
     let stay_awake = sim_cfg.stay_awake || options.stay_awake;
     let turn_screen_off = sim_cfg.turn_screen_off || options.turn_screen_off;
     let screen_off_timeout = options.screen_off_timeout.or(sim_cfg.screen_off_timeout);
@@ -1294,6 +1309,11 @@ fn open(udid: &str, options: &OpenOptions) -> Result<(), String> {
     }
     if !scrcpy_args.is_empty() {
         command.env("LEAF_SIM_SCRCPY_ARGS", scrcpy_args.join("\n"));
+    }
+    if flat {
+        command.env("LEAF_SIM_FLAT", "1");
+    } else if let Some(model) = model {
+        command.env("LEAF_SIM_MODEL", model);
     }
     // Hold the Android boot guard until the pane exits.
     let android_boot = if androidsim::parse_id(&device.udid).is_some() {
@@ -1449,13 +1469,16 @@ fn command(args: &[String]) -> Result<(), SimError> {
         }
         ["open", rest @ ..] => {
             let (options, udid) = open_args(rest)?;
+            let sim_cfg = crate::config::load()
+                .map_err(|error| error.to_string())?
+                .simulator;
             let udid = match udid {
                 Some(udid) => udid.to_owned(),
                 None => {
                     choose_device(&open_choices()?, std::io::stdin().lock(), std::io::stderr())?
                 }
             };
-            Ok(open(&udid, &options)?)
+            Ok(open(&udid, options, sim_cfg)?)
         }
         // Unpack the helper and print where, so a release can prove the
         // pane it ships runs, outside Rex.
@@ -1991,6 +2014,16 @@ mod tests {
         );
         assert_eq!(open_args(&["--overlay"]).ok(), Some((overlay, None)));
         assert_eq!(
+            open_args(&["ABC", "--flat"]).ok(),
+            Some((
+                OpenOptions {
+                    flat: true,
+                    ..OpenOptions::default()
+                },
+                Some("ABC")
+            ))
+        );
+        assert_eq!(
             open_args(&[
                 "--stay-awake",
                 "--turn-screen-off",
@@ -2009,6 +2042,7 @@ mod tests {
                     turn_screen_off: true,
                     screen_off_timeout: Some(600),
                     power_off_on_close: true,
+                    flat: false,
                     scrcpy_args: vec!["show_touches=true".into()],
                 },
                 Some("adb-123")
@@ -2029,6 +2063,7 @@ mod tests {
                     turn_screen_off: true,
                     screen_off_timeout: Some(120),
                     power_off_on_close: false,
+                    flat: false,
                     scrcpy_args: vec!["max_fps=30".into()],
                 },
                 None
@@ -2036,6 +2071,7 @@ mod tests {
         );
         for bad in [
             &["--overlay", "--overlay", "ABC"][..],
+            &["--2d", "--flat", "ABC"],
             &["ABC", "DEF"],
             &["--surface", "ABC"],
             &["--screen-off-timeout", "abc"],
