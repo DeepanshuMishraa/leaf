@@ -33,7 +33,7 @@ Swift and Objective-C:
 - `build.rs` compiles the helpers with `xcrun swiftc`. Locally, a failed compile is only a cargo warning ("…failed to compile; it will be unavailable in this build"), and leaf then ships without that pane. In CI it fails the build. After editing a `.swift` file, look for that warning, or typecheck directly:
 
   ```sh
-  xcrun swiftc -swift-version 5 -target arm64-apple-macos13.0 -parse-as-library -typecheck src/pane.swift src/rex-layout.swift src/simulator.swift src/simagent.swift src/pane-output.swift src/sim-surface.swift
+  xcrun swiftc -swift-version 5 -target arm64-apple-macos13.0 -parse-as-library -typecheck src/pane.swift src/rex-layout.swift src/scrcpy.swift src/simulator.swift src/simagent.swift src/pane-output.swift src/sim-surface.swift
   xcrun swiftc -swift-version 5 -target arm64-apple-macos13.0 -typecheck src/browser.swift src/rex-layout.swift src/browser/main.swift src/browser/surface.swift src/pane-output.swift
   ```
 

@@ -1151,6 +1151,7 @@ final class AndroidDisplay {
     private var shell: Process?
     private var shellInput: FileHandle?
     private var touchStream: ScrcpyFrameStream?
+    private var shellTouchSize: CGSize?
 
     init?(environment: [String: String], id: String) {
         guard let adb = environment["LEAF_SIM_ADB"], let serial = environment["LEAF_SIM_ANDROID_SERIAL"],
@@ -1310,41 +1311,72 @@ final class AndroidDisplay {
         return String(decoding: state, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "device"
     }
 
+    static func nativeDisplaySize(_ output: String, matching frameSize: CGSize) -> CGSize? {
+        let lines = output.split(whereSeparator: \.isNewline)
+        for prefix in ["Override size: ", "Physical size: "] {
+            guard let line = lines.first(where: { $0.hasPrefix(prefix) }) else { continue }
+            let dimensions = line.dropFirst(prefix.count).split(separator: "x")
+            guard dimensions.count == 2, let width = Int(dimensions[0]), let height = Int(dimensions[1]),
+                  width > 0, height > 0 else { continue }
+            let rotated = (width > height) != (frameSize.width > frameSize.height)
+            return rotated ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
+        }
+        return nil
+    }
+
+    func displaySize(matching frameSize: CGSize) -> CGSize {
+        guard let output = run(adb, ["-s", serial, "shell", "wm", "size"]) else { return frameSize }
+        return Self.nativeDisplaySize(String(decoding: output, as: UTF8.self), matching: frameSize) ?? frameSize
+    }
+
+    static func touchPixels(_ point: CGPoint, size: CGSize) -> (x: Int, y: Int) {
+        (min(Int(size.width) - 1, max(0, Int(point.x * size.width))),
+         min(Int(size.height) - 1, max(0, Int(point.y * size.height))))
+    }
+
     func touch(_ phase: String, at point: CGPoint, size: CGSize, failed: @escaping () -> Void) {
-        let width = Int(size.width)
-        let height = Int(size.height)
-        let x = min(width - 1, max(0, Int(point.x * size.width)))
-        let y = min(height - 1, max(0, Int(point.y * size.height)))
-        let line = Data("input motionevent \(phase) \(x) \(y)\n".utf8)
         input.async {
-            // Use the same input path for the whole gesture, even if scrcpy connects midway.
+            // Keep the gesture on its original input path if scrcpy connects midway.
             if phase == "DOWN" {
                 self.scrcpyLock.lock()
-                let activeScrcpy = self.scrcpy
+                let stream = self.scrcpy
                 self.scrcpyLock.unlock()
-                self.touchStream = nil
-                if let activeScrcpy, activeScrcpy.sendTouch(phase, x: x, y: y, width: width, height: height) {
-                    self.touchStream = activeScrcpy
-                    return
-                }
-            } else if let touchStream = self.touchStream {
+                self.touchStream = stream
+            }
+            if let stream = self.touchStream {
+                // scrcpy maps encoded video pixels to device coordinates on the server.
+                let (x, y) = Self.touchPixels(point, size: size)
                 if phase == "UP" { self.touchStream = nil }
-                if !touchStream.sendTouch(phase, x: x, y: y, width: width, height: height) {
-                    DispatchQueue.main.async { failed() }
-                }
-                return
-            }
-            for _ in 0..<2 {
-                do {
-                    let writer = try self.touchShell()
-                    try writer.write(contentsOf: line)
+                if stream.sendTouch(phase, x: x, y: y, width: Int(size.width), height: Int(size.height)) {
                     return
-                } catch {
-                    self.closeShell()
                 }
+                if phase != "DOWN" {
+                    DispatchQueue.main.async { failed() }
+                    return
+                }
+                self.touchStream = nil
             }
-            DispatchQueue.main.async(execute: failed)
+            self.touchThroughShell(phase, at: point, frameSize: size, failed: failed)
         }
+    }
+
+    private func touchThroughShell(_ phase: String, at point: CGPoint, frameSize: CGSize, failed: @escaping () -> Void) {
+        if phase == "DOWN" || shellTouchSize == nil {
+            shellTouchSize = displaySize(matching: frameSize)
+        }
+        let (x, y) = Self.touchPixels(point, size: shellTouchSize ?? frameSize)
+        let line = Data("input motionevent \(phase) \(x) \(y)\n".utf8)
+        if phase == "UP" { shellTouchSize = nil }
+        for _ in 0..<2 {
+            do {
+                let writer = try touchShell()
+                try writer.write(contentsOf: line)
+                return
+            } catch {
+                closeShell()
+            }
+        }
+        DispatchQueue.main.async(execute: failed)
     }
 
     private func touchShell() throws -> FileHandle {
@@ -2696,6 +2728,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
 
     /// One request from `leaf sim`, on the server's thread (see `Driver`).
     func handle(_ request: [String: Any]) -> [String: Any] {
+        if request["identify"] as? Bool == true { return ["ok": udid] }
         if let android {
             let (ready, closed, size) = DispatchQueue.main.sync { (androidReady, didShutDown, androidSize) }
             guard ready else { return Driver.failed(closed ? shutdownMessage : "\(name) is still starting. Wait for its home screen, then try again.") }
@@ -2703,7 +2736,8 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
             let reply = passive ? android.drive(request) : android.input.sync { android.drive(request) }
             let tap = request["tap"] as? [String: Any], swipe = request["swipe"] as? [String: Any]
             if reply["ok"] != nil, let size, let at = (tap?["at"] ?? swipe?["from"]) as? [NSNumber], at.count == 2 {
-                ripple(CGPoint(x: at[0].doubleValue / size.width, y: at[1].doubleValue / size.height))
+                let display = android.displaySize(matching: size)
+                ripple(CGPoint(x: at[0].doubleValue / display.width, y: at[1].doubleValue / display.height))
             }
             return reply
         }
