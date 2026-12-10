@@ -395,7 +395,9 @@ exit "$status"
   }
 
   local function platform_of(item)
-    if type(item.id) == "string" and item.id:sub(1, 8) == "android-" then return "android" end
+    if type(item.id) == "string" and (item.id:sub(1, 8) == "android-" or item.id:sub(1, 4) == "adb-") then
+      return "android"
+    end
     return "ios"
   end
 

@@ -1186,7 +1186,7 @@ final class AndroidDisplay {
 
     func frame() -> MTLTexture? {
         let now = ProcessInfo.processInfo.systemUptime
-        if !triedStreaming, now >= nextDecorationCheck {
+        if id.hasPrefix("android-"), !triedStreaming, now >= nextDecorationCheck {
             let deadline = decorationDeadline ?? now + 60
             decorationDeadline = deadline
             nextDecorationCheck = now + 1
