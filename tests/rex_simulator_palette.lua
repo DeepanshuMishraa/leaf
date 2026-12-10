@@ -52,7 +52,7 @@ end
 devices = { iphone, pixel_9, pixel_8 }
 assert(run("android", pixel_8.id))
 assert(asked[1].items[1].id == "ios" and asked[1].items[2].id == "android")
-assert(asked[1].items[2].subtitle == "2 Android emulators")
+assert(asked[1].items[2].subtitle == "2 Android devices")
 assert(#asked[2].items == 2 and asked[2].items[1] == pixel_9 and asked[2].items[2] == pixel_8)
 assert(command[#command] == pixel_8.id, "A running AVD must not override the selection")
 
@@ -67,10 +67,11 @@ assert(command == nil and #asked == 2, "Cancelling the device must not open a pa
 
 devices = { iphone }
 local ok, failure = run("android")
-assert(not ok and failure:find("no Android emulator", 1, true))
+assert(not ok and failure:find("no Android device found", 1, true))
 
 devices = { iphone, adb_phone }
 assert(run("android"))
+assert(asked[1].items[2].subtitle == "1 Android device")
 assert(#asked == 1 and command[#command] == adb_phone.id, "An adb-<serial> device belongs to Android")
 
 actions.leaf_simulator({}, { udid = iphone.id })
