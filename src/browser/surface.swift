@@ -127,6 +127,11 @@ final class Surface: NSObject {
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = false
+        // Frames are copied from the window server's buffer without color
+        // conversion, and terminals show them as sRGB. In the display's own
+        // space (Display P3 on most Macs) every color would shift, and the
+        // design canvas wouldn't match the terminal's background.
+        window.colorSpace = .sRGB
         // On every space, so switching spaces never takes its picture away.
         window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
         window.contentView = container
@@ -150,7 +155,10 @@ final class Surface: NSObject {
         browser.web.configuration.userContentController.addUserScript(
             WKUserScript(source: Surface.videoScript, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         browser.onContextMenu = { [weak self] menu in self?.showMenu(menu) }
-        if let dark = ProcessInfo.processInfo.environment["LEAF_BROWSER_DARK"] {
+        // A design pane gets the terminal's theme as `LEAF_TERMINAL_DARK`,
+        // since it takes no browser keys (see `run_helper`).
+        let environment = ProcessInfo.processInfo.environment
+        if let dark = environment["LEAF_BROWSER_DARK"] ?? (Browser.design ? environment["LEAF_TERMINAL_DARK"] : nil) {
             NSApp.appearance = NSAppearance(named: dark == "1" ? .darkAqua : .aqua)
             browser.applyAppearance()
         }
@@ -573,7 +581,10 @@ final class Surface: NSObject {
               let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         var data = Data(count: width * height * 4)
         let drawn: Bool = data.withUnsafeMutableBytes { buffer in
-            let info = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
+            // The design canvas is see-through, so its frames keep alpha;
+            // leaf reads a skipped alpha byte as clear.
+            let alpha: CGImageAlphaInfo = Browser.design ? .premultipliedFirst : .noneSkipFirst
+            let info = CGBitmapInfo.byteOrder32Little.rawValue | alpha.rawValue
             guard let context = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
                                           bytesPerRow: width * 4, space: space, bitmapInfo: info) else { return false }
             context.scaleBy(x: CGFloat(width) / size.width, y: CGFloat(height) / size.height)

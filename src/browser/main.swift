@@ -4,6 +4,11 @@ let environment = ProcessInfo.processInfo.environment
 signal(SIGPIPE, SIG_IGN)
 let app = NSApplication.shared
 
+// `leaf design shot`: draw the canvas off screen, save a PNG and quit.
+if environment["LEAF_DESIGN_SHOT"] != nil {
+    DesignShot.run()
+}
+
 // Drawn by the terminal (src/browser/surface.swift): the window is off
 // screen, so no Dock icon and no activation either.
 if environment["LEAF_BROWSER_SURFACE"] == "terminal" {

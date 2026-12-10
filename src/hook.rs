@@ -420,7 +420,7 @@ and OpenCode. Each gets the leaf skills, and a hook where it has one.
 setup      shows what will change, asks once, then does it
            (--yes doesn't ask, --dry-run only shows)
 skill      prints one skill to stdout, for agents that take a file:
-           leaf, leaf-plan, leaf-review, leaf-config or leaf-sim";
+           leaf, leaf-plan, leaf-review, leaf-config, leaf-sim or leaf-design";
 
 const HOOK_USAGE: &str = "Usage: leaf hook <agent>
 
@@ -468,7 +468,7 @@ fn skill(args: &[String]) -> ExitCode {
         },
         _ => {
             eprintln!(
-                "leaf: name the skill to print: leaf, leaf-plan, leaf-review, leaf-config or leaf-sim."
+                "leaf: name the skill to print: leaf, leaf-plan, leaf-review, leaf-config, leaf-sim or leaf-design."
             );
             ExitCode::from(2)
         }

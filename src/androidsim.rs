@@ -259,76 +259,66 @@ fn text(bytes: &[u8]) -> String {
 /// first call can start the ADB server, which takes a few seconds.
 const DISCOVERY: Duration = Duration::from_secs(10);
 
-#[derive(Default)]
-struct Running {
-    emulators: BTreeMap<String, String>,
-    adb: Vec<AndroidDevice>,
+fn online_serials(adb: &Path, deadline: Instant) -> Result<Vec<String>, String> {
+    let devices = output_by(Command::new(adb).arg("devices"), deadline)?;
+    Ok(String::from_utf8_lossy(&devices)
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let serial = words.next()?;
+            (words.next() == Some("device") && valid_adb_serial(serial)).then(|| serial.to_owned())
+        })
+        .collect())
 }
 
-fn running(adb: &Path) -> Result<Running, String> {
-    running_by(adb, Instant::now() + DISCOVERY)
+fn running_emulators(adb: &Path, deadline: Instant) -> Result<BTreeMap<String, String>, String> {
+    let serials = online_serials(adb, deadline)?;
+    Ok(emulator_names(adb, &serials, deadline))
 }
 
-/// `running`, with each ADB call stopped at `deadline`.
-fn running_by(adb: &Path, deadline: Instant) -> Result<Running, String> {
-    let run = |command: &mut Command| output_by(command, deadline);
-    let devices = run(Command::new(adb).arg("devices"))?;
-    let mut found = Running::default();
-    for line in String::from_utf8_lossy(&devices).lines() {
-        let mut words = line.split_whitespace();
-        let Some(serial) = words.next() else {
+fn emulator_names(adb: &Path, serials: &[String], deadline: Instant) -> BTreeMap<String, String> {
+    let mut emulators = BTreeMap::new();
+    for serial in serials.iter().filter(|serial| valid_serial(serial)) {
+        let Ok(response) = output_by(
+            Command::new(adb).args(["-s", serial, "emu", "avd", "name"]),
+            deadline,
+        ) else {
             continue;
         };
-        if words.next() != Some("device") {
-            continue;
-        }
-        if valid_serial(serial) {
-            let Ok(response) = run(Command::new(adb).args(["-s", serial, "emu", "avd", "name"]))
-            else {
-                continue;
-            };
-            let response = String::from_utf8_lossy(&response);
-            if let Some(name) = response
-                .lines()
-                .next()
-                .map(str::trim)
-                .filter(|n| valid_name(n))
-            {
-                found
-                    .emulators
-                    .entry(name.to_owned())
-                    .or_insert_with(|| serial.to_owned());
-            }
-        } else if valid_adb_serial(serial) {
-            let model =
-                run(Command::new(adb).args(["-s", serial, "shell", "getprop", "ro.product.model"]))
-                    .ok()
-                    .map(|b| text(&b))
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| serial.to_owned());
-            let release = run(Command::new(adb).args([
-                "-s",
-                serial,
-                "shell",
-                "getprop",
-                "ro.build.version.release",
-            ]))
-            .ok()
-            .map(|b| text(&b))
-            .filter(|s| !s.is_empty());
-            let runtime = match release {
-                Some(version) => format!("Android {version}"),
-                None => "Android".into(),
-            };
-            found.adb.push(AndroidDevice {
-                udid: format!("{ADB_PREFIX}{serial}"),
-                name: model,
-                booted: true,
-                runtime,
-            });
+        if let Some(name) = String::from_utf8_lossy(&response)
+            .lines()
+            .next()
+            .map(str::trim)
+            .filter(|name| valid_name(name))
+        {
+            emulators
+                .entry(name.to_owned())
+                .or_insert_with(|| serial.clone());
         }
     }
-    Ok(found)
+    emulators
+}
+
+fn adb_device(adb: &Path, serial: &str, deadline: Instant) -> AndroidDevice {
+    let property = |key| {
+        (Instant::now() < deadline)
+            .then(|| {
+                output_by(
+                    Command::new(adb).args(["-s", serial, "shell", "getprop", key]),
+                    deadline,
+                )
+            })
+            .and_then(Result::ok)
+            .map(|bytes| text(&bytes))
+            .filter(|value| !value.is_empty())
+    };
+    AndroidDevice {
+        udid: format!("{ADB_PREFIX}{serial}"),
+        name: property("ro.product.model").unwrap_or_else(|| serial.to_owned()),
+        booted: true,
+        runtime: property("ro.build.version.release")
+            .map_or_else(|| "Android".into(), |version| format!("Android {version}")),
+    }
 }
 
 fn adb_online(adb: &Path, serial: &str, deadline: Instant) -> bool {
@@ -349,7 +339,17 @@ fn valid_serial(serial: &str) -> bool {
 /// devices (USB or TCP/IP).
 pub fn devices() -> Result<Vec<AndroidDevice>, String> {
     let live = tool("platform-tools/adb")
-        .map(|adb| running(&adb))
+        .map(|adb| {
+            let deadline = Instant::now() + DISCOVERY;
+            let serials = online_serials(&adb, deadline)?;
+            let emulators = emulator_names(&adb, &serials, deadline);
+            let devices = serials
+                .iter()
+                .filter(|serial| !valid_serial(serial))
+                .map(|serial| adb_device(&adb, serial, deadline))
+                .collect::<Vec<_>>();
+            Ok::<_, String>((emulators, devices))
+        })
         .transpose();
     let installed = tool("emulator/emulator")
         .map(|emulator| {
@@ -359,17 +359,13 @@ pub fn devices() -> Result<Vec<AndroidDevice>, String> {
             )
         })
         .transpose();
-    let running = match (&live, &installed) {
+    let (emulators, mut list) = match (&live, &installed) {
         (Err(error), Ok(None)) | (Ok(None), Err(error)) | (Err(error), Err(_)) => {
             return Err(error.clone());
         }
         _ => live.ok().flatten().unwrap_or_default(),
     };
-    let mut avds: BTreeMap<_, _> = running
-        .emulators
-        .into_keys()
-        .map(|name| (name, true))
-        .collect();
+    let mut avds: BTreeMap<_, _> = emulators.into_keys().map(|name| (name, true)).collect();
     if let Ok(Some(installed)) = installed {
         for name in String::from_utf8_lossy(&installed)
             .lines()
@@ -379,7 +375,6 @@ pub fn devices() -> Result<Vec<AndroidDevice>, String> {
             avds.entry(name.to_owned()).or_insert(false);
         }
     }
-    let mut list = running.adb;
     list.extend(avds.into_iter().filter_map(|(name, booted)| {
         let config = avd_config(&name).unwrap_or_default();
         phone(&config).then(|| AndroidDevice {
@@ -402,7 +397,7 @@ impl Target {
         let adb = tool("platform-tools/adb").ok_or(SETUP)?;
         match parse_id(id) {
             Some(DeviceId::Emulator(avd)) => {
-                let serial = running(&adb)?.emulators.remove(avd).ok_or_else(|| {
+                let serial = running_emulators(&adb, Instant::now() + DISCOVERY)?.remove(avd).ok_or_else(|| {
                     format!("{avd} hasn't connected to ADB. Wait for Android to boot, or open it with `leaf sim open {PREFIX}{avd}`.")
                 })?;
                 Ok(Self { adb, serial })
@@ -940,7 +935,7 @@ impl Boot {
         // The fd is released if leaf is killed.
         let lock = boot_lock(lock_dir, name)?
             .ok_or_else(|| format!("{name} is already opening or open in a Leaf pane."))?;
-        if let Some(serial) = running(&adb)?.emulators.remove(name) {
+        if let Some(serial) = running_emulators(&adb, Instant::now() + DISCOVERY)?.remove(name) {
             return Ok(Self {
                 target: Target { adb, serial },
                 emulator_name: Some(name.to_owned()),
@@ -1013,10 +1008,10 @@ impl Boot {
                     log_path.display()
                 ));
             }
-            let live = running_by(&boot.target.adb, deadline);
+            let live = running_emulators(&boot.target.adb, deadline);
             if live
                 .as_ref()
-                .is_ok_and(|running| running.emulators.get(name) == Some(&boot.target.serial))
+                .is_ok_and(|running| running.get(name) == Some(&boot.target.serial))
             {
                 break Ok(());
             }
@@ -1116,7 +1111,7 @@ pub fn guard(name: &str, serial: &str, helper: i32, lock_dir: &Path) {
         // The pane's own leaf holds the lock until it exits, just after the
         // helper. A lock still held at the deadline belongs to a new pane.
         if let Ok(Some(_lock)) = boot_lock(lock_dir, name) {
-            match running_by(&adb, deadline).map(|mut running| running.emulators.remove(name)) {
+            match running_emulators(&adb, deadline).map(|mut running| running.remove(name)) {
                 Ok(Some(live)) if live == serial => {
                     let _ = output_by(
                         Command::new(&adb).args(["-s", serial, "emu", "kill"]),
@@ -1295,6 +1290,34 @@ mod tests {
         assert!(text_commands("").unwrap().is_empty());
         assert!(text_commands("café").is_err());
         assert!(text_commands("a\0b").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn emulator_lookup_skips_physical_device_metadata() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let adb = dir.path().join("adb");
+        std::fs::write(
+            &adb,
+            r#"#!/bin/sh
+case "$*" in
+    devices) printf 'List of devices attached\nphone.local:5555 device\nemulator-5554 device\n';;
+    '-s emulator-5554 emu avd name') printf 'Pixel\nOK\n';;
+    *) touch "$0.unexpected"; exit 1;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let emulators = running_emulators(&adb, Instant::now() + DISCOVERY).unwrap();
+        assert_eq!(
+            emulators.get("Pixel").map(String::as_str),
+            Some("emulator-5554")
+        );
+        assert!(!dir.path().join("adb.unexpected").exists());
     }
 
     #[test]

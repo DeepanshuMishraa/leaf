@@ -1342,7 +1342,7 @@ fn open(udid: &str, options: &OpenOptions) -> Result<(), String> {
         return crate::browserview::run_helper(
             command,
             &title,
-            None,
+            crate::browserview::Pane::Simulator,
             std::sync::Arc::new(move |line| serde_json::to_string(&answer(&device, line)).ok()),
             |pid| android_boot.as_ref().map_or(Ok(()), |boot| boot.guard(pid)),
             &log,

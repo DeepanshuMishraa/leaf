@@ -741,6 +741,14 @@ impl Browser {
     fn mouse(&mut self, mouse: MouseEvent) {
         let at = (mouse.column, mouse.row);
         if self.help {
+            if matches!(mouse.kind, MouseEventKind::Up(_)) {
+                self.grid.dragging = false;
+                self.grid.dragged = false;
+            }
+            return;
+        }
+        if self.grid.dragging && matches!(mouse.kind, MouseEventKind::Up(_)) {
+            self.grid.mouse(mouse);
             return;
         }
         if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
@@ -1538,5 +1546,62 @@ mod tests {
         assert_eq!(app.editor.text, draft);
         assert_eq!(app.view.table(), Some("sales"));
         assert!(app.notice.is_some());
+    }
+
+    #[test]
+    fn releasing_a_grid_drag_over_the_sidebar_copies_and_clears_drag_state() {
+        let mut app = browser();
+        let area = Rect::new(0, 0, 100, 16);
+        let mut buf = Buffer::empty(area);
+        app.draw(area, &mut buf);
+        let first_col = app.grid.geometry.columns[0].0 + 1;
+        let first_row = app.grid.geometry.body_y;
+        let side_x = app.side.x + 1;
+        let side_y = app.side.y + 2;
+        let send = |app: &mut Browser, kind: MouseEventKind, column: u16, row: u16| {
+            app.mouse(MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            });
+        };
+        send(
+            &mut app,
+            MouseEventKind::Down(MouseButton::Left),
+            first_col,
+            first_row,
+        );
+        send(
+            &mut app,
+            MouseEventKind::Drag(MouseButton::Left),
+            first_col + 1,
+            first_row,
+        );
+        // Release over the sidebar, outside the grid body.
+        send(
+            &mut app,
+            MouseEventKind::Up(MouseButton::Left),
+            side_x,
+            side_y,
+        );
+        assert!(!app.grid.dragging);
+        assert!(!app.grid.dragged);
+        assert_eq!(app.grid.copy.as_deref(), Some("1250"));
+        // A later bare press on the sidebar + release in the grid does not copy.
+        app.grid.copy = None;
+        send(
+            &mut app,
+            MouseEventKind::Down(MouseButton::Left),
+            side_x,
+            side_y,
+        );
+        send(
+            &mut app,
+            MouseEventKind::Up(MouseButton::Left),
+            first_col,
+            first_row,
+        );
+        assert_eq!(app.grid.copy, None);
     }
 }

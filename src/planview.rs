@@ -1,8 +1,10 @@
 //! Margin's plan screen: the plan split into numbered blocks, notes on each
 //! block or on the whole plan, and a verdict that sends them all at once.
 
-use std::io;
+use std::io::{self, Write as _};
+use std::time::Duration;
 
+use base64::Engine;
 use crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
     KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -32,6 +34,7 @@ const MAX_TEXT_WIDTH: u16 = 80;
 /// Block numbers and the bar marking the block under the cursor.
 const GUTTER: u16 = 6;
 const WHEEL_STEP: usize = 3;
+const EDGE_SCROLL_TICK: Duration = Duration::from_millis(80);
 const ACCENT: Color = Color::Blue;
 const SELECTION: Color = Color::Indexed(8);
 
@@ -115,13 +118,78 @@ pub enum Jump {
     Top,
 }
 
-/// Text selected with the mouse inside one block: character offsets into
-/// that block's laid-out text.
+/// One character position inside a laid-out block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct TextPos {
+    block: usize,
+    offset: usize,
+}
+
+/// Text selected in the plan: character offsets normalized to `start..end`.
+/// A single-block selection can attach a comment, removal or replacement;
+/// dragging across blocks copies the whole span.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Selection {
-    block: usize,
-    start: usize,
-    end: usize,
+    start: TextPos,
+    end: TextPos,
+}
+
+impl Selection {
+    fn single(block: usize, start: usize, end: usize) -> Self {
+        Self {
+            start: TextPos {
+                block,
+                offset: start,
+            },
+            end: TextPos { block, offset: end },
+        }
+    }
+
+    /// Inclusive range covering both endpoints of a drag.
+    fn between(a: TextPos, b: TextPos) -> Self {
+        if b >= a {
+            Self {
+                start: a,
+                end: TextPos {
+                    block: b.block,
+                    offset: b.offset + 1,
+                },
+            }
+        } else {
+            Self {
+                start: b,
+                end: TextPos {
+                    block: a.block,
+                    offset: a.offset + 1,
+                },
+            }
+        }
+    }
+
+    fn single_block(self) -> Option<(usize, usize, usize)> {
+        (self.start.block == self.end.block).then_some((
+            self.start.block,
+            self.start.offset,
+            self.end.offset,
+        ))
+    }
+
+    fn range_in(self, block: usize, len: usize) -> Option<(usize, usize)> {
+        if block < self.start.block || block > self.end.block {
+            return None;
+        }
+        let from = if block == self.start.block {
+            self.start.offset.min(len)
+        } else {
+            0
+        };
+        let to = if block == self.end.block {
+            self.end.offset.min(len)
+        } else {
+            len
+        };
+        (from < to).then_some((from, to))
+    }
 }
 
 /// One screen row of the plan, and what it belongs to.
@@ -192,8 +260,13 @@ struct App {
     /// on. Moving extends `selection` from it, inside that block.
     visual: Option<usize>,
     scroll: usize,
+    /// Keeps `scroll` tracking the cursor on draw; turned off while an edge
+    /// drag scrolls the viewport past the cursor's own paragraph.
+    follow_cursor: bool,
     /// Rows of plan on screen, as last drawn.
     view_height: usize,
+    /// Top screen row of the plan body, as last drawn.
+    body_y: u16,
     /// The plan's rows on screen, as last drawn, for clicks.
     shown: Vec<(u16, Row)>,
     composer: Option<Composer>,
@@ -202,7 +275,11 @@ struct App {
     outcome: Option<Outcome>,
     selection: Option<Selection>,
     /// Where a mouse drag started: a block and an offset in its text.
-    drag: Option<(usize, usize)>,
+    drag: Option<TextPos>,
+    /// Pointer column and row while held above or below the body during a drag.
+    drag_edge: Option<(u16, u16)>,
+    /// Text to put on the system clipboard after the next draw.
+    copy: Option<String>,
     /// The text column's left edge, as last drawn, for clicks.
     text_x: u16,
     save: SaveDraft,
@@ -241,7 +318,9 @@ impl App {
             row: 0,
             visual: None,
             scroll: 0,
+            follow_cursor: true,
             view_height: 1,
+            body_y: 2,
             shown: Vec::new(),
             composer: None,
             dialog: Dialog::None,
@@ -249,6 +328,8 @@ impl App {
             outcome: None,
             selection: None,
             drag: None,
+            drag_edge: None,
+            copy: None,
             text_x: 0,
             save: plan.save,
             watch: plan.watch,
@@ -587,7 +668,7 @@ impl App {
         let last = self.line_of(block, from.max(to)).1;
         self.selection = self
             .row_span(block, first, last)
-            .map(|(start, end)| Selection { block, start, end });
+            .map(|(start, end)| Selection::single(block, start, end));
     }
 
     /// `j`/`k`: the next or previous line, crossing into the next block or
@@ -641,6 +722,7 @@ impl App {
     fn clear_selection(&mut self) {
         self.visual = None;
         self.selection = None;
+        self.drag_edge = None;
     }
 
     fn note_count(&self) -> usize {
@@ -786,6 +868,7 @@ impl App {
     /// Scrolls so the cursor's line (or the global row) is on screen, with
     /// `scrolloff` rows below it while there are rows left to show.
     fn follow(&mut self) {
+        self.follow_cursor = true;
         let rows = self.rows();
         let (first, last) = match self.focus {
             Focus::Block(block) => {
@@ -868,6 +951,7 @@ impl App {
     }
 
     fn scroll_by(&mut self, rows: isize) {
+        self.follow_cursor = true;
         let total = self.rows().len();
         let max = total.saturating_sub(self.view_height.max(1));
         self.scroll = self.scroll.saturating_add_signed(rows).min(max);
@@ -891,18 +975,40 @@ impl App {
         }
     }
 
+    /// Scrolls the viewport during an edge drag without moving the cursor or
+    /// letting `follow()` snap back to the top of a tall paragraph.
+    fn drag_scroll_by(&mut self, rows: isize) {
+        let total = self.rows().len();
+        let max = total.saturating_sub(self.view_height.max(1));
+        self.scroll = self.scroll.saturating_add_signed(rows).min(max);
+        self.follow_cursor = false;
+    }
+
     /// The selection, or else the block under the cursor, as a note target.
     fn target_here(&self) -> Option<PlanTarget> {
-        if let Some(selection) = self.selection {
+        if let Some(selection) = self.selection
+            && let Some((block, _, _)) = selection.single_block()
+        {
             let quote = self.selected_text(selection);
             if !quote.trim().is_empty() {
-                return Some(self.passage_target(selection.block, &quote));
+                return Some(self.passage_target(block, &quote));
             }
         }
         match self.focus {
             Focus::Block(block) => Some(self.block_target(block)),
             Focus::Global => None,
         }
+    }
+
+    fn multi_block_note_toast(&mut self) -> bool {
+        if self.selection.is_some_and(|s| s.single_block().is_none()) {
+            self.toast = Some(format!(
+                "notes attach to one block; select inside one block, or press {} for a global note",
+                self.keys.plan.first(PlanAction::GlobalNote)
+            ));
+            return true;
+        }
+        false
     }
 
     /// The selection, or else the line under the cursor, as a note target.
@@ -915,7 +1021,7 @@ impl App {
         };
         let line = self
             .row_span(block, self.row, self.line_of(block, self.row).1)
-            .map(|(start, end)| self.selected_text(Selection { block, start, end }))
+            .map(|(start, end)| self.selected_text(Selection::single(block, start, end)))
             .filter(|text| !text.trim().is_empty());
         Some(match line {
             Some(line) => self.passage_target(block, &line),
@@ -925,6 +1031,9 @@ impl App {
 
     /// `c`: a comment on the selection or the cursor's line.
     fn compose_comment(&mut self) {
+        if self.multi_block_note_toast() {
+            return;
+        }
         let Some(target) = self.line_target() else {
             return self.compose_global();
         };
@@ -951,6 +1060,9 @@ impl App {
     }
 
     fn compose_replace(&mut self) {
+        if self.multi_block_note_toast() {
+            return;
+        }
         let Some(target) = self.target_here() else {
             self.toast = Some("move to a block, or select a passage, to replace it".into());
             return;
@@ -1034,16 +1146,23 @@ impl App {
     }
 
     fn selected_text(&self, selection: Selection) -> String {
-        self.laid
-            .get(selection.block)
-            .map(|laid| {
-                laid.text
-                    .iter()
-                    .skip(selection.start)
-                    .take(selection.end.saturating_sub(selection.start))
-                    .collect()
-            })
-            .unwrap_or_default()
+        let last = selection.end.block.min(self.laid.len().saturating_sub(1));
+        if selection.start.block > last || self.laid.is_empty() {
+            return String::new();
+        }
+        let mut parts = Vec::new();
+        for block in selection.start.block..=last {
+            let text = &self.laid[block].text;
+            let Some((from, to)) = selection.range_in(block, text.len()) else {
+                continue;
+            };
+            let slice: String = text[from..to].iter().collect();
+            let slice = slice.trim_end_matches('\n');
+            if !slice.is_empty() {
+                parts.push(slice.to_owned());
+            }
+        }
+        parts.join("\n\n")
     }
 
     fn save_composer(&mut self) {
@@ -1110,11 +1229,16 @@ impl App {
 
     /// `x`: removes the selected passage, or marks (and unmarks) the block.
     fn remove_here(&mut self) {
+        if self.multi_block_note_toast() {
+            return;
+        }
         self.visual = None;
-        if let Some(selection) = self.selection.take() {
+        if let Some(selection) = self.selection.take()
+            && let Some((block, _, _)) = selection.single_block()
+        {
             let quote = self.selected_text(selection);
             if !quote.trim().is_empty() {
-                let target = self.passage_target(selection.block, &quote);
+                let target = self.passage_target(block, &quote);
                 if !self
                     .notes
                     .iter()
@@ -1427,10 +1551,18 @@ impl App {
         match mouse.kind {
             MouseEventKind::ScrollDown => self.scroll_by(WHEEL_STEP as isize),
             MouseEventKind::ScrollUp => self.scroll_by(-(WHEEL_STEP as isize)),
+            MouseEventKind::Up(MouseButton::Left)
+                if self.composer.is_some() || self.dialog != Dialog::None =>
+            {
+                self.drag = None;
+                self.drag_edge = None;
+            }
             _ if self.composer.is_some() || self.dialog != Dialog::None => {}
             MouseEventKind::Down(MouseButton::Left) => {
                 self.clear_selection();
                 self.drag = None;
+                self.drag_edge = None;
+                self.follow_cursor = true;
                 let Some(row) = self.row_at(mouse.row) else {
                     return;
                 };
@@ -1448,48 +1580,144 @@ impl App {
                     self.row = self.line_of(block, row).0;
                     self.drag = self
                         .offset_at(block, row, mouse.column)
-                        .map(|offset| (block, offset));
+                        .map(|offset| TextPos { block, offset });
                 }
             }
             MouseEventKind::Drag(MouseButton::Left) => {
-                let Some((block, from)) = self.drag else {
-                    return;
-                };
-                // A selection stays inside the block it started in.
-                let to = match self.row_at(mouse.row) {
-                    Some(Row::Text { block: b, row }) if b == block => {
-                        self.offset_at(block, row, mouse.column)
-                    }
-                    _ => None,
-                };
-                if let Some(to) = to {
-                    let (start, end) = if to >= from {
-                        (from, to + 1)
-                    } else {
-                        (to, from + 1)
-                    };
-                    self.selection = Some(Selection { block, start, end });
-                }
+                self.step_drag(mouse.column, mouse.row);
             }
             MouseEventKind::Up(MouseButton::Left) => {
-                self.drag = None;
-                if let Some(selection) = self.selection
-                    && self.selected_text(selection).trim().is_empty()
-                {
-                    self.selection = None;
+                self.drag_edge = None;
+                if self.drag.take().is_none() {
+                    return;
                 }
-                if self.selection.is_some() {
-                    let keys = &self.keys.plan;
-                    self.toast = Some(format!(
-                        "selected · {} comment · {} remove · {} replace",
-                        keys.first(PlanAction::Comment),
-                        keys.first(PlanAction::Remove),
-                        keys.first(PlanAction::Replace),
-                    ));
+                if let Some(selection) = self.selection {
+                    let text = self.selected_text(selection);
+                    if text.trim().is_empty() {
+                        self.selection = None;
+                    } else {
+                        let chars = text.chars().count();
+                        self.copy = Some(text);
+                        self.toast = Some(if selection.single_block().is_some() {
+                            let keys = &self.keys.plan;
+                            format!(
+                                "copied · {} comment · {} remove · {} replace",
+                                keys.first(PlanAction::Comment),
+                                keys.first(PlanAction::Remove),
+                                keys.first(PlanAction::Replace),
+                            )
+                        } else {
+                            match chars {
+                                1 => "copied 1 character".to_owned(),
+                                n => format!("copied {n} characters"),
+                            }
+                        });
+                    }
                 }
             }
             _ => {}
         }
+    }
+
+    fn active_edge_drag(&self) -> bool {
+        self.drag_edge.is_some() && self.composer.is_none() && self.dialog == Dialog::None
+    }
+
+    fn tick_edge_drag(&mut self) {
+        if self.composer.is_some() || self.dialog != Dialog::None {
+            self.drag = None;
+            self.drag_edge = None;
+            return;
+        }
+        if let Some((column, row)) = self.drag_edge {
+            self.step_drag(column, row);
+        }
+    }
+
+    fn step_drag(&mut self, column: u16, row: u16) {
+        let Some(from) = self.drag else {
+            return;
+        };
+        let top = self.body_y;
+        let height = self.view_height.max(1) as u16;
+        let bottom = top.saturating_add(height);
+        let edge = if row < top {
+            self.drag_scroll_by(-1);
+            Some(-1)
+        } else if row >= bottom {
+            self.drag_scroll_by(1);
+            Some(1)
+        } else {
+            None
+        };
+        self.drag_edge = edge.map(|_| (column, row));
+        let all = self.rows();
+        let visible_start = self.scroll.min(all.len());
+        let visible_end = (visible_start + self.view_height.max(1)).min(all.len());
+        let visible = &all[visible_start..visible_end];
+        let to = match edge {
+            Some(-1) => visible.iter().find_map(|r| match *r {
+                Row::Text { block, row } => self
+                    .offset_at(block, row, column)
+                    .map(|offset| TextPos { block, offset }),
+                _ => None,
+            }),
+            Some(1) => visible.iter().rev().find_map(|r| match *r {
+                Row::Text { block, row } => self
+                    .offset_at(block, row, column)
+                    .map(|offset| TextPos { block, offset }),
+                _ => None,
+            }),
+            _ => {
+                let idx = usize::from(row.saturating_sub(top));
+                match visible.get(idx).copied() {
+                    Some(Row::Text { block, row }) => self
+                        .offset_at(block, row, column)
+                        .map(|offset| TextPos { block, offset }),
+                    _ => {
+                        let all_idx = (visible_start + idx).min(all.len());
+                        let above = all[..all_idx].iter().rev().find_map(|r| match *r {
+                            Row::Text { block, row } => self.row_end_pos(block, row),
+                            _ => None,
+                        });
+                        let below = all[all_idx..].iter().find_map(|r| match *r {
+                            Row::Text { block, row } => self.row_start_pos(block, row),
+                            _ => None,
+                        });
+                        if above.is_some_and(|pos| pos >= from) {
+                            above
+                        } else if below.is_some_and(|pos| pos <= from) {
+                            below
+                        } else {
+                            above.or(below)
+                        }
+                    }
+                }
+            }
+        };
+        if let Some(to) = to {
+            self.selection = Some(Selection::between(from, to));
+        }
+    }
+
+    fn row_start_pos(&self, block: usize, row: usize) -> Option<TextPos> {
+        let line = self.laid.get(block)?.rows.get(row)?;
+        line.segs
+            .iter()
+            .find_map(|seg| seg.offset.filter(|_| !seg.text.is_empty()))
+            .map(|offset| TextPos { block, offset })
+    }
+
+    fn row_end_pos(&self, block: usize, row: usize) -> Option<TextPos> {
+        let line = self.laid.get(block)?.rows.get(row)?;
+        line.segs.iter().rev().find_map(|seg| {
+            let start = seg.offset?;
+            let count = seg.text.chars().count();
+            (count > 0).then_some(TextPos {
+                block,
+                offset: start + count - 1,
+            })
+        })
     }
 
     fn row_at(&self, y: u16) -> Option<Row> {
@@ -1563,7 +1791,13 @@ impl App {
         let left = area.x + area.width.saturating_sub(column_width + GUTTER) / 2;
         self.lay_out(column_width);
         self.view_height = body.height as usize;
-        self.follow();
+        self.body_y = body.y;
+        if self.follow_cursor {
+            self.follow();
+        } else {
+            let max = self.rows().len().saturating_sub(self.view_height.max(1));
+            self.scroll = self.scroll.min(max);
+        }
         self.draw_header(f, header);
         self.draw_body(f, body, left, column_width);
         if composer_height > 0 {
@@ -1795,8 +2029,7 @@ impl App {
                     let marks = self.passage_marks(block);
                     let selected = self
                         .selection
-                        .filter(|s| s.block == block)
-                        .map(|s| (s.start, s.end));
+                        .and_then(|s| s.range_in(block, self.laid[block].text.len()));
                     let buf = f.buffer_mut();
                     if let Some(line) = self.laid[block].rows.get(row) {
                         for seg in &line.segs {
@@ -1903,13 +2136,15 @@ impl App {
                         ("alt+enter".to_owned(), "new line"),
                         ("esc".to_owned(), "cancel"),
                     ]
-                } else if self.selection.is_some() {
+                } else if self.selection.is_some_and(|s| s.single_block().is_some()) {
                     vec![
                         (key(PlanAction::Comment), "comment"),
                         (key(PlanAction::Remove), "remove"),
                         (key(PlanAction::Replace), "replace"),
                         (key(PlanAction::Escape), "clear"),
                     ]
+                } else if self.selection.is_some() {
+                    vec![(key(PlanAction::Escape), "clear")]
                 } else {
                     vec![
                         (key(PlanAction::Comment), "comment line"),
@@ -2258,7 +2493,7 @@ fn draw_help(f: &mut Frame, area: Rect, keymap: &Keymap<PlanAction>) {
         (
             "drag".to_owned(),
             format!(
-                "select a passage; {}, {} and {} then act on it",
+                "select and copy text; inside one block, {}, {} and {} act on it",
                 keymap.first(A::Comment),
                 keymap.first(A::Remove),
                 keymap.first(A::Replace)
@@ -2322,16 +2557,32 @@ pub fn run(plan: Plan, keys: KeysConfig, settings: PlanConfig) -> io::Result<(Ou
     result.map(|()| (app.outcome.unwrap_or(Outcome::Closed), app.source))
 }
 
+fn copy_to_clipboard(text: &str) {
+    let encoded = base64::engine::general_purpose::STANDARD.encode(text);
+    let mut out = io::stdout();
+    // A terminal that refuses the clipboard write only loses the copy.
+    let _ = write!(out, "\x1b]52;c;{encoded}\x07").and_then(|_| out.flush());
+}
+
 fn event_loop(app: &mut App, terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
     loop {
         app.reload();
         terminal.draw(|f| app.draw(f))?;
+        if let Some(text) = app.copy.take() {
+            copy_to_clipboard(&text);
+        }
         if app.outcome.is_some() {
             return Ok(());
         }
-        let ready = event::poll(WATCH_TICK)?;
+        let wait = if app.active_edge_drag() {
+            EDGE_SCROLL_TICK
+        } else {
+            WATCH_TICK
+        };
+        let ready = event::poll(wait)?;
         app.look.refresh(!ready);
         if !ready {
+            app.tick_edge_drag();
             continue;
         }
         match event::read()? {
@@ -3250,5 +3501,196 @@ create table tokens (id int);
         let last = app.row;
         press(&mut app, KeyCode::Char('j'));
         assert_eq!(app.row, last);
+    }
+
+    #[test]
+    fn dragging_a_passage_copies_it_to_the_clipboard() {
+        let mut app = app();
+        let screen = draw(&mut app, 90, 30);
+        let (x, y) = find(&screen, "sessions");
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x + 7, y);
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x + 7, y);
+        assert_eq!(app.copy.as_deref(), Some("sessions"));
+        assert!(
+            app.toast
+                .as_deref()
+                .is_some_and(|toast| toast.starts_with("copied")),
+            "{:?}",
+            app.toast
+        );
+    }
+
+    #[test]
+    fn a_bare_click_does_not_copy_to_the_clipboard() {
+        let mut app = app();
+        let screen = draw(&mut app, 90, 30);
+        let (x, y) = find(&screen, "sessions");
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+        assert_eq!(app.copy, None);
+        assert_eq!(app.selection, None);
+    }
+
+    #[test]
+    fn dragging_across_blocks_copies_all_selected_paragraphs_and_guards_notes() {
+        let mut app = app();
+        let screen = draw(&mut app, 90, 30);
+        let (x1, y1) = find(&screen, "sessions");
+        let (x2, y2) = find(&screen, "tokens table");
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x1, y1);
+        mouse(
+            &mut app,
+            MouseEventKind::Drag(MouseButton::Left),
+            x2 + 5,
+            y2,
+        );
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x2 + 5, y2);
+        let copied = app.copy.as_deref().expect("copied across blocks");
+        assert!(copied.starts_with("sessions to tokens."), "{copied:?}");
+        assert!(copied.contains("\n\n"), "{copied:?}");
+        assert!(copied.ends_with("tokens"), "{copied:?}");
+        assert!(
+            app.toast
+                .as_deref()
+                .is_some_and(|toast| toast.starts_with("copied")),
+            "{:?}",
+            app.toast
+        );
+        // Notes attach to one block, so `c` tells the person rather than
+        // dropping the selection or attaching to the wrong block.
+        press(&mut app, KeyCode::Char('c'));
+        assert!(app.composer.is_none());
+        assert!(
+            app.toast
+                .as_deref()
+                .is_some_and(|toast| toast.contains("one block")),
+            "{:?}",
+            app.toast
+        );
+    }
+
+    #[test]
+    fn dragging_onto_a_gap_extends_to_the_text_boundary_in_the_drag_direction() {
+        let mut app = app();
+        let screen = draw(&mut app, 90, 30);
+        let (x, y) = find(&screen, "Steps");
+        let gap_y = app
+            .shown
+            .iter()
+            .find_map(|&(row_y, row)| (row_y > y && row == Row::Gap).then_some(row_y))
+            .expect("gap below the second block");
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x, gap_y);
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, gap_y);
+        let copied = app.copy.as_deref().expect("copied through list");
+        assert!(
+            copied.contains("Backfill it"),
+            "gap drag omitted the lines above the gap: {copied:?}"
+        );
+    }
+
+    #[test]
+    fn a_release_without_an_active_drag_does_not_copy_a_retained_selection() {
+        let mut app = app();
+        let screen = draw(&mut app, 90, 30);
+        let (x, y) = find(&screen, "sessions");
+        press(&mut app, KeyCode::Char('V'));
+        assert!(app.selection.is_some());
+        // Help ignores the press, then closes before the release.
+        press(&mut app, KeyCode::Char('?'));
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+        press(&mut app, KeyCode::Esc);
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+        assert_eq!(app.copy, None);
+    }
+
+    #[test]
+    fn edge_drag_scrolls_past_a_tall_final_paragraph_and_uses_updated_rows() {
+        let long = (0..18)
+            .map(|n| format!("word{n:02} filler text"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let source = format!("# Tail\n\n{long} FINALMARKER.\n");
+        let mut app = App::new(Plan {
+            subject: "tall.md".into(),
+            source,
+            watch: None,
+            round: None,
+            previous: None,
+            draft: None,
+            save: Box::new(|_| {}),
+        });
+        let screen = draw(&mut app, 50, 10);
+        let (x, y) = find(&screen, "word00");
+        let below_body = app.body_y + app.view_height as u16;
+        let before_scroll = app.scroll;
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+        mouse(
+            &mut app,
+            MouseEventKind::Drag(MouseButton::Left),
+            49,
+            below_body,
+        );
+        assert!(app.scroll > before_scroll, "edge drag scrolled down");
+        let after_first_step = app.scroll;
+        let revealed_text = app
+            .selection
+            .map(|s| app.selected_text(s))
+            .unwrap_or_default();
+        // Drawing does not snap `scroll` back to the start of the tall paragraph.
+        let drawn = draw(&mut app, 50, 10);
+        assert_eq!(
+            app.scroll, after_first_step,
+            "draw's follow() must not undo edge-drag scrolling"
+        );
+        let bottom_row_text = drawn.lines().nth(usize::from(below_body - 1)).unwrap_or("");
+        let last_word = bottom_row_text.split_whitespace().last().unwrap_or("");
+        assert!(
+            revealed_text.contains(last_word),
+            "post-scroll endpoint {revealed_text:?} should include newly revealed {last_word:?}"
+        );
+        // Holding at the edge continues scrolling on timer ticks without new Drag events.
+        for _ in 0..30 {
+            app.tick_edge_drag();
+            draw(&mut app, 50, 10);
+        }
+        mouse(
+            &mut app,
+            MouseEventKind::Up(MouseButton::Left),
+            49,
+            below_body,
+        );
+        assert_eq!(app.drag_edge, None);
+        let copied = app.copy.as_deref().expect("copied tall paragraph");
+        assert!(
+            copied.contains("FINALMARKER"),
+            "edge drag should reach the end of the tall paragraph: {copied:?}"
+        );
+        // Widening the pane after an edge drag clamps `scroll` so the body stays visible.
+        let wide = draw(&mut app, 120, 30);
+        assert!(
+            wide.contains("FINALMARKER"),
+            "widening after an edge drag left the viewport past the end:\n{wide}"
+        );
+        // Opening a modal mid-edge-drag stops timer-driven scrolling behind it.
+        let narrow = draw(&mut app, 50, 10);
+        let (x, y) = find(&narrow, "word00");
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+        mouse(
+            &mut app,
+            MouseEventKind::Drag(MouseButton::Left),
+            49,
+            below_body,
+        );
+        let scroll_before_help = app.scroll;
+        let selection_before_help = app.selection;
+        press(&mut app, KeyCode::Char('?'));
+        assert!(!app.active_edge_drag());
+        app.tick_edge_drag();
+        assert_eq!(app.scroll, scroll_before_help);
+        assert_eq!(app.selection, selection_before_help);
+        assert_eq!(app.drag, None);
+        assert_eq!(app.drag_edge, None);
     }
 }

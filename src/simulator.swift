@@ -1150,6 +1150,7 @@ final class AndroidDisplay {
     // Only the input queue reads or changes the shell.
     private var shell: Process?
     private var shellInput: FileHandle?
+    private var touchStream: ScrcpyFrameStream?
 
     init?(environment: [String: String], id: String) {
         guard let adb = environment["LEAF_SIM_ADB"], let serial = environment["LEAF_SIM_ANDROID_SERIAL"],
@@ -1189,25 +1190,19 @@ final class AndroidDisplay {
 
     func frame() -> MTLTexture? {
         let now = ProcessInfo.processInfo.systemUptime
-        let isEmulator = id.hasPrefix("android-")
         if !triedStreaming {
-            if isEmulator {
-                if now >= nextDecorationCheck {
-                    let deadline = decorationDeadline ?? now + 60
-                    decorationDeadline = deadline
-                    nextDecorationCheck = now + 1
-                    if now >= deadline {
-                        triedStreaming = true
-                    } else if Self.makeScreenDecorationsTransparent(command: { run(adb, ["-s", serial, "shell", $0]) }) {
-                        triedStreaming = true
-                        stream = try? AndroidFrameStream(leaf: leaf, id: id)
-                    }
-                }
-            } else {
-                // Non-emulator ADB devices don't expose emulator gRPC; hide
-                // screen decorations best-effort and stream via scrcpy-server.
-                _ = Self.makeScreenDecorationsTransparent(command: { run(adb, ["-s", serial, "shell", $0]) })
+            if !id.hasPrefix("android-") {
                 triedStreaming = true
+            } else if now >= nextDecorationCheck {
+                let deadline = decorationDeadline ?? now + 60
+                decorationDeadline = deadline
+                nextDecorationCheck = now + 1
+                if now >= deadline {
+                    triedStreaming = true
+                } else if Self.makeScreenDecorationsTransparent(command: { run(adb, ["-s", serial, "shell", $0]) }) {
+                    triedStreaming = true
+                    stream = try? AndroidFrameStream(leaf: leaf, id: id)
+                }
             }
         }
         if let stream {
@@ -1322,10 +1317,21 @@ final class AndroidDisplay {
         let y = min(height - 1, max(0, Int(point.y * size.height)))
         let line = Data("input motionevent \(phase) \(x) \(y)\n".utf8)
         input.async {
-            self.scrcpyLock.lock()
-            let activeScrcpy = self.scrcpy
-            self.scrcpyLock.unlock()
-            if let activeScrcpy, activeScrcpy.sendTouch(phase, x: x, y: y, width: width, height: height) {
+            // Use the same input path for the whole gesture, even if scrcpy connects midway.
+            if phase == "DOWN" {
+                self.scrcpyLock.lock()
+                let activeScrcpy = self.scrcpy
+                self.scrcpyLock.unlock()
+                self.touchStream = nil
+                if let activeScrcpy, activeScrcpy.sendTouch(phase, x: x, y: y, width: width, height: height) {
+                    self.touchStream = activeScrcpy
+                    return
+                }
+            } else if let touchStream = self.touchStream {
+                if phase == "UP" { self.touchStream = nil }
+                if !touchStream.sendTouch(phase, x: x, y: y, width: width, height: height) {
+                    DispatchQueue.main.async { failed() }
+                }
                 return
             }
             for _ in 0..<2 {
