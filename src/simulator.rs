@@ -1092,18 +1092,15 @@ struct OpenOptions {
     scrcpy_args: Vec<String>,
 }
 
-fn valid_scrcpy_arg(arg: &str) -> bool {
-    let Some((key, value)) = arg.split_once('=') else {
-        return false;
-    };
-    !key.is_empty()
-        && !value.is_empty()
-        && key
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_.:,-".contains(&b))
+fn scrcpy_timeout(raw: &str) -> Result<u64, SimError> {
+    let seconds = raw.parse::<u64>().map_err(|_| SimError::Usage)?;
+    let max = crate::config::SimulatorConfig::MAX_SCREEN_OFF_SECONDS;
+    if seconds > max {
+        return Err(SimError::Message(format!(
+            "--screen-off-timeout must be at most {max} seconds."
+        )));
+    }
+    Ok(seconds)
 }
 
 /// The arguments of `leaf sim open`: at most one device plus optional flags
@@ -1129,24 +1126,16 @@ fn open_args<'a>(args: &[&'a str]) -> Result<(OpenOptions, Option<&'a str>), Sim
         } else if arg == "--screen-off-timeout" {
             i += 1;
             let raw = args.get(i).ok_or(SimError::Usage)?;
-            opts.screen_off_timeout = Some(raw.parse::<u64>().map_err(|_| SimError::Usage)?);
+            opts.screen_off_timeout = Some(scrcpy_timeout(raw)?);
         } else if let Some(raw) = arg.strip_prefix("--screen-off-timeout=") {
-            opts.screen_off_timeout = Some(raw.parse::<u64>().map_err(|_| SimError::Usage)?);
+            opts.screen_off_timeout = Some(scrcpy_timeout(raw)?);
         } else if arg == "--scrcpy-arg" {
             i += 1;
             let raw = args.get(i).ok_or(SimError::Usage)?;
-            if !valid_scrcpy_arg(raw) {
-                return Err(SimError::Message(format!(
-                    "Invalid --scrcpy-arg `{raw}` (expected key=value with safe ASCII characters)."
-                )));
-            }
+            crate::config::SimulatorConfig::check_scrcpy_arg(raw)?;
             opts.scrcpy_args.push((*raw).to_owned());
         } else if let Some(raw) = arg.strip_prefix("--scrcpy-arg=") {
-            if !valid_scrcpy_arg(raw) {
-                return Err(SimError::Message(format!(
-                    "Invalid --scrcpy-arg `{raw}` (expected key=value with safe ASCII characters)."
-                )));
-            }
+            crate::config::SimulatorConfig::check_scrcpy_arg(raw)?;
             opts.scrcpy_args.push(raw.to_owned());
         } else if arg.starts_with('-') {
             return Err(SimError::Usage);
@@ -1280,21 +1269,14 @@ fn open(udid: &str, options: &OpenOptions) -> Result<(), String> {
         .env_remove("LEAF_SIM_SCRCPY_ARGS");
     // Merge [simulator] defaults from config.toml with CLI flags.
     let sim_cfg = crate::config::load()
-        .map(|c| c.simulator)
-        .unwrap_or_default();
+        .map_err(|error| error.to_string())?
+        .simulator;
     let stay_awake = sim_cfg.stay_awake || options.stay_awake;
     let turn_screen_off = sim_cfg.turn_screen_off || options.turn_screen_off;
     let screen_off_timeout = options.screen_off_timeout.or(sim_cfg.screen_off_timeout);
     let power_off_on_close = sim_cfg.power_off_on_close || options.power_off_on_close;
-    let mut scrcpy_args = Vec::new();
-    for arg in sim_cfg.scrcpy_args.iter().chain(options.scrcpy_args.iter()) {
-        if !valid_scrcpy_arg(arg) {
-            return Err(format!(
-                "Invalid scrcpy_args entry `{arg}` in config (expected key=value with safe ASCII characters)."
-            ));
-        }
-        scrcpy_args.push(arg.as_str());
-    }
+    let mut scrcpy_args = sim_cfg.scrcpy_args;
+    scrcpy_args.extend(options.scrcpy_args);
     if stay_awake {
         command.env("LEAF_SIM_SCRCPY_STAY_AWAKE", "1");
     }
@@ -1302,7 +1284,10 @@ fn open(udid: &str, options: &OpenOptions) -> Result<(), String> {
         command.env("LEAF_SIM_SCRCPY_TURN_SCREEN_OFF", "1");
     }
     if let Some(secs) = screen_off_timeout {
-        command.env("LEAF_SIM_SCRCPY_SCREEN_OFF_TIMEOUT", secs.to_string());
+        command.env(
+            "LEAF_SIM_SCRCPY_SCREEN_OFF_TIMEOUT",
+            (secs * 1000).to_string(),
+        );
     }
     if power_off_on_close {
         command.env("LEAF_SIM_SCRCPY_POWER_OFF_ON_CLOSE", "1");

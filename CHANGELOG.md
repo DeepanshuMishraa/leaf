@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Set Android screen and power options for scrcpy mirroring from `leaf sim open` or `[simulator]` in `config.toml` (#160).
 - Android mirroring sends taps and drags through scrcpy when its control socket is available (#159).
 - Mirror connected Android devices at up to 60 fps when scrcpy is installed on the Mac. Leaf falls back to ADB screenshots when the stream is unavailable (#158).
 - Open a connected Android phone with `leaf sim open adb-<serial>` or select it in Rex. Leaf leaves the device running when its pane closes (#156).

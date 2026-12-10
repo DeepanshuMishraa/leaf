@@ -142,6 +142,13 @@ layout.
 Optional, at `$XDG_CONFIG_HOME/leaf/config.toml` (default `~/.config/leaf/config.toml`):
 
 ```toml
+[simulator]
+stay_awake = false          # keep an Android device awake while plugged in
+turn_screen_off = false     # turn off the physical screen while mirroring
+# screen_off_timeout = 600  # temporary device screen timeout in seconds
+power_off_on_close = false  # turn the physical screen off when the pane closes
+scrcpy_args = []            # extra scrcpy server settings, for example ["max_fps=30"]
+
 [reader]
 max_width = 100   # reading column width, default 76
 max_image_rows = 60   # tallest an inline figure or equation gets, in rows, default 28
@@ -346,6 +353,9 @@ To point at UI, press `alt+p` (or the pointer button in the bar), click elements
 A blank WebKit pane? Run it with a log and attach the file to an issue. Use `LEAF_BROWSER_LOG=/tmp/leaf-browser.log leaf browser --webkit https://example.com`. The log records what Leaf found out about the terminal, the size it asked for, how the page was captured, and which frames were sent and drawn. Runs are appended to the same file.
 
 **Open Simulator…** in Rex asks for iOS or Android, then opens one of that platform's installed simulators on a 3D phone in a pane on macOS 13 or later. A sole device opens directly. If several are installed, choose one from the picker, which lists running devices first. A failed launch leaves its error in the pane. Scroll or press `cmd+=` and `cmd+-` to zoom the phone. The floating window also supports pinch-to-zoom. Hold Option while scrolling to rotate it. Run `leaf sim install` or pick **Install Simulator…** in Rex, then choose **iPhone (iOS)** or **Android** to download that platform's models and enable the pane. For scripts, use `leaf sim install --platform ios --yes` or `leaf sim install --platform android --yes`.
+
+On a Mac with scrcpy installed, Leaf uses it to mirror connected Android devices. Pass `--stay-awake`, `--turn-screen-off`, `--screen-off-timeout <seconds>`, `--power-off-on-close`, or `--scrcpy-arg <key=value>` to `leaf sim open`. These options apply when the pane uses scrcpy. Leaf keeps control of the server settings that its connection depends on.
+
 
 - **iOS** uses Xcode and lists the iPhone Duo, iPhone 18 Pro Max and iPhone 17 Pro Max. Press `cmd+f` to fold or open the Duo.
 - **Android** uses Android Emulator and SDK Platform-Tools. Install both in Android Studio's SDK Manager and create a phone in Device Manager. Set `ANDROID_HOME` if your SDK is outside `~/Library/Android/sdk` and its tools are outside your PATH. Leaf draws the emulator on a Galaxy S26 Ultra. Leaf streams the display from the emulator's local gRPC service, which it turns on with a token when it starts the emulator. Leaf uses ADB screen capture at a few frames a second if gRPC is unavailable or Android can't hide its own rounded corners from the stream. ADB handles input on both.
