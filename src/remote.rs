@@ -104,19 +104,26 @@ pub const LONGEST: usize = 2000;
 
 /// The record saying `title` is open here, as a `kind`.
 pub fn announcement(kind: Kind, title: &str) -> String {
-    let title: String = title
-        .chars()
-        .filter(|c| !c.is_control())
-        .scan(0, |bytes, c| {
-            *bytes += c.len_utf8();
-            (*bytes <= 190).then_some(c)
-        })
-        .collect();
-    let title = base64::engine::general_purpose::STANDARD.encode(title);
+    let title = encoded_text(title, 190);
     format!(
         "\x1b]7501;id={}:state=idle:app=leaf:title={title}\x1b\\",
         kind.record()
     )
+}
+
+/// `text` as a status record's `title` or `msg` takes it: base64, without
+/// control characters, which make Rex drop the whole record, and cut to at
+/// most `bytes` before encoding.
+pub(crate) fn encoded_text(text: &str, bytes: usize) -> String {
+    let text: String = text
+        .chars()
+        .filter(|c| !c.is_control())
+        .scan(0, |used, c| {
+            *used += c.len_utf8();
+            (*used <= bytes).then_some(c)
+        })
+        .collect();
+    base64::engine::general_purpose::STANDARD.encode(text)
 }
 
 pub fn withdrawal(kind: Kind) -> String {

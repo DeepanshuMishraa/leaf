@@ -24,6 +24,10 @@ mod config;
 mod csvfile;
 mod database;
 mod dbkeys;
+mod design;
+mod designchrome;
+mod designnotes;
+mod designview;
 mod diff;
 mod diffkeys;
 mod diffreview;
@@ -85,6 +89,7 @@ mod prefs;
 mod prkeys;
 mod prmedia;
 mod progress;
+mod prstatus;
 mod prview;
 mod readerfont;
 mod readerkeys;
@@ -121,6 +126,7 @@ mod stroke;
 mod syntax;
 mod tempo;
 mod text;
+mod textbox;
 mod theme;
 mod translate;
 mod typeset;
@@ -157,6 +163,8 @@ macro_rules! usage {
 ", $sim, "       leaf plan [--wait | --print] <plan.md>   review a plan block by block and send the verdict
        leaf review [--wait | --print] [diff options] [source]   review changes file by file and send the verdict
        leaf agent setup [--yes] [--dry-run]   set up agents, skills and plan review hooks
+       leaf design <file.leaf>   show an HTML/CSS design on a canvas, inspect layers and comment for the agent, on macOS
+       leaf design new | check | tree | comments <file.leaf>   start, check, outline or print a design's comments
        leaf board [file.excalidraw]   draw on a whiteboard with the agent (default: a new board-<words>.excalidraw here)
        leaf board <file.excalidraw> --export <out.png | out.svg>   save the board as a picture
        leaf comments [--json]
@@ -684,6 +692,7 @@ fn main() -> ExitCode {
         "agents" => agents_command(rest),
         "plan" => margin::plan_command(rest),
         "review" => margin::review_command(rest),
+        "design" => designview::command(rest),
         "agent" => hook::agent_command(rest),
         "hook" | "hooks" => hook::command(rest),
         "skills" | "skill" => {

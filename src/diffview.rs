@@ -893,7 +893,9 @@ struct App {
     /// The split lines of the comment just jumped to, highlighted until the
     /// reader moves.
     focus: Option<(usize, usize)>,
-    drag_origin: Option<usize>,
+    /// Where a mouse drag started: split line index and, in side-by-side mode,
+    /// which pane was grabbed so copying stays on that side.
+    drag_origin: Option<(usize, Option<Side>)>,
     composer: Option<Composer>,
     /// A command from Rex's command palette, being typed in after F12.
     rex_command: Option<String>,
@@ -2003,6 +2005,9 @@ impl App {
             || self.dialog_kind().is_some()
             || self.composer.is_some()
         {
+            if matches!(mouse.kind, MouseEventKind::Up(MouseButton::Left)) {
+                self.drag_origin = None;
+            }
             return;
         }
         let beside = match self.form() {
@@ -2055,23 +2060,26 @@ impl App {
             }
             Some(self.logical_line(scroll + (inside - offset) as usize))
         };
+        let diff_hidden =
+            self.overview.is_some() || self.note_editor.is_some() || self.rex_command.is_some();
         match mouse.kind {
             MouseEventKind::ScrollDown => self.scroll_vertical(true, WHEEL_ROWS),
             MouseEventKind::ScrollUp => self.scroll_vertical(false, WHEEL_ROWS),
-            MouseEventKind::Down(MouseButton::Left) => {
+            MouseEventKind::Down(MouseButton::Left) if !diff_hidden => {
                 if let Some(row) = row_at(mouse.row)
                     && row < self.split.lines().len()
                 {
                     let row = self.snap(row);
+                    let side = self.drag_side(mouse.column);
                     self.visual = false;
                     self.focus = None;
                     self.cursor = row;
                     self.selection = None;
-                    self.drag_origin = Some(row);
+                    self.drag_origin = Some((row, side));
                 }
             }
-            MouseEventKind::Drag(MouseButton::Left) => {
-                if let Some(origin) = self.drag_origin
+            MouseEventKind::Drag(MouseButton::Left) if !diff_hidden => {
+                if let Some((origin, _)) = self.drag_origin
                     && let Some(row) = row_at(mouse.row)
                     && row < self.split.lines().len()
                 {
@@ -2080,9 +2088,83 @@ impl App {
                     self.drag_edge(mouse.row);
                 }
             }
-            MouseEventKind::Up(MouseButton::Left) => self.drag_origin = None,
+            MouseEventKind::Up(MouseButton::Left) => {
+                let drag = self.drag_origin.take();
+                if !diff_hidden
+                    && let Some((_, side)) = drag
+                    && self.selection.is_some()
+                    && let Some((text, count)) = self.selected_lines_text(side)
+                {
+                    self.copy = Some(text);
+                    self.toast(match count {
+                        1 => "Copied 1 line".to_owned(),
+                        n => format!("Copied {n} lines"),
+                    });
+                }
+            }
             _ => {}
         }
+    }
+
+    fn drag_side(&self, column: u16) -> Option<Side> {
+        if self.layout == Layout::Inline {
+            return None;
+        }
+        let (left, _) = self.layout.pane_widths(self.view.width);
+        if column < self.view.x.saturating_add(left) {
+            Some(Side::Old)
+        } else {
+            Some(Side::New)
+        }
+    }
+
+    /// Plain text of the dragged lines, ready for the clipboard. In
+    /// side-by-side mode, sticks to the pane where the drag started.
+    fn selected_lines_text(&self, side: Option<Side>) -> Option<(String, usize)> {
+        let (start, end) = self.range();
+        let diff = &self.loaded.diff;
+        let lines = self.split.lines();
+        let end = end.min(lines.len().saturating_sub(1));
+        if start > end {
+            return None;
+        }
+        let pick = |line: SplitRow| match side {
+            Some(Side::Old) => line.left.or(line.band),
+            Some(Side::New) => line.right.or(line.band),
+            None => line.right.or(line.left).or(line.band),
+        };
+        let mut content = Vec::new();
+        let mut fallback = Vec::new();
+        for &split_line in &lines[start..=end] {
+            let Some(index) = pick(split_line) else {
+                continue;
+            };
+            let Some(row) = diff.rows().get(index) else {
+                continue;
+            };
+            if row.kind.is_content() {
+                content.push(diff.content(index));
+            } else if row.kind == RowKind::File {
+                if let Some(file) = diff.files().get(row.file as usize) {
+                    fallback.push(file.path());
+                }
+            } else {
+                let text = diff.row_text(index);
+                if !text.is_empty() {
+                    fallback.push(text);
+                }
+            }
+        }
+        let chosen = if content.is_empty() {
+            fallback
+        } else {
+            content
+        };
+        if chosen.is_empty() {
+            return None;
+        }
+        let count = chosen.len();
+        Some((chosen.join("\n"), count))
     }
 
     fn max_left(&mut self) -> usize {
@@ -7701,5 +7783,104 @@ diff --git a/src/d.rs b/src/d.rs
         assert!(app.outline.is_some());
         draw(&mut app, OUTLINE_MIN_SCREEN - 1, 20);
         assert!(app.outline.is_none());
+    }
+
+    #[test]
+    fn dragging_lines_copies_their_code_on_release() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('i'));
+        let screen = draw(&mut app, 100, 20);
+        let row_of = |needle: &str| {
+            screen
+                .lines()
+                .position(|line| line.contains(needle))
+                .expect(needle) as u16
+        };
+        let first = row_of("let b = 2;");
+        let last = row_of("let c = 4;");
+        let send = |app: &mut App, kind: MouseEventKind, row: u16| {
+            app.mouse(MouseEvent {
+                kind,
+                column: 20,
+                row,
+                modifiers: KeyModifiers::NONE,
+            });
+        };
+        send(&mut app, MouseEventKind::Down(MouseButton::Left), first);
+        send(&mut app, MouseEventKind::Drag(MouseButton::Left), last);
+        send(&mut app, MouseEventKind::Up(MouseButton::Left), last);
+        assert_eq!(
+            app.copy.as_deref(),
+            Some("let b = 2;\nlet b = 3;\nlet c = 4;")
+        );
+        assert_eq!(
+            app.toast.as_ref().map(|toast| toast.text.as_str()),
+            Some("Copied 3 lines")
+        );
+    }
+
+    #[test]
+    fn dragging_one_side_in_split_view_copies_only_that_side() {
+        let mut app = app();
+        let screen = draw(&mut app, 100, 20);
+        let row = screen
+            .lines()
+            .position(|line| line.contains("let b = 3;"))
+            .expect("added row") as u16;
+        let next = screen
+            .lines()
+            .position(|line| line.contains("let c = 4;"))
+            .expect("second added row") as u16;
+        let right_col = 75;
+        let send = |app: &mut App, kind: MouseEventKind, y: u16| {
+            app.mouse(MouseEvent {
+                kind,
+                column: right_col,
+                row: y,
+                modifiers: KeyModifiers::NONE,
+            });
+        };
+        send(&mut app, MouseEventKind::Down(MouseButton::Left), row);
+        send(&mut app, MouseEventKind::Drag(MouseButton::Left), next);
+        send(&mut app, MouseEventKind::Up(MouseButton::Left), next);
+        assert_eq!(app.copy.as_deref(), Some("let b = 3;\nlet c = 4;"));
+    }
+
+    #[test]
+    fn clicking_without_dragging_does_not_copy_in_diff() {
+        let mut app = app();
+        let screen = draw(&mut app, 100, 20);
+        let row = screen
+            .lines()
+            .position(|line| line.contains("let a = 1;"))
+            .expect("context row") as u16;
+        click(&mut app, 20, row);
+        app.mouse(MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: 20,
+            row,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert_eq!(app.copy, None);
+    }
+
+    #[test]
+    fn dragging_over_the_review_overview_does_not_copy_hidden_diff_rows() {
+        let mut app = reviewing(TWO_FILES);
+        draw(&mut app, 100, 20);
+        assert!(app.overview.is_some());
+        let send = |app: &mut App, kind: MouseEventKind, row: u16| {
+            app.mouse(MouseEvent {
+                kind,
+                column: 75,
+                row,
+                modifiers: KeyModifiers::NONE,
+            });
+        };
+        send(&mut app, MouseEventKind::Down(MouseButton::Left), 3);
+        send(&mut app, MouseEventKind::Drag(MouseButton::Left), 6);
+        send(&mut app, MouseEventKind::Up(MouseButton::Left), 6);
+        assert_eq!(app.copy, None);
+        assert!(app.drag_origin.is_none());
     }
 }
