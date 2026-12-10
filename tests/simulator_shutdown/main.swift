@@ -1,7 +1,7 @@
 // On a Mac with the Leaf simulator models and an iOS runtime installed:
 //   build=$(mktemp -d)
 //   xcrun swiftc -parse-as-library -emit-library -emit-module -enable-testing -module-name LeafSim \
-//     src/{pane,rex-layout,simulator,simagent,pane-output,sim-surface}.swift -o "$build/libLeafSim.dylib" -emit-module-path "$build/LeafSim.swiftmodule"
+//     src/{pane,rex-layout,scrcpy,simulator,simagent,pane-output,sim-surface}.swift -o "$build/libLeafSim.dylib" -emit-module-path "$build/LeafSim.swiftmodule"
 //   xcrun swiftc -I "$build" -L "$build" -lLeafSim -Xlinker -rpath -Xlinker "$build" \
 //     tests/simulator_shutdown/main.swift -o "$build/test"
 //   "$build/test" com.apple.CoreSimulator.SimRuntime.iOS-26-3

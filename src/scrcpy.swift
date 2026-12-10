@@ -77,7 +77,13 @@ final class ScrcpyFrameStream {
             proc.terminate()
         }
         if let port {
-            _ = Self.runCommand(adb, ["-s", serial, "forward", "--remove", "tcp:\(port)"])
+            cleanUp(["forward", "--remove", "tcp:\(port)"])
+        }
+    }
+
+    private func cleanUp(_ arguments: [String]) {
+        DispatchQueue.global(qos: .utility).async { [adb, serial] in
+            _ = Self.runCommand(adb, ["-s", serial] + arguments)
         }
     }
 
@@ -157,12 +163,16 @@ final class ScrcpyFrameStream {
     // MARK: - Streaming loop
 
     private func runLoop() {
+        var jarToRemove: String?
         defer {
-            cleanupDecoder()
             lock.lock()
             ended = true
             lock.unlock()
             stop()
+            if let jarToRemove {
+                cleanUp(["shell", "rm", "-f", jarToRemove])
+            }
+            cleanupDecoder()
         }
 
         guard let server = Self.findServer(), !server.version.isEmpty,
@@ -170,7 +180,7 @@ final class ScrcpyFrameStream {
                   || (97...122).contains($0) || [43, 45, 46, 95].contains($0) }) else { return }
         let scid = String(format: "%08x", UInt32.random(in: 1...0x7fff_ffff))
         let remoteJar = "/data/local/tmp/leaf-scrcpy-\(scid).jar"
-        defer { _ = Self.runCommand(adb, ["-s", serial, "shell", "rm", "-f", remoteJar]) }
+        jarToRemove = remoteJar
         guard Self.runCommand(adb, ["-s", serial, "push", server.path, remoteJar]) != nil else { return }
 
         let socketName = "localabstract:scrcpy_\(scid)"
@@ -181,7 +191,7 @@ final class ScrcpyFrameStream {
         lock.lock()
         if stopped {
             lock.unlock()
-            _ = Self.runCommand(adb, ["-s", serial, "forward", "--remove", "tcp:\(port)"])
+            cleanUp(["forward", "--remove", "tcp:\(port)"])
             return
         }
         forwardedPort = port
