@@ -2005,6 +2005,9 @@ impl App {
             || self.dialog_kind().is_some()
             || self.composer.is_some()
         {
+            if matches!(mouse.kind, MouseEventKind::Up(MouseButton::Left)) {
+                self.drag_origin = None;
+            }
             return;
         }
         let beside = match self.form() {
@@ -2057,10 +2060,12 @@ impl App {
             }
             Some(self.logical_line(scroll + (inside - offset) as usize))
         };
+        let diff_hidden =
+            self.overview.is_some() || self.note_editor.is_some() || self.rex_command.is_some();
         match mouse.kind {
             MouseEventKind::ScrollDown => self.scroll_vertical(true, WHEEL_ROWS),
             MouseEventKind::ScrollUp => self.scroll_vertical(false, WHEEL_ROWS),
-            MouseEventKind::Down(MouseButton::Left) => {
+            MouseEventKind::Down(MouseButton::Left) if !diff_hidden => {
                 if let Some(row) = row_at(mouse.row)
                     && row < self.split.lines().len()
                 {
@@ -2073,7 +2078,7 @@ impl App {
                     self.drag_origin = Some((row, side));
                 }
             }
-            MouseEventKind::Drag(MouseButton::Left) => {
+            MouseEventKind::Drag(MouseButton::Left) if !diff_hidden => {
                 if let Some((origin, _)) = self.drag_origin
                     && let Some(row) = row_at(mouse.row)
                     && row < self.split.lines().len()
@@ -2084,7 +2089,9 @@ impl App {
                 }
             }
             MouseEventKind::Up(MouseButton::Left) => {
-                if let Some((_, side)) = self.drag_origin.take()
+                let drag = self.drag_origin.take();
+                if !diff_hidden
+                    && let Some((_, side)) = drag
                     && self.selection.is_some()
                     && let Some((text, count)) = self.selected_lines_text(side)
                 {
@@ -7855,5 +7862,25 @@ diff --git a/src/d.rs b/src/d.rs
             modifiers: KeyModifiers::NONE,
         });
         assert_eq!(app.copy, None);
+    }
+
+    #[test]
+    fn dragging_over_the_review_overview_does_not_copy_hidden_diff_rows() {
+        let mut app = reviewing(TWO_FILES);
+        draw(&mut app, 100, 20);
+        assert!(app.overview.is_some());
+        let send = |app: &mut App, kind: MouseEventKind, row: u16| {
+            app.mouse(MouseEvent {
+                kind,
+                column: 75,
+                row,
+                modifiers: KeyModifiers::NONE,
+            });
+        };
+        send(&mut app, MouseEventKind::Down(MouseButton::Left), 3);
+        send(&mut app, MouseEventKind::Drag(MouseButton::Left), 6);
+        send(&mut app, MouseEventKind::Up(MouseButton::Left), 6);
+        assert_eq!(app.copy, None);
+        assert!(app.drag_origin.is_none());
     }
 }

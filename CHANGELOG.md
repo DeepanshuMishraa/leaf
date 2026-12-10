@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Dragging with the mouse copies the selection to the clipboard when you let go in `leaf plan`, `leaf diff`, `leaf review`, spreadsheets and `leaf db`. In `leaf plan`, dragging can cross blocks to copy multiple paragraphs, while single-block selections still take notes with `c`, `x` and `r`. In `leaf diff`, dragging in split view copies lines from the side you grabbed. The reader now shows a short copied notice when a drag copies text.
+- Dragging with the mouse copies the selection to the clipboard when you let go in `leaf plan`, `leaf diff`, `leaf review`, spreadsheets and `leaf db`. In `leaf plan`, dragging can cross blocks to copy multiple paragraphs, while single-block selections still take notes with `c`, `x` and `r`. In `leaf diff`, dragging in split view copies lines from the side you grabbed. The reader now shows a short copied notice when a drag copies text (#166).
 
 ## 0.21.1
 
