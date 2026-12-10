@@ -1657,7 +1657,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     /// True when the picture lies a quarter turn from the glass: the Duo's
     /// inner screen is portrait in its framebuffer but held landscape.
     var quarterTurned: Bool {
-        guard let glass, let surface else { return false }
+        guard !flat, let glass, let surface else { return false }
         return (surface.width < surface.height) != (glass.size.width < glass.size.height)
     }
 
@@ -1685,8 +1685,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     /// Lights the glass in use and darkens the rest.
     func dressGlass() {
         if flat, var current = phone, let size = frameSize, size.width > 0, size.height > 0 {
-            let (across, down) = quarterTurned ? (size.height, size.width) : (size.width, size.height)
-            let aspect = across / down
+            let aspect = size.width / size.height
             if abs(aspect - current.size.width) > 0.001,
                let plane = current.screen.nodes.first?.geometry as? SCNPlane {
                 plane.width = aspect
@@ -2561,7 +2560,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     /// Whether the Duo can open now: iOS's hinge has to move with the
     /// model, or the pane would show the inner screen iOS isn't using.
     /// Folding an open one is always allowed.
-    var canFold: Bool { !didShutDown && pose != nil && !folding && (pose == .open || Simulator.hingeHelper != nil) }
+    var canFold: Bool { !flat && !didShutDown && pose != nil && !folding && (pose == .open || Simulator.hingeHelper != nil) }
 
     func startHinge() {
         guard hingeInput == nil, let pose else { return }

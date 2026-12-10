@@ -1157,7 +1157,11 @@ fn choose_device(
 }
 
 /// `leaf sim open <udid>`: the device in this Rex pane until it closes.
-fn open(udid: &str, options: OpenOptions) -> Result<(), String> {
+fn open(
+    udid: &str,
+    options: OpenOptions,
+    sim_cfg: crate::config::SimulatorConfig,
+) -> Result<(), String> {
     let overlay = options.overlay;
     const KITTY_REQUIRED: &str = "the simulator needs a Kitty graphics terminal such as Rex. In Rex, `leaf sim open --overlay <udid>` can use a floating window instead.";
     if !overlay && (!std::io::stdin().is_terminal() || !std::io::stdout().is_terminal()) {
@@ -1193,10 +1197,6 @@ fn open(udid: &str, options: OpenOptions) -> Result<(), String> {
             device.name
         ));
     }
-    // Merge [simulator] defaults from config.toml with CLI flags.
-    let sim_cfg = crate::config::load()
-        .map(|c| c.simulator)
-        .unwrap_or_default();
     let flat = sim_cfg.flat || options.flat;
     let model = if flat {
         None
@@ -1386,13 +1386,16 @@ fn command(args: &[String]) -> Result<(), SimError> {
         }
         ["open", rest @ ..] => {
             let (options, udid) = open_args(rest)?;
+            let sim_cfg = crate::config::load()
+                .map_err(|error| error.to_string())?
+                .simulator;
             let udid = match udid {
                 Some(udid) => udid.to_owned(),
                 None => {
                     choose_device(&open_choices()?, std::io::stdin().lock(), std::io::stderr())?
                 }
             };
-            Ok(open(&udid, options)?)
+            Ok(open(&udid, options, sim_cfg)?)
         }
         // Unpack the helper and print where, so a release can prove the
         // pane it ships runs, outside Rex.
