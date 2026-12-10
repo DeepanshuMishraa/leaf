@@ -1,7 +1,7 @@
 // From the repository root on a Mac with the Leaf simulator models installed:
 //   build=$(mktemp -d)
 //   xcrun swiftc -parse-as-library -emit-library -emit-module -enable-testing -module-name LeafSim \
-//     src/{pane,rex-layout,simulator,simagent,pane-output,sim-surface}.swift -o "$build/libLeafSim.dylib" -emit-module-path "$build/LeafSim.swiftmodule"
+//     src/{pane,rex-layout,scrcpy,simulator,simagent,pane-output,sim-surface}.swift -o "$build/libLeafSim.dylib" -emit-module-path "$build/LeafSim.swiftmodule"
 //   xcrun swiftc -I "$build" -L "$build" -lLeafSim -Xlinker -rpath -Xlinker "$build" \
 //     tests/simulator_screen/main.swift -o "$build/test" && "$build/test"
 import AppKit
@@ -10,6 +10,26 @@ import IOSurface
 import Metal
 import SceneKit
 @testable import LeafSim
+
+let encodedPortrait = CGSize(width: 1152, height: 2560)
+let encodedLandscape = CGSize(width: 2560, height: 1152)
+let display = "Physical size: 1440x3200\n"
+guard let portrait = AndroidDisplay.nativeDisplaySize(display, matching: encodedPortrait),
+      let landscape = AndroidDisplay.nativeDisplaySize(display, matching: encodedLandscape) else {
+    fatalError("Could not read Android display dimensions")
+}
+precondition(portrait == CGSize(width: 1440, height: 3200))
+precondition(landscape == CGSize(width: 3200, height: 1440))
+let center = AndroidDisplay.touchPixels(CGPoint(x: 0.5, y: 0.5), size: portrait)
+precondition(center.x == 720 && center.y == 1600)
+let edge = AndroidDisplay.touchPixels(CGPoint(x: 1, y: 1), size: landscape)
+precondition(edge.x == 3199 && edge.y == 1439)
+precondition(
+    AndroidDisplay.nativeDisplaySize(display + "Override size: 720x1600\n", matching: encodedLandscape)
+        == CGSize(width: 1600, height: 720)
+)
+precondition(AndroidDisplay.nativeDisplaySize("error", matching: encodedPortrait) == nil)
+print("ADB touch maps downscaled and rotated frames to device coordinates.")
 
 let models = FileManager.default.homeDirectoryForCurrentUser
     .appendingPathComponent("Library/Application Support/leaf/simulator")

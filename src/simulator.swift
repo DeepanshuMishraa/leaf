@@ -1139,7 +1139,9 @@ final class AndroidDisplay {
     private let textures: MTKTextureLoader?
     // Owned by the capture queue.
     private var stream: AndroidFrameStream?
+    private var scrcpy: ScrcpyFrameStream?
     private var triedStreaming = false
+    private var triedScrcpy = false
     private var decorationDeadline: TimeInterval?
     private var nextDecorationCheck: TimeInterval = -.infinity
     private var lastADBFrameAt: TimeInterval = -.infinity
@@ -1147,6 +1149,7 @@ final class AndroidDisplay {
     // Only the input queue reads or changes the shell.
     private var shell: Process?
     private var shellInput: FileHandle?
+    private var shellTouchSize: CGSize?
 
     init?(environment: [String: String], id: String) {
         guard let adb = environment["LEAF_SIM_ADB"], let serial = environment["LEAF_SIM_ANDROID_SERIAL"],
@@ -1186,15 +1189,19 @@ final class AndroidDisplay {
 
     func frame() -> MTLTexture? {
         let now = ProcessInfo.processInfo.systemUptime
-        if id.hasPrefix("android-"), !triedStreaming, now >= nextDecorationCheck {
-            let deadline = decorationDeadline ?? now + 60
-            decorationDeadline = deadline
-            nextDecorationCheck = now + 1
-            if now >= deadline {
+        if !triedStreaming {
+            if !id.hasPrefix("android-") {
                 triedStreaming = true
-            } else if Self.makeScreenDecorationsTransparent(command: { run(adb, ["-s", serial, "shell", $0]) }) {
-                triedStreaming = true
-                stream = try? AndroidFrameStream(leaf: leaf, id: id)
+            } else if now >= nextDecorationCheck {
+                let deadline = decorationDeadline ?? now + 60
+                decorationDeadline = deadline
+                nextDecorationCheck = now + 1
+                if now >= deadline {
+                    triedStreaming = true
+                } else if Self.makeScreenDecorationsTransparent(command: { run(adb, ["-s", serial, "shell", $0]) }) {
+                    triedStreaming = true
+                    stream = try? AndroidFrameStream(leaf: leaf, id: id)
+                }
             }
         }
         if let stream {
@@ -1212,6 +1219,25 @@ final class AndroidDisplay {
             if !alive {
                 stream.stop()
                 self.stream = nil
+            }
+        }
+        // Start scrcpy-server for non-emulator ADB devices, or as a fast
+        // fallback when an emulator wasn't booted with gRPC.
+        if triedStreaming && stream == nil && !triedScrcpy {
+            triedScrcpy = true
+            if let metal {
+                scrcpy = ScrcpyFrameStream(adb: adb, serial: serial, metal: metal)
+            }
+        }
+        if let scrcpy {
+            let (tex, active, alive) = scrcpy.take()
+            if let tex {
+                lastFrame = tex
+            }
+            if alive && active, let lastFrame { return lastFrame }
+            if !alive {
+                scrcpy.stop()
+                self.scrcpy = nil
             }
         }
         if now - lastADBFrameAt < 0.1 { return lastFrame }
@@ -1278,22 +1304,52 @@ final class AndroidDisplay {
         return String(decoding: state, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "device"
     }
 
-    func touch(_ phase: String, at point: CGPoint, size: CGSize, failed: @escaping () -> Void) {
-        let x = min(Int(size.width) - 1, max(0, Int(point.x * size.width)))
-        let y = min(Int(size.height) - 1, max(0, Int(point.y * size.height)))
-        let line = Data("input motionevent \(phase) \(x) \(y)\n".utf8)
-        input.async {
-            for _ in 0..<2 {
-                do {
-                    let writer = try self.touchShell()
-                    try writer.write(contentsOf: line)
-                    return
-                } catch {
-                    self.closeShell()
-                }
-            }
-            DispatchQueue.main.async(execute: failed)
+    static func nativeDisplaySize(_ output: String, matching frameSize: CGSize) -> CGSize? {
+        let lines = output.split(whereSeparator: \.isNewline)
+        for prefix in ["Override size: ", "Physical size: "] {
+            guard let line = lines.first(where: { $0.hasPrefix(prefix) }) else { continue }
+            let dimensions = line.dropFirst(prefix.count).split(separator: "x")
+            guard dimensions.count == 2, let width = Int(dimensions[0]), let height = Int(dimensions[1]),
+                  width > 0, height > 0 else { continue }
+            let rotated = (width > height) != (frameSize.width > frameSize.height)
+            return rotated ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
         }
+        return nil
+    }
+
+    func displaySize(matching frameSize: CGSize) -> CGSize {
+        guard let output = run(adb, ["-s", serial, "shell", "wm", "size"]) else { return frameSize }
+        return Self.nativeDisplaySize(String(decoding: output, as: UTF8.self), matching: frameSize) ?? frameSize
+    }
+
+    static func touchPixels(_ point: CGPoint, size: CGSize) -> (x: Int, y: Int) {
+        (min(Int(size.width) - 1, max(0, Int(point.x * size.width))),
+         min(Int(size.height) - 1, max(0, Int(point.y * size.height))))
+    }
+
+    func touch(_ phase: String, at point: CGPoint, size: CGSize, failed: @escaping () -> Void) {
+        input.async {
+            self.touchThroughShell(phase, at: point, frameSize: size, failed: failed)
+        }
+    }
+
+    private func touchThroughShell(_ phase: String, at point: CGPoint, frameSize: CGSize, failed: @escaping () -> Void) {
+        if phase == "DOWN" || shellTouchSize == nil {
+            shellTouchSize = displaySize(matching: frameSize)
+        }
+        let (x, y) = Self.touchPixels(point, size: shellTouchSize ?? frameSize)
+        let line = Data("input motionevent \(phase) \(x) \(y)\n".utf8)
+        if phase == "UP" { shellTouchSize = nil }
+        for _ in 0..<2 {
+            do {
+                let writer = try touchShell()
+                try writer.write(contentsOf: line)
+                return
+            } catch {
+                closeShell()
+            }
+        }
+        DispatchQueue.main.async(execute: failed)
     }
 
     private func touchShell() throws -> FileHandle {
@@ -1320,6 +1376,8 @@ final class AndroidDisplay {
         frames.async {
             self.stream?.stop()
             self.stream = nil
+            self.scrcpy?.stop()
+            self.scrcpy = nil
         }
     }
 
@@ -2640,6 +2698,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
 
     /// One request from `leaf sim`, on the server's thread (see `Driver`).
     func handle(_ request: [String: Any]) -> [String: Any] {
+        if request["identify"] as? Bool == true { return ["ok": udid] }
         if let android {
             let (ready, closed, size) = DispatchQueue.main.sync { (androidReady, didShutDown, androidSize) }
             guard ready else { return Driver.failed(closed ? shutdownMessage : "\(name) is still starting. Wait for its home screen, then try again.") }
@@ -2647,7 +2706,8 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
             let reply = passive ? android.drive(request) : android.input.sync { android.drive(request) }
             let tap = request["tap"] as? [String: Any], swipe = request["swipe"] as? [String: Any]
             if reply["ok"] != nil, let size, let at = (tap?["at"] ?? swipe?["from"]) as? [NSNumber], at.count == 2 {
-                ripple(CGPoint(x: at[0].doubleValue / size.width, y: at[1].doubleValue / size.height))
+                let display = android.displaySize(matching: size)
+                ripple(CGPoint(x: at[0].doubleValue / display.width, y: at[1].doubleValue / display.height))
             }
             return reply
         }

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -53,6 +53,14 @@ fn valid_name(name: &str) -> bool {
 }
 
 fn valid_adb_serial(serial: &str) -> bool {
+    if let Some((address, port)) = serial
+        .strip_prefix('[')
+        .and_then(|serial| serial.split_once("]:"))
+    {
+        return address.parse::<Ipv6Addr>().is_ok()
+            && port.bytes().all(|byte| byte.is_ascii_digit())
+            && port.parse::<u16>().is_ok_and(|port| port != 0);
+    }
     !serial.is_empty()
         && serial.len() <= 200
         && !serial.starts_with('-')
@@ -1332,6 +1340,10 @@ esac
             Some(DeviceId::Adb("127.0.0.1:15555"))
         );
         assert_eq!(
+            parse_id("adb-[2001:db8::1]:5555"),
+            Some(DeviceId::Adb("[2001:db8::1]:5555"))
+        );
+        assert_eq!(
             parse_id("adb-R58M12345AB"),
             Some(DeviceId::Adb("R58M12345AB"))
         );
@@ -1344,6 +1356,10 @@ esac
             "adb--flag",
             "adb-../bad",
             "adb-127.0.0.1:15555;rm",
+            "adb-[::1]:5555;rm",
+            "adb-[example.com]:5555",
+            "adb-[::1]:+5555",
+            "adb-[::1]:65536",
         ] {
             assert_eq!(parse_id(id), None, "unexpectedly accepted {id}");
         }

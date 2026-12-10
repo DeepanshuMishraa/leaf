@@ -335,11 +335,24 @@ pub fn devices() -> Result<Vec<Device>, String> {
 
 const NONE_INSTALLED: &str = "No supported simulators are installed. Create an iPhone Duo, iPhone 18 Pro Max or iPhone 17 Pro Max in Xcode, or create an Android phone in Android Studio’s Device Manager.";
 
+const ADB_PANE_PREFIX: &str = "adb-pane-";
+
 fn device_file_key(udid: &str) -> String {
-    if androidsim::parse_id(udid).is_some() {
-        udid.to_owned()
-    } else {
-        udid.to_uppercase()
+    match androidsim::parse_id(udid) {
+        Some(androidsim::DeviceId::Adb(serial)) => {
+            use sha2::{Digest, Sha256};
+
+            // A network serial can be longer than a macOS Unix socket path.
+            let digest = Sha256::digest(serial.as_bytes());
+            let mut key = ADB_PANE_PREFIX.to_owned();
+            for byte in &digest[..12] {
+                use std::fmt::Write as _;
+                let _ = write!(key, "{byte:02x}");
+            }
+            key
+        }
+        Some(androidsim::DeviceId::Emulator(_)) => udid.to_owned(),
+        None => udid.to_uppercase(),
     }
 }
 
@@ -368,18 +381,29 @@ fn open_panes() -> Vec<String> {
     };
     let mut udids: Vec<String> = entries
         .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            let udid = path
-                .file_name()?
-                .to_str()?
-                .strip_suffix(".sock")?
-                .to_owned();
-            UnixStream::connect(&path).ok().map(|_| udid)
-        })
+        .filter_map(|entry| pane_device(&entry.path()))
         .collect();
     udids.sort();
     udids
+}
+
+fn pane_device(path: &Path) -> Option<String> {
+    let key = path.file_name()?.to_str()?.strip_suffix(".sock")?;
+    let mut stream = UnixStream::connect(path).ok()?;
+    if !key.starts_with(ADB_PANE_PREFIX) {
+        return Some(key.to_owned());
+    }
+    let timeout = Some(Duration::from_millis(250));
+    stream.set_read_timeout(timeout).ok()?;
+    stream.set_write_timeout(timeout).ok()?;
+    stream.write_all(b"{\"identify\":true}\n").ok()?;
+    let mut reply = String::new();
+    stream.take(1024).read_to_string(&mut reply).ok()?;
+    let Answer::Ok(value) = serde_json::from_str(reply.trim()).ok()? else {
+        return None;
+    };
+    let udid = value.as_str()?;
+    (device_file_key(udid) == key).then(|| udid.to_owned())
 }
 
 /// `--device <udid>` taken out of `args`.
@@ -466,6 +490,10 @@ impl UnixStream {
     }
 
     fn set_read_timeout(&self, _timeout: Option<Duration>) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn set_write_timeout(&self, _timeout: Option<Duration>) -> std::io::Result<()> {
         Ok(())
     }
 }
@@ -650,7 +678,7 @@ fn save_snapshot(udid: &str, snapshot: &Snapshot) -> Result<(), String> {
 /// saving the next, so two commands at once can't hand out the same ref.
 /// Released when dropped.
 fn lock_snapshots(udid: &str) -> Result<std::fs::File, String> {
-    let path = socket_dir()?.join(format!("{}.snapshot.lock", udid.to_uppercase()));
+    let path = socket_dir()?.join(format!("{}.snapshot.lock", device_file_key(udid)));
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)
             .map_err(|e| format!("couldn't create {}: {e}", dir.display()))?;
@@ -1686,6 +1714,36 @@ fn install_options(options: &[&str]) -> Result<(Option<Platform>, bool), SimErro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn long_adb_ids_use_short_socket_names_and_keep_their_device_identity() {
+        use std::os::unix::net::UnixListener;
+
+        let serial = format!("adb-{}.example:5555", "test".repeat(35));
+        let key = device_file_key(&serial);
+        let other = format!("{serial}1");
+        assert_ne!(key, device_file_key(&other));
+        assert!(format!("/Users/alice/Library/Caches/leaf/sim/{key}.sock").len() < 104);
+
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let path = dir.path().join(format!("{key}.sock"));
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            use std::io::BufRead;
+
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = String::new();
+            std::io::BufReader::new(&mut stream)
+                .read_line(&mut request)
+                .unwrap();
+            assert_eq!(request, "{\"identify\":true}\n");
+            writeln!(stream, "{}", serde_json::json!({ "ok": serial })).unwrap();
+            serial
+        });
+        let found = pane_device(&path).unwrap();
+        assert_eq!(found, server.join().unwrap());
+    }
 
     #[test]
     fn install_accepts_an_explicit_platform_or_keeps_the_default() {
