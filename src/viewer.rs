@@ -5244,6 +5244,10 @@ impl App {
                                 let context = self.selection_context(&text);
                                 agent::remember(&text, &context);
                             }
+                            self.notice = Some(match text.chars().count() {
+                                1 => "copied 1 character".to_owned(),
+                                n => format!("copied {n} characters"),
+                            });
                             self.copy = Some(text);
                         }
                     }

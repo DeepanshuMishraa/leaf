@@ -16,7 +16,7 @@ use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate, SetTitle};
+use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate, SetTitle, WindowSize};
 use crossterm::{execute, queue};
 use image::RgbaImage;
 use ratatui::Frame as Screen;
@@ -381,6 +381,47 @@ struct Pixels {
     layer: i32,
 }
 
+impl Pixels {
+    /// How many times taller a cell is than it is wide.
+    fn aspect(&self) -> f64 {
+        let font = self.picker.font_size();
+        f64::from(font.height.max(1)) / f64::from(font.width.max(1))
+    }
+
+    /// Takes the cell size from the window's pixel size, which the terminal
+    /// keeps current, unlike the size asked for once at start. A new Rex
+    /// split answers 8×16 pixels per cell until it takes its real size, so
+    /// a board started in one stayed blurry on a Retina display. Returns
+    /// whether the cell size changed.
+    fn measure(&mut self, window: &WindowSize) -> bool {
+        let Some(cell) = cell_pixels(window) else {
+            return false;
+        };
+        let font = self.picker.font_size();
+        if (font.width, font.height) == cell {
+            return false;
+        }
+        // `from_fontsize` is the only way to set the size; the protocol and
+        // tmux detection carry over, and nothing here reads the capabilities.
+        #[allow(deprecated)]
+        let mut picker = Picker::from_fontsize(cell.into());
+        picker.set_protocol_type(self.picker.protocol_type());
+        self.picker = picker;
+        true
+    }
+}
+
+/// Pixels per cell, when the terminal reports the window's pixel size.
+fn cell_pixels(window: &WindowSize) -> Option<(u16, u16)> {
+    Some((
+        window
+            .width
+            .checked_div(window.columns)
+            .filter(|&n| n > 0)?,
+        window.height.checked_div(window.rows).filter(|&n| n > 0)?,
+    ))
+}
+
 struct App {
     path: PathBuf,
     board: Board,
@@ -487,10 +528,7 @@ impl App {
         pixels: Option<Pixels>,
         send: Send,
     ) -> Self {
-        let aspect = pixels.as_ref().map_or(2.0, |p| {
-            let font = p.picker.font_size();
-            f64::from(font.height.max(1)) / f64::from(font.width.max(1))
-        });
+        let aspect = pixels.as_ref().map_or(2.0, Pixels::aspect);
         let mut watch = Watch::live(path.clone());
         // The board was read before the watcher opened. Take a fresh look
         // in case a writer changed it in between.
@@ -2012,6 +2050,16 @@ impl App {
         }
     }
 
+    /// The terminal changed size, and maybe its cells did too.
+    fn resized(&mut self, window: Option<WindowSize>) {
+        self.reset_pixels();
+        if let (Some(pixels), Some(window)) = (&mut self.pixels, window)
+            && pixels.measure(&window)
+        {
+            self.view.aspect = pixels.aspect();
+        }
+    }
+
     fn draw(&mut self, f: &mut Screen) {
         let area = f.area();
         if area.height < 3 {
@@ -3088,7 +3136,9 @@ fn event_loop(app: &mut App, terminal: &mut ratatui::DefaultTerminal) -> io::Res
                         Event::Key(key) => app.key(key),
                         Event::Mouse(mouse) => app.mouse(mouse),
                         Event::Paste(text) => app.paste(&text),
-                        Event::Resize(..) => app.reset_pixels(),
+                        Event::Resize(..) => {
+                            app.resized(crossterm::terminal::window_size().ok());
+                        }
                         _ => {}
                     }
                 }
@@ -4030,5 +4080,65 @@ mod tests {
         assert!(draw(&mut app).contains("Board keys"));
         press(&mut app, KeyCode::Char('j'));
         assert!(!draw(&mut app).contains("Board keys"));
+    }
+
+    /// Pixels as a new Rex split first reports them: 8×16 per cell.
+    fn placeholder_pixels() -> Pixels {
+        #[allow(deprecated)]
+        let mut picker = Picker::from_fontsize((8, 16).into());
+        picker.set_protocol_type(ProtocolType::Kitty);
+        Pixels {
+            picker,
+            kitty: None,
+            shown: None,
+            layer: 0,
+        }
+    }
+
+    fn window(columns: u16, rows: u16, width: u16, height: u16) -> WindowSize {
+        WindowSize {
+            rows,
+            columns,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn a_resize_takes_the_cell_size_from_the_windows_pixels() {
+        let mut pixels = placeholder_pixels();
+        assert!(pixels.measure(&window(88, 31, 1496, 1209)));
+        let font = pixels.picker.font_size();
+        assert_eq!((font.width, font.height), (17, 39));
+        assert_eq!(pixels.picker.protocol_type(), ProtocolType::Kitty);
+        assert!(!pixels.measure(&window(88, 31, 1496, 1209)));
+    }
+
+    #[test]
+    fn a_window_without_a_pixel_size_keeps_the_cell_size_measured_before() {
+        let mut pixels = placeholder_pixels();
+        assert!(!pixels.measure(&window(88, 31, 0, 0)));
+        assert!(!pixels.measure(&window(0, 0, 1496, 1209)));
+        let font = pixels.picker.font_size();
+        assert_eq!((font.width, font.height), (8, 16));
+    }
+
+    #[test]
+    fn a_board_started_in_a_new_split_paints_at_the_real_cell_size_once_it_resizes() {
+        let path = temp("resize-cells");
+        std::fs::write(&path, r#"{"type":"excalidraw","elements":[]}"#).expect("writes");
+        let snapshot = Board::load_snapshot(&path).expect("loads");
+        let mut app = App::new(
+            path,
+            snapshot,
+            PAINT,
+            Some(placeholder_pixels()),
+            Box::new(|_| Ok(String::new())),
+        );
+        assert_eq!(app.view.aspect, 2.0);
+        app.resized(Some(window(88, 31, 1496, 1209)));
+        let font = app.pixels.as_ref().map(|p| p.picker.font_size());
+        assert_eq!(font.map(|f| (f.width, f.height)), Some((17, 39)));
+        assert_eq!(app.view.aspect, 39.0 / 17.0);
     }
 }
