@@ -781,6 +781,8 @@ struct App {
     geometry: Geometry,
     /// Whether the left button is held after pressing on a cell.
     dragging: bool,
+    /// Whether the pointer moved during the current drag.
+    dragged: bool,
     /// The CSV or TSV file edits are saved to; `None` for a workbook,
     /// which leaf only reads.
     file: Option<CsvFile>,
@@ -820,6 +822,7 @@ impl App {
             quit: false,
             geometry: Geometry::default(),
             dragging: false,
+            dragged: false,
             file: None,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -1149,17 +1152,7 @@ impl App {
                 self.find(&query, action == A::NextMatch);
             }
             A::Ask => self.prompt = Some(Prompt::Ask(String::new())),
-            A::Copy => {
-                if let Some(tab) = self.tabs.get(self.current) {
-                    let (from, to) = tab.selection();
-                    let cells = (to.row - from.row + 1) * (to.col - from.col + 1);
-                    self.copy = Some(tab.copy_text());
-                    self.notice = Some(match cells {
-                        1 => "Copied the cell.".to_owned(),
-                        n => format!("Copied {} cells.", sheet::thousands(n)),
-                    });
-                }
-            }
+            A::Copy => self.copy_selected(),
             action => {
                 let Some(tab) = self.tab() else { return true };
                 match action {
@@ -1372,6 +1365,7 @@ impl App {
                         tab.follow = false;
                     }
                     self.dragging = true;
+                    self.dragged = false;
                 }
             }
             MouseEventKind::Drag(MouseButton::Left) if self.dragging => {
@@ -1380,10 +1374,30 @@ impl App {
                 {
                     tab.go(pos, true);
                     tab.follow = false;
+                    self.dragged = true;
                 }
             }
-            MouseEventKind::Up(_) => self.dragging = false,
+            MouseEventKind::Up(_) => {
+                let copy = self.dragging && self.dragged;
+                self.dragging = false;
+                self.dragged = false;
+                if copy {
+                    self.copy_selected();
+                }
+            }
             _ => {}
+        }
+    }
+
+    fn copy_selected(&mut self) {
+        if let Some(tab) = self.tabs.get(self.current) {
+            let (from, to) = tab.selection();
+            let cells = (to.row - from.row + 1) * (to.col - from.col + 1);
+            self.copy = Some(tab.copy_text());
+            self.notice = Some(match cells {
+                1 => "Copied the cell.".to_owned(),
+                n => format!("Copied {} cells.", sheet::thousands(n)),
+            });
         }
     }
 
@@ -2103,6 +2117,13 @@ mod tests {
             app.tabs[0].selection(),
             (Pos { row: 2, col: 0 }, Pos { row: 3, col: 1 })
         );
+        assert_eq!(app.copy.as_deref(), Some("Grace\t85\nLinus\t1,200"));
+        assert_eq!(app.notice.as_deref(), Some("Copied 4 cells."));
+        // A bare click moves the cursor without copying.
+        app.copy = None;
+        app.mouse(click(MouseEventKind::Down(MouseButton::Left), x, 5));
+        app.mouse(click(MouseEventKind::Up(MouseButton::Left), x, 5));
+        assert_eq!(app.copy, None);
     }
 
     #[test]
