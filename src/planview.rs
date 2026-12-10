@@ -1619,7 +1619,16 @@ impl App {
         }
     }
 
+    fn active_edge_drag(&self) -> bool {
+        self.drag_edge.is_some() && self.composer.is_none() && self.dialog == Dialog::None
+    }
+
     fn tick_edge_drag(&mut self) {
+        if self.composer.is_some() || self.dialog != Dialog::None {
+            self.drag = None;
+            self.drag_edge = None;
+            return;
+        }
         if let Some((column, row)) = self.drag_edge {
             self.step_drag(column, row);
         }
@@ -1785,6 +1794,9 @@ impl App {
         self.body_y = body.y;
         if self.follow_cursor {
             self.follow();
+        } else {
+            let max = self.rows().len().saturating_sub(self.view_height.max(1));
+            self.scroll = self.scroll.min(max);
         }
         self.draw_header(f, header);
         self.draw_body(f, body, left, column_width);
@@ -2562,7 +2574,7 @@ fn event_loop(app: &mut App, terminal: &mut ratatui::DefaultTerminal) -> io::Res
         if app.outcome.is_some() {
             return Ok(());
         }
-        let wait = if app.drag_edge.is_some() {
+        let wait = if app.active_edge_drag() {
             EDGE_SCROLL_TICK
         } else {
             WATCH_TICK
@@ -3655,5 +3667,30 @@ create table tokens (id int);
             copied.contains("FINALMARKER"),
             "edge drag should reach the end of the tall paragraph: {copied:?}"
         );
+        // Widening the pane after an edge drag clamps `scroll` so the body stays visible.
+        let wide = draw(&mut app, 120, 30);
+        assert!(
+            wide.contains("FINALMARKER"),
+            "widening after an edge drag left the viewport past the end:\n{wide}"
+        );
+        // Opening a modal mid-edge-drag stops timer-driven scrolling behind it.
+        let narrow = draw(&mut app, 50, 10);
+        let (x, y) = find(&narrow, "word00");
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+        mouse(
+            &mut app,
+            MouseEventKind::Drag(MouseButton::Left),
+            49,
+            below_body,
+        );
+        let scroll_before_help = app.scroll;
+        let selection_before_help = app.selection;
+        press(&mut app, KeyCode::Char('?'));
+        assert!(!app.active_edge_drag());
+        app.tick_edge_drag();
+        assert_eq!(app.scroll, scroll_before_help);
+        assert_eq!(app.selection, selection_before_help);
+        assert_eq!(app.drag, None);
+        assert_eq!(app.drag_edge, None);
     }
 }
