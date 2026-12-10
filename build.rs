@@ -30,6 +30,7 @@ const HELPERS: [Helper; 5] = [
             "src/browser.swift",
             "src/rex-layout.swift",
             "src/browser/surface.swift",
+            "src/browser/design-shot.swift",
             "src/pane-output.swift",
             "src/browser/main.swift",
         ],

@@ -1188,25 +1188,19 @@ final class AndroidDisplay {
 
     func frame() -> MTLTexture? {
         let now = ProcessInfo.processInfo.systemUptime
-        let isEmulator = id.hasPrefix("android-")
         if !triedStreaming {
-            if isEmulator {
-                if now >= nextDecorationCheck {
-                    let deadline = decorationDeadline ?? now + 60
-                    decorationDeadline = deadline
-                    nextDecorationCheck = now + 1
-                    if now >= deadline {
-                        triedStreaming = true
-                    } else if Self.makeScreenDecorationsTransparent(command: { run(adb, ["-s", serial, "shell", $0]) }) {
-                        triedStreaming = true
-                        stream = try? AndroidFrameStream(leaf: leaf, id: id)
-                    }
-                }
-            } else {
-                // Non-emulator ADB devices don't expose emulator gRPC; hide
-                // screen decorations best-effort and stream via scrcpy-server.
-                _ = Self.makeScreenDecorationsTransparent(command: { run(adb, ["-s", serial, "shell", $0]) })
+            if !id.hasPrefix("android-") {
                 triedStreaming = true
+            } else if now >= nextDecorationCheck {
+                let deadline = decorationDeadline ?? now + 60
+                decorationDeadline = deadline
+                nextDecorationCheck = now + 1
+                if now >= deadline {
+                    triedStreaming = true
+                } else if Self.makeScreenDecorationsTransparent(command: { run(adb, ["-s", serial, "shell", $0]) }) {
+                    triedStreaming = true
+                    stream = try? AndroidFrameStream(leaf: leaf, id: id)
+                }
             }
         }
         if let stream {
