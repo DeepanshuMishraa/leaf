@@ -1,8 +1,9 @@
 //! Margin's plan screen: the plan split into numbered blocks, notes on each
 //! block or on the whole plan, and a verdict that sends them all at once.
 
-use std::io;
+use std::io::{self, Write as _};
 
+use base64::Engine;
 use crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
     KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -115,13 +116,78 @@ pub enum Jump {
     Top,
 }
 
-/// Text selected with the mouse inside one block: character offsets into
-/// that block's laid-out text.
+/// One character position inside a laid-out block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct TextPos {
+    block: usize,
+    offset: usize,
+}
+
+/// Text selected in the plan: character offsets normalized to `start..end`.
+/// A single-block selection can attach a comment, removal or replacement;
+/// dragging across blocks copies the whole span.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Selection {
-    block: usize,
-    start: usize,
-    end: usize,
+    start: TextPos,
+    end: TextPos,
+}
+
+impl Selection {
+    fn single(block: usize, start: usize, end: usize) -> Self {
+        Self {
+            start: TextPos {
+                block,
+                offset: start,
+            },
+            end: TextPos { block, offset: end },
+        }
+    }
+
+    /// Inclusive range covering both endpoints of a drag.
+    fn between(a: TextPos, b: TextPos) -> Self {
+        if b >= a {
+            Self {
+                start: a,
+                end: TextPos {
+                    block: b.block,
+                    offset: b.offset + 1,
+                },
+            }
+        } else {
+            Self {
+                start: b,
+                end: TextPos {
+                    block: a.block,
+                    offset: a.offset + 1,
+                },
+            }
+        }
+    }
+
+    fn single_block(self) -> Option<(usize, usize, usize)> {
+        (self.start.block == self.end.block).then_some((
+            self.start.block,
+            self.start.offset,
+            self.end.offset,
+        ))
+    }
+
+    fn range_in(self, block: usize, len: usize) -> Option<(usize, usize)> {
+        if block < self.start.block || block > self.end.block {
+            return None;
+        }
+        let from = if block == self.start.block {
+            self.start.offset.min(len)
+        } else {
+            0
+        };
+        let to = if block == self.end.block {
+            self.end.offset.min(len)
+        } else {
+            len
+        };
+        (from < to).then_some((from, to))
+    }
 }
 
 /// One screen row of the plan, and what it belongs to.
@@ -202,7 +268,9 @@ struct App {
     outcome: Option<Outcome>,
     selection: Option<Selection>,
     /// Where a mouse drag started: a block and an offset in its text.
-    drag: Option<(usize, usize)>,
+    drag: Option<TextPos>,
+    /// Text to put on the system clipboard after the next draw.
+    copy: Option<String>,
     /// The text column's left edge, as last drawn, for clicks.
     text_x: u16,
     save: SaveDraft,
@@ -249,6 +317,7 @@ impl App {
             outcome: None,
             selection: None,
             drag: None,
+            copy: None,
             text_x: 0,
             save: plan.save,
             watch: plan.watch,
@@ -587,7 +656,7 @@ impl App {
         let last = self.line_of(block, from.max(to)).1;
         self.selection = self
             .row_span(block, first, last)
-            .map(|(start, end)| Selection { block, start, end });
+            .map(|(start, end)| Selection::single(block, start, end));
     }
 
     /// `j`/`k`: the next or previous line, crossing into the next block or
@@ -893,16 +962,29 @@ impl App {
 
     /// The selection, or else the block under the cursor, as a note target.
     fn target_here(&self) -> Option<PlanTarget> {
-        if let Some(selection) = self.selection {
+        if let Some(selection) = self.selection
+            && let Some((block, _, _)) = selection.single_block()
+        {
             let quote = self.selected_text(selection);
             if !quote.trim().is_empty() {
-                return Some(self.passage_target(selection.block, &quote));
+                return Some(self.passage_target(block, &quote));
             }
         }
         match self.focus {
             Focus::Block(block) => Some(self.block_target(block)),
             Focus::Global => None,
         }
+    }
+
+    fn multi_block_note_toast(&mut self) -> bool {
+        if self.selection.is_some_and(|s| s.single_block().is_none()) {
+            self.toast = Some(format!(
+                "notes attach to one block; select inside one block, or press {} for a global note",
+                self.keys.plan.first(PlanAction::GlobalNote)
+            ));
+            return true;
+        }
+        false
     }
 
     /// The selection, or else the line under the cursor, as a note target.
@@ -915,7 +997,7 @@ impl App {
         };
         let line = self
             .row_span(block, self.row, self.line_of(block, self.row).1)
-            .map(|(start, end)| self.selected_text(Selection { block, start, end }))
+            .map(|(start, end)| self.selected_text(Selection::single(block, start, end)))
             .filter(|text| !text.trim().is_empty());
         Some(match line {
             Some(line) => self.passage_target(block, &line),
@@ -925,6 +1007,9 @@ impl App {
 
     /// `c`: a comment on the selection or the cursor's line.
     fn compose_comment(&mut self) {
+        if self.multi_block_note_toast() {
+            return;
+        }
         let Some(target) = self.line_target() else {
             return self.compose_global();
         };
@@ -951,6 +1036,9 @@ impl App {
     }
 
     fn compose_replace(&mut self) {
+        if self.multi_block_note_toast() {
+            return;
+        }
         let Some(target) = self.target_here() else {
             self.toast = Some("move to a block, or select a passage, to replace it".into());
             return;
@@ -1034,16 +1122,23 @@ impl App {
     }
 
     fn selected_text(&self, selection: Selection) -> String {
-        self.laid
-            .get(selection.block)
-            .map(|laid| {
-                laid.text
-                    .iter()
-                    .skip(selection.start)
-                    .take(selection.end.saturating_sub(selection.start))
-                    .collect()
-            })
-            .unwrap_or_default()
+        let last = selection.end.block.min(self.laid.len().saturating_sub(1));
+        if selection.start.block > last || self.laid.is_empty() {
+            return String::new();
+        }
+        let mut parts = Vec::new();
+        for block in selection.start.block..=last {
+            let text = &self.laid[block].text;
+            let Some((from, to)) = selection.range_in(block, text.len()) else {
+                continue;
+            };
+            let slice: String = text[from..to].iter().collect();
+            let slice = slice.trim_end_matches('\n');
+            if !slice.is_empty() {
+                parts.push(slice.to_owned());
+            }
+        }
+        parts.join("\n\n")
     }
 
     fn save_composer(&mut self) {
@@ -1110,11 +1205,16 @@ impl App {
 
     /// `x`: removes the selected passage, or marks (and unmarks) the block.
     fn remove_here(&mut self) {
+        if self.multi_block_note_toast() {
+            return;
+        }
         self.visual = None;
-        if let Some(selection) = self.selection.take() {
+        if let Some(selection) = self.selection.take()
+            && let Some((block, _, _)) = selection.single_block()
+        {
             let quote = self.selected_text(selection);
             if !quote.trim().is_empty() {
-                let target = self.passage_target(selection.block, &quote);
+                let target = self.passage_target(block, &quote);
                 if !self
                     .notes
                     .iter()
@@ -1448,44 +1548,67 @@ impl App {
                     self.row = self.line_of(block, row).0;
                     self.drag = self
                         .offset_at(block, row, mouse.column)
-                        .map(|offset| (block, offset));
+                        .map(|offset| TextPos { block, offset });
                 }
             }
             MouseEventKind::Drag(MouseButton::Left) => {
-                let Some((block, from)) = self.drag else {
+                let Some(from) = self.drag else {
                     return;
                 };
-                // A selection stays inside the block it started in.
-                let to = match self.row_at(mouse.row) {
-                    Some(Row::Text { block: b, row }) if b == block => {
-                        self.offset_at(block, row, mouse.column)
+                let target_row = if let (Some(&(top, _)), Some(&(bottom, _))) =
+                    (self.shown.first(), self.shown.last())
+                {
+                    if mouse.row < top {
+                        self.scroll_by(-1);
+                        self.shown
+                            .iter()
+                            .find_map(|&(_, row)| matches!(row, Row::Text { .. }).then_some(row))
+                    } else if mouse.row > bottom {
+                        self.scroll_by(1);
+                        self.shown
+                            .iter()
+                            .rev()
+                            .find_map(|&(_, row)| matches!(row, Row::Text { .. }).then_some(row))
+                    } else {
+                        self.row_at(mouse.row)
                     }
+                } else {
+                    self.row_at(mouse.row)
+                };
+                let to = match target_row {
+                    Some(Row::Text { block, row }) => self
+                        .offset_at(block, row, mouse.column)
+                        .map(|offset| TextPos { block, offset }),
                     _ => None,
                 };
                 if let Some(to) = to {
-                    let (start, end) = if to >= from {
-                        (from, to + 1)
-                    } else {
-                        (to, from + 1)
-                    };
-                    self.selection = Some(Selection { block, start, end });
+                    self.selection = Some(Selection::between(from, to));
                 }
             }
             MouseEventKind::Up(MouseButton::Left) => {
                 self.drag = None;
-                if let Some(selection) = self.selection
-                    && self.selected_text(selection).trim().is_empty()
-                {
-                    self.selection = None;
-                }
-                if self.selection.is_some() {
-                    let keys = &self.keys.plan;
-                    self.toast = Some(format!(
-                        "selected · {} comment · {} remove · {} replace",
-                        keys.first(PlanAction::Comment),
-                        keys.first(PlanAction::Remove),
-                        keys.first(PlanAction::Replace),
-                    ));
+                if let Some(selection) = self.selection {
+                    let text = self.selected_text(selection);
+                    if text.trim().is_empty() {
+                        self.selection = None;
+                    } else {
+                        let chars = text.chars().count();
+                        self.copy = Some(text);
+                        self.toast = Some(if selection.single_block().is_some() {
+                            let keys = &self.keys.plan;
+                            format!(
+                                "copied · {} comment · {} remove · {} replace",
+                                keys.first(PlanAction::Comment),
+                                keys.first(PlanAction::Remove),
+                                keys.first(PlanAction::Replace),
+                            )
+                        } else {
+                            match chars {
+                                1 => "copied 1 character".to_owned(),
+                                n => format!("copied {n} characters"),
+                            }
+                        });
+                    }
                 }
             }
             _ => {}
@@ -1795,8 +1918,7 @@ impl App {
                     let marks = self.passage_marks(block);
                     let selected = self
                         .selection
-                        .filter(|s| s.block == block)
-                        .map(|s| (s.start, s.end));
+                        .and_then(|s| s.range_in(block, self.laid[block].text.len()));
                     let buf = f.buffer_mut();
                     if let Some(line) = self.laid[block].rows.get(row) {
                         for seg in &line.segs {
@@ -1903,13 +2025,15 @@ impl App {
                         ("alt+enter".to_owned(), "new line"),
                         ("esc".to_owned(), "cancel"),
                     ]
-                } else if self.selection.is_some() {
+                } else if self.selection.is_some_and(|s| s.single_block().is_some()) {
                     vec![
                         (key(PlanAction::Comment), "comment"),
                         (key(PlanAction::Remove), "remove"),
                         (key(PlanAction::Replace), "replace"),
                         (key(PlanAction::Escape), "clear"),
                     ]
+                } else if self.selection.is_some() {
+                    vec![(key(PlanAction::Escape), "clear")]
                 } else {
                     vec![
                         (key(PlanAction::Comment), "comment line"),
@@ -2258,7 +2382,7 @@ fn draw_help(f: &mut Frame, area: Rect, keymap: &Keymap<PlanAction>) {
         (
             "drag".to_owned(),
             format!(
-                "select a passage; {}, {} and {} then act on it",
+                "select and copy text; inside one block, {}, {} and {} act on it",
                 keymap.first(A::Comment),
                 keymap.first(A::Remove),
                 keymap.first(A::Replace)
@@ -2322,10 +2446,20 @@ pub fn run(plan: Plan, keys: KeysConfig, settings: PlanConfig) -> io::Result<(Ou
     result.map(|()| (app.outcome.unwrap_or(Outcome::Closed), app.source))
 }
 
+fn copy_to_clipboard(text: &str) {
+    let encoded = base64::engine::general_purpose::STANDARD.encode(text);
+    let mut out = io::stdout();
+    // A terminal that refuses the clipboard write only loses the copy.
+    let _ = write!(out, "\x1b]52;c;{encoded}\x07").and_then(|_| out.flush());
+}
+
 fn event_loop(app: &mut App, terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
     loop {
         app.reload();
         terminal.draw(|f| app.draw(f))?;
+        if let Some(text) = app.copy.take() {
+            copy_to_clipboard(&text);
+        }
         if app.outcome.is_some() {
             return Ok(());
         }
@@ -3250,5 +3384,72 @@ create table tokens (id int);
         let last = app.row;
         press(&mut app, KeyCode::Char('j'));
         assert_eq!(app.row, last);
+    }
+
+    #[test]
+    fn dragging_a_passage_copies_it_to_the_clipboard() {
+        let mut app = app();
+        let screen = draw(&mut app, 90, 30);
+        let (x, y) = find(&screen, "sessions");
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x + 7, y);
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x + 7, y);
+        assert_eq!(app.copy.as_deref(), Some("sessions"));
+        assert!(
+            app.toast
+                .as_deref()
+                .is_some_and(|toast| toast.starts_with("copied")),
+            "{:?}",
+            app.toast
+        );
+    }
+
+    #[test]
+    fn a_bare_click_does_not_copy_to_the_clipboard() {
+        let mut app = app();
+        let screen = draw(&mut app, 90, 30);
+        let (x, y) = find(&screen, "sessions");
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+        assert_eq!(app.copy, None);
+        assert_eq!(app.selection, None);
+    }
+
+    #[test]
+    fn dragging_across_blocks_copies_all_selected_paragraphs_and_guards_notes() {
+        let mut app = app();
+        let screen = draw(&mut app, 90, 30);
+        let (x1, y1) = find(&screen, "sessions");
+        let (x2, y2) = find(&screen, "tokens table");
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x1, y1);
+        mouse(
+            &mut app,
+            MouseEventKind::Drag(MouseButton::Left),
+            x2 + 5,
+            y2,
+        );
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x2 + 5, y2);
+        let copied = app.copy.as_deref().expect("copied across blocks");
+        assert!(copied.starts_with("sessions to tokens."), "{copied:?}");
+        assert!(copied.contains("\n\n"), "{copied:?}");
+        assert!(copied.ends_with("tokens"), "{copied:?}");
+        assert!(
+            app.toast
+                .as_deref()
+                .is_some_and(|toast| toast.starts_with("copied")),
+            "{:?}",
+            app.toast
+        );
+        // Notes attach to one block, so `c` tells the person rather than
+        // dropping the selection or attaching to the wrong block.
+        press(&mut app, KeyCode::Char('c'));
+        assert!(app.composer.is_none());
+        assert!(
+            app.toast
+                .as_deref()
+                .is_some_and(|toast| toast.contains("one block")),
+            "{:?}",
+            app.toast
+        );
     }
 }
