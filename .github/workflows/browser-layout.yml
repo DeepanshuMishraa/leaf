@@ -10,13 +10,8 @@ on:
       - src/pane.swift
       - src/rex-layout.swift
       - src/browser/**
-      - src/scrcpy.swift
-      - src/sim-surface.swift
-      - src/simagent.swift
-      - src/simulator.swift
       - tests/browser_layout/**
       - tests/simulator_session/**
-      - tests/simulator_flat/**
 
 permissions:
   contents: read
@@ -40,18 +35,3 @@ jobs:
           xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macos13.0" \
             src/pane.swift src/rex-layout.swift tests/simulator_session/main.swift -o "$RUNNER_TEMP/leaf-session"
           "$RUNNER_TEMP/leaf-session"
-      - name: Compile and run the flat simulator tests
-        shell: bash
-        run: |
-          build="$RUNNER_TEMP/leaf-flat"
-          mkdir -p "$build"
-          sources=(src/{pane,rex-layout,simulator,simagent,pane-output,sim-surface}.swift)
-          if [[ -f src/scrcpy.swift ]]; then sources+=(src/scrcpy.swift); fi
-          xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macos13.0" \
-            -parse-as-library -enable-testing -emit-library -emit-module -module-name LeafSim \
-            "${sources[@]}" -o "$build/libLeafSim.dylib" -emit-module-path "$build/LeafSim.swiftmodule"
-          xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macos13.0" \
-            -I "$build" -L "$build" -lLeafSim -Xlinker -rpath -Xlinker "$build" \
-            tests/simulator_flat/main.swift -o "$build/test"
-          LEAF_SIM_FLAT=1 "$build/test" --flat
-          LEAF_SIM_FLAT=0 "$build/test"

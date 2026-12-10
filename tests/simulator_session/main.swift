@@ -127,3 +127,10 @@ precondition(Chrome.sessionID(from: nil) == nil)
 precondition(Chrome.sessionID(from: Data()) == nil)
 precondition(Chrome.sessionID(from: #"{"sessionID":"session:two"}"#) == "session:two")
 print("The simulator follows Rex tabs and sessions and gives palettes the keyboard.")
+
+let flatTests = Process()
+flatTests.executableURL = URL(fileURLWithPath: "/bin/bash")
+flatTests.arguments = ["tests/simulator_session/run-flat-tests.sh"]
+try flatTests.run()
+flatTests.waitUntilExit()
+precondition(flatTests.terminationStatus == 0, "The flat simulator regression tests failed")
