@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Android mirroring sends taps and drags through scrcpy when its control socket is available (#159).
 - Mirror connected Android devices at up to 60 fps when scrcpy is installed on the Mac. Leaf falls back to ADB screenshots when the stream is unavailable (#158).
 - Open a connected Android phone with `leaf sim open adb-<serial>` or select it in Rex. Leaf leaves the device running when its pane closes (#156).
 - Dragging with the mouse copies the selection to the clipboard when you let go in `leaf plan`, `leaf diff`, `leaf review`, spreadsheets and `leaf db`. In `leaf plan`, dragging can cross blocks to copy multiple paragraphs, while single-block selections still take notes with `c`, `x` and `r`. In `leaf diff`, dragging in split view copies lines from the side you grabbed. The reader now shows a short copied notice when a drag copies text (#166).
