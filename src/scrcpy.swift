@@ -37,7 +37,6 @@ final class ScrcpyFrameStream {
     private var session: VTDecompressionSession?
 
     init?(adb: String, serial: String, metal: MTLDevice) {
-        guard let info = Self.findServer() else { return nil }
         var cache: CVMetalTextureCache?
         guard CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, metal, nil, &cache) == kCVReturnSuccess,
               let cache else { return nil }
@@ -47,7 +46,7 @@ final class ScrcpyFrameStream {
         self.textureCache = cache
 
         DispatchQueue.global(qos: .userInteractive).async {
-            self.runLoop(server: info)
+            self.runLoop()
         }
     }
 
@@ -63,18 +62,15 @@ final class ScrcpyFrameStream {
     func stop() {
         lock.lock()
         stopped = true
-        let fd = socketFD
-        socketFD = -1
+        if socketFD >= 0 {
+            Darwin.shutdown(socketFD, SHUT_RDWR)
+        }
         let proc = serverProcess
         serverProcess = nil
         let port = forwardedPort
         forwardedPort = nil
         lock.unlock()
 
-        if fd >= 0 {
-            Darwin.shutdown(fd, SHUT_RDWR)
-            Darwin.close(fd)
-        }
         if let proc, proc.isRunning {
             proc.terminate()
         }
@@ -158,7 +154,7 @@ final class ScrcpyFrameStream {
 
     // MARK: - Streaming loop
 
-    private func runLoop(server: ServerInfo) {
+    private func runLoop() {
         defer {
             cleanupDecoder()
             lock.lock()
@@ -167,15 +163,18 @@ final class ScrcpyFrameStream {
             stop()
         }
 
-        let remoteJar = "/data/local/tmp/leaf-scrcpy-server.jar"
-        guard Self.runCommand(adb, ["-s", serial, "push", server.path, remoteJar]) != nil,
-              let port = Self.allocateFreePort() else { return }
-
+        guard let server = Self.findServer(), !server.version.isEmpty,
+              server.version.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0)
+                  || (97...122).contains($0) || [43, 45, 46, 95].contains($0) }) else { return }
         let scid = String(format: "%08x", UInt32.random(in: 1...0x7fff_ffff))
+        let remoteJar = "/data/local/tmp/leaf-scrcpy-\(scid).jar"
+        defer { _ = Self.runCommand(adb, ["-s", serial, "shell", "rm", "-f", remoteJar]) }
+        guard Self.runCommand(adb, ["-s", serial, "push", server.path, remoteJar]) != nil else { return }
+
         let socketName = "localabstract:scrcpy_\(scid)"
-        guard Self.runCommand(adb, ["-s", serial, "forward", "tcp:\(port)", socketName]) != nil else {
-            return
-        }
+        guard let forwarded = Self.runCommand(adb, ["-s", serial, "forward", "tcp:0", socketName]),
+              let port = UInt16(String(decoding: forwarded, as: UTF8.self)
+                  .trimmingCharacters(in: .whitespacesAndNewlines)), port > 0 else { return }
 
         lock.lock()
         if stopped {
@@ -221,27 +220,27 @@ final class ScrcpyFrameStream {
         lock.unlock()
 
         guard let fd = connectWithHandshake(port: port, process: proc) else { return }
+        defer {
+            lock.lock()
+            socketFD = -1
+            Darwin.close(fd)
+            lock.unlock()
+        }
 
         lock.lock()
         if stopped {
             lock.unlock()
-            Darwin.close(fd)
             return
         }
         socketFD = fd
         lock.unlock()
 
-        // Codec metadata header:
-        // - scrcpy 2.x/3.x: [4B codec_id][4B width][4B height] (12 bytes)
-        // - scrcpy 5.x:     [4B codec_id][4B flags (bit 31 set)][4B width][4B height] (16 bytes)
-        guard let codecHeader = readExactly(fd: fd, count: 12) else { return }
-        let codecId = loadUInt32BE(codecHeader, offset: 0)
-        // "h264" = 0x68323634
-        guard codecId == 0x68323634 else { return }
-        let word1 = loadUInt32BE(codecHeader, offset: 4)
-        if (word1 & 0x8000_0000) != 0 {
-            guard readExactly(fd: fd, count: 4) != nil else { return }
-        }
+        // Older servers send width and height after the codec ID.
+        // scrcpy 5 sends a session header here and after a resize or rotation.
+        guard let codec = readExactly(fd: fd, count: 4), loadUInt32BE(codec, offset: 0) == 0x68323634,
+              let initial = readExactly(fd: fd, count: 8) else { return }
+        let sessionHeaders = loadUInt32BE(initial, offset: 0) & 0x8000_0000 != 0
+        if sessionHeaders, readExactly(fd: fd, count: 4) == nil { return }
 
         lock.lock()
         connected = true
@@ -250,10 +249,11 @@ final class ScrcpyFrameStream {
         while true {
             guard let header = readExactly(fd: fd, count: 12) else { return }
             let ptsAndFlags = loadUInt64BE(header, offset: 0)
+            if sessionHeaders && ptsAndFlags & (1 << 63) != 0 { continue }
             let packetSize = Int(loadUInt32BE(header, offset: 8))
             guard packetSize > 0, packetSize <= 16 * 1024 * 1024,
                   let payload = readExactly(fd: fd, count: packetSize) else { return }
-            let pts = ptsAndFlags & 0x3fff_ffff_ffff_ffff
+            let pts = ptsAndFlags & (sessionHeaders ? 0x1fff_ffff_ffff_ffff : 0x3fff_ffff_ffff_ffff)
             handlePacket(payload, ptsUs: pts)
         }
     }
@@ -278,8 +278,16 @@ final class ScrcpyFrameStream {
                     Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
                 }
             }
-            if connected, let dummy = readExactly(fd: fd, count: 1), dummy.count == 1 {
-                return fd
+            let remaining = max(0.001, limit - ProcessInfo.processInfo.systemUptime)
+            var timeout = timeval(tv_sec: 0, tv_usec: Int32(min(remaining, 0.25) * 1_000_000))
+            if connected, setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout,
+                                    socklen_t(MemoryLayout<timeval>.size)) == 0,
+               readExactly(fd: fd, count: 1) == Data([0]) {
+                timeout = timeval()
+                if setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout,
+                              socklen_t(MemoryLayout<timeval>.size)) == 0 {
+                    return fd
+                }
             }
             Darwin.close(fd)
             Thread.sleep(forTimeInterval: 0.05)
@@ -301,31 +309,6 @@ final class ScrcpyFrameStream {
             return true
         }
         return ok ? data : nil
-    }
-
-    private static func allocateFreePort() -> UInt16? {
-        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { return nil }
-        defer { Darwin.close(fd) }
-        var addr = sockaddr_in()
-        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = 0
-        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
-        let bound = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
-            }
-        }
-        guard bound else { return nil }
-        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
-        let named = withUnsafeMutablePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.getsockname(fd, $0, &len) == 0
-            }
-        }
-        guard named else { return nil }
-        return UInt16(bigEndian: addr.sin_port)
     }
 
     private func loadUInt32BE(_ data: Data, offset: Int) -> UInt32 {
