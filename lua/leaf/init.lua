@@ -390,8 +390,8 @@ exit "$status"
   local PLATFORMS = {
     { id = "ios", title = "iOS", icon = "iphone", noun = "iPhone simulator",
       missing = "Create an iPhone Duo, iPhone 18 Pro Max or iPhone 17 Pro Max in Xcode" },
-    { id = "android", title = "Android", icon = "smartphone", noun = "Android emulator",
-      missing = "Create a phone in Android Studio’s Device Manager" },
+    { id = "android", title = "Android", icon = "smartphone", noun = "Android device",
+      missing = "Connect a phone with ADB or create one in Android Studio’s Device Manager" },
   }
 
   local function platform_of(item)
@@ -438,14 +438,14 @@ exit "$status"
     if platform == nil then return nil end
     local devices = by_platform[platform.id]
     if #devices == 0 then
-      error("leaf: no " .. platform.noun .. " is installed. " .. platform.missing
+      error("leaf: no " .. platform.noun .. " found. " .. platform.missing
         .. ", then run Leaf: Open Simulator… again.", 0)
     end
     if #devices == 1 then return devices[1].id end
     local picked
     picked, reason = ask{
-      title = "Open " .. platform.title .. " simulator",
-      placeholder = "Search " .. platform.title .. " simulators",
+      title = "Open " .. platform.noun,
+      placeholder = "Search " .. platform.noun .. "s",
       items = devices,
     }
     if reason == "fallback" then error("leaf: " .. fail, 0) end

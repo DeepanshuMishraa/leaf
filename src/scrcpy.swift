@@ -136,6 +136,16 @@ final class ScrcpyFrameStream {
         var buttons = UInt32(0).bigEndian
         withUnsafeBytes(of: &buttons) { packet.append(contentsOf: $0) }
 
+        return writeControlPacket(packet)
+    }
+
+    /// Sends a 2-byte `SC_CONTROL_MSG_TYPE_SET_DISPLAY_POWER` packet (type 10).
+    @discardableResult
+    func setDisplayPower(on: Bool) -> Bool {
+        writeControlPacket(Data([10, on ? 1 : 0]))
+    }
+
+    private func writeControlPacket(_ packet: Data) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         let fd = controlFD
@@ -269,9 +279,10 @@ final class ScrcpyFrameStream {
         forwardedPort = port
         lock.unlock()
 
+        let env = ProcessInfo.processInfo.environment
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: adb)
-        let shellCmd = [
+        var serverArgs = [
             "CLASSPATH=\(remoteJar)",
             "app_process", "/", "com.genymobile.scrcpy.Server", server.version,
             "scid=\(scid)",
@@ -284,7 +295,27 @@ final class ScrcpyFrameStream {
             "send_frame_meta=true",
             "video_codec=h264",
             "max_fps=60",
-        ].joined(separator: " ")
+        ]
+        if env["LEAF_SIM_SCRCPY_STAY_AWAKE"] == "1" {
+            serverArgs.append("stay_awake=true")
+        }
+        if let rawTimeout = env["LEAF_SIM_SCRCPY_SCREEN_OFF_TIMEOUT"],
+           let millis = Int32(rawTimeout), millis >= 0 {
+            serverArgs.append("screen_off_timeout=\(millis)")
+        }
+        if env["LEAF_SIM_SCRCPY_POWER_OFF_ON_CLOSE"] == "1" {
+            serverArgs.append("power_off_on_close=true")
+        }
+        if let extra = env["LEAF_SIM_SCRCPY_ARGS"] {
+            for line in extra.split(separator: "\n") {
+                let arg = String(line)
+                if !arg.isEmpty, arg.contains("="),
+                   arg.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "_.:,-=".contains($0)) }) {
+                    serverArgs.append(arg)
+                }
+            }
+        }
+        let shellCmd = serverArgs.joined(separator: " ")
         proc.arguments = ["-s", serial, "shell", shellCmd]
         proc.standardInput = FileHandle.nullDevice
         proc.standardOutput = FileHandle.nullDevice
@@ -345,6 +376,9 @@ final class ScrcpyFrameStream {
         lock.lock()
         connected = true
         lock.unlock()
+        if env["LEAF_SIM_SCRCPY_TURN_SCREEN_OFF"] == "1" {
+            setDisplayPower(on: false)
+        }
 
         while true {
             guard let header = readExactly(fd: fd, count: 12) else { return }

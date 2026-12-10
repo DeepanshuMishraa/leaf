@@ -116,14 +116,86 @@ fn check_agents(agents: &[AgentConfig]) -> Result<(), String> {
     Ok(())
 }
 
-/// `[simulator]`: the iOS Simulator pane, on macOS. `leaf sim install`
+/// `[simulator]`: the iOS/Android simulator pane, on macOS. `leaf sim install`
 /// downloads its models and turns it on; Rex's palette offers it only then.
-#[derive(Debug, Default, Clone, Copy, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SimulatorConfig {
     pub enabled: bool,
     /// Draw a flat 2D screen instead of a 3D phone model (`--2d` / `--flat`).
     pub flat: bool,
+    /// Keep Android devices awake while plugged in (scrcpy `stay_awake=true`).
+    pub stay_awake: bool,
+    /// Turn the physical Android screen off while mirroring (scrcpy `-S`).
+    pub turn_screen_off: bool,
+    /// Override Android screen-off timeout in seconds while connected, restored on exit.
+    pub screen_off_timeout: Option<u64>,
+    /// Turn the Android device screen off when closing the pane (`power_off_on_close=true`).
+    pub power_off_on_close: bool,
+    /// Extra `key=value` options passed to `com.genymobile.scrcpy.Server`.
+    pub scrcpy_args: Vec<String>,
+}
+
+impl SimulatorConfig {
+    // scrcpy parses the timeout in milliseconds as a Java int.
+    pub(crate) const MAX_SCREEN_OFF_SECONDS: u64 = i32::MAX as u64 / 1000;
+
+    pub(crate) fn check_scrcpy_arg(arg: &str) -> Result<(), String> {
+        let (key, value) = arg.split_once('=').unwrap_or_default();
+        if key.is_empty()
+            || value.is_empty()
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.:,-".contains(&b))
+        {
+            return Err(format!(
+                "invalid scrcpy argument `{arg}`. Use key=value with ASCII letters, digits or punctuation supported by leaf."
+            ));
+        }
+        if matches!(
+            key,
+            "scid"
+                | "tunnel_forward"
+                | "video"
+                | "audio"
+                | "control"
+                | "clipboard_autosync"
+                | "video_codec"
+                | "send_device_meta"
+                | "send_dummy_byte"
+                | "send_frame_meta"
+                | "send_codec_meta"
+                | "send_stream_meta"
+                | "raw_stream"
+                | "cleanup"
+                | "stay_awake"
+                | "power_off_on_close"
+                | "screen_off_timeout"
+        ) {
+            return Err(format!(
+                "leaf manages the scrcpy option `{key}`. Remove it from the extra arguments."
+            ));
+        }
+        Ok(())
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if self
+            .screen_off_timeout
+            .is_some_and(|seconds| seconds > Self::MAX_SCREEN_OFF_SECONDS)
+        {
+            return Err(format!(
+                "simulator.screen_off_timeout must be at most {} seconds",
+                Self::MAX_SCREEN_OFF_SECONDS
+            ));
+        }
+        self.scrcpy_args
+            .iter()
+            .try_for_each(|arg| Self::check_scrcpy_arg(arg))
+    }
 }
 
 /// `[links]`: where `leaf rex links` opens a Markdown path `cmd`-clicked in Rex.
@@ -463,6 +535,7 @@ pub fn load() -> Result<Config, ConfigFailed> {
     };
     let config: Config = toml::from_str(&text).map_err(|error| failed(error.to_string()))?;
     config.reader.check().map_err(failed)?;
+    config.simulator.check().map_err(failed)?;
     config.translate_engine().map_err(failed)?;
     if !(outline::SIDEBAR_MIN..=outline::SIDEBAR_MAX).contains(&config.outline.width) {
         return Err(failed(format!(
@@ -507,6 +580,28 @@ impl KeysConfig {
 #[cfg(test)]
 mod tests {
     use super::{Config, simulator_enabled_in, table_name, with_simulator_enabled};
+
+    #[test]
+    fn simulator_rejects_timeouts_beyond_scrcpy_range_and_protocol_overrides() {
+        use super::SimulatorConfig;
+
+        let mut simulator = SimulatorConfig {
+            screen_off_timeout: Some(SimulatorConfig::MAX_SCREEN_OFF_SECONDS),
+            scrcpy_args: vec!["max_fps=30".into()],
+            ..SimulatorConfig::default()
+        };
+        assert!(simulator.check().is_ok());
+        simulator.screen_off_timeout = Some(SimulatorConfig::MAX_SCREEN_OFF_SECONDS + 1);
+        assert!(
+            simulator
+                .check()
+                .unwrap_err()
+                .contains("screen_off_timeout")
+        );
+        simulator.screen_off_timeout = None;
+        simulator.scrcpy_args.push("control=false".into());
+        assert!(simulator.check().unwrap_err().contains("leaf manages"));
+    }
 
     #[test]
     fn custom_agents_validate_executable_names_and_prompt_arguments() {
