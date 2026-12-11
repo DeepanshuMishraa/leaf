@@ -597,15 +597,30 @@ struct ProtocolKey {
     visible_cols: u16,
 }
 
-/// What is marked on a row besides its own styling: the selection, the
-/// search's matches on its page, and the match the reader is on.
 #[derive(Clone, Copy)]
 struct PendingAnchor {
     page: usize,
     offset: usize,
-    text: usize,
+    target: AnchorTarget,
 }
 
+#[derive(Clone, Copy)]
+enum AnchorTarget {
+    Text { offset: usize, screen_row: usize },
+    Figure { index: usize, row: usize },
+}
+
+impl AnchorTarget {
+    fn text(offset: usize) -> Self {
+        Self::Text {
+            offset,
+            screen_row: 0,
+        }
+    }
+}
+
+/// What is marked on a row besides its own styling: the selection, the
+/// search's matches on its page, and the match the reader is on.
 #[derive(Clone, Copy)]
 struct Marks<'a> {
     selection: Option<(TextPos, TextPos)>,
@@ -1032,7 +1047,7 @@ impl App {
                 options_anchor.map(|text| PendingAnchor {
                     page: 0,
                     offset: 0,
-                    text,
+                    target: AnchorTarget::text(text),
                 })
             },
             reported_scroll: None,
@@ -1084,7 +1099,7 @@ impl App {
             self.anchor = Some(PendingAnchor {
                 page: self.current,
                 offset: self.offset,
-                text,
+                target: AnchorTarget::text(text),
             });
         }
         self.laid.clear();
@@ -1702,8 +1717,57 @@ impl App {
             self.anchor = Some(PendingAnchor {
                 page: self.current,
                 offset: self.offset,
-                text: self.top_anchor(),
+                target: AnchorTarget::text(self.top_anchor()),
             });
+        }
+    }
+
+    /// Cell-size changes reflow figures even on paged documents. Figure rows
+    /// have no text offsets, so use the figure's order on the page.
+    fn hold_image_anchor(&mut self) {
+        if self.anchor.is_some() || self.doc.source.is_picture() {
+            return;
+        }
+        let Some(layout) = self.laid.get(&self.current) else {
+            return;
+        };
+        let Some(top) = self.offset.checked_sub(self.prefix(self.current)) else {
+            return;
+        };
+        let laid = &layout.laid;
+        let target = laid
+            .figures
+            .iter()
+            .enumerate()
+            .find_map(|(index, figure)| {
+                let row = top.checked_sub(figure.top)?;
+                (row < usize::from(figure.rows)).then_some(AnchorTarget::Figure { index, row })
+            })
+            .or_else(|| {
+                Self::first_text_anchor(laid, top).map(|(row, offset)| AnchorTarget::Text {
+                    offset,
+                    screen_row: row - top,
+                })
+            });
+        self.anchor = target.map(|target| PendingAnchor {
+            page: self.current,
+            offset: self.offset,
+            target,
+        });
+    }
+
+    fn restore_anchor(&mut self, target: AnchorTarget) {
+        match target {
+            AnchorTarget::Text { offset, screen_row } => {
+                self.scroll_to_anchor(offset);
+                self.offset = self.offset.saturating_sub(screen_row);
+            }
+            AnchorTarget::Figure { index, row } => {
+                if let Some(figure) = self.laid(self.current).figures.get(index) {
+                    let row = row.min(usize::from(figure.rows).saturating_sub(1));
+                    self.offset = self.prefix(self.current) + figure.top + row;
+                }
+            }
         }
     }
 
@@ -2010,7 +2074,7 @@ impl App {
                 self.anchor = Some(PendingAnchor {
                     page: self.current,
                     offset: self.offset,
-                    text: self.top_anchor(),
+                    target: AnchorTarget::text(self.top_anchor()),
                 });
             }
             self.width = width;
@@ -2023,7 +2087,7 @@ impl App {
             }
         }
         self.view_height = view_height;
-        let anchor = self.anchor.take().map(|pending| pending.text);
+        let anchor = self.anchor.take().map(|pending| pending.target);
         let picture = self
             .picture_position
             .take()
@@ -2033,7 +2097,7 @@ impl App {
         } else if let Some(position) = picture {
             self.restore_picture_position(position);
         } else if let Some(anchor) = anchor {
-            self.scroll_to_anchor(anchor);
+            self.restore_anchor(anchor);
         }
         self.offset = match self.mode {
             Mode::Paged => self.offset.min(self.max_offset()),
@@ -2667,7 +2731,9 @@ impl App {
         self.screen_width = width;
         self.repaint = true;
         if let Ok(window) = crossterm::terminal::window_size() {
-            if let Some(cell) = Self::cell_pixels(&window)
+            let cell = Self::cell_pixels(&window);
+            self.observe_image_window(window);
+            if let Some(cell) = cell
                 && self.font_cell != readertext::raster_cell(cell)
             {
                 if self.reader_font.is_some() {
@@ -2675,7 +2741,6 @@ impl App {
                 }
                 self.font_cell = readertext::raster_cell(cell);
             }
-            self.observe_image_window(window);
         }
         if let Some(kitty) = &mut self.kitty {
             kitty.reset();
@@ -4875,7 +4940,7 @@ impl App {
                 self.terminal_zoom *= f64::from(cell.1) / f64::from(old_cell.1);
                 self.terminal_zoom = self.terminal_zoom.clamp(0.25, 6.0);
             }
-            self.hold_anchor();
+            self.hold_image_anchor();
             self.relayout_images();
         }
         self.image_window = Some(window);
@@ -7088,7 +7153,11 @@ mod tests {
 
     impl crate::doc::Source for Pictured {
         fn page(&self, _: usize) -> Rc<str> {
-            "Before\n\n![](leaf-image:square)\n\nAfter".into()
+            format!(
+                "Before\n\n![](leaf-image:square)\n\nAfter\n\n{}",
+                "More text.\n\n".repeat(30)
+            )
+            .into()
         }
         fn image_size(&self, _: &str) -> Option<(u32, u32)> {
             Some((160, 80))
@@ -7231,6 +7300,63 @@ mod tests {
         // The figure covers 20 columns and 5 rows, now of 20 by 40 pixels.
         let settled = uploaded_at(&mut s, 20, 40);
         assert!(settled.contains("s=400,v=200,"), "{settled:?}");
+    }
+
+    fn resize_figure_cells(screen: &mut Screen, width: u16, height: u16) -> String {
+        screen.app.observe_image_window(WindowSize {
+            columns: 120,
+            rows: 30,
+            width: 120 * width,
+            height: 30 * height,
+        });
+        screen.draw()
+    }
+
+    #[test]
+    fn cell_resize_keeps_the_top_of_the_viewport_inside_a_figure() {
+        let doc = Doc {
+            title: "Markdown".into(),
+            page_count: None,
+            bookmarks: Vec::new(),
+            source: Box::new(Pictured),
+        };
+        let mut s = Screen::new(doc, 120, 30, ViewerOptions::default());
+        s.app.kitty = Some(Kitty::default());
+        resize_figure_cells(&mut s, 8, 16);
+        let top = s.app.laid(0).figures[0].top + s.app.prefix(0);
+        s.app.scroll_by((top + 2) as isize);
+        s.draw();
+        assert_eq!(s.app.offset, top + 2);
+
+        resize_figure_cells(&mut s, 20, 40);
+        assert_eq!(s.app.offset, top + 2);
+
+        resize_figure_cells(&mut s, 4, 32);
+        assert_eq!(s.app.laid(0).figures[0].rows, 1);
+        assert_eq!(s.app.offset, top);
+    }
+
+    #[test]
+    fn cell_resize_keeps_paged_text_below_a_resized_figure_in_place() {
+        let doc = Doc {
+            title: "Book".into(),
+            page_count: Some(1),
+            bookmarks: Vec::new(),
+            source: Box::new(Pictured),
+        };
+        let mut s = Screen::new(doc, 120, 30, ViewerOptions::default());
+        s.app.kitty = Some(Kitty::default());
+        resize_figure_cells(&mut s, 8, 16);
+        assert_eq!(s.app.mode, Mode::Paged);
+        let laid = s.app.laid(0);
+        assert_eq!(laid.figures[0].rows, 5);
+        let after = laid.text.iter().position(|&c| c == 'A').unwrap();
+        s.app.scroll_to_anchor(after);
+        assert_eq!(s.draw().lines().next().unwrap().trim(), "After");
+
+        let resized = resize_figure_cells(&mut s, 10, 16);
+        assert_eq!(s.app.laid(0).figures[0].rows, 6);
+        assert_eq!(resized.lines().next().unwrap().trim(), "After");
     }
 
     #[test]
