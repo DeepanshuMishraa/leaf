@@ -1149,6 +1149,13 @@ impl App {
         if let Some(translator) = &self.translator {
             translator.cancel();
         }
+        // Figure indices belong to the old document. Keep the current row instead.
+        if self
+            .anchor
+            .is_some_and(|anchor| matches!(anchor.target, AnchorTarget::Figure { .. }))
+        {
+            self.anchor = None;
+        }
         self.doc = doc;
         if let Some(look) = self.shown_as {
             self.doc.source.set_look(look);
@@ -7357,6 +7364,52 @@ mod tests {
         let resized = resize_figure_cells(&mut s, 10, 16);
         assert_eq!(s.app.laid(0).figures[0].rows, 6);
         assert_eq!(resized.lines().next().unwrap().trim(), "After");
+    }
+
+    #[test]
+    fn live_reload_discards_a_pending_figure_anchor() {
+        let dir = picture_folder(&["a.bmp", "b.bmp", "new.bmp"], "resize-reload");
+        let path = dir.join("note.md");
+        let markdown = format!(
+            "Before\n\n![](a.bmp)\n\n![](b.bmp)\n\n{}",
+            "More text.\n\n".repeat(30)
+        );
+        std::fs::write(&path, &markdown).unwrap();
+        let mut s = Screen::new(
+            crate::load_file(&path).unwrap(),
+            120,
+            30,
+            ViewerOptions {
+                watch: Some(Watch::live(path.clone())),
+                ..ViewerOptions::default()
+            },
+        );
+        s.app.kitty = Some(Kitty::default());
+        resize_figure_cells(&mut s, 8, 16);
+        let offset = s.app.laid(0).figures[1].top + s.app.prefix(0);
+        s.app.scroll_by(offset as isize);
+        s.draw();
+
+        s.app.observe_image_window(WindowSize {
+            columns: 120,
+            rows: 30,
+            width: 120 * 20,
+            height: 30 * 40,
+        });
+        assert!(matches!(
+            s.app.anchor.map(|anchor| anchor.target),
+            Some(AnchorTarget::Figure { index: 1, .. })
+        ));
+
+        std::fs::write(&path, format!("![](new.bmp)\n\nAdded text.\n\n{markdown}")).unwrap();
+        std::thread::sleep(crate::doc::LIVE_TICK);
+        assert!(s.app.reload());
+        s.draw();
+        let laid = s.app.laid(0);
+        assert_eq!(laid.figures.len(), 3);
+        assert_ne!(laid.figures[1].top + s.app.prefix(0), offset);
+        assert_eq!(s.app.offset, offset);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
