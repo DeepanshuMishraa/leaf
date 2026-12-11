@@ -597,15 +597,30 @@ struct ProtocolKey {
     visible_cols: u16,
 }
 
-/// What is marked on a row besides its own styling: the selection, the
-/// search's matches on its page, and the match the reader is on.
 #[derive(Clone, Copy)]
 struct PendingAnchor {
     page: usize,
     offset: usize,
-    text: usize,
+    target: AnchorTarget,
 }
 
+#[derive(Clone, Copy)]
+enum AnchorTarget {
+    Text { offset: usize, screen_row: usize },
+    Figure { index: usize, row: usize },
+}
+
+impl AnchorTarget {
+    fn text(offset: usize) -> Self {
+        Self::Text {
+            offset,
+            screen_row: 0,
+        }
+    }
+}
+
+/// What is marked on a row besides its own styling: the selection, the
+/// search's matches on its page, and the match the reader is on.
 #[derive(Clone, Copy)]
 struct Marks<'a> {
     selection: Option<(TextPos, TextPos)>,
@@ -1032,7 +1047,7 @@ impl App {
                 options_anchor.map(|text| PendingAnchor {
                     page: 0,
                     offset: 0,
-                    text,
+                    target: AnchorTarget::text(text),
                 })
             },
             reported_scroll: None,
@@ -1084,7 +1099,7 @@ impl App {
             self.anchor = Some(PendingAnchor {
                 page: self.current,
                 offset: self.offset,
-                text,
+                target: AnchorTarget::text(text),
             });
         }
         self.laid.clear();
@@ -1133,6 +1148,13 @@ impl App {
         self.hold_anchor();
         if let Some(translator) = &self.translator {
             translator.cancel();
+        }
+        // Figure indices belong to the old document. Keep the current row instead.
+        if self
+            .anchor
+            .is_some_and(|anchor| matches!(anchor.target, AnchorTarget::Figure { .. }))
+        {
+            self.anchor = None;
         }
         self.doc = doc;
         if let Some(look) = self.shown_as {
@@ -1702,8 +1724,57 @@ impl App {
             self.anchor = Some(PendingAnchor {
                 page: self.current,
                 offset: self.offset,
-                text: self.top_anchor(),
+                target: AnchorTarget::text(self.top_anchor()),
             });
+        }
+    }
+
+    /// Cell-size changes reflow figures even on paged documents. Figure rows
+    /// have no text offsets, so use the figure's order on the page.
+    fn hold_image_anchor(&mut self) {
+        if self.anchor.is_some() || self.doc.source.is_picture() {
+            return;
+        }
+        let Some(layout) = self.laid.get(&self.current) else {
+            return;
+        };
+        let Some(top) = self.offset.checked_sub(self.prefix(self.current)) else {
+            return;
+        };
+        let laid = &layout.laid;
+        let target = laid
+            .figures
+            .iter()
+            .enumerate()
+            .find_map(|(index, figure)| {
+                let row = top.checked_sub(figure.top)?;
+                (row < usize::from(figure.rows)).then_some(AnchorTarget::Figure { index, row })
+            })
+            .or_else(|| {
+                Self::first_text_anchor(laid, top).map(|(row, offset)| AnchorTarget::Text {
+                    offset,
+                    screen_row: row - top,
+                })
+            });
+        self.anchor = target.map(|target| PendingAnchor {
+            page: self.current,
+            offset: self.offset,
+            target,
+        });
+    }
+
+    fn restore_anchor(&mut self, target: AnchorTarget) {
+        match target {
+            AnchorTarget::Text { offset, screen_row } => {
+                self.scroll_to_anchor(offset);
+                self.offset = self.offset.saturating_sub(screen_row);
+            }
+            AnchorTarget::Figure { index, row } => {
+                if let Some(figure) = self.laid(self.current).figures.get(index) {
+                    let row = row.min(usize::from(figure.rows).saturating_sub(1));
+                    self.offset = self.prefix(self.current) + figure.top + row;
+                }
+            }
         }
     }
 
@@ -2010,7 +2081,7 @@ impl App {
                 self.anchor = Some(PendingAnchor {
                     page: self.current,
                     offset: self.offset,
-                    text: self.top_anchor(),
+                    target: AnchorTarget::text(self.top_anchor()),
                 });
             }
             self.width = width;
@@ -2023,7 +2094,7 @@ impl App {
             }
         }
         self.view_height = view_height;
-        let anchor = self.anchor.take().map(|pending| pending.text);
+        let anchor = self.anchor.take().map(|pending| pending.target);
         let picture = self
             .picture_position
             .take()
@@ -2033,7 +2104,7 @@ impl App {
         } else if let Some(position) = picture {
             self.restore_picture_position(position);
         } else if let Some(anchor) = anchor {
-            self.scroll_to_anchor(anchor);
+            self.restore_anchor(anchor);
         }
         self.offset = match self.mode {
             Mode::Paged => self.offset.min(self.max_offset()),
@@ -2667,7 +2738,9 @@ impl App {
         self.screen_width = width;
         self.repaint = true;
         if let Ok(window) = crossterm::terminal::window_size() {
-            if let Some(cell) = Self::cell_pixels(&window)
+            let cell = Self::cell_pixels(&window);
+            self.observe_image_window(window);
+            if let Some(cell) = cell
                 && self.font_cell != readertext::raster_cell(cell)
             {
                 if self.reader_font.is_some() {
@@ -2675,7 +2748,6 @@ impl App {
                 }
                 self.font_cell = readertext::raster_cell(cell);
             }
-            self.observe_image_window(window);
         }
         if let Some(kitty) = &mut self.kitty {
             kitty.reset();
@@ -4841,14 +4913,17 @@ impl App {
         ))
     }
 
+    /// A cell's size in pixels, as the terminal last reported it. The size
+    /// asked for at startup goes stale: a pane that has just opened answers
+    /// with a placeholder until its window lays it out, and figures drawn
+    /// for that size reach the screen stretched and soft.
     fn image_cell(&self) -> (u16, u16) {
-        if self.image_controls()
-            && let Some(cell) = self.image_window.as_ref().and_then(Self::cell_pixels)
-        {
-            cell
-        } else {
-            let font = self.picker.font_size();
-            (font.width, font.height)
+        match self.image_window.as_ref().and_then(Self::cell_pixels) {
+            Some(cell) => cell,
+            None => {
+                let font = self.picker.font_size();
+                (font.width, font.height)
+            }
         }
     }
 
@@ -4859,20 +4934,20 @@ impl App {
         let Some(cell) = Self::cell_pixels(&window) else {
             return;
         };
-        if self.image_controls()
-            && let Some(previous) = self.image_window.as_ref()
-            && let Some(old_cell) = Self::cell_pixels(previous)
-            && old_cell != cell
-        {
+        if self.image_cell() != cell {
             // Rex's Cmd zoom changes the grid while the pane stays the same
             // size in pixels, give or take one cell of rounding at each edge.
-            if window.width.abs_diff(previous.width) <= cell.0.max(old_cell.0).saturating_mul(2)
+            if self.image_controls()
+                && let Some(previous) = self.image_window.as_ref()
+                && let Some(old_cell) = Self::cell_pixels(previous)
+                && window.width.abs_diff(previous.width) <= cell.0.max(old_cell.0).saturating_mul(2)
                 && window.height.abs_diff(previous.height)
                     <= cell.1.max(old_cell.1).saturating_mul(2)
             {
                 self.terminal_zoom *= f64::from(cell.1) / f64::from(old_cell.1);
                 self.terminal_zoom = self.terminal_zoom.clamp(0.25, 6.0);
             }
+            self.hold_image_anchor();
             self.relayout_images();
         }
         self.image_window = Some(window);
@@ -7085,7 +7160,11 @@ mod tests {
 
     impl crate::doc::Source for Pictured {
         fn page(&self, _: usize) -> Rc<str> {
-            "Before\n\n![](leaf-image:square)\n\nAfter".into()
+            format!(
+                "Before\n\n![](leaf-image:square)\n\nAfter\n\n{}",
+                "More text.\n\n".repeat(30)
+            )
+            .into()
         }
         fn image_size(&self, _: &str) -> Option<(u32, u32)> {
             Some((160, 80))
@@ -7191,6 +7270,146 @@ mod tests {
             before, after,
             "the figure kept an id the terminal may have dropped"
         );
+    }
+
+    #[test]
+    fn a_figure_is_drawn_for_the_cell_size_the_pane_settles_on() {
+        let doc = Doc {
+            title: "Book".into(),
+            page_count: Some(1),
+            bookmarks: Vec::new(),
+            source: Box::new(Pictured),
+        };
+        let mut s = Screen::new(doc, 120, 30, ViewerOptions::default());
+        s.app.kitty = Some(Kitty::default());
+        s.app.protocols.clear();
+        let uploaded_at = |s: &mut Screen, cell_width: u16, cell_height: u16| {
+            s.app.observe_image_window(WindowSize {
+                columns: 120,
+                rows: 30,
+                width: 120 * cell_width,
+                height: 30 * cell_height,
+            });
+            s.draw();
+            let mut sent = Vec::new();
+            let placements = s.app.placements.clone();
+            s.app
+                .kitty
+                .as_mut()
+                .unwrap()
+                .flush(&mut sent, &placements)
+                .unwrap();
+            String::from_utf8_lossy(&sent).into_owned()
+        };
+        // A pane that has just opened reports a placeholder cell.
+        let early = uploaded_at(&mut s, 8, 16);
+        assert!(early.contains("s=160,v=80,"), "{early:?}");
+        // The figure covers 20 columns and 5 rows, now of 20 by 40 pixels.
+        let settled = uploaded_at(&mut s, 20, 40);
+        assert!(settled.contains("s=400,v=200,"), "{settled:?}");
+    }
+
+    fn resize_figure_cells(screen: &mut Screen, width: u16, height: u16) -> String {
+        screen.app.observe_image_window(WindowSize {
+            columns: 120,
+            rows: 30,
+            width: 120 * width,
+            height: 30 * height,
+        });
+        screen.draw()
+    }
+
+    #[test]
+    fn cell_resize_keeps_the_top_of_the_viewport_inside_a_figure() {
+        let doc = Doc {
+            title: "Markdown".into(),
+            page_count: None,
+            bookmarks: Vec::new(),
+            source: Box::new(Pictured),
+        };
+        let mut s = Screen::new(doc, 120, 30, ViewerOptions::default());
+        s.app.kitty = Some(Kitty::default());
+        resize_figure_cells(&mut s, 8, 16);
+        let top = s.app.laid(0).figures[0].top + s.app.prefix(0);
+        s.app.scroll_by((top + 2) as isize);
+        s.draw();
+        assert_eq!(s.app.offset, top + 2);
+
+        resize_figure_cells(&mut s, 20, 40);
+        assert_eq!(s.app.offset, top + 2);
+
+        resize_figure_cells(&mut s, 4, 32);
+        assert_eq!(s.app.laid(0).figures[0].rows, 1);
+        assert_eq!(s.app.offset, top);
+    }
+
+    #[test]
+    fn cell_resize_keeps_paged_text_below_a_resized_figure_in_place() {
+        let doc = Doc {
+            title: "Book".into(),
+            page_count: Some(1),
+            bookmarks: Vec::new(),
+            source: Box::new(Pictured),
+        };
+        let mut s = Screen::new(doc, 120, 30, ViewerOptions::default());
+        s.app.kitty = Some(Kitty::default());
+        resize_figure_cells(&mut s, 8, 16);
+        assert_eq!(s.app.mode, Mode::Paged);
+        let laid = s.app.laid(0);
+        assert_eq!(laid.figures[0].rows, 5);
+        let after = laid.text.iter().position(|&c| c == 'A').unwrap();
+        s.app.scroll_to_anchor(after);
+        assert_eq!(s.draw().lines().next().unwrap().trim(), "After");
+
+        let resized = resize_figure_cells(&mut s, 10, 16);
+        assert_eq!(s.app.laid(0).figures[0].rows, 6);
+        assert_eq!(resized.lines().next().unwrap().trim(), "After");
+    }
+
+    #[test]
+    fn live_reload_discards_a_pending_figure_anchor() {
+        let dir = picture_folder(&["a.bmp", "b.bmp", "new.bmp"], "resize-reload");
+        let path = dir.join("note.md");
+        let markdown = format!(
+            "Before\n\n![](a.bmp)\n\n![](b.bmp)\n\n{}",
+            "More text.\n\n".repeat(30)
+        );
+        std::fs::write(&path, &markdown).unwrap();
+        let mut s = Screen::new(
+            crate::load_file(&path).unwrap(),
+            120,
+            30,
+            ViewerOptions {
+                watch: Some(Watch::live(path.clone())),
+                ..ViewerOptions::default()
+            },
+        );
+        s.app.kitty = Some(Kitty::default());
+        resize_figure_cells(&mut s, 8, 16);
+        let offset = s.app.laid(0).figures[1].top + s.app.prefix(0);
+        s.app.scroll_by(offset as isize);
+        s.draw();
+
+        s.app.observe_image_window(WindowSize {
+            columns: 120,
+            rows: 30,
+            width: 120 * 20,
+            height: 30 * 40,
+        });
+        assert!(matches!(
+            s.app.anchor.map(|anchor| anchor.target),
+            Some(AnchorTarget::Figure { index: 1, .. })
+        ));
+
+        std::fs::write(&path, format!("![](new.bmp)\n\nAdded text.\n\n{markdown}")).unwrap();
+        std::thread::sleep(crate::doc::LIVE_TICK);
+        assert!(s.app.reload());
+        s.draw();
+        let laid = s.app.laid(0);
+        assert_eq!(laid.figures.len(), 3);
+        assert_ne!(laid.figures[1].top + s.app.prefix(0), offset);
+        assert_eq!(s.app.offset, offset);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
