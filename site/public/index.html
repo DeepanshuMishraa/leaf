@@ -412,6 +412,17 @@
   .copy.ok .sheet { opacity: 0; transform: scale(.6); }
   .copy.ok .tick { opacity: 1; transform: none; }
   .note { margin: 16px 0 0; font-size: 14px; color: var(--faint); }
+  /* A copyable command outside the hero, in the install box's shape. */
+  .setup {
+    display: inline-flex; align-items: center; gap: 6px;
+    max-width: 100%; margin-top: 22px; padding: 6px;
+    border-radius: 16px;
+    background: linear-gradient(180deg, var(--surface), var(--surface-2));
+    box-shadow: var(--raise);
+    font: 14.5px/1 var(--mono); letter-spacing: 0;
+  }
+  .setup .cmd { padding: 0 8px 0 12px; white-space: nowrap; overflow-x: auto; scrollbar-width: none; min-width: 0; }
+  .setup .cmd::before { content: "$ "; color: var(--faint); }
 
   /* The hero shot tips back in 3D and flattens as you scroll. */
   .tilt { position: relative; width: 100%; margin-top: clamp(56px, 9vw, 96px); perspective: 1600px; }
@@ -811,7 +822,7 @@
   <header class="hero">
     <div class="hero-top" id="hero-top">
     <div class="orbit" id="orbit" aria-hidden="true"></div>
-    <a class="news ver" href="#install"><span class="news-tag">v0.21.1</span>Leaf runs on Windows<svg class="news-go" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+    <a class="news ver" href="#design"><span class="news-tag">New</span>Design screens with your agent<svg class="news-go" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-arrow"/></svg></a>
     <h1>
       <span class="line">Read <span class="chip" style="--c: var(--paper); --r: -2deg"><i class="tile"><svg><use href="#i-paper"/></svg></i>papers</span> <span class="chip" style="--c: var(--book); --r: 1.5deg"><i class="tile"><svg><use href="#i-book"/></svg></i>books</span> and <span class="chip" style="--c: var(--docs); --r: -1deg"><i class="tile"><svg><use href="#i-docs"/></svg></i>docs</span></span>
       <span class="line">Review <span class="chip" style="--c: var(--diff); --r: 1.5deg"><i class="tile"><svg><use href="#i-diff"/></svg></i>diffs</span> and <span class="chip" style="--c: var(--pr); --r: -1.5deg"><i class="tile"><svg><use href="#i-pr"/></svg></i>pull requests</span></span>
@@ -925,6 +936,24 @@
     <div class="framed">
       <span class="scribble" style="top: 14%; left: 12%; --r: -3deg">just a .excalidraw file</span>
       <img src="shots/board.webp" width="1598" height="1080" loading="lazy" alt="leaf's whiteboard showing a hand-drawn system design for a notification service, with producers, an API gateway, Kafka topics, workers and delivery providers connected by arrows.">
+    </div>
+  </section>
+
+  <section id="design">
+    <span class="pill">Design canvas</span>
+    <h2>Design screens with your agent, <span class="hl" style="--hl: var(--hl-pink)">take by take</span>.</h2>
+    <p class="sub">Your agent writes HTML and CSS into a <code>.leaf</code> file and opens it on a canvas in the pane beside you, several takes side by side. Click a layer to see its spacing, colors and tokens, press <code>c</code> to comment on it, and <code>S</code> sends every comment back. The canvas reloads as each save lands.</p>
+    <div class="setup">
+      <code class="cmd">leaf agent setup</code>
+      <button class="copy" type="button" aria-label="Copy setup command">
+        <svg class="sheet" viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.8"/><path d="M10.5 5V3.8A1.8 1.8 0 0 0 8.7 2H3.8A1.8 1.8 0 0 0 2 3.8v4.9a1.8 1.8 0 0 0 1.8 1.8H5"/></svg>
+        <svg class="tick" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>
+      </button>
+    </div>
+    <p class="note">Installs the <code>leaf-design</code> skill in your coding agents. The canvas runs in Rex on macOS.</p>
+    <div class="stage">
+      <span class="scribble" style="top: 16px; right: 7%; --r: 3deg">three takes, one comment each</span>
+      <img src="shots/design.webp" width="1600" height="1144" loading="lazy" alt="Rex split in two: Claude Code on the left, describing its edits, and leaf's design canvas on the right with three numbered login page takes: a centered card, a split screen and a minimal magic link.">
     </div>
   </section>
 
