@@ -4841,14 +4841,17 @@ impl App {
         ))
     }
 
+    /// A cell's size in pixels, as the terminal last reported it. The size
+    /// asked for at startup goes stale: a pane that has just opened answers
+    /// with a placeholder until its window lays it out, and figures drawn
+    /// for that size reach the screen stretched and soft.
     fn image_cell(&self) -> (u16, u16) {
-        if self.image_controls()
-            && let Some(cell) = self.image_window.as_ref().and_then(Self::cell_pixels)
-        {
-            cell
-        } else {
-            let font = self.picker.font_size();
-            (font.width, font.height)
+        match self.image_window.as_ref().and_then(Self::cell_pixels) {
+            Some(cell) => cell,
+            None => {
+                let font = self.picker.font_size();
+                (font.width, font.height)
+            }
         }
     }
 
@@ -4859,20 +4862,20 @@ impl App {
         let Some(cell) = Self::cell_pixels(&window) else {
             return;
         };
-        if self.image_controls()
-            && let Some(previous) = self.image_window.as_ref()
-            && let Some(old_cell) = Self::cell_pixels(previous)
-            && old_cell != cell
-        {
+        if self.image_cell() != cell {
             // Rex's Cmd zoom changes the grid while the pane stays the same
             // size in pixels, give or take one cell of rounding at each edge.
-            if window.width.abs_diff(previous.width) <= cell.0.max(old_cell.0).saturating_mul(2)
+            if self.image_controls()
+                && let Some(previous) = self.image_window.as_ref()
+                && let Some(old_cell) = Self::cell_pixels(previous)
+                && window.width.abs_diff(previous.width) <= cell.0.max(old_cell.0).saturating_mul(2)
                 && window.height.abs_diff(previous.height)
                     <= cell.1.max(old_cell.1).saturating_mul(2)
             {
                 self.terminal_zoom *= f64::from(cell.1) / f64::from(old_cell.1);
                 self.terminal_zoom = self.terminal_zoom.clamp(0.25, 6.0);
             }
+            self.hold_anchor();
             self.relayout_images();
         }
         self.image_window = Some(window);
@@ -7191,6 +7194,43 @@ mod tests {
             before, after,
             "the figure kept an id the terminal may have dropped"
         );
+    }
+
+    #[test]
+    fn a_figure_is_drawn_for_the_cell_size_the_pane_settles_on() {
+        let doc = Doc {
+            title: "Book".into(),
+            page_count: Some(1),
+            bookmarks: Vec::new(),
+            source: Box::new(Pictured),
+        };
+        let mut s = Screen::new(doc, 120, 30, ViewerOptions::default());
+        s.app.kitty = Some(Kitty::default());
+        s.app.protocols.clear();
+        let uploaded_at = |s: &mut Screen, cell_width: u16, cell_height: u16| {
+            s.app.observe_image_window(WindowSize {
+                columns: 120,
+                rows: 30,
+                width: 120 * cell_width,
+                height: 30 * cell_height,
+            });
+            s.draw();
+            let mut sent = Vec::new();
+            let placements = s.app.placements.clone();
+            s.app
+                .kitty
+                .as_mut()
+                .unwrap()
+                .flush(&mut sent, &placements)
+                .unwrap();
+            String::from_utf8_lossy(&sent).into_owned()
+        };
+        // A pane that has just opened reports a placeholder cell.
+        let early = uploaded_at(&mut s, 8, 16);
+        assert!(early.contains("s=160,v=80,"), "{early:?}");
+        // The figure covers 20 columns and 5 rows, now of 20 by 40 pixels.
+        let settled = uploaded_at(&mut s, 20, 40);
+        assert!(settled.contains("s=400,v=200,"), "{settled:?}");
     }
 
     #[test]

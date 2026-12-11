@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Pictures in Markdown and other documents are sharp when leaf starts in a split Rex has just opened. The reader measured the pane's cells once at start, while the new split still reported 8×16 pixels per cell, drew each picture for that size, and left the terminal to stretch it. It now uses the cell size from the pane's latest resize, as standalone pictures already did (#167).
 - Set Android screen and power options for scrcpy mirroring from `leaf sim open` or `[simulator]` in `config.toml` (#160).
 - Android mirroring sends taps and drags through scrcpy when its control socket is available (#159).
 - Mirror connected Android devices at up to 60 fps when scrcpy is installed on the Mac. Leaf falls back to ADB screenshots when the stream is unavailable (#158).
