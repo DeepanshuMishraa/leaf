@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.21.2
 
 - Press `e` in a local `leaf diff` or `leaf review` to edit the current line. In Rex, Herdr and tmux, the editor opens in a pane on the right and the diff updates as you save. Elsewhere, quit the editor to return to Leaf. Rebind `edit` under `[keys.diff]` (#171).
 - Press `/` in `leaf diff`, `leaf review` or a pull request's Code tab to find text across files. `enter` highlights all matches and the footer shows which one you're on. Press `n` or `N` to move between matches and `esc` to clear the search (#169).
