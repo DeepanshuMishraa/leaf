@@ -111,7 +111,7 @@ pub enum CodeTarget {
 }
 
 impl CodeTarget {
-    fn path(&self) -> &str {
+    pub(crate) fn path(&self) -> &str {
         match self {
             CodeTarget::File { path } => path,
             CodeTarget::Lines { anchor, .. } => &anchor.file,

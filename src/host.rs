@@ -175,14 +175,24 @@ impl Host {
 
     /// An agent pane in this window, other than this one, and the agent in it.
     pub fn find_agent(&self, agents: &agent::Agents<'_>) -> Option<(String, String)> {
+        self.find_agent_in(agents, None)
+    }
+
+    pub(crate) fn find_agent_in(
+        &self,
+        agents: &agent::Agents<'_>,
+        target: Option<&str>,
+    ) -> Option<(String, String)> {
         let own = self.own_pane();
+        let eligible =
+            |pane: &String| Some(pane) != own.as_ref() && target.is_none_or(|id| id == pane);
         match self {
             Host::Rex => None,
             Host::Herdr => {
                 let listed = output("herdr", &["pane", "list"], None).ok()?;
                 herdr_panes(&listed)
                     .into_iter()
-                    .filter(|(pane, _)| Some(pane) != own.as_ref())
+                    .filter(|(pane, _)| eligible(pane))
                     .find_map(|(pane, reported)| {
                         let name = reported.or_else(|| {
                             let info =
@@ -203,7 +213,7 @@ impl Host {
                 let processes = output("ps", &["-A", "-o", "pid=,ppid=,stat=,args="], None).ok()?;
                 tmux_agents(&listed, &processes, agents)
                     .into_iter()
-                    .find(|(pane, _)| Some(pane) != own.as_ref())
+                    .find(|(pane, _)| eligible(pane))
             }
         }
     }

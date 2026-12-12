@@ -9,6 +9,7 @@ use crate::browserkeys::BrowserAction;
 use crate::dbkeys::{DbAction, DbInputAction};
 use crate::diffkeys::{CommentsAction, ConfirmAction, DiffAction, OverviewAction, VerdictAction};
 use crate::diffview::Layout;
+use crate::gitkeys::GitAction;
 use crate::keymap::{self, Keymap};
 use crate::outline::{self, OutlineAction};
 use crate::plankeys::{PlanAction, PlanNotesAction, PlanQuitAction};
@@ -297,6 +298,7 @@ keys_config! {
     bookmarks: BookmarksAction,
     outline: OutlineAction,
     diff: DiffAction,
+    git: GitAction,
     diff_comments: CommentsAction,
     diff_overview: OverviewAction,
     confirm_post: ConfirmAction,

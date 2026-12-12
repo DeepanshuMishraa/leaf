@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Open `leaf git` to review both sides of a partially staged file, stage files, hunks or lines, and preview the next commit. Browse history, branches, worktrees and stashes, resolve conflicts, and find Git actions with `:`.
+- Save a review checkpoint with `B` or send a review with `S` in `leaf git`. Press `R` to see edits since that review. Agents can leave a task and reported checks with `leaf git handoff` or suggest groups of hunks with `leaf git propose`.
+
 ## 0.21.2
 
 - Press `e` in a local `leaf diff` or `leaf review` to edit the current line. In Rex, Herdr and tmux, the editor opens in a pane on the right and the diff updates as you save. Elsewhere, quit the editor to return to Leaf. Rebind `edit` under `[keys.diff]` (#171).

@@ -42,7 +42,16 @@ mod font;
 mod forgejo;
 mod format;
 mod gec;
+mod git;
+mod gitagent;
+mod gitcommit;
 mod github;
+mod gitkeys;
+mod gitlist;
+mod gitops;
+mod gitpatch;
+mod gitreview;
+mod gitview;
 mod grid;
 mod helper;
 mod highlight;
@@ -156,6 +165,7 @@ macro_rules! usage {
        leaf [open] --type <md | rst | html | txt | language> <file>   read a file in a format its name doesn't show
        leaf open --model <file>   open a local file as a 3D model on macOS or Linux
        leaf diff [options] [path | revision | pull request or merge request url]
+       leaf git [path]          stage, review and commit changes in a Git worktree
        leaf pr [number | owner/repo#number | url]   browse your queue or the current repository; a link opens a pull request or issue
        leaf play <file | link | words>   play an audio file, a song from YouTube, YouTube Music, SoundCloud, Bandcamp or a Spotify link, or the best match for the words
        leaf browser [--webkit | --overlay] [URL]   open Terminal Browser, with built-in WebKit modes on macOS
@@ -725,6 +735,7 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        "git" => git::command_line(rest),
         "diff" => {
             if rest.iter().any(|arg| arg == "-h" || arg == "--help") {
                 println!("{USAGE}");

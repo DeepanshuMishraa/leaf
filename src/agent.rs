@@ -282,6 +282,35 @@ impl Agent {
     pub fn describe(&self) -> String {
         format!("{} in {}", self.command, self.pane)
     }
+
+    /// A Git handoff can outlive its agent. Resolve a concrete, still
+    /// running agent before showing the destination and again before paste.
+    pub(crate) fn review_target(target: Option<&str>) -> Result<Self, String> {
+        use crate::host::Host;
+        let config = config::load().map_err(|e| e.to_string())?;
+        let agents = Agents(&config.agents);
+        let missing = "No matching agent is active. Open an agent pane, choose another pane or copy the review.";
+        let named = named_pane();
+        let target = target.or(named.as_deref());
+        let host = target
+            .map_or_else(Host::detect, Host::for_pane)
+            .ok_or(missing)?;
+        if matches!(host, Host::Rex) {
+            let session = rex_session().ok_or(missing)?;
+            let pane = if let Some(pane) = target {
+                pane.to_owned()
+            } else {
+                find_rex(&session, agents.picked().as_deref(), &agents)
+                    .map_err(|_| missing)?
+                    .pane
+            };
+            let command = agent_from_rex_process(&session, &pane, &agents).ok_or(missing)?;
+            Ok(Self { pane, command })
+        } else {
+            let (pane, command) = host.find_agent_in(&agents, target).ok_or(missing)?;
+            Ok(Self { pane, command })
+        }
+    }
 }
 
 /// Sends `text` to the agent: a bracketed paste, then Enter outside it. In

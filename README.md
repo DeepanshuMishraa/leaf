@@ -193,6 +193,10 @@ reload = "R"        # rebind the default reload key, r
 [keys.board]
 tool_box = "R"
 
+[keys.git]
+stage = "s"
+commit = "ctrl+k"
+
 # Another keyboard layout: the characters it types, and the Latin keys in the same places.
 [keys.layout]
 "йцукенгшщзхъ" = "qwertyuiop[]"
@@ -208,10 +212,43 @@ Keys are written as `q`, `G`, `ctrl+d`, `alt+enter`, `shift+tab`, `space`, `ente
 
 `leaf config check` reads the file as leaf would. A file that doesn't read stops the reader, `leaf diff`, `leaf review`, `leaf plan`, `leaf board` and `leaf pr` with a message naming the line. If it breaks while `leaf pr` is open, opening the Code tab shows the error instead and `leaf pr` stays as it was. A misspelled action lists the actions its table has, and a misspelled key says how to write one. `leaf config path` prints where the file is.
 
+## Git workspace
+
+Run `leaf git` in a Git checkout or `leaf git path/to/worktree`. In Rex, choose **Leaf: Git Workspace**. Run `leaf git status` for a text list.
+
+The list separates edits to working files from changes already staged for the next commit. A file can appear in both sections. On narrow terminals, `tab` switches between the list and the patch.
+
+| Key | Action |
+| --- | --- |
+| `j` / `k`, `enter`, `tab` | Move, inspect, switch focus |
+| `s` | Stage or unstage the selected file in the list, or the current hunk in a patch |
+| `V`, then `j` / `k` and `s` | Stage or unstage selected lines of a modified text file |
+| `[` / `]`, `{` / `}` | Move between files or hunks |
+| `e`, `i`, `W` | Open the editor, switch inline and split views, toggle wrapping |
+| `ctrl+k` | Preview the entire index, including work staged outside Leaf. Enter a message and press `ctrl+k` again to commit locally. `esc` keeps the draft. |
+| `1` to `6` | Changes, history, branches, worktrees, stashes and proposed commits |
+| `f`, `p`, `P` | Fetch, pull by fast-forward, preview a push |
+| `o` | Open `leaf pr` for the selected checkout |
+| `/`, `:`, `?` | Find an item, search actions, see keys |
+
+Use `:` to switch branches, create a worktree, apply a stash, cherry-pick, undo a commit while keeping its changes staged, or start an interactive rebase in Git's editor. In Worktrees, `enter` changes which checkout Leaf inspects. It leaves your original branch in place. For a conflict, `x` cycles through the working result, base, ours and theirs. Edit the result, then find `resolve` and `continue` under `:`. Leaf runs Git with your hooks and signing settings. After a failed command, check the refreshed status before retrying.
+
+### Review another revision
+
+Press `c` to comment on a file or selection, `m` to read notes, `@` to ask a question and `S` to review the destination and send feedback. Sending a review records a checkpoint. Press `B` for a checkpoint without an agent. `R` shows what changed since the checkpoint, including full reversions. `enter` returns to the live change when one exists. Staging alone doesn't count as a revision. Checkpoints and drafts live in memory for the current session. A branch or HEAD change requires a fresh review.
+
+Agents can run `leaf git handoff "Retry fix" --checks "cargo test passed"` in the target worktree. Add `--reply-to PANE` to suggest a return pane. Leaf labels these checks as reported. Use `:` and search for `suggest` to request a commit proposal. The agent reads `leaf git status --json`, inspects `git diff` and pipes JSON into `leaf git propose`.
+
+```json
+{"groups":[{"message":"Limit retries","hunks":["ID from status"]}]}
+```
+
+IDs cover unambiguous hunks in modified, unstaged text files. Leaf scans up to 256 such files and 32 MiB of patches. Press `6` to inspect proposals and unassigned changes. Press `s` and confirm to stage one group. Previous staging stays in place. Handoff metadata and proposals are saved under Leaf's data directory for this worktree and branch. No agent or account is needed to use Git locally.
+
 ## Diffs
 
 ```sh
-leaf diff                  # unstaged changes
+leaf diff                  # working tree against HEAD, including untracked files
 leaf diff --staged
 leaf diff --branch         # working tree, including untracked files, against the merge base
 leaf diff main...HEAD
