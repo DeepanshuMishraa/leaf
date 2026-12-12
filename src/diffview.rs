@@ -254,6 +254,7 @@ enum DialogKind {
     Help,
     Comments,
     Files,
+    Find,
     Error,
     Confirm,
     Loading,
@@ -272,6 +273,7 @@ struct Confirm {
 enum Dialog {
     None,
     Help,
+    Find(String),
     Comments {
         selected: usize,
     },
@@ -295,6 +297,7 @@ impl Dialog {
         match self {
             Dialog::None => unreachable!(),
             Dialog::Help => DialogKind::Help,
+            Dialog::Find(_) => DialogKind::Find,
             Dialog::Comments { .. } => DialogKind::Comments,
             Dialog::Files { .. } => DialogKind::Files,
             Dialog::Error(_) => DialogKind::Error,
@@ -732,6 +735,145 @@ impl Split {
     }
 }
 
+/// One entry per matching row, even for a common search in a long line.
+struct MatchRow {
+    row: usize,
+    before: usize,
+    count: usize,
+}
+
+struct Search {
+    text: String,
+    pattern: regex::Regex,
+    rows: Vec<MatchRow>,
+    current: Option<usize>,
+    total: usize,
+}
+
+impl Search {
+    fn index(&mut self, diff: &Diff, split: &Split) {
+        self.current = None;
+        self.rows.clear();
+        // Patch rows include folded files and count shared context just once.
+        for (row, data) in diff.rows().iter().enumerate() {
+            if data.kind.is_content() {
+                let count = self.pattern.find_iter(diff.content(row)).count();
+                if count > 0 {
+                    self.rows.push(MatchRow {
+                        row,
+                        before: 0,
+                        count,
+                    });
+                }
+            }
+        }
+        self.order(split);
+    }
+
+    /// Keep the same occurrence when a fold or layout switch changes reading order.
+    fn order(&mut self, split: &Split) {
+        let selected = self.selected();
+        self.rows
+            .sort_unstable_by_key(|r| (split.line_of_row[r.row], r.row));
+        self.total = 0;
+        for entry in &mut self.rows {
+            entry.before = self.total;
+            if let Some((row, offset)) = selected
+                && entry.row == row
+            {
+                self.current = Some(entry.before + offset);
+            }
+            self.total += entry.count;
+        }
+    }
+
+    /// The patch row and the zero-based occurrence within it.
+    fn selected(&self) -> Option<(usize, usize)> {
+        let current = self.current?;
+        let at = self.rows.partition_point(|r| r.before + r.count <= current);
+        let entry = &self.rows[at];
+        Some((entry.row, current - entry.before))
+    }
+
+    fn step(&mut self, split: &Split, cursor: usize, forward: bool) {
+        if self.total == 0 {
+            return;
+        }
+        let start = if let Some(current) = self.current
+            && let Some((row, _)) = self.selected()
+            && split.lines()[cursor].rows().any(|r| r == row)
+        {
+            current + usize::from(forward)
+        } else {
+            // The cursor moved independently. Start on its line, on either side.
+            let at = self.rows.partition_point(|r| {
+                let line = split.line_of_row[r.row];
+                line < cursor || (!forward && line == cursor)
+            });
+            self.rows.get(at).map_or(self.total, |r| r.before)
+        };
+        self.current = Some(if forward {
+            start % self.total
+        } else {
+            (start + self.total - 1) % self.total
+        });
+    }
+
+    fn highlights<'a>(
+        &'a self,
+        split: &Split,
+        row: usize,
+        text: &'a str,
+    ) -> Option<Highlights<'a>> {
+        let key = |r: usize| (split.line_of_row[r], r);
+        let at = self
+            .rows
+            .binary_search_by_key(&key(row), |entry| key(entry.row))
+            .ok()?;
+        let entry = &self.rows[at];
+        let current = self
+            .current
+            .and_then(|n| n.checked_sub(entry.before))
+            .filter(|&n| n < entry.count);
+        Some(Highlights {
+            matches: self.pattern.find_iter(text).enumerate().peekable(),
+            current,
+        })
+    }
+}
+
+/// Walk the matches once across all visible fragments of a row.
+struct Highlights<'a> {
+    matches: std::iter::Peekable<std::iter::Enumerate<regex::Matches<'a, 'a>>>,
+    current: Option<usize>,
+}
+
+impl Highlights<'_> {
+    fn paint(&mut self, style: Style, byte: usize, end: usize) -> Style {
+        while self.matches.peek().is_some_and(|(_, m)| m.end() <= byte) {
+            self.matches.next();
+        }
+        let mut painted = style;
+        while let Some((n, hit)) = self.matches.peek() {
+            if hit.start() >= end {
+                break;
+            }
+            if Some(*n) == self.current {
+                return style
+                    .fg(Color::Black)
+                    .bg(Color::LightCyan)
+                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+            }
+            painted = style.fg(Color::Black).bg(Color::Yellow);
+            if hit.end() >= end {
+                break;
+            }
+            self.matches.next();
+        }
+        painted
+    }
+}
+
 /// A continuation starts at a grapheme boundary, or inside the expansion
 /// of a tab. Keep the original character and column offsets for styling
 /// and tab stops.
@@ -900,6 +1042,7 @@ struct App {
     /// A command from Rex's command palette, being typed in after F12.
     rex_command: Option<String>,
     dialog: Dialog,
+    search: Option<Search>,
     comments: Vec<SavedComment>,
     /// Rows a saved comment marks, and its state, for the gutter.
     marks: HashMap<usize, State>,
@@ -989,6 +1132,7 @@ impl App {
             composer: None,
             rex_command: None,
             dialog: Dialog::None,
+            search: None,
             comments: options.comments,
             marks: HashMap::new(),
             store: options.store,
@@ -1286,6 +1430,7 @@ impl App {
                     self.content_widths = None;
                     self.key = self.loaded.key.clone();
                     if !same_key {
+                        self.search = None;
                         self.load_comments();
                         self.load_notes();
                     }
@@ -1317,6 +1462,10 @@ impl App {
                             .or_else(|| self.split.first_content())
                             .unwrap_or(0)
                     };
+                    if let Some(search) = &mut self.search {
+                        search.index(&self.loaded.diff, &self.split);
+                        search.step(&self.split, self.cursor, true);
+                    }
                     self.wrapped = None;
                     self.scroll = 0;
                     self.update_wrap();
@@ -1809,6 +1958,8 @@ impl App {
         } else if self.selection.is_some() || self.focus.is_some() {
             self.selection = None;
             self.focus = None;
+        } else if self.search.is_some() {
+            self.search = None;
         } else {
             self.quit = true;
         }
@@ -1851,6 +2002,9 @@ impl App {
             DiffAction::PageUp => self.page(false, false),
             DiffAction::First => self.go_edge(false),
             DiffAction::Last => self.go_edge(true),
+            DiffAction::Find => self.dialog = Dialog::Find(String::new()),
+            DiffAction::NextMatch => return self.next_match(true),
+            DiffAction::PreviousMatch => return self.next_match(false),
             DiffAction::NextFile => self.next_file(true),
             DiffAction::PreviousFile => self.next_file(false),
             DiffAction::Files => self.show_files(),
@@ -1899,6 +2053,7 @@ impl App {
         match self.dialog_kind() {
             Some(DialogKind::Comments) => self.comments_key(key),
             Some(DialogKind::Files) => self.files_key(key),
+            Some(DialogKind::Find) => self.find_key(key),
             Some(DialogKind::Confirm) => self.confirm_key(key),
             // Every key is the window's.
             Some(DialogKind::Outline) => {
@@ -2231,6 +2386,10 @@ impl App {
     }
 
     fn paste(&mut self, text: &str) {
+        if let Dialog::Find(query) = &mut self.dialog {
+            query.push_str(text.lines().next().unwrap_or_default());
+            return;
+        }
         if let Some(editor) = &mut self.note_editor {
             for ch in text.chars().filter(|ch| *ch != '\r') {
                 editor.text.push(ch);
@@ -2283,10 +2442,13 @@ impl App {
 
     /// The diff row the cursor is anchored to.
     fn current_row(&self) -> Option<usize> {
-        self.split
-            .lines()
-            .get(self.cursor)
-            .and_then(|line| line.focus_row())
+        let line = self.split.lines().get(self.cursor)?;
+        if let Some((row, _)) = self.search.as_ref().and_then(Search::selected)
+            && line.rows().any(|r| r == row)
+        {
+            return Some(row);
+        }
+        line.focus_row()
     }
 
     fn current_file(&self) -> Option<usize> {
@@ -2395,6 +2557,110 @@ impl App {
     fn open_file(&mut self, index: usize) {
         self.set_folded(index, false);
         self.jump_file(index);
+    }
+
+    fn find_key(&mut self, key: KeyEvent) {
+        let Dialog::Find(query) = &mut self.dialog else {
+            return;
+        };
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Esc => self.dialog = Dialog::None,
+            KeyCode::Backspace => {
+                query.pop();
+            }
+            KeyCode::Char('u') if control => query.clear(),
+            KeyCode::Char(c) if !control => query.push(c),
+            KeyCode::Enter => {
+                let text = std::mem::take(query);
+                self.dialog = Dialog::None;
+                self.toast = None;
+                if text.is_empty() {
+                    self.search = None;
+                    return;
+                }
+                let Ok(pattern) = regex::RegexBuilder::new(&regex::escape(&text))
+                    .case_insensitive(true)
+                    .build()
+                else {
+                    self.fail("Search text is too long. Try a shorter phrase.");
+                    return;
+                };
+                let mut search = Search {
+                    text,
+                    pattern,
+                    rows: Vec::new(),
+                    current: None,
+                    total: 0,
+                };
+                search.index(&self.loaded.diff, &self.split);
+                self.search = Some(search);
+                self.next_match(true);
+            }
+            _ => {}
+        }
+    }
+
+    fn next_match(&mut self, forward: bool) -> bool {
+        let Some(search) = &mut self.search else {
+            return false;
+        };
+        search.step(&self.split, self.cursor, forward);
+        let Some((row, _)) = search.selected() else {
+            return true;
+        };
+        if self.split.lines()[self.split.line_of_row[row]].folded {
+            // Unfolding can reorder the two sides. Keep the match number in display order.
+            let target = search.current.take();
+            self.set_folded(self.loaded.diff.rows()[row].file as usize, false);
+            if let Some(search) = &mut self.search {
+                search.current = target;
+            }
+        }
+        self.clear_selection_on_move();
+        self.reveal_match();
+        true
+    }
+
+    fn reveal_match(&mut self) {
+        let Some(search) = &self.search else {
+            return;
+        };
+        let Some((row, occurrence)) = search.selected() else {
+            return;
+        };
+        let diff = &self.loaded.diff;
+        let text = diff.content(row);
+        let Some(hit) = search.pattern.find_iter(text).nth(occurrence) else {
+            return;
+        };
+        let (start, end) = (hit.start(), hit.end());
+        let side = if diff.rows()[row].kind == RowKind::Removed {
+            Side::Old
+        } else {
+            Side::New
+        };
+        self.cursor = self.split.line_of_row[row];
+        let mut screen = self.screen_line(self.cursor);
+        if let Some(wrap) = &self.wrapped {
+            screen += wrap
+                .line_breaks(self.cursor, side)
+                .partition_point(|at| at.byte <= start);
+        } else {
+            let (old, new) = self.layout.pane_widths(self.view.width);
+            let pane = if side == Side::Old { old } else { new };
+            let room = (pane as usize).saturating_sub(self.layout.gutter(self.number_width()));
+            let right = cells(&text[..end]);
+            if self.left > 0 || right > room {
+                let left = cells(&text[..start]);
+                if left < self.left || right > self.left + room {
+                    self.left = right.saturating_sub(room).min(left);
+                }
+            }
+        }
+        self.scroll = screen
+            .saturating_sub(self.view.height as usize / 2)
+            .min(self.max_scroll());
     }
 
     fn show_files(&mut self) {
@@ -2693,7 +2959,12 @@ impl App {
     fn rebuild_split(&mut self) {
         let row_of =
             |split: &Split, line: usize| split.lines().get(line).and_then(|l| l.focus_row());
-        let cursor = row_of(&self.split, self.cursor);
+        let cursor = self.current_row();
+        let on_match = self
+            .search
+            .as_ref()
+            .and_then(Search::selected)
+            .is_some_and(|(row, _)| Some(row) == cursor);
         let selection = self.selection.and_then(|line| row_of(&self.split, line));
         let focus = self
             .focus
@@ -2703,6 +2974,9 @@ impl App {
             .as_ref()
             .and_then(|wrap| row_of(&self.split, wrap.logical_line(self.scroll)));
         self.split = Split::new(&self.loaded.diff, self.layout, &self.folded_files());
+        if let Some(search) = &mut self.search {
+            search.order(&self.split);
+        }
         self.cursor = cursor
             .and_then(|row| self.split.line_for_row(row))
             .map(|line| self.split.snap(line))
@@ -2717,6 +2991,7 @@ impl App {
         self.update_wrap();
         match self.focus {
             Some((first, last)) => self.follow_focus(first, last),
+            None if on_match && self.split.lines()[self.cursor].is_content() => self.reveal_match(),
             None => self.follow_cursor(),
         }
     }
@@ -3231,9 +3506,29 @@ impl App {
         }
     }
 
-    fn draw_footer(&self, f: &mut Frame, area: Rect) {
+    fn draw_footer(&self, f: &mut Frame, mut area: Rect) {
         if area.height == 0 {
             return;
+        }
+        if let Some(ink) = self.look.ink() {
+            art::surface(f.buffer_mut(), area, ink);
+        }
+        if let Some(search) = &self.search
+            && self.overview.is_none()
+            && self.composer.is_none()
+            && self.note_editor.is_none()
+        {
+            let count = format!(" {}/{}", search.current.map_or(0, |n| n + 1), search.total);
+            let width = area.width.min(count.len() as u16);
+            f.render_widget(
+                Span::styled(
+                    count,
+                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                ),
+                area,
+            );
+            area.x += width;
+            area.width -= width;
         }
         let line = if let Some(toast) = &self.toast {
             let style = if toast.error {
@@ -3300,14 +3595,16 @@ impl App {
         } else {
             self.status_line(area.width)
         };
-        if let Some(ink) = self.look.ink() {
-            art::surface(f.buffer_mut(), area, ink);
-        }
         f.render_widget(Paragraph::new(line), area);
     }
 
     fn status_line(&self, width: u16) -> Line<'static> {
         let diff = &self.loaded.diff;
+        if let Some(search) = &self.search
+            && search.total == 0
+        {
+            return Line::from(format!(" No match for “{}”", search.text));
+        }
         let Some(row) = self.current_row().and_then(|row| diff.rows().get(row)) else {
             return Line::from(Span::raw(" "));
         };
@@ -3323,6 +3620,9 @@ impl App {
             };
             left.push(':');
             left.push_str(&line.to_string());
+        }
+        if let Some(search) = &self.search {
+            let _ = write!(left, "  /{}", search.text);
         }
         if self.selection.is_some() {
             let (first, last) = self.range();
@@ -3708,6 +4008,10 @@ impl App {
             .map_or(&[][..], |wrap| &wrap.breaks[breaks]);
         let left = if self.wrap { 0 } else { self.left };
         let overlay = state.highlighted.then_some(self.palette.focus);
+        let mut highlights = self
+            .search
+            .as_ref()
+            .and_then(|search| search.highlights(&self.split, index, text));
         for (part, line) in (part..).zip(shown) {
             let spans = &mut line.spans;
             if part != 0 {
@@ -3732,6 +4036,7 @@ impl App {
                 &emphasis,
                 word,
                 overlay,
+                highlights.as_mut(),
             );
             if used < available {
                 spans.push(Span::styled(" ".repeat(available - used), base));
@@ -3914,6 +4219,16 @@ impl App {
     fn draw_dialog(&mut self, f: &mut Frame, area: Rect, kind: DialogKind) {
         match kind {
             DialogKind::Help => draw_help(f, area, self.look.ink(), &self.keys),
+            DialogKind::Find => {
+                let Dialog::Find(query) = &self.dialog else {
+                    return;
+                };
+                let bar = Rect::new(area.x, area.bottom() - 1, area.width, 1);
+                let prompt = Line::from(format!(" /{query}▏"));
+                let scroll = prompt.width().saturating_sub(bar.width as usize);
+                f.render_widget(Clear, bar);
+                f.render_widget(Paragraph::new(prompt).scroll((0, scroll as u16)), bar);
+            }
             DialogKind::Loading => {
                 let text = match &self.dialog {
                     Dialog::Loading(text) => text.clone(),
@@ -4264,13 +4579,14 @@ fn text_spans(
     emphasis: &[std::ops::Range<usize>],
     word: Color,
     selection: Option<Color>,
+    mut highlights: Option<&mut Highlights<'_>>,
 ) -> usize {
     let start = origin.display_column().saturating_add(start);
     let end = start.saturating_add(avail);
     let mut column = origin.column;
     let mut used = 0;
     let mut char_index = origin.character;
-    for symbol in text.graphemes(true) {
+    for (byte, symbol) in text.grapheme_indices(true) {
         if column >= end {
             break;
         }
@@ -4294,6 +4610,10 @@ fn text_spans(
         }
         if let Some(selection) = selection {
             style = style.bg(selection);
+        }
+        if let Some(highlights) = &mut highlights {
+            let byte = origin.byte + byte;
+            style = highlights.paint(style, byte, byte + symbol.len());
         }
         if symbol != "\t" && visible < width && avail < width {
             // The pane is narrower than this glyph, so no scroll can reveal it.
@@ -4383,6 +4703,10 @@ fn draw_help(f: &mut Frame, area: Rect, ink: Option<art::Ink>, all: &KeysConfig)
             keys(&[A::Fold, A::Unfold]),
             "fold this file to its heading, or open it",
         ),
+        (
+            keys(&[A::Find, A::NextMatch, A::PreviousMatch]),
+            "find text in code, next or previous match",
+        ),
         (keys(&[A::Files]), "files: filter by path, open one"),
         (
             keys(&[A::Outline, A::OutlineWindow]),
@@ -4407,8 +4731,10 @@ fn draw_help(f: &mut Frame, area: Rect, ink: Option<art::Ink>, all: &KeysConfig)
             keys(&[A::Overview]),
             "overview of every file, with notes and viewed marks",
         ),
-        (keys(&[A::FileNote]), "note on this whole file"),
-        (keys(&[A::GlobalNote]), "global note on the whole change"),
+        (
+            keys(&[A::FileNote, A::GlobalNote]),
+            "note on this file or the whole change",
+        ),
         (
             keys(&[A::Viewed]),
             "mark this file viewed and fold it (again: not viewed)",
@@ -5912,6 +6238,214 @@ diff --git a/a.rs b/a.rs
     }
 
     #[test]
+    fn find_visits_both_sides_and_unfolds_the_next_file_then_escape_restores_file_keys() {
+        let mut app = App::new(loaded(TWO_FILES), Options::default());
+        app.set_folded(1, true);
+        type_text(&mut app, "g/O");
+        press(&mut app, KeyCode::Enter);
+        fn code(app: &App) -> &str {
+            app.loaded.diff.content(app.current_row().unwrap())
+        }
+        assert_eq!(code(&app), "old");
+        assert!(draw(&mut app, 32, 10).contains("1/3"));
+        type_text(&mut app, "n");
+        assert_eq!(code(&app), "one");
+        assert!(draw(&mut app, 32, 10).contains("2/3"));
+        type_text(&mut app, "n");
+        assert_eq!(code(&app), "two");
+        type_text(&mut app, "n");
+        assert_eq!(code(&app), "old");
+        assert!(draw(&mut app, 32, 10).contains("1/3"));
+        type_text(&mut app, "N");
+        assert_eq!(code(&app), "two");
+        assert!(draw(&mut app, 32, 10).contains("3/3"));
+        press(&mut app, KeyCode::Esc);
+        assert!(!draw(&mut app, 32, 10).contains("3/3"));
+        assert!(!app.quit);
+        type_text(&mut app, "N");
+        assert_eq!(app.current_file(), Some(0));
+        type_text(&mut app, "n");
+        assert_eq!(app.current_file(), Some(1));
+    }
+
+    #[test]
+    fn find_enters_a_folded_file_in_split_display_order() {
+        let patch = "\
+--- a/a
++++ b/a
+@@ -1,4 +1,4 @@
+-let hit_total = sum(items);
++hit first
++let hit_total = sum(items);
+ context
+-let hit_total = sum(items);
+-hit last
++let hit_total = sum(items);
+";
+        let mut app = App::new(loaded(patch), Options::default());
+        app.set_folded(0, true);
+        type_text(&mut app, "/hit");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.loaded.diff.content(app.current_row().unwrap()),
+            "hit first"
+        );
+        assert!(draw(&mut app, 81, 10).contains("1/6"));
+
+        app.set_folded(0, true);
+        type_text(&mut app, "N");
+        assert_eq!(
+            app.loaded.diff.content(app.current_row().unwrap()),
+            "hit last"
+        );
+        assert!(draw(&mut app, 81, 10).contains("6/6"));
+    }
+
+    #[test]
+    fn find_underlines_either_match_in_one_grapheme() {
+        let patch = "--- a/a\n+++ b/a\n@@ -1 +1 @@\n e\u{301}\u{301}\n";
+        let mut app = App::new(loaded(patch), Options::default());
+        let mut terminal = Terminal::new(TestBackend::new(81, 6)).unwrap();
+        type_text(&mut app, "/\u{301}");
+        press(&mut app, KeyCode::Enter);
+        for position in ["1/2", "2/2"] {
+            assert!(draw(&mut app, 81, 6).contains(position));
+            terminal.draw(|f| app.draw(f)).unwrap();
+            let cell = &terminal.backend().buffer()[(5, 2)];
+            assert_eq!(cell.symbol(), "e\u{301}\u{301}");
+            assert_eq!(cell.bg, Color::LightCyan);
+            assert!(cell.modifier.contains(Modifier::UNDERLINED));
+            type_text(&mut app, "n");
+        }
+    }
+
+    #[test]
+    fn find_highlights_every_occurrence_but_counts_shared_context_once() {
+        let patch = "--- a/a\n+++ b/a\n@@ -1,2 +1,2 @@\n aA aa\n-aa\n+AA\n";
+        let mut app = App::new(loaded(patch), Options::default());
+        let mut terminal = Terminal::new(TestBackend::new(81, 10)).unwrap();
+        type_text(&mut app, "/aa");
+        press(&mut app, KeyCode::Enter);
+        for active in 0..4 {
+            terminal.draw(|f| app.draw(f)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let ordinary = buffer[(if active == 0 { 8 } else { 5 }, 2)].bg;
+            assert_ne!(ordinary, buffer[(7, 2)].bg, "the space is not a match");
+            for (x, y, n) in [
+                (5, 2, 0),
+                (46, 2, 0),
+                (8, 2, 1),
+                (49, 2, 1),
+                (5, 3, 2),
+                (46, 3, 3),
+            ] {
+                for col in x..=x + 1 {
+                    let cell = &buffer[(col, y)];
+                    assert_eq!(cell.bg != ordinary, n == active);
+                    assert_eq!(cell.modifier.contains(Modifier::UNDERLINED), n == active);
+                }
+            }
+            assert!(draw(&mut app, 81, 10).contains(&format!("{}/4", active + 1)));
+            type_text(&mut app, "n");
+        }
+        press(&mut app, KeyCode::Esc);
+        terminal.draw(|f| app.draw(f)).unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(5, 2)].bg, buffer[(7, 2)].bg);
+        assert_eq!(buffer[(8, 2)].bg, buffer[(7, 2)].bg);
+    }
+
+    #[test]
+    fn changing_layout_and_reloading_renumber_the_matches() {
+        let patch = "--- a/a\n+++ b/a\n@@ -1,2 +1,2 @@\n-old hit\n-old hit\n+new hit\n+new hit\n";
+        let mut app = App::new(loaded(patch), Options::default());
+        type_text(&mut app, "/hit");
+        press(&mut app, KeyCode::Enter);
+        type_text(&mut app, "n");
+        assert!(draw(&mut app, 80, 12).contains("2/4"));
+        let row = app.current_row();
+        type_text(&mut app, "i");
+        assert_eq!(app.current_row(), row);
+        assert!(draw(&mut app, 80, 12).contains("3/4"));
+        app.finish(Done::Load {
+            result: Box::new(Ok(loaded(&patch.replace("old hit", "old")))),
+            remember: None,
+            background: true,
+        });
+        assert!(draw(&mut app, 80, 12).contains("1/2"));
+    }
+
+    #[test]
+    fn find_keeps_the_selected_continuation_visible_until_the_cursor_moves_away() {
+        let patch = big_patch(2).replace("line 1", &format!("HIT{}HIT", "x".repeat(400)));
+        let mut app = App::new(loaded(&patch), Options::default());
+        draw(&mut app, 81, 6);
+        type_text(&mut app, "W/hit");
+        press(&mut app, KeyCode::Enter);
+        type_text(&mut app, "n");
+        for _ in 0..2 {
+            type_text(&mut app, "i");
+            let screen = draw(&mut app, 81, 6);
+            assert!(
+                screen.contains("2/2") && screen.contains("xHIT"),
+                "{screen}"
+            );
+        }
+        type_text(&mut app, "ji");
+        assert_eq!(
+            app.loaded.diff.content(app.current_row().unwrap()),
+            "line 2"
+        );
+    }
+
+    #[test]
+    fn find_reveals_literal_matches_past_wide_text_and_on_wrapped_continuations() {
+        let patch = format!(
+            "--- a/a\n+++ b/a\n@@ -1 +1 @@\n .x xx {}.x\n",
+            "界".repeat(60)
+        );
+        let mut app = App::new(
+            loaded(&patch),
+            Options {
+                layout: Layout::Inline,
+                ..Options::default()
+            },
+        );
+        draw(&mut app, 32, 6);
+        type_text(&mut app, "/");
+        app.paste(".X");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.left, 0);
+        type_text(&mut app, "n");
+        assert!(
+            draw(&mut app, 32, 6)
+                .lines()
+                .any(|line| line.ends_with(".x"))
+        );
+        type_text(&mut app, "WN");
+        assert!(draw(&mut app, 32, 6).contains(".x xx"));
+        type_text(&mut app, "n");
+        assert!(
+            draw(&mut app, 32, 6)
+                .lines()
+                .any(|line| line.ends_with(".x"))
+        );
+    }
+
+    #[test]
+    fn cancelling_or_missing_a_search_keeps_the_cursor_in_place() {
+        let mut app = app();
+        let before = app.cursor;
+        type_text(&mut app, "/q");
+        press(&mut app, KeyCode::Esc);
+        assert!(!app.quit);
+        type_text(&mut app, "/main.rs");
+        press(&mut app, KeyCode::Enter);
+        assert!(draw(&mut app, 80, 12).contains("0/0 No match"));
+        assert_eq!(app.cursor, before);
+    }
+
+    #[test]
     fn the_file_picker_lists_files_and_opens_one() {
         let mut app = App::new(loaded(TWO_FILES), Options::default());
         let screen = draw(&mut app, 100, 16);
@@ -6542,6 +7076,7 @@ diff --git a/a.rs b/a.rs
                 &[],
                 Color::Reset,
                 None,
+                None,
             );
             spans
                 .iter()
@@ -6670,6 +7205,7 @@ diff --git a/a.rs b/a.rs
                 None,
                 &[],
                 Color::Reset,
+                None,
                 None,
             );
             assert_eq!(start, offset);
