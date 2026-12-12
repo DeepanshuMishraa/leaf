@@ -111,14 +111,9 @@ impl Target {
             .filter_map(std::env::var_os)
             .find(|value| !value.as_encoded_bytes().trim_ascii().is_empty());
         let command = self.command(editor.as_deref(), &dirs)?;
-        let Some(host) = Host::detect() else {
-            return Ok(Launch::Terminal(command));
-        };
-        let dir = std::env::current_dir().map_err(|e| EditFailed::Pane(e.to_string()))?;
-        let argv = pane_args(&command)?;
-        host.split_beside(None, &dir, "editor", &argv)
-            .map_err(EditFailed::Pane)?;
-        Ok(Launch::Pane)
+        launch_editor(command, Host::detect(), |host, dir, argv| {
+            host.split_beside(None, dir, "editor", argv)
+        })
     }
 
     fn command(
@@ -189,6 +184,19 @@ fn editor_words(editor: &str) -> Result<Vec<String>, EditFailed> {
     shlex::split(editor).ok_or(EditFailed::BadCommand)
 }
 
+fn launch_editor(
+    command: Command,
+    host: Option<Host>,
+    split: impl FnOnce(Host, &Path, &[String]) -> Result<String, String>,
+) -> Result<Launch, EditFailed> {
+    let Some(host) = host else {
+        return Ok(Launch::Terminal(command));
+    };
+    let dir = std::env::current_dir().map_err(|e| EditFailed::Pane(e.to_string()))?;
+    split(host, &dir, &pane_args(&command)?).map_err(EditFailed::Pane)?;
+    Ok(Launch::Pane)
+}
+
 fn pane_args(command: &Command) -> Result<Vec<String>, EditFailed> {
     std::iter::once(command.get_program())
         .chain(command.get_args())
@@ -205,6 +213,41 @@ fn pane_args(command: &Command) -> Result<Vec<String>, EditFailed> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plain_terminal_keeps_the_editor_command_for_the_current_screen() {
+        let mut editor = Command::new("vi");
+        editor.args(["+3", "a b.rs"]);
+        let launch = launch_editor(editor, None, |_, _, _| panic!("no pane to split")).unwrap();
+        let Launch::Terminal(command) = launch else {
+            panic!("expected the editor in this terminal");
+        };
+        assert_eq!(command.get_program(), "vi");
+        assert!(command.get_args().eq(["+3", "a b.rs"]));
+    }
+
+    #[test]
+    fn each_multiplexer_opens_the_editor_beside_the_diff() {
+        for host in [Host::Rex, Host::Herdr, Host::Tmux] {
+            let mut editor = Command::new("nvim");
+            editor.args(["+8", "src/a b.rs"]);
+            let launch = launch_editor(editor, Some(host.clone()), |actual, dir, args| {
+                assert_eq!(actual, host);
+                assert_eq!(dir, std::env::current_dir().unwrap());
+                assert_eq!(args, ["nvim", "+8", "src/a b.rs"]);
+                Ok("editor-pane".into())
+            });
+            assert!(matches!(launch, Ok(Launch::Pane)));
+        }
+    }
+
+    #[test]
+    fn a_failed_split_reports_the_error_and_leaves_the_diff_in_place() {
+        let launch = launch_editor(Command::new("vi"), Some(Host::Tmux), |_, _, _| {
+            Err("pane too small".into())
+        });
+        assert!(matches!(launch, Err(EditFailed::Pane(reason)) if reason == "pane too small"));
+    }
 
     #[test]
     fn editor_arguments_keep_the_location_in_one_word() {
