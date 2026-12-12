@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Press `e` on a line in a local `leaf diff` or `leaf review` to open the working file in `$EDITOR`. Close the editor to return to the diff (#170).
+- Press `e` on a line in a local `leaf diff` or `leaf review` to open the working file in `$EDITOR`. Close the editor to return to the diff. Set `edit` under `[keys.diff]` to change the key (#171).
 - Press `/` in `leaf diff`, `leaf review` or a pull request's Code tab to find text across files. `enter` highlights all matches and the footer shows which one you're on. Press `n` or `N` to move between matches and `esc` to clear the search (#169).
 - Pictures in Markdown and other documents are sharp when leaf starts in a split Rex has just opened. The reader measured the pane's cells once at start, while the new split still reported 8×16 pixels per cell, drew each picture for that size, and left the terminal to stretch it. It now uses the cell size from the pane's latest resize, as standalone pictures already did (#168).
 - Set Android screen and power options for scrcpy mirroring from `leaf sim open` or `[simulator]` in `config.toml` (#160).
