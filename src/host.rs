@@ -106,10 +106,13 @@ impl Host {
                 let pane = herdr_pane_id(&printed)
                     .ok_or_else(|| format!("herdr pane split printed no pane id: {printed}"))?;
                 let _ = output("herdr", &["pane", "rename", &pane, label], None);
-                // The pane starts a shell; `exec` hands it to leaf, so the
-                // pane closes when the review does.
+                // Replace the shell so the pane closes when the command exits.
                 let line = format!("exec {}", shell_line(argv));
-                output("herdr", &["pane", "run", &pane, &line], None)?;
+                if let Err(error) = output("herdr", &["pane", "run", &pane, &line], None) {
+                    // The shell is still open. Keep the launch error if cleanup fails.
+                    let _ = output("herdr", &["pane", "close", &pane], None);
+                    return Err(error);
+                }
                 Ok(pane)
             }
         }
