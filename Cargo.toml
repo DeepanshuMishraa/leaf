@@ -89,6 +89,7 @@ tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 tempfile = "3"
+winsplit = { version = "0.1.0", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 glam = { version = "0.34.3", default-features = false, features = ["std"] }

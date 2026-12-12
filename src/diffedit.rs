@@ -50,21 +50,6 @@ impl Target {
             .file(row.file as usize)
             .ok_or(EditFailed::NoLine)?;
         let name = file.new_path.as_deref().ok_or(EditFailed::Deleted)?;
-        let line = if row.new > 0 {
-            row.new
-        } else {
-            // A deletion sits just before the next surviving line, or at EOF.
-            let hunk = file
-                .hunks
-                .get(row.hunk as usize)
-                .ok_or(EditFailed::Removed)?;
-            rows[at + 1..hunk.end]
-                .iter()
-                .chain(rows[hunk.first..at].iter().rev())
-                .find(|r| r.new > 0)
-                .ok_or(EditFailed::Removed)?
-                .new
-        };
         if Path::new(name)
             .components()
             .any(|c| !matches!(c, Component::Normal(_)))
@@ -81,6 +66,23 @@ impl Target {
         if !path.starts_with(&repo.root) {
             return Err(EditFailed::NotFile);
         }
+        let line = if metadata.len() == 0 {
+            1
+        } else if row.new > 0 {
+            row.new
+        } else {
+            // A deletion sits just before the next surviving line, or at EOF.
+            let hunk = file
+                .hunks
+                .get(row.hunk as usize)
+                .ok_or(EditFailed::Removed)?;
+            rows[at + 1..hunk.end]
+                .iter()
+                .chain(rows[hunk.first..at].iter().rev())
+                .find(|r| r.new > 0)
+                .ok_or(EditFailed::Removed)?
+                .new
+        };
         Ok(Self { path, line })
     }
 
@@ -103,7 +105,11 @@ impl Target {
         let words = if Path::new(editor).is_absolute() && Path::new(editor).is_file() {
             vec![editor.to_owned()]
         } else {
-            shlex::split(editor).ok_or(EditFailed::BadCommand)?
+            #[cfg(windows)]
+            let words = winsplit::split(editor);
+            #[cfg(not(windows))]
+            let words = shlex::split(editor).ok_or(EditFailed::BadCommand)?;
+            words
         };
         let (program, args) = words
             .split_first()
@@ -152,9 +158,32 @@ mod tests {
         assert!(code.get_args().eq(["--wait", "--goto", "src/a b.rs:17"]));
         let helix = target.command_for("hx").unwrap();
         assert!(helix.get_args().eq(["src/a b.rs:17"]));
+        #[cfg(not(windows))]
         assert!(matches!(
             target.command_for("nvim -u '"),
             Err(EditFailed::BadCommand)
         ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_editor_options_preserve_backslashes_and_quoted_paths() {
+        let target = Target {
+            path: PathBuf::from(r"C:\src\a b.rs"),
+            line: 17,
+        };
+        let notepad = target
+            .command_for(r"C:\Windows\System32\notepad.exe /A")
+            .unwrap();
+        assert_eq!(notepad.get_program(), r"C:\Windows\System32\notepad.exe");
+        assert!(notepad.get_args().eq(["/A", r"C:\src\a b.rs"]));
+        let nvim = target
+            .command_for(r#""C:\Program Files\nvim.exe" -u "D:\my config""#)
+            .unwrap();
+        assert_eq!(nvim.get_program(), r"C:\Program Files\nvim.exe");
+        assert!(
+            nvim.get_args()
+                .eq(["-u", r"D:\my config", "+17", r"C:\src\a b.rs"])
+        );
     }
 }

@@ -5893,7 +5893,7 @@ diff --git a/a.rs b/a.rs
             app.cursor = app.split.line_for_row(old).unwrap();
             press(&mut app, KeyCode::Char('e'));
             let target = app.pending_edit.take().unwrap();
-            let command = target.command_for("nvim -u 'test config'").unwrap();
+            let command = target.command_for(r#"nvim -u "test config""#).unwrap();
             assert_eq!(command.get_program(), "nvim");
             let mut args = command.get_args();
             assert_eq!(args.next().unwrap(), "-u");
@@ -5919,6 +5919,23 @@ diff --git a/a.rs b/a.rs
             let command = target.command_for("vi").unwrap();
             assert_eq!(command.get_args().next().unwrap(), "+1");
         }
+    }
+
+    #[test]
+    fn editing_a_file_that_lost_its_last_line_opens_line_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a");
+        std::fs::write(&path, "").unwrap();
+        let mut app = local_diff(
+            "--- a/a\n+++ b/a\n@@ -1,2 +0,0 @@\n-old\n-gone\n",
+            dir.path(),
+        );
+        press(&mut app, KeyCode::Char('e'));
+        let target = app.pending_edit.take().unwrap();
+        let command = target.command_for("vi").unwrap();
+        let mut args = command.get_args();
+        assert_eq!(args.next().unwrap(), "+1");
+        assert_eq!(args.next().unwrap(), path.canonicalize().unwrap());
     }
 
     #[test]
