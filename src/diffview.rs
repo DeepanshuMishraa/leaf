@@ -1247,8 +1247,10 @@ impl App {
         terminal: &mut ratatui::DefaultTerminal,
         target: diffedit::Target,
     ) -> io::Result<()> {
-        let mut command = match target.command() {
-            Ok(command) => command,
+        let mut command = match target.launch() {
+            // Keep drawing and polling for changes while the editor runs.
+            Ok(diffedit::Launch::Pane) => return Ok(()),
+            Ok(diffedit::Launch::Terminal(command)) => command,
             Err(error) => {
                 self.fail(error.to_string());
                 return Ok(());
@@ -5893,7 +5895,8 @@ diff --git a/a.rs b/a.rs
             app.cursor = app.split.line_for_row(old).unwrap();
             press(&mut app, KeyCode::Char('e'));
             let target = app.pending_edit.take().unwrap();
-            let command = target.command_for(r#"nvim -u "test config""#).unwrap();
+            let command =
+                target.command_for(Path::new("nvim"), &["-u".into(), "test config".into()]);
             assert_eq!(command.get_program(), "nvim");
             let mut args = command.get_args();
             assert_eq!(args.next().unwrap(), "-u");
@@ -5916,7 +5919,7 @@ diff --git a/a.rs b/a.rs
             press(&mut app, KeyCode::Char(key));
             press(&mut app, KeyCode::Char('e'));
             let target = app.pending_edit.take().unwrap();
-            let command = target.command_for("vi").unwrap();
+            let command = target.command_for(Path::new("vi"), &[]);
             assert_eq!(command.get_args().next().unwrap(), "+1");
         }
     }
@@ -5932,7 +5935,7 @@ diff --git a/a.rs b/a.rs
         );
         press(&mut app, KeyCode::Char('e'));
         let target = app.pending_edit.take().unwrap();
-        let command = target.command_for("vi").unwrap();
+        let command = target.command_for(Path::new("vi"), &[]);
         let mut args = command.get_args();
         assert_eq!(args.next().unwrap(), "+1");
         assert_eq!(args.next().unwrap(), path.canonicalize().unwrap());

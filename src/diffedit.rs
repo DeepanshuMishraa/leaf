@@ -3,7 +3,9 @@
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
+use crate::agent;
 use crate::diff::{Loaded, Origin};
+use crate::host::Host;
 
 #[derive(Debug, thiserror::Error)]
 pub enum EditFailed {
@@ -21,6 +23,20 @@ pub enum EditFailed {
     Unavailable(std::io::Error),
     #[error("Check the editor command and its quotes. Try EDITOR=nvim.")]
     BadCommand,
+    #[error("Can't run {0}. Install it or set $EDITOR to an executable.")]
+    MissingEditor(String),
+    #[cfg(not(windows))]
+    #[error("No editor found. Install vi or nvim, or set $EDITOR.")]
+    NoEditor,
+    #[error("Can't open an editor pane ({0}). Check your multiplexer.")]
+    Pane(String),
+    #[error("Can't pass this path to an editor pane. Open the file in a terminal instead.")]
+    PanePath,
+}
+
+pub enum Launch {
+    Pane,
+    Terminal(Command),
 }
 
 #[derive(Debug)]
@@ -86,38 +102,56 @@ impl Target {
         Ok(Self { path, line })
     }
 
-    pub fn command(&self) -> Result<Command, EditFailed> {
-        for value in ["EDITOR", "VISUAL"]
+    pub fn launch(&self) -> Result<Launch, EditFailed> {
+        let dirs: Vec<_> = std::env::var_os("PATH")
+            .map(|path| std::env::split_paths(&path).collect())
+            .unwrap_or_default();
+        let editor = ["EDITOR", "VISUAL"]
             .into_iter()
             .filter_map(std::env::var_os)
-        {
-            let editor = value.to_str().ok_or(EditFailed::BadCommand)?;
-            if !editor.trim().is_empty() {
-                return self.command_for(editor);
-            }
-        }
-        self.command_for(if cfg!(windows) { "notepad" } else { "vi" })
+            .find(|value| !value.as_encoded_bytes().trim_ascii().is_empty());
+        let command = self.command(editor.as_deref(), &dirs)?;
+        let Some(host) = Host::detect() else {
+            return Ok(Launch::Terminal(command));
+        };
+        let dir = std::env::current_dir().map_err(|e| EditFailed::Pane(e.to_string()))?;
+        let argv = pane_args(&command)?;
+        host.split_beside(None, &dir, "editor", &argv)
+            .map_err(EditFailed::Pane)?;
+        Ok(Launch::Pane)
     }
 
-    pub fn command_for(&self, editor: &str) -> Result<Command, EditFailed> {
-        // Parse options such as `nvim -u "my config"`, but never run a shell
-        // or splice a repository-controlled filename into the command.
-        let words = if Path::new(editor).is_absolute() && Path::new(editor).is_file() {
-            vec![editor.to_owned()]
-        } else {
-            #[cfg(windows)]
-            let words = winsplit::split(editor);
+    fn command(
+        &self,
+        editor: Option<&std::ffi::OsStr>,
+        dirs: &[PathBuf],
+    ) -> Result<Command, EditFailed> {
+        // A new pane can start with a different PATH. Resolve in Leaf first.
+        let Some(editor) = editor else {
             #[cfg(not(windows))]
-            let words = shlex::split(editor).ok_or(EditFailed::BadCommand)?;
-            words
+            let program = ["vi", "nvim"]
+                .into_iter()
+                .find_map(|name| agent::find_executable(dirs, name))
+                .ok_or(EditFailed::NoEditor)?;
+            #[cfg(windows)]
+            let program = agent::find_executable(dirs, "notepad")
+                .ok_or_else(|| EditFailed::MissingEditor("notepad".into()))?;
+            return Ok(self.command_for(&program, &[]));
         };
+        let words = editor_words(editor.to_str().ok_or(EditFailed::BadCommand)?)?;
         let (program, args) = words
             .split_first()
             .filter(|(p, _)| !p.is_empty())
             .ok_or(EditFailed::BadCommand)?;
+        let program = agent::find_executable(dirs, program)
+            .ok_or_else(|| EditFailed::MissingEditor(program.clone()))?;
+        Ok(self.command_for(&program, args))
+    }
+
+    pub fn command_for(&self, program: &Path, args: &[String]) -> Command {
         let mut command = Command::new(program);
         command.args(args);
-        let name = Path::new(program)
+        let name = program
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or_default();
@@ -140,8 +174,32 @@ impl Target {
                 command.arg(format!("+{}", self.line)).arg(&self.path);
             }
         }
-        Ok(command)
+        command
     }
+}
+
+// Parse editor options before adding the repository-controlled filename.
+fn editor_words(editor: &str) -> Result<Vec<String>, EditFailed> {
+    if Path::new(editor).is_absolute() && Path::new(editor).is_file() {
+        return Ok(vec![editor.to_owned()]);
+    }
+    #[cfg(windows)]
+    return Ok(winsplit::split(editor));
+    #[cfg(not(windows))]
+    shlex::split(editor).ok_or(EditFailed::BadCommand)
+}
+
+fn pane_args(command: &Command) -> Result<Vec<String>, EditFailed> {
+    std::iter::once(command.get_program())
+        .chain(command.get_args())
+        .map(|arg| {
+            // Herdr enters the command into an interactive shell.
+            arg.to_str()
+                .filter(|s| !s.contains(char::is_control))
+                .map(str::to_owned)
+                .ok_or(EditFailed::PanePath)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -154,15 +212,52 @@ mod tests {
             path: PathBuf::from("src/a b.rs"),
             line: 17,
         };
-        let code = target.command_for("code --wait").unwrap();
+        let code = target.command_for(Path::new("code"), &["--wait".into()]);
         assert!(code.get_args().eq(["--wait", "--goto", "src/a b.rs:17"]));
-        let helix = target.command_for("hx").unwrap();
+        let helix = target.command_for(Path::new("hx"), &[]);
         assert!(helix.get_args().eq(["src/a b.rs:17"]));
         #[cfg(not(windows))]
         assert!(matches!(
-            target.command_for("nvim -u '"),
+            editor_words("nvim -u '"),
             Err(EditFailed::BadCommand)
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_editor_must_be_executable_before_opening_a_pane() {
+        let target = Target {
+            path: PathBuf::from("src/it's a file.rs"),
+            line: 8,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = [dir.path().to_owned()];
+        let vi = dir.path().join("vi");
+        let nvim = dir.path().join("nvim");
+        std::fs::write(&vi, "").unwrap();
+        assert!(matches!(
+            target.command(None, &dirs),
+            Err(EditFailed::NoEditor)
+        ));
+        std::os::unix::fs::symlink("/bin/sh", &nvim).unwrap();
+        assert_eq!(target.command(None, &dirs).unwrap().get_program(), nvim);
+        assert!(matches!(
+            target.command(Some("vi".as_ref()), &dirs),
+            Err(EditFailed::MissingEditor(name)) if name == "vi"
+        ));
+        let editor = target
+            .command(Some(r#"nvim -u "test config""#.as_ref()), &dirs)
+            .unwrap();
+        let args = pane_args(&editor).unwrap();
+        assert_eq!(Path::new(&args[0]), nvim);
+        assert_eq!(args[1..], ["-u", "test config", "+8", "src/it's a file.rs"]);
+    }
+
+    #[test]
+    fn a_control_character_in_a_filename_cannot_send_keys_to_a_pane() {
+        let mut command = Command::new("vi");
+        command.arg("file\nname");
+        assert!(matches!(pane_args(&command), Err(EditFailed::PanePath)));
     }
 
     #[cfg(windows)]
@@ -172,14 +267,12 @@ mod tests {
             path: PathBuf::from(r"C:\src\a b.rs"),
             line: 17,
         };
-        let notepad = target
-            .command_for(r"C:\Windows\System32\notepad.exe /A")
-            .unwrap();
+        let words = editor_words(r"C:\Windows\System32\notepad.exe /A").unwrap();
+        let notepad = target.command_for(Path::new(&words[0]), &words[1..]);
         assert_eq!(notepad.get_program(), r"C:\Windows\System32\notepad.exe");
         assert!(notepad.get_args().eq(["/A", r"C:\src\a b.rs"]));
-        let nvim = target
-            .command_for(r#""C:\Program Files\nvim.exe" -u "D:\my config""#)
-            .unwrap();
+        let words = editor_words(r#""C:\Program Files\nvim.exe" -u "D:\my config""#).unwrap();
+        let nvim = target.command_for(Path::new(&words[0]), &words[1..]);
         assert_eq!(nvim.get_program(), r"C:\Program Files\nvim.exe");
         assert!(
             nvim.get_args()
