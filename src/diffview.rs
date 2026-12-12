@@ -16,7 +16,7 @@ use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use crossterm::execute;
-use crossterm::terminal::SetTitle;
+use crossterm::terminal::{EnterAlternateScreen, SetTitle, enable_raw_mode};
 use ratatui::Frame;
 use ratatui::buffer::CellWidth;
 use ratatui::layout::Rect;
@@ -31,6 +31,7 @@ use crate::art;
 use crate::comment::{Anchor, Comment, Side, State};
 use crate::config::KeysConfig;
 use crate::diff::{self, Diff, File, Kind as RowKind, Loaded, Request};
+use crate::diffedit;
 use crate::diffkeys::{CommentsAction, ConfirmAction, DiffAction, OverviewAction, VerdictAction};
 use crate::diffreview::{self, FileNotes, Margin, Reopen, SaveNotes, Sends};
 use crate::github;
@@ -1052,6 +1053,7 @@ struct App {
     toast: Option<Toast>,
     job: Option<Job>,
     copy: Option<String>,
+    pending_edit: Option<diffedit::Target>,
     quit: bool,
     /// Where `quit` goes, for a pull request's Code tab.
     leave: Leave,
@@ -1141,6 +1143,7 @@ impl App {
             toast: None,
             job: None,
             copy: None,
+            pending_edit: None,
             quit: false,
             leave: Leave::Quit,
             tabs: options.tabs,
@@ -1228,11 +1231,56 @@ impl App {
                     Event::Resize(..) => break,
                     _ => {}
                 }
+                if let Some(target) = self.pending_edit.take() {
+                    self.run_editor(terminal, target)?;
+                    break;
+                }
                 if self.quit || !event::poll(Duration::ZERO)? {
                     break;
                 }
             }
         }
+    }
+
+    fn run_editor(
+        &mut self,
+        terminal: &mut ratatui::DefaultTerminal,
+        target: diffedit::Target,
+    ) -> io::Result<()> {
+        let mut command = match target.command() {
+            Ok(command) => command,
+            Err(error) => {
+                self.fail(error.to_string());
+                return Ok(());
+            }
+        };
+        remote::withdraw(remote::Kind::Diff);
+        execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste)?;
+        terminal.show_cursor()?;
+        ratatui::try_restore()?;
+
+        // Restore the same terminal even when the editor couldn't start.
+        // Calling ratatui::init again would stack a panic hook on every edit.
+        let result = command.status();
+        enable_raw_mode()?;
+        execute!(io::stdout(), EnterAlternateScreen)?;
+        setup_diff(&self.loaded.title)?;
+        terminal.clear()?;
+        self.last_input = Instant::now();
+
+        match result {
+            Ok(status) => {
+                if !status.success() {
+                    self.fail(format!("Editor failed ({status}). Check $EDITOR."));
+                }
+                if self.auto_refresh {
+                    // Replace any refresh that started before the edit.
+                    self.start_load(self.loaded.request.clone(), None);
+                }
+            }
+            Err(error) => self.fail(format!("Can't start editor. Check $EDITOR ({error}).")),
+        }
+        Ok(())
     }
 
     fn expire_toast(&mut self) {
@@ -1649,6 +1697,18 @@ pub fn review(loaded: Loaded, mut options: Options) -> io::Result<Outcome> {
     open(loaded, options).map(|app| app.outcome.unwrap_or(Outcome::Closed))
 }
 
+fn setup_diff(title: &str) -> io::Result<()> {
+    execute!(
+        io::stdout(),
+        EnableMouseCapture,
+        EnableBracketedPaste,
+        SetTitle(title)
+    )?;
+    // Lets Rex's command palette find this diff; Rex drops it if leaf dies.
+    remote::announce(remote::Kind::Diff, title);
+    Ok(())
+}
+
 fn open(loaded: Loaded, options: Options) -> io::Result<App> {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -1656,14 +1716,7 @@ fn open(loaded: Loaded, options: Options) -> io::Result<App> {
         previous(info);
     }));
     let mut terminal = ratatui::init();
-    let setup = execute!(
-        io::stdout(),
-        EnableMouseCapture,
-        EnableBracketedPaste,
-        SetTitle(&loaded.title)
-    );
-    // Lets Rex's command palette find this diff; Rex drops it if leaf dies.
-    remote::announce(remote::Kind::Diff, &loaded.title);
+    let setup = setup_diff(&loaded.title);
     let mut app = App::new(loaded, options);
     let result = setup.and_then(|_| app.event_loop(&mut terminal));
     remote::withdraw(remote::Kind::Diff);
@@ -2011,6 +2064,7 @@ impl App {
             DiffAction::Outline => self.toggle_outline(OutlineForm::Sidebar),
             DiffAction::OutlineWindow => self.toggle_outline(OutlineForm::Window),
             DiffAction::Select => self.toggle_selection(),
+            DiffAction::Edit => self.edit_line(),
             DiffAction::Comment => self.compose(Purpose::Comment),
             DiffAction::Ask => self.compose(Purpose::Ask),
             DiffAction::Comments => self.show_comments(),
@@ -3373,6 +3427,23 @@ impl App {
         }
     }
 
+    fn edit_line(&mut self) {
+        let diff = &self.loaded.diff;
+        let row = self.current_row().map(|at| {
+            // A replacement's old line in inline view has the same destination
+            // as its partner on the right in split view.
+            if diff.rows()[at].kind == RowKind::Removed {
+                self.split.partner(diff, at).unwrap_or(at)
+            } else {
+                at
+            }
+        });
+        match diffedit::Target::at(&self.loaded, row) {
+            Ok(target) => self.pending_edit = Some(target),
+            Err(error) => self.fail(error.to_string()),
+        }
+    }
+
     fn remember(&self) -> Option<(String, Side, u32)> {
         let diff = &self.loaded.diff;
         let row = diff.rows().get(self.current_row()?)?;
@@ -4696,8 +4767,8 @@ fn draw_help(f: &mut Frame, area: Rect, ink: Option<art::Ink>, all: &KeysConfig)
         (keys(&[A::PageDown, A::PageUp]), "page down or up"),
         (keys(&[A::First, A::Last]), "first or last line"),
         (
-            keys(&[A::PreviousFile, A::NextFile]),
-            "previous or next file",
+            keys(&[A::PreviousFile, A::NextFile, A::Files]),
+            "previous file, next file, or pick a file by path",
         ),
         (
             keys(&[A::Fold, A::Unfold]),
@@ -4707,7 +4778,6 @@ fn draw_help(f: &mut Frame, area: Rect, ink: Option<art::Ink>, all: &KeysConfig)
             keys(&[A::Find, A::NextMatch, A::PreviousMatch]),
             "find text in code, next or previous match",
         ),
-        (keys(&[A::Files]), "files: filter by path, open one"),
         (
             keys(&[A::Outline, A::OutlineWindow]),
             "outline of every file beside the diff, or over it",
@@ -4720,6 +4790,10 @@ fn draw_help(f: &mut Frame, area: Rect, ink: Option<art::Ink>, all: &KeysConfig)
         (
             keys(&[A::Select]),
             "visual mode; move to select, esc clears",
+        ),
+        (
+            keys(&[A::Edit]),
+            "open this line in your editor (local diffs)",
         ),
         (keys(&[A::Comment]), "comment on the line or selection"),
         (
@@ -5764,6 +5838,131 @@ diff --git a/a.rs b/a.rs
             kind: KeyEventKind::Press,
             state: KeyEventState::NONE,
         });
+    }
+
+    fn local_diff(patch: &str, root: &Path) -> App {
+        let mut local = loaded(patch);
+        local.request.origin = Origin::Working;
+        local.request.repo = Some(diff::Repo {
+            root: root.canonicalize().unwrap(),
+            kind: diff::RepoKind::Git,
+        });
+        App::new(local, Options::default())
+    }
+
+    #[test]
+    fn rebinding_edit_releases_e_and_shows_the_new_key_in_help() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), "new\n").unwrap();
+        let mut app = local_diff(TWO_FILES, dir.path());
+        let config: crate::config::Config = toml::from_str("[keys.diff]\nedit = 'x'").unwrap();
+        app.keys = config.keys;
+
+        press(&mut app, KeyCode::Char('?'));
+        let screen = draw(&mut app, 80, 24);
+        assert!(
+            screen.lines().any(|line| {
+                line.contains("open this line in your editor")
+                    && line.split_whitespace().any(|key| key == "x")
+            }),
+            "{screen}"
+        );
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('e'));
+        assert!(app.pending_edit.is_none());
+        press(&mut app, KeyCode::Char('x'));
+        assert!(app.pending_edit.is_some());
+    }
+
+    #[test]
+    fn editing_a_replacement_opens_the_new_path_and_line_in_both_layouts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("-new name.rs");
+        std::fs::write(
+            &path,
+            "fn main() {\n\n    let total = sum(items) + tax;\n}\n",
+        )
+        .unwrap();
+        let patch = SHIFTED.replace("b/a.rs", "b/-new name.rs");
+        let mut app = local_diff(&patch, dir.path());
+        let old = app.loaded.diff.exact_row("a.rs", Side::Old, 2).unwrap();
+        for layout in [Layout::Split, Layout::Inline] {
+            if app.layout != layout {
+                app.toggle_layout();
+            }
+            app.cursor = app.split.line_for_row(old).unwrap();
+            press(&mut app, KeyCode::Char('e'));
+            let target = app.pending_edit.take().unwrap();
+            let command = target.command_for("nvim -u 'test config'").unwrap();
+            assert_eq!(command.get_program(), "nvim");
+            let mut args = command.get_args();
+            assert_eq!(args.next().unwrap(), "-u");
+            assert_eq!(args.next().unwrap(), "test config");
+            assert_eq!(args.next().unwrap(), "+3");
+            assert_eq!(args.next().unwrap(), path.canonicalize().unwrap());
+            assert_eq!(args.next(), None);
+        }
+    }
+
+    #[test]
+    fn editing_a_deletion_uses_a_surviving_line_in_the_same_hunk() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a"), "kept\n").unwrap();
+        let mut app = local_diff(
+            "--- a/a\n+++ b/a\n@@ -1,3 +1 @@\n-before\n kept\n-after\n",
+            dir.path(),
+        );
+        for key in ['g', 'G'] {
+            press(&mut app, KeyCode::Char(key));
+            press(&mut app, KeyCode::Char('e'));
+            let target = app.pending_edit.take().unwrap();
+            let command = target.command_for("vi").unwrap();
+            assert_eq!(command.get_args().next().unwrap(), "+1");
+        }
+    }
+
+    #[test]
+    fn editing_a_patch_or_pull_request_never_opens_a_local_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), "new\n").unwrap();
+        // Starting leaf inside a checkout can give even a patch a repository.
+        let mut app = local_diff(TWO_FILES, dir.path());
+        for origin in [
+            Origin::Patch {
+                path: dir.path().join("test.patch"),
+            },
+            Origin::Github {
+                url: "https://github.com/owner/repo/pull/1".to_owned(),
+            },
+        ] {
+            app.loaded.request.origin = origin;
+            press(&mut app, KeyCode::Char('e'));
+            assert!(app.pending_edit.is_none());
+            assert!(
+                app.toast
+                    .take()
+                    .is_some_and(|toast| toast.error && toast.text.contains("local"))
+            );
+        }
+    }
+
+    #[test]
+    fn editing_refuses_deleted_missing_and_outside_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(dir.path().join("outside"), "outside\n").unwrap();
+        std::fs::write(root.join("deleted"), "a different file\n").unwrap();
+        for patch in [
+            "--- a/deleted\n+++ /dev/null\n@@ -1 +0,0 @@\n-deleted\n",
+            "--- a/missing\n+++ b/missing\n@@ -1 +1 @@\n-old\n+new\n",
+            "--- a/a\n+++ b/../outside\n@@ -1 +1 @@\n-old\n+outside\n",
+        ] {
+            let mut app = local_diff(patch, &root);
+            press(&mut app, KeyCode::Char('e'));
+            assert!(app.pending_edit.is_none());
+            assert!(app.toast.is_some_and(|toast| toast.error));
+        }
     }
 
     #[test]

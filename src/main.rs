@@ -29,6 +29,7 @@ mod designchrome;
 mod designnotes;
 mod designview;
 mod diff;
+mod diffedit;
 mod diffkeys;
 mod diffreview;
 mod diffview;
@@ -193,8 +194,8 @@ Diff options:
   --patch <file>     a .diff or .patch file
   --inline           one column, removed lines above added ones (i switches)
 
-Diff keys: j/k move, V visual, c comment, m comments, / find (n/N next/previous), f files,
-t/T outline, y copy, o other side, i split/inline, W wrap, r reload, ? keys, q quit
+Diff keys: j/k move, e edit local line, V visual, c comment, m comments, / find (n/N next/previous),
+f files, t/T outline, y copy, o other side, i split/inline, W wrap, r reload, ? keys, q quit
 
 Pull request keys: tab summary/timeline, 3 code, m merge, x close/reopen, r ready/draft,
 a approve, c comment, ] [ pick a comment, enter reply, o browser, y copy, R reload,
