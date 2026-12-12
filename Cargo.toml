@@ -47,6 +47,7 @@ rustls-native-certs = { version = "0.8", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 sha2 = "0.11.1"
+shlex = { version = "2", default-features = false }
 similar = { version = "3.2.1", default-features = false, features = ["std"] }
 skrifa = { version = "0.44", default-features = false, features = ["std"] }
 swash = { version = "0.2.10", default-features = false, features = ["render", "std"] }
@@ -88,6 +89,7 @@ tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 tempfile = "3"
+winsplit = { version = "0.1.0", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 glam = { version = "0.34.3", default-features = false, features = ["std"] }

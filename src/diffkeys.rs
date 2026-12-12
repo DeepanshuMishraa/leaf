@@ -37,6 +37,7 @@ actions! {
         Outline = "outline" ["t"] "outline of the files beside the diff",
         OutlineWindow = "outline_window" ["T"] "outline of the files over the diff",
         Select = "select" ["V", "v"] "visual mode: move to select lines",
+        Edit = "edit" ["e"] "open this line in your editor (local diffs)",
         Comment = "comment" ["c", "C"] "comment on the line or selection",
         Ask = "ask" ["@", "ctrl+enter"] "ask the agent about the line or selection",
         Comments = "comments" ["m"] "list the comments",

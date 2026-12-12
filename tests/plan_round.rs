@@ -253,6 +253,41 @@ fn sending_after_round_recording_fails_preserves_the_existing_snapshot() {
 }
 
 #[test]
+fn a_failed_herdr_launch_closes_only_the_new_pane_and_reports_the_run_error() {
+    let fixture = Fixture::new();
+    let herdr = fixture.root.join("herdr");
+    fs::write(
+        &herdr,
+        r#"#!/bin/sh
+case "$1 $2" in
+    "pane split") echo '{"result":{"pane":{"pane_id":"w1:p2"}}}' ;;
+    "pane rename") ;;
+    "pane run") echo "run rejected" >&2; exit 1 ;;
+    "pane close") echo "$3" >> closed; echo "close rejected" >&2; exit 1 ;;
+    *) exit 2 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&herdr, fs::Permissions::from_mode(0o755)).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_leaf"))
+        .env_clear()
+        .env("HOME", fixture.root.join("home"))
+        .env("PATH", &fixture.root)
+        .env("HERDR_ENV", "1")
+        .env("HERDR_PANE_ID", "w1:p1")
+        .current_dir(&fixture.root)
+        .args(["plan", "plan.md"])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    let error = String::from_utf8(result.stderr).unwrap();
+    assert!(error.contains("run rejected"), "{error}");
+    let closed = fs::read_to_string(fixture.root.join("closed")).expect("expected a pane close");
+    assert_eq!(closed, "w1:p2\n");
+}
+
+#[test]
 fn closing_a_review_no_agent_asked_for_tells_no_agent() {
     let fixture = Fixture::new();
     let log = fixture.root.join("rex.log");

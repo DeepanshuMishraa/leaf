@@ -200,22 +200,22 @@ fn executable_dirs() -> Vec<PathBuf> {
 }
 
 pub(crate) fn find_executable(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
-    let path = Path::new(name);
-    if path.components().count() != 1 || path.file_name() != Some(path.as_os_str()) {
-        return is_executable(path).then(|| path.to_owned());
-    }
-    dirs.iter().find_map(|dir| {
-        // Windows programs are `name.exe`, and callers name them without it.
+    let resolve = |path: PathBuf| {
+        // Windows accepts an omitted .exe on both explicit paths and bare names.
         #[cfg(windows)]
         if path.extension().is_none() {
-            let exe = dir.join(path).with_extension("exe");
+            let exe = path.with_extension("exe");
             if is_executable(&exe) {
                 return Some(exe);
             }
         }
-        let path = dir.join(path);
         is_executable(&path).then_some(path)
-    })
+    };
+    let path = Path::new(name);
+    if path.components().count() != 1 || path.file_name() != Some(path.as_os_str()) {
+        return resolve(path.to_owned());
+    }
+    dirs.iter().find_map(|dir| resolve(dir.join(path)))
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -1184,6 +1184,21 @@ pub fn block_open(block: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn explicit_windows_paths_work_with_or_without_exe_outside_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test editor");
+        let exe = path.with_extension("exe");
+        std::fs::write(&exe, "").unwrap();
+        for name in [&path, &exe] {
+            assert_eq!(
+                find_executable(&[], name.to_str().unwrap()),
+                Some(exe.clone())
+            );
+        }
+    }
 
     #[cfg(windows)]
     #[test]
