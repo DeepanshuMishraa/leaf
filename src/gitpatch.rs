@@ -129,6 +129,44 @@ impl Live {
         repo.apply(patch, reverse)
     }
 
+    /// Throws away working edits: a whole file, a hunk or selected lines.
+    /// Staged content stays. An untracked file is deleted.
+    pub fn discard(&self, repo: &Checkout, unit: Unit) -> Result<()> {
+        let raw = self.verify(repo)?;
+        match (self.change.side, &unit) {
+            (Side::New, Unit::File) => {
+                let path = repo.root.join(&self.change.path);
+                if path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+                    return fail("This path is a directory. Remove it in a shell if you mean to.");
+                }
+                std::fs::remove_file(&path).map_err(|e| {
+                    Failed::Message(format!(
+                        "Couldn't delete {} ({e}). The file is unchanged.",
+                        self.change.label()
+                    ))
+                })
+            }
+            (Side::Work, Unit::File) => {
+                repo.write(&["restore", "--worktree"], &self.change.paths())
+            }
+            (Side::Work, _) => {
+                if self.change.code != 'M' || self.change.submodule || self.change.from.is_some() {
+                    return fail(
+                        "Only modified text files can discard part of a change. Discard the whole file from the list.",
+                    );
+                }
+                let text = String::from_utf8(raw).map_err(|_| {
+                    Failed::Message("This patch isn't UTF-8. Discard the whole file.".into())
+                })?;
+                repo.apply_to(partial(&text, &unit, true)?, true, false)
+            }
+            (Side::Index, _) => {
+                fail("Staged changes aren't discarded. Unstage them first with space.")
+            }
+            _ => fail("Resolve the conflict first. Leaf doesn't discard a conflict result."),
+        }
+    }
+
     /// Keep a proposal valid across unrelated edits and line-number shifts.
     /// Include context, file identity and the actual +/- lines. Duplicate
     /// matches within a file are ambiguous and cannot be proposed.

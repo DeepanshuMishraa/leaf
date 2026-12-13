@@ -25,18 +25,6 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Changes => "Changes",
-            Self::History => "History",
-            Self::Branches => "Branches",
-            Self::Trees => "Worktrees",
-            Self::Stashes => "Stashes",
-            Self::Groups => "Commits",
-            Self::Since => "Since review",
-        }
-    }
-
     pub fn empty(self) -> &'static str {
         match self {
             Self::Changes => "Working tree clean",
@@ -145,9 +133,11 @@ pub enum Item {
     Revision(PathBuf),
     Commit {
         oid: String,
-        graph: String,
+        parents: Vec<String>,
         subject: String,
         by: String,
+        /// Branch and tag names that point here, as `git log` decorates them.
+        refs: Vec<String>,
     },
     Branch {
         name: String,
@@ -172,7 +162,7 @@ impl Item {
             Self::File(c) => c.label(),
             Self::Left(rest) => rest.change.label(),
             Self::Revision(p) => path_label(p),
-            Self::Commit { graph, subject, .. } => format!("{graph} {subject}"),
+            Self::Commit { subject, .. } => subject.clone(),
             Self::Branch { name, .. } => name.clone(),
             Self::Tree(tree) => tree
                 .branch
@@ -180,20 +170,6 @@ impl Item {
                 .unwrap_or_else(|| format!("detached {}", short(&tree.head))),
             Self::Stash { key, subject, .. } => format!("{key}  {subject}"),
             Self::Group(group) => label(group.message.lines().next().unwrap_or_default()),
-        }
-    }
-
-    pub fn section(&self) -> &'static str {
-        match self {
-            Self::File(c) => c.side.title(),
-            Self::Revision(_) => "Since review",
-            Self::Commit { .. } => "History",
-            Self::Branch { remote: true, .. } => "Remote",
-            Self::Branch { .. } => "Local",
-            Self::Tree(_) => "Worktrees",
-            Self::Stash { .. } => "Stashes",
-            Self::Group(_) => "Proposed commits",
-            Self::Left(_) => "Unassigned changes",
         }
     }
 
@@ -226,26 +202,29 @@ fn history(repo: &Checkout, basis: &Basis, limit: usize) -> Result<Vec<Item>> {
         "log",
         &format!("--max-count={limit}"),
         "--no-color",
-        "--graph",
+        "--topo-order",
+        "--decorate=full",
         "--no-show-signature",
-        "--format=%x00%H%x00%an%x00%ar%x00%s%x00%d",
+        "--format=%H%x00%P%x00%an%x00%ar%x00%s%x00%D",
         "HEAD",
         "--",
     ])?;
     let mut items = Vec::new();
     for line in String::from_utf8_lossy(&bytes).lines() {
         let fields: Vec<_> = line.split('\0').collect();
-        if fields.len() == 1 {
-            continue;
-        }
-        let [graph, oid, author, date, subject, refs] = fields.as_slice() else {
+        let [oid, parents, author, date, subject, refs] = fields.as_slice() else {
             return Err(Failed::Format("history record"));
         };
         items.push(Item::Commit {
-            graph: label(graph.trim_end()),
             oid: (*oid).to_owned(),
+            parents: parents.split_whitespace().map(str::to_owned).collect(),
             subject: label(subject),
-            by: label(&format!("{author}  ·  {date}{refs}")),
+            by: label(&format!("{author}  ·  {date}")),
+            refs: refs
+                .split(", ")
+                .filter(|r| !r.is_empty() && *r != "HEAD" && !r.ends_with("/HEAD"))
+                .map(|r| label(r.strip_prefix("HEAD -> ").unwrap_or(r)))
+                .collect(),
         });
     }
     Ok(items)
@@ -389,13 +368,10 @@ impl Detail {
                     ));
                 }
                 let (live, diff) = Live::load(repo, &status.basis, change)?;
+                // The list section already says which side this is.
                 let info = match change.side {
-                    Side::Work => "Index → working file",
-                    Side::New => "Untracked file",
-                    Side::Index => "HEAD → index",
-                    Side::Conflict => {
-                        "Working result · compare base, ours and theirs before resolving"
-                    }
+                    Side::Conflict => "working result · x compares base, ours and theirs",
+                    _ => "",
                 };
                 Ok(Self {
                     source: Source::Live(live),
@@ -471,11 +447,7 @@ impl Detail {
                 } else {
                     Diff::parse(String::new())
                 };
-                Ok(Self::read(
-                    format!("{title}   ·   Enter to inspect"),
-                    info,
-                    diff,
-                ))
+                Ok(Self::read(title, info, diff))
             }
             Item::Stash { oid, .. } => {
                 let raw = repo.read(&[

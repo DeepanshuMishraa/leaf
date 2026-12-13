@@ -448,13 +448,60 @@ impl Plan {
         )
     }
 
-    pub fn execute(self, repo: &Checkout) -> Result<String> {
+    pub fn action(&self) -> Action {
+        self.action
+    }
+
+    /// Safe, routine operations run at once. Anything that rewrites history,
+    /// deletes saved work or merges asks first.
+    pub fn needs_confirmation(&self) -> bool {
+        !matches!(
+            self.action,
+            Action::Fetch
+                | Action::Pull
+                | Action::Push
+                | Action::NewBranch
+                | Action::NewTree
+                | Action::Switch
+                | Action::Stash
+                | Action::Apply
+                | Action::Pop
+        )
+    }
+
+    /// Operations that may open Git's editor leave the screen to Git.
+    pub fn needs_terminal(&self) -> bool {
+        matches!(self.action, Action::Interactive | Action::Continue)
+    }
+
+    /// What finished, in a few words for the footer.
+    pub fn done(&self) -> String {
+        match self.action {
+            Action::Fetch => "fetched".into(),
+            Action::Pull | Action::PullRebase => format!("pulled into {}", self.basis.name()),
+            Action::Push => format!("pushed {}", self.basis.name()),
+            Action::NewBranch | Action::Switch => "switched branch".into(),
+            Action::NewTree => format!("created worktree {}", label(&self.input)),
+            Action::Stash => "stashed changes".into(),
+            Action::Apply => "applied stash".into(),
+            Action::Pop => "popped stash".into(),
+            Action::Drop => "dropped stash".into(),
+            Action::Undo => "undid the last commit, changes stay staged".into(),
+            _ => self.action.description().to_owned(),
+        }
+    }
+
+    /// Runs the operation. With `capture`, Git gets no terminal: prompts
+    /// for credentials fail instead of hanging, and Git's output comes back
+    /// in the error so the person can read it inside Leaf.
+    pub fn execute(self, repo: &Checkout, capture: bool) -> Result<String> {
         let _lock = repo.write_lock()?;
         let status = repo.check(&self.basis)?;
         let fresh = Self::prepare(repo, &status, self.action, self.item.as_ref(), &self.input)?;
         if fresh != self {
             return Err(Failed::Stale("The operation target or working changes"));
         }
+        let done = self.done();
         let mut command = match self.program {
             Program::Git => repo.command(),
             Program::Clove => {
@@ -464,20 +511,49 @@ impl Plan {
             }
         };
         let action = self.action.description().to_owned();
-        let exit = command
-            .args(self.args)
-            .status()
+        command.args(self.args);
+        if !capture {
+            let exit = command.status().map_err(|source| Failed::Start {
+                action: action.clone(),
+                source,
+            })?;
+            if !exit.success() {
+                return fail(format!(
+                    "Git stopped ({exit}). Check the output and the refreshed worktree before retrying."
+                ));
+            }
+            return Ok(done);
+        }
+        let output = command
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
+            .stdin(Stdio::null())
+            .output()
             .map_err(|source| Failed::Start {
                 action: action.clone(),
                 source,
             })?;
-        if !exit.success() {
+        if !output.status.success() {
+            let said = String::from_utf8_lossy(&output.stderr);
+            let said = said.trim();
+            let said = if said.is_empty() {
+                String::from_utf8_lossy(&output.stdout).trim().to_owned()
+            } else {
+                said.to_owned()
+            };
             return fail(format!(
-                "Git stopped ({exit}). Check the output and the refreshed worktree before retrying."
+                "Couldn't {action} ({}). The worktree has been refreshed; check it before retrying. If Git needs a password or passphrase, run the command in a shell once.\n\n{}",
+                output.status,
+                label_lines(&said)
             ));
         }
-        Ok(format!("Completed  ·  {action}"))
+        Ok(done)
     }
+}
+
+/// Git's own words, without control characters, newlines kept.
+fn label_lines(text: &str) -> String {
+    text.lines().map(label).collect::<Vec<_>>().join("\n")
 }
 
 pub fn resolve(repo: &Checkout, live: &Live) -> Result<()> {
@@ -531,14 +607,14 @@ mod tests {
         f.file("file", "work\n");
         let plan = prepare(&f, Action::Stash, Tab::Changes, "keep");
         f.file("file", "new\n");
-        assert!(matches!(plan.execute(&f.repo), Err(Failed::Stale(_))));
+        assert!(matches!(plan.execute(&f.repo, true), Err(Failed::Stale(_))));
         prepare(&f, Action::Stash, Tab::Changes, "keep")
-            .execute(&f.repo)
+            .execute(&f.repo, true)
             .unwrap();
         let drop = prepare(&f, Action::Drop, Tab::Stashes, "");
         f.file("other", "new untracked");
         f.git(&["stash", "push", "-u", "-m", "another"]);
-        assert!(matches!(drop.execute(&f.repo), Err(Failed::Stale(_))));
+        assert!(matches!(drop.execute(&f.repo, true), Err(Failed::Stale(_))));
         assert_eq!(f.git(&["stash", "list"]).lines().count(), 2);
     }
 
@@ -547,18 +623,18 @@ mod tests {
         let f = Fixture::new();
         f.base("initial\n");
         prepare(&f, Action::NewBranch, Tab::Changes, "topic")
-            .execute(&f.repo)
+            .execute(&f.repo, true)
             .unwrap();
         assert_eq!(f.git(&["branch", "--show-current"]), "topic");
         f.file("file", "local change\n");
         f.git(&["commit", "-qam", "change"]);
         prepare(&f, Action::Undo, Tab::Changes, "")
-            .execute(&f.repo)
+            .execute(&f.repo, true)
             .unwrap();
         assert_eq!(f.git(&["show", ":file"]), "local change");
         assert_eq!(f.git(&["show", "HEAD:file"]), "initial");
         prepare(&f, Action::Switch, Tab::Branches, "")
-            .execute(&f.repo)
+            .execute(&f.repo, true)
             .unwrap();
         assert_eq!(f.git(&["branch", "--show-current"]), "main");
         assert_eq!(f.git(&["show", ":file"]), "local change");
@@ -574,7 +650,7 @@ mod tests {
         f.git(&["remote", "add", "origin", path]);
         let push = prepare(&f, Action::Push, Tab::Changes, "");
         assert!(push.description().contains("origin/main"));
-        push.execute(&f.repo).unwrap();
+        push.execute(&f.repo, true).unwrap();
         let other = Fixture::new();
         other.git(&["remote", "add", "origin", path]);
         other.git(&["pull", "--ff-only", "origin", "main"]);
@@ -582,11 +658,11 @@ mod tests {
         other.git(&["commit", "-qam", "next"]);
         other.git(&["push", "origin", "main"]);
         prepare(&f, Action::Fetch, Tab::Changes, "")
-            .execute(&f.repo)
+            .execute(&f.repo, true)
             .unwrap();
         assert_eq!(f.repo.status().unwrap().behind, 1);
         prepare(&f, Action::Pull, Tab::Changes, "")
-            .execute(&f.repo)
+            .execute(&f.repo, true)
             .unwrap();
         assert_eq!(f.git(&["show", "HEAD:file"]), "remote change");
     }
@@ -597,7 +673,7 @@ mod tests {
         f.base("one\n");
         let first = f.repo.write_lock().unwrap();
         let plan = prepare(&f, Action::NewBranch, Tab::Changes, "blocked");
-        assert!(plan.execute(&f.repo).is_err());
+        assert!(plan.execute(&f.repo, true).is_err());
         assert_eq!(f.git(&["branch", "--show-current"]), "main");
         drop(first);
         let _second = f.repo.write_lock().unwrap();

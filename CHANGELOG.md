@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Open `leaf git` to review both sides of a partially staged file, stage files, hunks or lines, and preview the next commit. Browse history, branches, worktrees and stashes, resolve conflicts, and find Git actions with `:`.
-- Save a review checkpoint with `B` or send a review with `S` in `leaf git`. Press `R` to see edits since that review. Agents can leave a task and reported checks with `leaf git handoff` or suggest groups of hunks with `leaf git propose`.
+- Open `leaf git` to stage files, hunks or lines with `space`, discard them with `d`, and commit with `c` and `enter`. The keys follow lazygit. Fetch, pull and push run in the background without leaving the screen. Browse history, branches, worktrees and stashes, resolve conflicts, and find Git actions with `:`.
+- Comment with `m`, save a review checkpoint with `B` or send a review with `S` in `leaf git`. Press `R` to see edits since that review. Agents can leave a task, reported checks and a suggested commit message with `leaf git handoff`, or suggest groups of hunks with `leaf git propose`.
 
 ## 0.21.2
 

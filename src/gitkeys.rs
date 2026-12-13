@@ -1,5 +1,7 @@
-//! The Git workspace's actions. Commands without a default shortcut are
-//! available in the searchable action list and can be bound in [keys.git].
+//! The Git workspace's actions. The defaults follow lazygit where the verbs
+//! match (space stages, `c` commits, `P` pushes), so its users keep their
+//! hands. Commands without a default shortcut are in the action list (`:`)
+//! and can be bound in [keys.git].
 
 use crate::keymap::{Action, actions};
 
@@ -25,8 +27,8 @@ actions! {
         Up = "up" ["k", "up"] "previous item or line",
         First = "first" ["g", "home"] "first item or line",
         Last = "last" ["G", "end"] "last item or line",
-        PageDown = "page_down" ["pagedown"] "one screen down",
-        PageUp = "page_up" ["pageup", "b"] "one screen up",
+        PageDown = "page_down" ["pagedown", "ctrl+f"] "one screen down",
+        PageUp = "page_up" ["pageup", "ctrl+b"] "one screen up",
         HalfDown = "half_down" ["ctrl+d"] "half a screen down",
         HalfUp = "half_up" ["ctrl+u"] "half a screen up",
         Next = "next" ["]"] "next file or item",
@@ -41,17 +43,18 @@ actions! {
         Select = "select" ["V", "v"] "select patch lines",
         Edit = "edit" ["e"] "edit the working file at this line",
         Viewed = "viewed" ["w"] "mark this version viewed",
-        Comment = "comment" ["c"] "write a review comment",
-        Comments = "comments" ["m"] "inspect draft comments",
-        Ask = "ask" ["@", "ctrl+enter"] "ask an agent about the selection",
-        Send = "send" ["S"] "review and send feedback to the agent",
-        Stage = "stage" ["s"] "stage or unstage a file, hunk or selected lines",
-        Space = "space" ["space"] "stage a file or page down in a patch",
-        Commit = "commit" ["ctrl+k"] "preview and commit staged changes",
+        Stage = "stage" ["space", "s"] "stage or unstage a file, hunk or selected lines",
+        StageAll = "stage_all" ["a"] "stage everything, or unstage everything when all is staged",
+        Discard = "discard" ["d"] "discard working edits in a file, hunk or selected lines",
+        Commit = "commit" ["c", "ctrl+k"] "write a message and commit the staged changes",
         Amend = "amend" ["A"] "amend the last commit",
-        Undo = "undo_commit" [] "undo my last commit, keep the changes staged",
+        Undo = "undo_commit" ["u"] "undo the last commit, keep its changes staged",
+        Comment = "comment" ["m"] "write a review comment",
+        Comments = "comments" ["M"] "inspect draft comments",
+        Ask = "ask" ["@"] "ask an agent about the selection",
+        Send = "send" ["S"] "review and send feedback to the agent",
         Switch = "switch" [] "switch to the selected local branch",
-        NewBranch = "new_branch" ["N"] "create and switch to a new branch",
+        NewBranch = "new_branch" ["n"] "create and switch to a new branch",
         NewTree = "new_worktree" [] "create a worktree on a new branch",
         Stash = "stash" ["z"] "stash tracked and untracked changes",
         Apply = "apply_stash" [] "apply the selected stash",
@@ -60,7 +63,7 @@ actions! {
         Fetch = "fetch" ["f"] "fetch from the configured remote",
         Pull = "pull" ["p"] "pull by fast-forward only",
         PullRebase = "pull_rebase" [] "pull and rebase local commits",
-        Push = "push" ["P"] "preview the push destination",
+        Push = "push" ["P"] "push the branch without force",
         PullRequests = "pull_requests" ["o"] "open pull requests and checks",
         Merge = "merge" [] "merge the selected branch",
         Pick = "cherry_pick" [] "cherry-pick the selected commit",

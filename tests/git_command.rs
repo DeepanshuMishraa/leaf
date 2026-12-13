@@ -105,6 +105,8 @@ fn proposing_and_handing_off_are_local_and_leave_git_untouched() {
             "local tests passed",
             "--reply-to",
             "block:demo",
+            "--message",
+            "fix(file): Change it",
         ])
         .output()
         .unwrap();

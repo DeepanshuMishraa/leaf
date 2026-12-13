@@ -207,12 +207,26 @@ impl Checkout {
     }
 
     pub fn apply(&self, patch: Vec<u8>, reverse: bool) -> Result<()> {
+        self.apply_to(patch, reverse, true)
+    }
+
+    /// Applies a patch to the index (`cached`) or to the working files.
+    pub fn apply_to(&self, patch: Vec<u8>, reverse: bool, cached: bool) -> Result<()> {
         let mut cmd = self.command();
-        cmd.args(["apply", "--cached", "--whitespace=nowarn"]);
+        cmd.arg("apply");
+        if cached {
+            cmd.arg("--cached");
+        }
+        cmd.arg("--whitespace=nowarn");
         if reverse {
             cmd.arg("--reverse");
         }
-        let action = "git apply --cached".to_owned();
+        let action = if cached {
+            "git apply --cached"
+        } else {
+            "git apply"
+        }
+        .to_owned();
         let mut child = cmd
             .arg("-")
             .stdin(Stdio::piped())
@@ -506,12 +520,12 @@ impl Status {
 
 const USAGE: &str = "Usage: leaf git [path]
        leaf git status [--json]
-       leaf git handoff \"task\" [--reply-to pane] [--checks \"report\"]
+       leaf git handoff \"task\" [--reply-to pane] [--checks \"report\"] [--message \"commit message\"]
        leaf git propose < proposal.json
 
-Open the current or named Git worktree. Use s to stage or unstage a file,
-hunk or selected lines. Ctrl+K previews the full index before committing.
-Use : for actions, ? for keys, B for a checkpoint and R for edits since review.
+Open the current or named Git worktree. Space stages or unstages a file,
+hunk or selected lines, d discards them, and c commits. Use : for actions,
+? for keys, B for a checkpoint and R for edits since review.
 
 The JSON status includes IDs for eligible unstaged text hunks. Proposals
 are suggestions only. Submit {\"groups\":[{\"message\":\"...\",\"hunks\":[\"id\"]}]}

@@ -12,6 +12,7 @@ complete -c leaf -n '__fish_seen_subcommand_from git; and not __fish_seen_subcom
 complete -c leaf -n '__fish_seen_subcommand_from git; and __fish_seen_subcommand_from status' -l json -d 'Include proposal hunk IDs in JSON'
 complete -c leaf -n '__fish_seen_subcommand_from git; and __fish_seen_subcommand_from handoff' -l reply-to -x -d 'Agent pane ID'
 complete -c leaf -n '__fish_seen_subcommand_from git; and __fish_seen_subcommand_from handoff' -l checks -x -d 'Reported checks'
+complete -c leaf -n '__fish_seen_subcommand_from git; and __fish_seen_subcommand_from handoff' -l message -x -d 'Suggested commit message'
 complete -c leaf -n '__fish_seen_subcommand_from diff' -s s -l staged -d 'Staged changes'
 complete -c leaf -n '__fish_seen_subcommand_from diff' -s b -l branch -d 'This branch against its base branch'
 complete -c leaf -n '__fish_seen_subcommand_from diff' -l base -x -a '(__fish_git_branches)' -d 'Compare against a base'

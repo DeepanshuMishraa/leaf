@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event, KeyCode, KeyEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use crossterm::{
     execute,
@@ -32,9 +32,10 @@ use crate::gitops::{self, Plan};
 use crate::gitpatch::{Live, Unit};
 use crate::gitreview::Round;
 use crate::keymap::{Action, Keymap};
+use crate::kitty::{self, Kitty};
 use crate::review::{CodeNote, CodeTarget};
 use crate::textbox::{Edit, TextBox};
-use crate::{agent, config, diffedit, popover};
+use crate::{agent, config, diffedit, gitgraph, popover};
 
 #[path = "gitdraw.rs"]
 mod draw;
@@ -49,6 +50,8 @@ enum Load {
 enum Update {
     Page(Box<Page>),
     Detail(Result<Box<Detail>>),
+    /// An automatic refresh found the same status and the same patch.
+    Unchanged,
 }
 
 type Receiver<T> = mpsc::Receiver<Result<T>>;
@@ -85,6 +88,9 @@ struct Session {
     commit: String,
     amend: Option<(Option<String>, String)>,
     destination: Option<String>,
+    /// The last commit message an agent suggested, so an emptied draft
+    /// isn't filled again with the same text.
+    suggestion: Option<String>,
 }
 
 impl Session {
@@ -122,6 +128,9 @@ enum Task {
     Reviewed(Arc<Round>, Option<String>),
     Sent(String),
     Resolved,
+    /// A Git operation finished. The text says what it did.
+    Done(String),
+    Committed(Committed, Kind),
 }
 
 struct Message {
@@ -139,6 +148,7 @@ enum Input {
 
 enum Confirm {
     Git(Plan),
+    Discard(Live, Unit),
     Resolve(Live),
     Group,
     Send(Box<Message>, agent::Agent),
@@ -216,9 +226,29 @@ struct Workspace {
     reading: Option<(u64, Receiver<Update>)>,
     requested: Option<Load>,
     last_read: Instant,
-    task: Option<(&'static str, Receiver<Task>)>,
+    task: Option<(String, Receiver<Task>)>,
+    started: Instant,
     foreground: Option<Foreground>,
     quit: bool,
+    /// Lanes for the History list, laid out when its page arrives.
+    graph: Option<gitgraph::Graph>,
+    graph_version: u64,
+    /// `None` when the terminal can't show Kitty graphics, or runs in tmux.
+    kitty: Option<Kitty>,
+    /// Pixels in one cell, for drawing the graph at the screen's resolution.
+    cell: (u16, u16),
+    /// The graph image on the terminal, and the rows and size it was drawn for.
+    graph_image: Option<(GraphKey, kitty::Image)>,
+    /// Images to show after this frame's cells are drawn.
+    placements: Vec<(kitty::Image, Rect)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct GraphKey {
+    first: usize,
+    count: usize,
+    cols: u16,
+    generation: u64,
 }
 
 impl Workspace {
@@ -251,8 +281,15 @@ impl Workspace {
             requested: Some(Load::Page),
             last_read: Instant::now(),
             task: None,
+            started: Instant::now(),
             foreground: None,
             quit: false,
+            graph: None,
+            graph_version: 0,
+            kitty: None,
+            cell: (8, 16),
+            graph_image: None,
+            placements: Vec::new(),
         }
     }
 
@@ -307,7 +344,26 @@ impl Workspace {
         self.revisions = page.revisions.map_err(|e| e.to_string());
         self.items = page.items;
         self.index = page.index;
+        let graph = (self.tab == Tab::History).then(|| {
+            gitgraph::Graph::layout(self.items.iter().filter_map(|item| match item {
+                Item::Commit { oid, parents, .. } => Some((oid.as_str(), parents.as_slice())),
+                _ => None,
+            }))
+        });
+        if graph != self.graph {
+            self.graph = graph;
+            self.graph_version += 1;
+        }
         self.handoff = page.handoff;
+        if let Ok(Some(handoff)) = &self.handoff
+            && let Some(message) = &handoff.message
+            && self.session.suggestion.as_ref() != Some(message)
+        {
+            self.session.suggestion = Some(message.clone());
+            if self.session.commit.trim().is_empty() {
+                self.session.commit = message.clone();
+            }
+        }
         self.show_detail(page.detail);
     }
 
@@ -364,11 +420,15 @@ impl Workspace {
             self.notice = None;
             redraw = true;
         }
+        if self.task.is_some() {
+            // The spinner moves while the task runs.
+            redraw = true;
+        }
         if let Some((_, rx)) = &self.task
             && let Some(done) = poll(rx)
         {
             self.task = None;
-            self.refresh(true);
+            self.refresh(false);
             match done {
                 Err(error) => self.error(error),
                 Ok(Task::Staged(message)) => {
@@ -377,7 +437,6 @@ impl Workspace {
                     {
                         self.session.commit = message;
                     }
-                    self.toast("Staging area updated");
                     if self.tab == Tab::Groups {
                         self.switch(Tab::Changes);
                     }
@@ -386,18 +445,32 @@ impl Workspace {
                     self.session.round = Some(round);
                     if let Some(who) = to {
                         self.session.notes.clear();
-                        self.toast(format!("Sent review to {who}   ·   Checkpoint saved"));
+                        self.toast(format!("sent review to {who} · checkpoint saved"));
                     } else {
-                        self.toast("Checkpoint saved for this session");
+                        self.toast("checkpoint saved for this session");
                     }
                 }
-                Ok(Task::Sent(who)) => self.toast(format!("Sent to {who}")),
+                Ok(Task::Sent(who)) => self.toast(format!("sent to {who}")),
                 Ok(Task::Recipient(message, recipient)) => {
                     let text = format!("Send to {}?\n\n{}", recipient.describe(), message.text);
                     self.confirm(Confirm::Send(message, recipient), text);
                 }
                 Ok(Task::Resolved) => {
-                    self.toast("Result staged. Check remaining conflicts before continuing.")
+                    self.toast("result staged · check the remaining conflicts before continuing")
+                }
+                Ok(Task::Done(text)) => self.toast(text),
+                Ok(Task::Committed(done, kind)) => {
+                    match kind {
+                        Kind::Commit => self.session.commit.clear(),
+                        Kind::Amend => self.session.amend = None,
+                    }
+                    match done {
+                        Committed::Verified(text) => self.toast(text),
+                        Committed::Different { message, patch } => {
+                            self.pane.show(Diff::parse(patch), &self.repo.root, false);
+                            self.dialog = Some(Dialog::Actual(message));
+                        }
+                    }
                 }
             }
             redraw = true;
@@ -417,6 +490,7 @@ impl Workspace {
                 match done {
                     Ok(Update::Page(page)) => self.show(*page),
                     Ok(Update::Detail(detail)) => self.show_detail(detail.map(|d| Some(*d))),
+                    Ok(Update::Unchanged) => {}
                     Err(error) => {
                         self.body = Body {
                             error: Some(error.to_string()),
@@ -431,8 +505,9 @@ impl Workspace {
             self.reading = None;
             self.last_read = Instant::now();
         }
+        let automatic = self.requested.is_none();
         if self.reading.is_none()
-            && (self.requested.is_some()
+            && (!automatic
                 || (self.auto_refresh
                     && self.last_read.elapsed() >= REFRESH
                     && !self.pane.selecting()))
@@ -454,6 +529,30 @@ impl Workspace {
                         .map(Box::new),
                     ))
                 })
+            } else if automatic
+                && let Some(known) = self.status.clone()
+                && !matches!(self.tab, Tab::Groups | Tab::Since)
+            {
+                // Most refreshes find nothing new. Ask Git for the status and
+                // the shown patch only, and load the page when either moved.
+                let live = match &self.body.source {
+                    Some(Source::Live(live)) => Some(live.clone()),
+                    _ => None,
+                };
+                worker(move || {
+                    let status = repo.status()?;
+                    let same_patch = || {
+                        live.as_ref().is_none_or(|live| {
+                            Live::load(&repo, &status.basis, &live.change)
+                                .is_ok_and(|(fresh, _)| fresh.id == live.id)
+                        })
+                    };
+                    if status == *known && same_patch() {
+                        Ok(Update::Unchanged)
+                    } else {
+                        request.load(&repo).map(Box::new).map(Update::Page)
+                    }
+                })
             } else {
                 worker(move || request.load(&repo).map(Box::new).map(Update::Page))
             };
@@ -464,11 +563,12 @@ impl Workspace {
 
     fn begin(
         &mut self,
-        name: &'static str,
+        name: impl Into<String>,
         work: impl FnOnce(Checkout) -> Result<Task> + Send + 'static,
     ) {
         let repo = self.repo.clone();
-        self.task = Some((name, worker(move || work(repo))));
+        self.started = Instant::now();
+        self.task = Some((name.into(), worker(move || work(repo))));
     }
 
     fn toast(&mut self, text: impl Into<String>) {
@@ -502,7 +602,7 @@ impl Workspace {
             self.conflict = Conflict::Result;
             self.jump = None;
             let need_page = matches!(self.requested, Some(Load::Page));
-            self.refresh(true);
+            self.refresh(false);
             if !need_page {
                 self.requested = Some(Load::Selection);
             }
@@ -568,8 +668,69 @@ impl Workspace {
         Ok(())
     }
 
+    /// The part of the live file an action covers: the whole file from the
+    /// list, otherwise the selected lines or the hunk under the cursor.
+    fn unit(&self) -> Result<Unit> {
+        if self.focus == Focus::List {
+            Ok(Unit::File)
+        } else if self.pane.selecting() {
+            Ok(Unit::Lines(self.pane.selected_rows()))
+        } else if let Some((index, _)) = self.pane.hunk() {
+            Ok(Unit::Hunk(index))
+        } else {
+            fail(
+                "Move onto a hunk or select changed lines. Switch to the list for a whole-file action.",
+            )
+        }
+    }
+
+    fn discard(&mut self) -> Result<()> {
+        let live = self.live()?.clone();
+        let unit = self.unit()?;
+        let what = match (&unit, live.change.side) {
+            (Unit::File, Side::New) => {
+                format!("Delete the untracked file {}?", live.change.label())
+            }
+            (Unit::File, _) => format!("Discard every working edit to {}?", live.change.label()),
+            (Unit::Lines(_), _) => {
+                format!("Discard the selected lines in {}?", live.change.label())
+            }
+            _ => format!("Discard this hunk in {}?", live.change.label()),
+        };
+        self.confirm(
+            Confirm::Discard(live, unit),
+            format!("{what}\n\nGit can't bring them back. Staged changes stay."),
+        );
+        Ok(())
+    }
+
+    fn stage_all(&mut self) -> Result<()> {
+        let status = self.status()?;
+        if status.conflicts() {
+            return fail("Resolve the conflicts first, one file at a time.");
+        }
+        if status.changes.is_empty() {
+            return fail("The working tree is clean. There is nothing to stage.");
+        }
+        let unstage = status.changes.iter().all(|c| c.side == Side::Index);
+        let basis = status.basis.clone();
+        self.begin(if unstage { "unstaging" } else { "staging" }, move |repo| {
+            let _lock = repo.write_lock()?;
+            repo.check(&basis)?;
+            if unstage {
+                repo.write(&["reset", "-q"], &[])?;
+            } else {
+                repo.write(&["add", "--all"], &[])?;
+            }
+            Ok(Task::Staged(None))
+        });
+        Ok(())
+    }
+
     fn stage(&mut self) -> Result<()> {
-        if let Some(Source::Group(group)) = &self.body.source {
+        if let Some(Source::Group(group)) = &self.body.source
+            && self.displayed.as_ref() == self.current()
+        {
             let count = self.status()?.staged().count();
             let mut text = format!(
                 "Stage {} for “{}”?",
@@ -583,18 +744,8 @@ impl Workspace {
             return Ok(());
         }
         let live = self.live()?.clone();
-        let unit = if self.focus == Focus::List {
-            Unit::File
-        } else if self.pane.selecting() {
-            Unit::Lines(self.pane.selected_rows())
-        } else if let Some((index, _)) = self.pane.hunk() {
-            Unit::Hunk(index)
-        } else {
-            return fail(
-                "Move onto a hunk or select changed lines. Switch to the list for a whole-file action.",
-            );
-        };
-        self.begin("Updating index", move |repo| {
+        let unit = self.unit()?;
+        self.begin("staging", move |repo| {
             let _lock = repo.write_lock()?;
             live.stage(&repo, unit)?;
             Ok(Task::Staged(None))
@@ -739,7 +890,7 @@ impl Workspace {
                     );
                 }
                 let target = (!value.is_empty()).then(|| value.to_owned());
-                self.begin("Looking for the agent", move |_| {
+                self.begin("finding the agent", move |_| {
                     let agent =
                         agent::Agent::review_target(target.as_deref()).map_err(Failed::Message)?;
                     Ok(Task::Recipient(Box::new(message), agent))
@@ -751,17 +902,47 @@ impl Workspace {
 
     fn plan(&mut self, action: A, input: &str) -> Result<()> {
         let plan = Plan::prepare(&self.repo, self.status()?, action, self.current(), input)?;
-        let description = plan.description();
-        self.confirm(Confirm::Git(plan), description);
+        if plan.needs_confirmation() {
+            let description = plan.description();
+            self.confirm(Confirm::Git(plan), description);
+        } else {
+            self.run(plan);
+        }
         Ok(())
+    }
+
+    /// Runs an operation in the background, or hands the terminal to Git
+    /// when it may open an editor.
+    fn run(&mut self, plan: Plan) {
+        if plan.needs_terminal() {
+            self.foreground = Some(Foreground::Operation(plan));
+            return;
+        }
+        let name = match plan.action() {
+            A::Fetch => "fetching",
+            A::Pull | A::PullRebase => "pulling",
+            A::Push => "pushing",
+            A::Merge => "merging",
+            A::Rebase => "rebasing",
+            A::Stash => "stashing",
+            A::Switch | A::NewBranch => "switching",
+            A::NewTree => "creating worktree",
+            _ => "working",
+        };
+        self.begin(name, move |repo| Ok(Task::Done(plan.execute(&repo, true)?)));
     }
 
     fn confirmed(&mut self, action: Confirm) -> Result<()> {
         match action {
             Confirm::Quit => self.quit = true,
             Confirm::Clear => self.session.notes.clear(),
-            Confirm::Git(plan) => self.foreground = Some(Foreground::Operation(plan)),
-            Confirm::Resolve(live) => self.begin("Checking conflict result", move |repo| {
+            Confirm::Git(plan) => self.run(plan),
+            Confirm::Discard(live, unit) => self.begin("discarding", move |repo| {
+                let _lock = repo.write_lock()?;
+                live.discard(&repo, unit)?;
+                Ok(Task::Done("discarded".into()))
+            }),
+            Confirm::Resolve(live) => self.begin("checking the result", move |repo| {
                 gitops::resolve(&repo, &live)?;
                 Ok(Task::Resolved)
             }),
@@ -769,7 +950,7 @@ impl Workspace {
                 let Some(Source::Group(selection)) = self.body.source.take() else {
                     return Err(Failed::Stale("The proposal"));
                 };
-                self.begin("Staging proposal", move |repo| {
+                self.begin("staging the proposal", move |repo| {
                     let _lock = repo.write_lock()?;
                     selection.stage(&repo)?;
                     Ok(Task::Staged(Some(selection.group.message)))
@@ -777,7 +958,7 @@ impl Workspace {
             }
             Confirm::Send(message, target) => {
                 self.session.destination = Some(target.pane.clone());
-                self.begin("Sending to agent", move |repo| {
+                self.begin("sending", move |repo| {
                     if let Some(live) = message.source { live.verify(&repo)?; }
                     if let Some(round) = &message.round {
                         let status = repo.check(&round.basis)?;
@@ -801,7 +982,7 @@ impl Workspace {
 
     fn navigate(&mut self, action: A) {
         use A::*;
-        let down = matches!(action, Down | HalfDown | PageDown | Last | Space);
+        let down = matches!(action, Down | HalfDown | PageDown | Last);
         let half = matches!(action, HalfDown | HalfUp);
         if self.focus == Focus::Patch {
             if self.body.stats.is_none() {
@@ -872,7 +1053,7 @@ impl Workspace {
             }
             Checkpoint => {
                 let status = self.status()?.clone();
-                self.begin("Saving checkpoint", move |repo| {
+                self.begin("saving checkpoint", move |repo| {
                     Ok(Task::Reviewed(
                         Arc::new(Round::capture(&repo, &status, vec![])?),
                         None,
@@ -887,8 +1068,7 @@ impl Workspace {
                     self.focus = Focus::Patch;
                 }
             }
-            Space if self.focus == Focus::List => self.stage()?,
-            Down | Up | First | Last | PageDown | PageUp | HalfDown | HalfUp | Space => {
+            Down | Up | First | Last | PageDown | PageUp | HalfDown | HalfUp => {
                 self.navigate(action)
             }
             Next => self.select(self.index.saturating_add(1)),
@@ -907,6 +1087,8 @@ impl Workspace {
             }
             Select => {}
             Stage => self.stage()?,
+            StageAll => self.stage_all()?,
+            Discard => self.discard()?,
             Viewed => {
                 let live = self.live()?;
                 let key = (live.change.clone(), live.id);
@@ -1114,28 +1296,30 @@ impl Workspace {
         let actions = self.keys.actions(&key);
         if key.code == KeyCode::Esc {
             self.session.save(&composer);
-            self.refresh(true);
-            self.toast("Commit preview closed. Draft retained.");
+            self.refresh(false);
+            self.toast("draft kept");
             return;
         }
-        if key.code == KeyCode::Tab || key.code == KeyCode::BackTab {
-            composer.editing = !composer.editing;
-        } else if key.kind == KeyEventKind::Press
-            && self.keys.actions_while_typing(&key).contains(&A::Commit)
-        {
+        // Enter commits. A bound chord with ctrl does too, but a printable
+        // key never does: `c` must still type a c.
+        let commit = key.kind == KeyEventKind::Press
+            && ((key.code == KeyCode::Enter && key.modifiers.is_empty() && composer.editing)
+                || (key.modifiers.contains(KeyModifiers::CONTROL)
+                    && self.keys.actions_while_typing(&key).contains(&A::Commit)));
+        if commit {
             if composer.input.text().trim().is_empty() {
-                self.toast("Enter a commit message first");
+                self.toast("write a commit message first");
             } else {
                 self.session.save(&composer);
-                self.foreground = Some(Foreground::Commit(composer));
+                self.commit(composer);
                 return;
             }
+        } else if key.code == KeyCode::Tab || key.code == KeyCode::BackTab {
+            composer.editing = !composer.editing;
         } else if matches!(key.code, KeyCode::PageDown | KeyCode::PageUp) {
             self.pane.page(key.code == KeyCode::PageDown, false);
         } else if composer.editing {
-            if composer.input.key(&key) == Edit::Save {
-                composer.input.insert("\n");
-            }
+            composer.input.key(&key);
         } else if let Some(action) = actions.first() {
             match action {
                 A::Up | A::Down => self.pane.move_line(*action == A::Down),
@@ -1157,6 +1341,21 @@ impl Workspace {
         self.dialog = Some(Dialog::Commit(composer));
     }
 
+    fn commit(&mut self, composer: Box<Composer>) {
+        if Preview::needs_terminal(&self.repo) {
+            self.foreground = Some(Foreground::Commit(composer));
+            return;
+        }
+        let kind = composer.preview.kind;
+        self.begin("committing", move |repo| {
+            let _lock = repo.write_lock()?;
+            let done = composer
+                .preview
+                .commit_with(&repo, &composer.input.text(), true)?;
+            Ok(Task::Committed(done, kind))
+        });
+    }
+
     fn key(&mut self, key: KeyEvent) -> Result<()> {
         if self.task.is_some() || key.kind == KeyEventKind::Release {
             return Ok(());
@@ -1172,7 +1371,7 @@ impl Workspace {
             },
             Some(Dialog::Commit(composer)) => self.compose(key, composer),
             Some(Dialog::Confirm(action, text, mut scroll)) => match key.code {
-                KeyCode::Char('y') if pressed && key.modifiers.is_empty() => {
+                KeyCode::Char('y') | KeyCode::Enter if pressed && key.modifiers.is_empty() => {
                     self.confirmed(action)?
                 }
                 KeyCode::Esc | KeyCode::Char('n' | 'q') => {}
@@ -1189,7 +1388,7 @@ impl Workspace {
                 }
             },
             Some(Dialog::Actual(text)) => match key.code {
-                KeyCode::Esc | KeyCode::Char('q') => self.refresh(true),
+                KeyCode::Esc | KeyCode::Char('q') => self.refresh(false),
                 _ => {
                     if let Some(action) = self.keys.actions(&key).first() {
                         match action {
@@ -1282,18 +1481,49 @@ impl Workspace {
         }
     }
 
+    /// Asks the terminal whether it shows Kitty graphics and how big a cell is.
+    fn detect_images(&mut self) {
+        use ratatui_image::picker::{Picker, ProtocolType};
+        let Ok(picker) = Picker::from_query_stdio() else {
+            return;
+        };
+        if picker.protocol_type() == ProtocolType::Kitty && !picker.tmux_detected() {
+            let font = picker.font_size();
+            self.cell = (font.width.max(1), font.height.max(1));
+            self.kitty = Some(Kitty::default());
+        }
+    }
+
+    /// Takes the graph off the screen, as before handing the terminal over.
+    fn clear_images(&mut self) -> io::Result<()> {
+        self.placements.clear();
+        match &mut self.kitty {
+            Some(kitty) => kitty.flush(&mut io::stdout(), &[]),
+            None => Ok(()),
+        }
+    }
+
+    /// The screen was cleared: upload and place the graph again.
+    fn forget_images(&mut self) {
+        if let Some(kitty) = &mut self.kitty {
+            kitty.reset();
+        }
+        self.graph_image = None;
+    }
+
     fn foreground(
         &mut self,
         terminal: &mut ratatui::DefaultTerminal,
         operation: Foreground,
     ) -> io::Result<()> {
+        self.clear_images()?;
         execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste)?;
         terminal.show_cursor()?;
         ratatui::try_restore()?;
         let result = match operation {
             Foreground::Run(mut command) => run_command(&mut command).map(|()| None),
             Foreground::Operation(plan) => plan
-                .execute(&self.repo)
+                .execute(&self.repo, false)
                 .map(|message| Some(Committed::Verified(message))),
             Foreground::Commit(composer) => {
                 let outcome = self
@@ -1319,7 +1549,8 @@ impl Workspace {
         execute!(io::stdout(), EnterAlternateScreen)?;
         setup()?;
         terminal.clear()?;
-        self.refresh(true);
+        self.forget_images();
+        self.refresh(false);
         match result {
             Err(error @ Failed::Stale(_)) => self.error(error),
             Err(_) => self.toast("Command stopped. Check the refreshed worktree."),
@@ -1343,6 +1574,9 @@ impl Workspace {
             redraw |= self.update();
             if redraw {
                 terminal.draw(|frame| self.draw(frame))?;
+                if let Some(kitty) = &mut self.kitty {
+                    kitty.flush(&mut io::stdout(), &self.placements)?;
+                }
                 redraw = false;
             }
             let delay = if self.reading.is_some() || self.task.is_some() {
@@ -1362,6 +1596,10 @@ impl Workspace {
                 Event::Mouse(mouse) => self.mouse(mouse),
                 Event::Paste(text) => self.paste(text),
                 Event::FocusGained => self.refresh(false),
+                Event::Resize(..) => {
+                    terminal.clear()?;
+                    self.forget_images();
+                }
                 _ => {}
             }
             redraw = true;
@@ -1424,7 +1662,9 @@ pub fn run(repo: Checkout, options: config::Config) -> io::Result<()> {
     }));
     let mut terminal = ratatui::init();
     let mut app = Workspace::new(repo, options);
+    app.detect_images();
     let result = setup().and_then(|()| app.event_loop(&mut terminal));
+    let _ = app.clear_images();
     let _ = execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste);
     ratatui::restore();
     result
@@ -1534,18 +1774,18 @@ mod tests {
         let wide = screen(&mut app, 112, 25);
         let standard = screen(&mut app, 80, 24);
         assert!(
-            standard.contains("Unstaged")
+            standard.contains("changes 1")
                 && standard.contains("edited")
-                && standard.contains("q quit"),
+                && standard.contains("? keys"),
             "{standard}"
         );
         assert!(
-            wide.contains("Unstaged") && wide.contains("Next commit") && wide.contains("edited"),
+            wide.contains("changes 1") && wide.contains("staged 1") && wide.contains("edited"),
             "{wide}"
         );
         let narrow = screen(&mut app, 48, 17);
         assert!(
-            narrow.contains("Next commit") && !narrow.contains("edited"),
+            narrow.contains("staged 1") && !narrow.contains("edited"),
             "{narrow}"
         );
         press(&mut app, KeyCode::Tab);
@@ -1575,31 +1815,108 @@ mod tests {
         f.git(&["add", "file"]);
         f.file("file", "left out\n");
         let mut app = workspace(&f);
-        let commit = KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL);
-        app.key(commit).unwrap();
+        press(&mut app, KeyCode::Char('c'));
         app.paste("Keep retry bounded".into());
         let rendered = screen(&mut app, 105, 22);
         assert!(
-            rendered.contains("1 staged")
-                && rendered.contains("1 left out")
+            rendered.contains("staged 1")
+                && rendered.contains("left out 1")
                 && rendered.contains("Keep retry bounded"),
             "{rendered}"
         );
         press(&mut app, KeyCode::Esc);
         assert_eq!(app.session.commit, "Keep retry bounded");
-        app.key(commit).unwrap();
-        app.key(commit).unwrap();
-        let Some(Foreground::Commit(composer)) = app.foreground.take() else {
-            panic!("no commit request")
+        press(&mut app, KeyCode::Char('c'));
+        // Typing a key bound to commit types it; it doesn't commit.
+        press(&mut app, KeyCode::Char('c'));
+        assert!(app.task.is_none());
+        let Some(Dialog::Commit(mut composer)) = app.dialog.take() else {
+            panic!("no commit message box")
         };
+        assert_eq!(composer.input.text(), "Keep retry boundedc");
+        composer.input = TextBox::with("Keep retry bounded");
         f.file("config", "later");
         f.git(&["add", "config"]);
         assert!(matches!(
-            composer.preview.commit(&app.repo, &composer.input.text()),
+            composer
+                .preview
+                .commit_with(&app.repo, &composer.input.text(), true),
             Err(Failed::Stale(_))
         ));
         assert_eq!(app.session.commit, "Keep retry bounded");
         assert_eq!(f.git(&["log", "-1", "--format=%s"]), "Base");
+    }
+
+    #[test]
+    fn enter_commits_in_the_background_and_clears_the_draft() {
+        let f = Fixture::new();
+        f.base("before\n");
+        f.file("file", "after\n");
+        let mut app = workspace(&f);
+        press(&mut app, KeyCode::Char('a'));
+        let (_, rx) = app.task.take().unwrap();
+        rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+        load(&mut app);
+        press(&mut app, KeyCode::Char('c'));
+        app.paste("Change the file".into());
+        press(&mut app, KeyCode::Enter);
+        assert!(app.foreground.is_none() && app.dialog.is_none());
+        let (_, rx) = app.task.take().unwrap();
+        let done = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let (tx, again) = mpsc::sync_channel(1);
+        tx.send(done).unwrap();
+        app.task = Some(("committing".into(), again));
+        app.update();
+        assert!(app.session.commit.is_empty());
+        assert_eq!(f.git(&["log", "-1", "--format=%s"]), "Change the file");
+        assert!(f.git(&["status", "--porcelain"]).is_empty());
+    }
+
+    #[test]
+    fn discarding_a_hunk_keeps_the_other_hunk_and_the_staged_version() {
+        let f = Fixture::new();
+        let file = |first, last| format!("{first}\na\nb\nc\nd\ne\nf\ng\nh\n{last}\n");
+        f.base(&file("start", "end"));
+        f.file("file", &file("staged", "end"));
+        f.git(&["add", "file"]);
+        f.file("file", &file("mine", "debug"));
+        let mut app = workspace(&f);
+        app.action(A::Open).unwrap();
+        app.action(A::NextHunk).unwrap();
+        assert_eq!(app.pane.hunk(), Some((1, 2)));
+        press(&mut app, KeyCode::Char('d'));
+        assert!(matches!(
+            app.dialog,
+            Some(Dialog::Confirm(Confirm::Discard(..), ..))
+        ));
+        press(&mut app, KeyCode::Enter);
+        let (_, rx) = app.task.take().unwrap();
+        rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(f.repo.root.join("file")).unwrap(),
+            file("mine", "end")
+        );
+        assert_eq!(f.git(&["show", ":file"]), file("staged", "end").trim_end());
+    }
+
+    #[test]
+    fn an_unchanged_worktree_refreshes_without_reloading_the_page() {
+        let f = Fixture::new();
+        f.base("old\n");
+        f.file("file", "new\n");
+        let mut app = workspace(&f);
+        app.action(A::Open).unwrap();
+        app.last_read = Instant::now() - REFRESH;
+        app.update();
+        let (_, rx) = app.reading.take().unwrap();
+        let update = rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+        assert!(matches!(update, Update::Unchanged));
+        f.file("file", "newer\n");
+        app.last_read = Instant::now() - REFRESH;
+        app.update();
+        let (_, rx) = app.reading.take().unwrap();
+        let update = rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+        assert!(matches!(update, Update::Page(_)));
     }
 
     #[test]

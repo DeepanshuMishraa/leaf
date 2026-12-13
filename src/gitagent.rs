@@ -21,6 +21,9 @@ pub struct Handoff {
     pub pane: Option<String>,
     pub checks: Option<String>,
     pub head: Option<String>,
+    /// A suggested commit message. Leaf fills the commit box with it.
+    #[serde(default)]
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,6 +120,7 @@ impl Handoff {
         let mut task = None;
         let mut pane = None;
         let mut checks = None;
+        let mut message = None;
         while let Some(word) = fields.next() {
             match word.as_str() {
                 "--reply-to" if pane.is_none() => {
@@ -140,6 +144,21 @@ impl Handoff {
                         })?;
                     checks = Some(value.clone());
                 }
+                "--message" if message.is_none() => {
+                    let value = fields
+                        .next()
+                        .filter(|s| {
+                            !s.trim().is_empty()
+                                && s.len() <= 4000
+                                && !s.chars().any(|c| c.is_control() && c != '\n')
+                        })
+                        .ok_or_else(|| {
+                            Failed::Message(
+                                "Give --message a commit message of at most 4,000 bytes.".into(),
+                            )
+                        })?;
+                    message = Some(value.trim().to_owned());
+                }
                 _ if task.is_none()
                     && !word.starts_with('-')
                     && !word.trim().is_empty()
@@ -150,7 +169,7 @@ impl Handoff {
                 }
                 _ => {
                     return fail(
-                        "Use leaf git handoff \"task\" [--reply-to pane] [--checks \"report\"].",
+                        "Use leaf git handoff \"task\" [--reply-to pane] [--checks \"report\"] [--message \"commit message\"].",
                     );
                 }
             }
@@ -165,6 +184,7 @@ impl Handoff {
                 pane,
                 checks,
                 head: basis.head.clone(),
+                message,
             },
         )
     }

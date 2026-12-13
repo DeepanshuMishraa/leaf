@@ -1,19 +1,23 @@
-//! Layout for the Git workspace. At small widths the file list and diff
-//! share the same space. Both use the same selection as the wide layout.
+//! Layout for the Git workspace. It follows `leaf diff`: one quiet header,
+//! the list beside the patch, and a footer that names only the keys that
+//! act on what is selected. At small widths the list and the patch share
+//! the same space, with the same selection as the wide layout.
 
 use ratatui::Frame;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 use unicode_width::UnicodeWidthStr;
 
 use super::*;
+use crate::gitgraph;
 use crate::render::DIM;
 
-const BLUE: Color = Color::Indexed(12);
-const GREEN: Color = Color::Indexed(2);
-const RED: Color = Color::Indexed(1);
-const YELLOW: Color = Color::Indexed(3);
+const ACCENT: Color = Color::Indexed(12);
+const ADDED: Color = Color::Indexed(2);
+const REMOVED: Color = Color::Indexed(1);
+const WARN: Color = Color::Indexed(3);
+const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 fn fg(color: Color) -> Style {
     Style::default().fg(color)
@@ -21,20 +25,15 @@ fn fg(color: Color) -> Style {
 fn strong(color: Color) -> Style {
     fg(color).add_modifier(Modifier::BOLD)
 }
+fn bold() -> Style {
+    Style::default().add_modifier(Modifier::BOLD)
+}
 fn row(area: Rect, offset: u16) -> Rect {
     Rect::new(
         area.x,
         area.y.saturating_add(offset),
         area.width,
         u16::from(offset < area.height),
-    )
-}
-fn inset(area: Rect, x: u16, y: u16) -> Rect {
-    Rect::new(
-        area.x.saturating_add(x),
-        area.y.saturating_add(y),
-        area.width.saturating_sub(x * 2),
-        area.height.saturating_sub(y * 2),
     )
 }
 fn below(area: Rect, lines: u16) -> Rect {
@@ -45,39 +44,87 @@ fn below(area: Rect, lines: u16) -> Rect {
         area.height.saturating_sub(lines),
     )
 }
-fn marked(active: bool, focused: bool) -> Style {
-    if active {
-        if focused {
-            Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
-        } else {
-            strong(BLUE)
-        }
-    } else {
-        Style::default()
-    }
-}
 fn paint(f: &mut Frame, area: Rect, text: impl Into<String>, style: Style) {
     if !area.is_empty() {
         f.render_widget(Line::styled(text.into(), style), area);
     }
 }
-fn popup(f: &mut Frame, title: &str, width: u16, height: u16) -> Rect {
+/// Cuts text to `width` cells, ending in an ellipsis when it was longer.
+fn clip(text: &str, width: usize) -> String {
+    if text.width() <= width {
+        return text.to_owned();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for ch in text.chars() {
+        let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + w + 1 > width {
+            break;
+        }
+        out.push(ch);
+        used += w;
+    }
+    if width > 0 {
+        out.push('…');
+    }
+    out
+}
+fn width(spans: &[Span]) -> usize {
+    spans.iter().map(|s| s.content.width()).sum()
+}
+/// `key action` pairs as `leaf diff` writes them, dropped from the end
+/// when the row runs out of room.
+fn hints(pairs: &[(String, &str)], room: usize) -> Vec<Span<'static>> {
+    let mut spans = vec![Span::raw(" ")];
+    let mut used = 1;
+    for (key, action) in pairs {
+        if key.is_empty() {
+            continue;
+        }
+        let size = key.width() + 1 + action.width() + 3;
+        if used + size > room {
+            break;
+        }
+        used += size;
+        spans.push(Span::styled(key.clone(), fg(ACCENT)));
+        spans.push(Span::styled(format!(" {action}   "), fg(DIM)));
+    }
+    spans
+}
+/// A centered panel with a dim border and a lowercase title, as in
+/// `leaf diff`. Returns the inner area, padded.
+fn panel(f: &mut Frame, title: &str, width: u16, height: u16) -> Rect {
     let a = f.area();
     let w = width.min(a.width.saturating_sub(2));
     let h = height.min(a.height.saturating_sub(2));
-    let area = Rect::new(a.x + (a.width - w) / 2, a.y + (a.height - h) / 2, w, h);
-    f.render_widget(Clear, area);
-    f.render_widget(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(fg(BLUE))
-            .title(Span::styled(format!(" {title} "), strong(BLUE))),
-        area,
+    let area = Rect::new(
+        a.x + a.width.saturating_sub(w) / 2,
+        a.y + a.height.saturating_sub(h) / 2,
+        w,
+        h,
     );
-    inset(area, 2, 1)
+    f.render_widget(Clear, area);
+    let block = Block::bordered()
+        .border_style(fg(DIM))
+        .title(Line::from(format!(" {title} ")).style(fg(DIM)));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    Rect::new(
+        inner.x + 2,
+        inner.y,
+        inner.width.saturating_sub(4),
+        inner.height,
+    )
 }
-fn editor(f: &mut Frame, area: Rect, input: &TextBox, active: bool) {
+fn editor(f: &mut Frame, area: Rect, input: &TextBox, active: bool, placeholder: &str) {
     if area.is_empty() {
+        return;
+    }
+    if input.chars().is_empty() {
+        paint(f, row(area, 0), placeholder, fg(DIM));
+        if active {
+            f.set_cursor_position((area.x, area.y));
+        }
         return;
     }
     let (lines, current) = input.wrap(usize::from(area.width.saturating_sub(1)));
@@ -92,7 +139,9 @@ fn editor(f: &mut Frame, area: Rect, input: &TextBox, active: bool) {
             .iter()
             .map(|c| if c.is_control() { ' ' } else { *c })
             .collect();
-        paint(f, row(area, (n - skip) as u16), line, Style::default());
+        // The first line is the subject Git and GitHub show.
+        let style = if n == 0 { bold() } else { Style::default() };
+        paint(f, row(area, (n - skip) as u16), line, style);
         if n == current && active {
             let before: String = input.chars()[start..input.cursor().min(end)]
                 .iter()
@@ -102,21 +151,61 @@ fn editor(f: &mut Frame, area: Rect, input: &TextBox, active: bool) {
         }
     }
 }
-fn side_color(side: Side) -> Color {
-    match side {
-        Side::Conflict => RED,
-        Side::Work => YELLOW,
-        Side::Index => GREEN,
-        Side::New => BLUE,
+fn code_color(code: char) -> Color {
+    match code {
+        'A' | '?' => ADDED,
+        'D' | 'U' => REMOVED,
+        'R' | 'C' => ACCENT,
+        _ => DIM,
+    }
+}
+/// A path with its folder dimmed, so the file name reads first.
+fn path_spans(path: &str, style: Style) -> Vec<Span<'static>> {
+    match path.rfind('/') {
+        Some(at) if !path.contains(" → ") => vec![
+            Span::styled(path[..=at].to_owned(), fg(DIM)),
+            Span::styled(path[at + 1..].to_owned(), style),
+        ],
+        _ => vec![Span::styled(path.to_owned(), style)],
+    }
+}
+fn section_name(item: &Item) -> &'static str {
+    match item {
+        Item::File(c) => match c.side {
+            Side::Conflict => "conflicts",
+            Side::Work => "changes",
+            Side::New => "untracked",
+            Side::Index => "staged",
+        },
+        Item::Revision(_) => "edited since review",
+        Item::Commit { .. } => "history",
+        Item::Branch { remote: true, .. } => "remote",
+        Item::Branch { .. } => "local",
+        Item::Tree(_) => "worktrees",
+        Item::Stash { .. } => "stashes",
+        Item::Group(_) => "proposed commits",
+        Item::Left(_) => "not in a proposal",
+    }
+}
+fn tab_name(tab: Tab) -> &'static str {
+    match tab {
+        Tab::Changes => "changes",
+        Tab::History => "history",
+        Tab::Branches => "branches",
+        Tab::Trees => "worktrees",
+        Tab::Stashes => "stashes",
+        Tab::Groups => "proposals",
+        Tab::Since => "since review",
     }
 }
 
 impl Workspace {
     pub(super) fn draw(&mut self, f: &mut Frame) {
         self.hit = Hit::default();
+        self.placements.clear();
         let area = f.area();
         if area.width < 24 || area.height < 7 {
-            paint(f, row(area, 0), " Enlarge to 24 × 7", fg(YELLOW));
+            paint(f, row(area, 0), " make the window larger", fg(WARN));
             return;
         }
         let dialog = self.dialog.take();
@@ -125,8 +214,8 @@ impl Workspace {
             Some(Dialog::Actual(message)) => {
                 let h = area.height.min(4);
                 f.render_widget(
-                    Paragraph::new(message.as_str())
-                        .style(strong(YELLOW))
+                    Paragraph::new(format!(" {message}"))
+                        .style(fg(WARN))
                         .wrap(Wrap { trim: false }),
                     Rect { height: h, ..area },
                 );
@@ -137,169 +226,192 @@ impl Workspace {
                         ..below(area, h)
                     },
                 );
-                paint(
-                    f,
-                    row(area, area.height - 1),
-                    " Esc  close and refresh",
-                    fg(BLUE),
-                );
+                let line = hints(&[("esc".into(), "close")], area.width.into());
+                f.render_widget(Line::from(line), row(area, area.height - 1));
             }
             _ => {
                 self.draw_main(f, area);
                 match &dialog {
                     Some(Dialog::Menu(search)) => self.draw_search(f, search, true),
                     Some(Dialog::Find(search)) => self.draw_search(f, search, false),
-                    Some(Dialog::Prompt(purpose, input)) => {
-                        let title = match purpose {
-                            Input::Git(A::Stash) => "Stash message  ·  optional".into(),
-                            Input::Git(A::NewTree) => "New worktree  ·  branch name".into(),
-                            Input::Git(_) => "New branch".into(),
-                            Input::To(_) => "Agent pane  ·  blank uses default".into(),
-                            Input::Comment(_, target) => {
-                                format!("Comment  ·  {}", target_name(target))
-                            }
-                            Input::Ask(_, target) => format!("Ask  ·  {}", target_name(target)),
-                        };
-                        let area = popup(f, &title, 80, 9);
-                        let height = area.height.saturating_sub(1);
-                        editor(f, Rect { height, ..area }, input, true);
-                        let verb = if matches!(purpose, Input::Comment(..)) {
-                            "save draft"
-                        } else {
-                            "continue"
-                        };
-                        paint(
-                            f,
-                            row(area, height),
-                            format!("Enter {verb}   Ctrl+J newline   Esc cancel"),
-                            fg(DIM),
-                        );
-                    }
+                    Some(Dialog::Prompt(purpose, input)) => self.draw_prompt(f, purpose, input),
                     Some(Dialog::Confirm(_, text, offset)) => {
-                        self.draw_text(f, "Confirm", text, *offset, true)
+                        self.draw_text(f, "confirm", text, *offset, true)
                     }
                     Some(Dialog::Report(title, text, offset)) => {
-                        self.draw_text(f, title, text, *offset, false)
+                        self.draw_text(f, &title.to_lowercase(), text, *offset, false)
                     }
                     _ => {}
                 }
             }
         }
+        // An image would cover a panel drawn in cells.
+        if dialog.is_some() {
+            self.placements.clear();
+        }
         self.dialog = dialog;
     }
 
-    fn draw_main(&mut self, f: &mut Frame, area: Rect) {
+    fn draw_prompt(&self, f: &mut Frame, purpose: &Input, input: &TextBox) {
+        let (title, placeholder) = match purpose {
+            Input::Git(A::Stash) => ("stash".to_owned(), "message, optional"),
+            Input::Git(A::NewTree) => {
+                ("new worktree".to_owned(), "branch name, like feature/retry")
+            }
+            Input::Git(_) => ("new branch".to_owned(), "branch name, like feature/retry"),
+            Input::To(_) => ("send to".to_owned(), "agent pane, or empty for the default"),
+            Input::Comment(_, target) => (format!("comment · {}", target_name(target)), "comment"),
+            Input::Ask(_, target) => (format!("ask · {}", target_name(target)), "question"),
+        };
+        let area = panel(f, &title, 72, 8);
+        let height = area.height.saturating_sub(2);
+        editor(f, Rect { height, ..area }, input, true, placeholder);
+        let verb = if matches!(purpose, Input::Comment(..)) {
+            "save"
+        } else {
+            "continue"
+        };
+        let line = hints(
+            &[
+                ("enter".into(), verb),
+                ("alt+enter".into(), "new line"),
+                ("esc".into(), "cancel"),
+            ],
+            area.width.into(),
+        );
+        f.render_widget(Line::from(line), row(area, area.height.saturating_sub(1)));
+    }
+
+    fn draw_header(&mut self, f: &mut Frame, area: Rect) {
         let repo = self
             .repo
             .root
             .file_name()
             .map(|p| label(&p.to_string_lossy()))
             .unwrap_or_default();
-        let mut header = vec![
-            Span::styled(" leaf git  ", strong(GREEN)),
-            Span::styled(format!("{repo}  "), strong(Color::Reset)),
-        ];
+        let mut left = vec![Span::styled(format!(" {repo}  "), fg(DIM))];
         if let Some(status) = &self.status {
-            if let Some(op) = status.basis.operation {
-                header.push(Span::styled(
-                    format!("{} in progress   ", op.name()),
-                    strong(YELLOW),
-                ));
-            }
-            header.push(Span::styled(label(&status.basis.name()), strong(BLUE)));
-            if let Some(remote) = &status.upstream {
-                header.push(Span::styled(
-                    format!(
-                        "  →  {}   ↑{} ↓{}",
-                        label(remote),
-                        status.ahead,
-                        status.behind
-                    ),
-                    fg(DIM),
-                ));
-            }
-            let staged = status.staged().count();
-            header.push(Span::styled(format!("    {staged} staged"), fg(GREEN)));
-            if !self.session.notes.is_empty() {
-                header.push(Span::styled(
-                    format!("   Notes  {}", self.session.notes.len()),
-                    fg(BLUE),
-                ));
-            }
-            if self.tab != Tab::Trees {
-                match &self.handoff {
-                    Ok(Some(handoff)) => paint(
-                        f,
-                        row(area, 2),
-                        format!(" {}", handoff.describe(&status.basis)),
-                        fg(DIM),
-                    ),
-                    Ok(None) => {}
-                    Err(error) => paint(
-                        f,
-                        row(area, 2),
-                        format!(" {}", label(&error.to_string())),
-                        fg(YELLOW),
-                    ),
+            left.push(Span::styled(label(&status.basis.name()), strong(ACCENT)));
+            if status.upstream.is_some() {
+                let mut sync = String::new();
+                if status.ahead > 0 {
+                    sync.push_str(&format!(" ↑{}", status.ahead));
                 }
+                if status.behind > 0 {
+                    sync.push_str(&format!(" ↓{}", status.behind));
+                }
+                if sync.is_empty() {
+                    sync.push_str(" ✓");
+                }
+                left.push(Span::styled(sync, fg(DIM)));
+            } else if status.basis.branch.is_some() {
+                left.push(Span::styled(" not pushed", fg(DIM)));
+            }
+            if let Some(op) = status.basis.operation {
+                left.push(Span::styled(
+                    format!("  {} in progress", op.name()),
+                    strong(WARN),
+                ));
             }
         }
-        f.render_widget(Line::from(header), row(area, 0));
-        let mut x = area.x + 1;
-        let compact = area.width < 92;
-        for (tab, action, abbr) in [
-            (Tab::Changes, A::Changes, "Changes"),
-            (Tab::History, A::History, "Log"),
-            (Tab::Branches, A::Branches, "Refs"),
-            (Tab::Trees, A::Trees, "Trees"),
-            (Tab::Stashes, A::Stashes, "Stash"),
-            (Tab::Groups, A::Groups, "Groups"),
-            (Tab::Since, A::Since, "Review"),
-        ] {
-            if tab == Tab::Since && self.session.round.is_none() {
-                continue;
-            }
-            if area.width < 54 && self.tab != tab {
-                continue;
-            }
-            let title = if compact { abbr } else { tab.name() };
+        f.render_widget(Line::from(left.clone()), row(area, 0));
+        // Tabs on the right. The inactive ones go first when space is short.
+        let used = width(&left) as u16 + 2;
+        let tabs: Vec<_> = [
+            Tab::Changes,
+            Tab::History,
+            Tab::Branches,
+            Tab::Trees,
+            Tab::Stashes,
+            Tab::Groups,
+            Tab::Since,
+        ]
+        .into_iter()
+        .filter(|tab| *tab != Tab::Since || self.session.round.is_some())
+        .map(|tab| {
             let name = if tab == Tab::Since {
                 match self.revisions {
-                    Ok(n) => format!("{title} {n}"),
-                    Err(_) => "Full review needed".into(),
+                    Ok(n) => format!("{} {n}", tab_name(tab)),
+                    Err(_) => "review again".into(),
                 }
             } else {
-                title.into()
+                tab_name(tab).to_owned()
             };
-            let text = format!(
-                "{} {name}{}",
-                self.keys.first(action),
-                if compact { " " } else { "   " }
-            );
-            let rect = Rect::new(
-                x,
-                area.y + 1,
-                (text.width() as u16).min(area.right().saturating_sub(x)),
-                1,
-            );
-            let color = if self.tab == tab {
-                strong(BLUE).add_modifier(Modifier::UNDERLINED)
-            } else if tab == Tab::Since && matches!(self.revisions,Ok(n) if n>0) {
-                strong(YELLOW)
+            (tab, name)
+        })
+        .collect();
+        let mut shown: Vec<_> = tabs.iter().collect();
+        let size = |list: &[&(Tab, String)]| -> u16 {
+            list.iter().map(|(_, n)| n.width() as u16 + 2).sum::<u16>() + 1
+        };
+        while size(&shown) + used > area.width && shown.len() > 1 {
+            let drop = shown
+                .iter()
+                .rposition(|(tab, _)| *tab != self.tab)
+                .unwrap_or(0);
+            shown.remove(drop);
+        }
+        let mut x = area.right().saturating_sub(size(&shown));
+        for (tab, name) in shown {
+            let style = if *tab == self.tab {
+                strong(ACCENT)
+            } else if *tab == Tab::Since && matches!(self.revisions, Ok(n) if n > 0) {
+                fg(WARN)
             } else {
                 fg(DIM)
             };
-            paint(f, rect, text, color);
-            self.hit.tabs.push((rect, tab));
+            let rect = Rect::new(
+                x,
+                area.y,
+                (name.width() as u16 + 2).min(area.right() - x),
+                1,
+            );
+            paint(f, rect, format!("{name}  "), style);
+            self.hit.tabs.push((rect, *tab));
             x = rect.right();
         }
-        let body = Rect {
-            height: area.height - 4,
-            ..below(area, 3)
-        };
-        let wide = area.width >= 76;
-        let list = if wide {
-            (area.width / 3).clamp(24, 44)
+    }
+
+    fn draw_main(&mut self, f: &mut Frame, area: Rect) {
+        self.draw_header(f, area);
+        let mut top = 1;
+        // An agent's handoff belongs to the worktree, so it sits above both
+        // panes where it can't be missed.
+        if self.tab != Tab::Trees
+            && let Some(status) = &self.status
+        {
+            let line = match &self.handoff {
+                Ok(Some(handoff)) => Some((handoff.describe(&status.basis), DIM)),
+                Ok(None) => None,
+                Err(error) => Some((label(&error.to_string()), WARN)),
+            };
+            if let Some((text, color)) = line {
+                let room = area.width.saturating_sub(10) as usize;
+                f.render_widget(
+                    Line::from(vec![
+                        Span::styled(" ◆ agent  ", fg(ACCENT)),
+                        Span::styled(clip(&text, room), fg(color)),
+                    ]),
+                    row(area, 1),
+                );
+                top = 2;
+            }
+        }
+        if area.height >= 18 {
+            top += 1;
+        }
+        let body = Rect::new(
+            area.x,
+            area.y + top,
+            area.width,
+            area.height.saturating_sub(top + 1),
+        );
+        let wide = area.width >= 80;
+        let list = if wide && self.tab == Tab::History {
+            // Subjects need the room; the diff still fits beside them.
+            (area.width * 9 / 20).clamp(40, 90)
+        } else if wide {
+            (area.width * 3 / 10).clamp(28, 48)
         } else if self.focus == Focus::List {
             area.width
         } else {
@@ -313,28 +425,74 @@ impl Workspace {
             self.outline(f, self.hit.list);
         }
         if list < area.width {
-            let area = Rect::new(body.x + list, body.y, area.width - list, body.height);
+            let gap = u16::from(wide) * 2;
             if wide {
-                f.render_widget(
-                    Block::default()
-                        .borders(Borders::LEFT)
-                        .border_style(fg(DIM)),
-                    area,
-                );
+                for y in 0..body.height {
+                    paint(f, Rect::new(body.x + list, body.y + y, 1, 1), "│", fg(DIM));
+                }
             }
-            let panel = inset(area, u16::from(wide), 0);
+            let panel = Rect::new(
+                body.x + list + gap,
+                body.y,
+                area.width - list - gap,
+                body.height,
+            );
             self.detail(f, panel);
         }
         self.footer(f, row(area, area.height - 1));
     }
 
-    fn outline(&mut self, f: &mut Frame, area: Rect) {
+    /// The bottom of the Changes list: the draft or what `c` would commit.
+    fn commit_bar(&self, f: &mut Frame, area: Rect) {
+        let rule = "─".repeat(area.width.saturating_sub(2) as usize);
+        paint(f, row(area, 0), format!(" {rule}"), fg(DIM));
+        let Some(status) = &self.status else { return };
+        let staged = status.staged().count();
+        let draft = self.session.commit.lines().next().unwrap_or("").trim();
+        let room = area.width.saturating_sub(5) as usize;
+        let (key, text, style) = if !draft.is_empty() {
+            (A::Commit, clip(draft, room), Style::default())
+        } else if staged > 0 {
+            let files = if staged == 1 { "file" } else { "files" };
+            (A::Commit, format!("commit {staged} {files}"), fg(DIM))
+        } else if !status.changes.is_empty() {
+            (A::StageAll, "stage everything".into(), fg(DIM))
+        } else {
+            return;
+        };
+        f.render_widget(
+            Line::from(vec![
+                Span::styled(format!(" {} ", self.keys.first(key)), fg(ACCENT)),
+                Span::styled(format!(" {text}"), style),
+            ]),
+            row(area, 1),
+        );
+    }
+
+    fn outline(&mut self, f: &mut Frame, mut area: Rect) {
+        if self.tab == Tab::Changes && area.height > 6 {
+            let bar = Rect {
+                y: area.bottom() - 2,
+                height: 2,
+                ..area
+            };
+            self.commit_bar(f, bar);
+            area.height -= 3;
+        }
         if self.items.is_empty() {
             let message = self.body.error.as_deref().unwrap_or_else(|| {
-                if self.reading.is_some() {
-                    "Loading…"
+                if self.reading.is_some() && self.status.is_none() {
+                    ""
                 } else {
-                    self.tab.empty()
+                    match self.tab {
+                        Tab::Changes => "nothing to commit",
+                        Tab::History => "no commits yet",
+                        Tab::Branches => "no branches yet",
+                        Tab::Trees => "no linked worktrees",
+                        Tab::Stashes => "no stashes",
+                        Tab::Groups => "no proposals · ask an agent with : suggest",
+                        Tab::Since => "no edits since the review",
+                    }
                 }
             });
             f.render_widget(
@@ -343,20 +501,6 @@ impl Workspace {
                     .style(fg(DIM)),
                 area,
             );
-            if self.tab == Tab::Changes && self.body.error.is_none() && self.status.is_some() {
-                paint(
-                    f,
-                    row(area, 2),
-                    format!(" {}  Browse history", self.keys.first(A::History)),
-                    fg(BLUE),
-                );
-                if area.width == f.area().width {
-                    f.render_widget(
-                        Paragraph::new(self.body.info.as_str()).style(fg(DIM)),
-                        below(area, 4),
-                    );
-                }
-            }
             return;
         }
         let height = area.height as usize;
@@ -367,31 +511,42 @@ impl Workspace {
         while self.offset < self.index {
             let group_count = 1 + self.items[self.offset..=self.index]
                 .windows(2)
-                .filter(|pair| pair[0].section() != pair[1].section())
+                .filter(|pair| section_name(&pair[0]) != section_name(&pair[1]))
                 .count();
             if self.index - self.offset + 1 + group_count <= height {
                 break;
             }
             self.offset += 1;
         }
+        let focused = self.focus == Focus::List;
+        let graph_cols = match &self.graph {
+            Some(graph) if self.kitty.is_some() => graph.columns(),
+            Some(graph) => graph.lanes as u16 * 2,
+            None => 0,
+        }
+        .min(area.width / 3);
+        let mut graph_rows = None;
+        let mut graph_count = 0;
+        let room = area.width as usize;
         let mut y = 0;
         let mut section = "";
         for (index, item) in self.items.iter().enumerate().skip(self.offset) {
             if y >= area.height {
                 break;
             }
-            if item.section() != section {
-                section = item.section();
-                let color = match item {
-                    Item::File(c) => side_color(c.side),
-                    _ => BLUE,
-                };
-                let count = self.items.iter().filter(|i| i.section() == section).count();
-                paint(
-                    f,
+            if section_name(item) != section {
+                section = section_name(item);
+                let count = self
+                    .items
+                    .iter()
+                    .filter(|i| section_name(i) == section)
+                    .count();
+                f.render_widget(
+                    Line::from(vec![
+                        Span::styled(format!(" {section} "), fg(DIM).add_modifier(Modifier::BOLD)),
+                        Span::styled(count.to_string(), fg(DIM)),
+                    ]),
                     row(area, y),
-                    format!(" {section}  {count}"),
-                    strong(color),
                 );
                 y += 1;
                 if y >= area.height {
@@ -399,27 +554,16 @@ impl Workspace {
                 }
             }
             let selected = index == self.index;
-            let here = match item {
-                Item::Tree(t) => t.root == self.repo.root,
-                Item::Branch { name, remote, .. } => {
-                    !*remote
-                        && self.status.as_ref().and_then(|s| s.basis.branch.as_ref()) == Some(name)
-                }
-                _ => false,
+            let name_style = match (selected, focused) {
+                (true, true) => strong(ACCENT),
+                (true, false) => bold(),
+                _ => Style::default(),
             };
-            let indicator = if selected {
-                "›"
-            } else if here {
-                "●"
-            } else {
-                " "
-            };
-            let mut prefix = match item {
-                Item::File(c) => format!("{} ", c.code),
-                Item::Left(rest) => format!("{} ", rest.change.code),
-                Item::Commit { oid, .. } => format!("{} ", crate::git::short(oid)),
-                _ => String::new(),
-            };
+            let mut spans = vec![Span::styled(
+                if selected { " ▸ " } else { "   " },
+                fg(ACCENT),
+            )];
+            let mut marks = String::new();
             if let Some(path) = item.path()
                 && self
                     .session
@@ -427,227 +571,455 @@ impl Workspace {
                     .iter()
                     .any(|d| d.live.change.path == path)
             {
-                prefix.push_str("● ");
+                marks.push_str(" ●");
             }
             if let Item::File(c) = item
                 && self.session.viewed.iter().any(|(seen, _)| seen == c)
             {
-                prefix.push_str("✓ ");
+                marks.push_str(" ✓");
             }
-            let text = format!("{indicator} {prefix}{}", item.name());
-            paint(
-                f,
-                row(area, y),
-                text,
-                marked(selected, self.focus == Focus::List),
-            );
+            match item {
+                Item::File(c) => {
+                    spans.push(Span::styled(format!("{} ", c.code), fg(code_color(c.code))));
+                    spans.extend(path_spans(&c.label(), name_style));
+                }
+                Item::Left(rest) => {
+                    let c = &rest.change;
+                    spans.push(Span::styled(format!("{} ", c.code), fg(code_color(c.code))));
+                    spans.extend(path_spans(&c.label(), name_style));
+                }
+                Item::Revision(path) => spans.extend(path_spans(&path_label(path), name_style)),
+                Item::Commit {
+                    oid, subject, refs, ..
+                } => {
+                    if let Some(graph) = &self.graph
+                        && graph_cols > 0
+                    {
+                        if self.kitty.is_some() {
+                            // The image is placed over these cells after the frame.
+                            spans.push(Span::raw(" ".repeat(graph_cols.into())));
+                        } else {
+                            for (ch, color) in graph.text(index).into_iter().take(graph_cols.into())
+                            {
+                                let style = color.map_or(fg(DIM), |c| {
+                                    fg(Color::Indexed(
+                                        gitgraph::INDEXED[c % gitgraph::INDEXED.len()],
+                                    ))
+                                });
+                                spans.push(Span::styled(ch.to_string(), style));
+                            }
+                        }
+                        graph_rows.get_or_insert((y, index));
+                        graph_count += 1;
+                    }
+                    spans.push(Span::styled(
+                        format!(" {} ", oid.get(..7).unwrap_or(oid)),
+                        fg(DIM),
+                    ));
+                    for name in refs.iter().take(3) {
+                        let (text, style) = if let Some(tag) = name.strip_prefix("tag: refs/tags/")
+                        {
+                            (tag, fg(WARN))
+                        } else if let Some(remote) = name.strip_prefix("refs/remotes/") {
+                            (remote, fg(DIM))
+                        } else {
+                            (
+                                name.strip_prefix("refs/heads/").unwrap_or(name),
+                                strong(ACCENT),
+                            )
+                        };
+                        spans.push(Span::styled(format!("{text} "), style));
+                    }
+                    spans.push(Span::styled(subject.clone(), name_style));
+                }
+                Item::Branch { name, remote, .. } => {
+                    let here = !*remote
+                        && self.status.as_ref().and_then(|s| s.basis.branch.as_ref()) == Some(name);
+                    spans.push(Span::styled(if here { "● " } else { "  " }, fg(ACCENT)));
+                    spans.push(Span::styled(
+                        name.clone(),
+                        if *remote && !selected {
+                            fg(DIM)
+                        } else {
+                            name_style
+                        },
+                    ));
+                }
+                Item::Tree(tree) => {
+                    let here = tree.root == self.repo.root;
+                    spans.push(Span::styled(if here { "● " } else { "  " }, fg(ACCENT)));
+                    spans.push(Span::styled(item.name(), name_style));
+                    if let Some(dir) = tree.root.file_name() {
+                        spans.push(Span::styled(
+                            format!("  {}", label(&dir.to_string_lossy())),
+                            fg(DIM),
+                        ));
+                    }
+                }
+                Item::Stash { key, subject, .. } => {
+                    spans.push(Span::styled(format!("{key} "), fg(DIM)));
+                    spans.push(Span::styled(subject.clone(), name_style));
+                }
+                Item::Group(_) => spans.push(Span::styled(item.name(), name_style)),
+            }
+            // Clip the row, keeping the marks at the right edge.
+            let mut used = 0;
+            let limit = room.saturating_sub(marks.width() + 1);
+            let mut fitted = Vec::new();
+            for span in spans {
+                let w = span.content.width();
+                if used + w <= limit {
+                    used += w;
+                    fitted.push(span);
+                } else {
+                    let rest = clip(&span.content, limit.saturating_sub(used));
+                    used += rest.width();
+                    fitted.push(Span::styled(rest, span.style));
+                    break;
+                }
+            }
+            if !marks.is_empty() {
+                fitted.push(Span::raw(" ".repeat(limit.saturating_sub(used))));
+                fitted.push(Span::styled(marks, fg(ACCENT)));
+            }
+            f.render_widget(Line::from(fitted), row(area, y));
             self.hit.items.push((area.y + y, index));
             y += 1;
+        }
+        if let (Some((top, first)), Some(graph)) = (graph_rows, &self.graph)
+            && let Some(kitty) = &mut self.kitty
+        {
+            let key = GraphKey {
+                first,
+                count: graph_count,
+                cols: graph_cols,
+                generation: self.graph_version,
+            };
+            let image = match self.graph_image {
+                Some((shown, image)) if shown == key => Some(image),
+                _ => {
+                    let pixels = graph.image(first, graph_count, graph_cols, self.cell);
+                    let image = kitty.upload(&pixels, graph_cols, graph_count as u16, 0);
+                    if let Some((_, old)) = self.graph_image.take() {
+                        kitty.free(old);
+                    }
+                    if let Some(image) = image {
+                        self.graph_image = Some((key, image));
+                    }
+                    image
+                }
+            };
+            if let Some(image) = image {
+                self.placements.push((
+                    image,
+                    Rect::new(area.x + 3, area.y + top, graph_cols, graph_count as u16),
+                ));
+            }
         }
     }
 
     fn detail(&mut self, f: &mut Frame, area: Rect) {
-        let style = if self.focus == Focus::Patch {
-            strong(BLUE)
-        } else {
-            strong(Color::Reset)
-        };
+        let info_style = fg(DIM);
         // The patch already has a pinned file heading with its own totals.
         if self.body.stats.is_some() && self.current().is_some_and(|item| item.path().is_some()) {
-            self.hit.patch = patch_heading(f, area, &self.body.info, style);
+            self.hit.patch = patch_heading(f, area, &self.body.info, info_style);
             self.pane.draw(f, self.hit.patch);
             return;
         }
-        let mut heading = vec![];
-        if let Some((plus, minus)) = self.body.stats {
-            heading.push(Span::styled(format!("+{plus} "), fg(GREEN)));
-            heading.push(Span::styled(format!("−{minus}  "), fg(RED)));
+        if self.body.title.is_empty() && self.body.error.is_none() {
+            return;
         }
-        let title = if self.body.title.is_empty() && self.body.error.is_none() {
-            "Loading…"
-        } else {
-            &self.body.title
-        };
-        heading.push(Span::styled(title.to_owned(), style));
+        let mut heading = vec![Span::styled(self.body.title.clone(), bold())];
+        if let Some((plus, minus)) = self.body.stats {
+            heading.push(Span::styled(format!("  +{plus}"), fg(ADDED)));
+            heading.push(Span::styled(format!(" −{minus}"), fg(REMOVED)));
+        }
         f.render_widget(Line::from(heading), row(area, 0));
         if let Some(error) = &self.body.error {
             f.render_widget(
                 Paragraph::new(error.as_str())
                     .wrap(Wrap { trim: false })
-                    .style(fg(YELLOW)),
-                below(area, 1),
+                    .style(fg(WARN)),
+                below(area, 2),
             );
         } else if self.body.stats.is_some() {
-            self.hit.patch = patch_heading(f, below(area, 1), &self.body.info, fg(DIM));
+            self.hit.patch = patch_heading(f, below(area, 1), &self.body.info, info_style);
             self.pane.draw(f, self.hit.patch);
         } else {
             f.render_widget(
                 Paragraph::new(self.body.info.as_str())
                     .wrap(Wrap { trim: false })
-                    .style(fg(DIM)),
-                below(area, 1),
+                    .style(info_style),
+                below(area, 2),
             );
         }
     }
 
     fn footer(&self, f: &mut Frame, area: Rect) {
-        if let Some((name, _)) = &self.task {
-            paint(f, area, format!(" {name}…"), fg(YELLOW));
-            return;
-        }
-        if let Some((text, _)) = &self.notice {
-            paint(f, area, format!(" {}", label(text)), strong(BLUE));
-            return;
-        }
-        let mut words = vec![Span::raw(" ")];
-        let mut room = area.width.saturating_sub(1) as usize;
-        let mut hint = |action, text: &str| {
-            let key = self.keys.first(action);
-            let size = key.width() + 1 + text.width();
-            if !key.is_empty() && size <= room {
-                words.push(Span::styled(key, strong(BLUE)));
-                words.push(Span::styled(format!(" {text}  "), fg(DIM)));
-                room = room.saturating_sub(size + 2);
-            }
+        // The right side: a running task, the last result, or the totals.
+        let right = if let Some((name, _)) = &self.task {
+            let frame = (self.started.elapsed().as_millis() / 80) as usize % SPINNER.len();
+            vec![
+                Span::styled(SPINNER[frame], fg(ACCENT)),
+                Span::styled(format!(" {name}… "), fg(DIM)),
+            ]
+        } else if let Some((text, _)) = &self.notice {
+            vec![Span::styled(
+                format!("{} ", clip(&label(text), area.width as usize / 2)),
+                fg(ACCENT),
+            )]
+        } else if let Some((plus, minus)) = self.body.stats {
+            vec![
+                Span::styled(format!("+{plus}"), fg(ADDED)),
+                Span::styled(format!(" −{minus} "), fg(REMOVED)),
+            ]
+        } else {
+            vec![]
         };
+        let k = |action| self.keys.first(action);
+        let in_patch = self.focus == Focus::Patch;
+        let mut pairs: Vec<(String, &str)> = Vec::new();
+        let hunk;
         match self.current() {
             Some(Item::File(change)) if change.side == Side::Conflict => {
-                hint(A::ConflictSide, "compare sides");
-                hint(A::Edit, "edit");
-                hint(A::Actions, "resolve");
+                pairs.push((k(A::ConflictSide), "compare sides"));
+                pairs.push((k(A::Edit), "edit"));
+                pairs.push((k(A::Actions), "resolve"));
             }
             Some(Item::File(change)) => {
-                let verb = if change.side == Side::Index {
-                    "unstage"
-                } else {
-                    "stage"
-                };
-                let noun = if self.focus == Focus::List {
-                    "file".into()
+                let staged = change.side == Side::Index;
+                let verb = if staged { "unstage" } else { "stage" };
+                hunk = if !in_patch {
+                    verb.to_owned()
                 } else if self.pane.selecting() {
-                    "lines".into()
+                    format!("{verb} lines")
                 } else if let Some((i, n)) = self.pane.hunk() {
-                    format!("hunk {}/{n}", i + 1)
+                    format!("{verb} hunk {}/{n}", i + 1)
                 } else {
-                    "hunk".into()
+                    format!("{verb} hunk")
                 };
-                hint(A::Stage, &format!("{verb} {noun}"));
-                hint(A::Commit, "commit");
-                if self.focus == Focus::Patch {
-                    hint(A::Select, "select");
+                pairs.push((k(A::Stage), &hunk));
+                if in_patch {
+                    pairs.push((k(A::Select), "select"));
                 } else {
-                    hint(A::Open, "inspect");
+                    pairs.push((k(A::Open), "review"));
                 }
-                hint(A::Comment, "comment");
+                if !staged {
+                    pairs.push((k(A::Discard), "discard"));
+                }
+                pairs.push((k(A::Commit), "commit"));
+                pairs.push((k(A::Comment), "comment"));
                 if !self.session.notes.is_empty() {
-                    hint(A::Send, "send");
+                    pairs.push((k(A::Send), "send review"));
                 }
             }
-            Some(Item::Tree(_)) => hint(A::Open, "open worktree"),
-            Some(Item::Revision(_) | Item::Left(_)) => hint(A::Open, "live change"),
-            Some(Item::Group(_)) => hint(A::Stage, "stage proposal"),
-            _ => {
-                hint(A::ToggleFocus, "focus");
-                hint(A::Search, "find");
+            Some(Item::Tree(_)) => pairs.push((k(A::Open), "open")),
+            Some(Item::Revision(_) | Item::Left(_)) => pairs.push((k(A::Open), "go to change")),
+            Some(Item::Group(_)) => pairs.push((k(A::Stage), "stage proposal")),
+            Some(Item::Branch { .. }) => {
+                pairs.push((k(A::Open), "diff"));
+                pairs.push((k(A::Actions), "switch · merge · rebase"));
+            }
+            Some(Item::Stash { .. }) => {
+                pairs.push((k(A::Open), "diff"));
+                pairs.push((k(A::Actions), "apply · pop · drop"));
+            }
+            Some(Item::Commit { .. }) => {
+                pairs.push((k(A::Open), "diff"));
+                pairs.push((k(A::Actions), "pick · revert · rebase"));
+            }
+            None => {
+                if self.tab == Tab::Changes {
+                    pairs.push((k(A::Pull), "pull"));
+                    pairs.push((k(A::Push), "push"));
+                }
             }
         }
-        hint(A::Actions, "actions");
-        hint(A::Help, "keys");
-        hint(A::Quit, "quit");
-        f.render_widget(Line::from(words), area);
+        if !matches!(
+            self.current(),
+            Some(Item::Branch { .. } | Item::Stash { .. } | Item::Commit { .. })
+        ) {
+            pairs.push((k(A::Actions), "actions"));
+        }
+        pairs.push((k(A::Help), "keys"));
+        let room = (area.width as usize).saturating_sub(width(&right) + 1);
+        let mut line = hints(&pairs, room);
+        let pad = (area.width as usize).saturating_sub(width(&line) + width(&right));
+        line.push(Span::raw(" ".repeat(pad)));
+        line.extend(right);
+        f.render_widget(Line::from(line), area);
     }
 
     fn draw_commit(&mut self, f: &mut Frame, area: Rect, c: &Composer) {
         let staged = c.preview.status.staged().count();
         let left = c.preview.status.changes.len() - staged;
-        let name = match c.preview.kind {
-            Kind::Commit => "Commit locally",
-            Kind::Amend => "Amend last commit · rewrites history",
-        };
-        paint(
-            f,
-            row(area, 0),
-            format!(
-                " {name}   ·   {}   ·   {staged} staged   ·   {left} left out",
-                label(&c.preview.status.basis.name())
-            ),
-            strong(GREEN),
-        );
-        let height = (area.height / 5).clamp(2, 6);
-        let top = Rect::new(
-            area.x + 1,
-            area.y + 1,
-            area.width - 2,
-            area.height - height - 3,
-        );
-        let wide = area.width >= 76;
-        let mut patch = top;
-        if wide || c.editing {
-            let list = if wide {
-                let width = (area.width / 3).min(42);
-                patch = Rect::new(top.x + width, top.y, top.width - width, top.height);
-                Rect { width, ..top }
-            } else {
-                let count = c.preview.status.changes.len().min(4) as u16;
-                let height = count.min(top.height / 2);
-                patch = below(top, height);
-                Rect { height, ..top }
-            };
-            let changes = c.preview.status.staged().chain(
-                c.preview
-                    .status
-                    .changes
-                    .iter()
-                    .filter(|c| c.side != Side::Index),
-            );
-            for (i, change) in changes
-                .skip(c.offset)
-                .take(list.height as usize)
-                .enumerate()
-            {
-                let included = change.side == Side::Index;
-                let marker = if included { "in " } else { "out" };
-                let color = if included { GREEN } else { DIM };
-                paint(
-                    f,
-                    row(list, i as u16),
-                    format!("{marker}  {}", change.label()),
-                    fg(color),
-                );
-            }
+        let mut head = vec![];
+        match c.preview.kind {
+            Kind::Commit => head.push(Span::styled(" commit", strong(ACCENT))),
+            Kind::Amend => head.push(Span::styled(" amend", strong(WARN))),
         }
-        self.pane.draw(f, patch);
-        let start = area.height - height - 2;
-        paint(
-            f,
-            row(area, start),
-            " Commit message",
-            if c.editing { strong(BLUE) } else { fg(DIM) },
+        head.push(Span::styled(
+            format!(" on {}", label(&c.preview.status.basis.name())),
+            fg(DIM),
+        ));
+        if c.preview.kind == Kind::Amend {
+            head.push(Span::styled("  · rewrites the last commit", fg(WARN)));
+        }
+        f.render_widget(Line::from(head), row(area, 0));
+        let body = Rect::new(
+            area.x,
+            area.y + 2,
+            area.width,
+            area.height.saturating_sub(3),
+        );
+        let wide = area.width >= 80;
+        let column = if wide {
+            (area.width * 3 / 10).clamp(30, 52)
+        } else {
+            area.width
+        };
+        // The message comes first: it is what this screen is for.
+        let message_height = (body.height / 3).clamp(3, 8).min(body.height);
+        let label_style = if c.editing { strong(ACCENT) } else { fg(DIM) };
+        paint(f, row(body, 0), " message", label_style);
+        let message = Rect::new(
+            body.x + 1,
+            body.y + 1,
+            column.saturating_sub(2),
+            message_height.saturating_sub(1),
         );
         editor(
             f,
-            Rect::new(area.x + 1, area.y + start + 1, area.width - 2, height),
+            message,
             &c.input,
             c.editing,
+            "summary, then a blank line and details",
         );
-        let key = self.keys.first(A::Commit);
-        let tip = if let Some((notice, _)) = &self.notice {
-            notice.clone()
-        } else if c.editing {
-            format!(" {key} confirm   Tab inspect patch   Enter newline   Esc keep draft")
+        let files_top = message_height + 1;
+        let files = Rect::new(
+            body.x,
+            body.y + files_top,
+            column,
+            if wide {
+                body.height.saturating_sub(files_top)
+            } else {
+                (c.preview.status.changes.len() as u16 + 2)
+                    .min(body.height.saturating_sub(files_top) / 2)
+            },
+        );
+        let changes = c.preview.status.staged().chain(
+            c.preview
+                .status
+                .changes
+                .iter()
+                .filter(|c| c.side != Side::Index),
+        );
+        let mut y = 0;
+        let mut last = None;
+        for change in changes.skip(c.offset) {
+            if y >= files.height {
+                break;
+            }
+            let included = change.side == Side::Index;
+            if last != Some(included) {
+                let (name, count) = if included {
+                    ("staged", staged)
+                } else {
+                    ("left out", left)
+                };
+                if last.is_some() {
+                    y += 1;
+                }
+                last = Some(included);
+                if y >= files.height {
+                    break;
+                }
+                f.render_widget(
+                    Line::from(vec![
+                        Span::styled(format!(" {name} "), fg(DIM).add_modifier(Modifier::BOLD)),
+                        Span::styled(count.to_string(), fg(DIM)),
+                    ]),
+                    row(files, y),
+                );
+                y += 1;
+                if y >= files.height {
+                    break;
+                }
+            }
+            let mut spans = vec![Span::styled(
+                format!("   {} ", change.code),
+                fg(if included {
+                    code_color(change.code)
+                } else {
+                    DIM
+                }),
+            )];
+            let room = files.width.saturating_sub(6) as usize;
+            if included {
+                spans.extend(path_spans(&clip(&change.label(), room), Style::default()));
+            } else {
+                spans.push(Span::styled(clip(&change.label(), room), fg(DIM)));
+            }
+            f.render_widget(Line::from(spans), row(files, y));
+            y += 1;
+        }
+        let patch = if wide {
+            for y in 0..body.height {
+                paint(
+                    f,
+                    Rect::new(body.x + column, body.y + y, 1, 1),
+                    "│",
+                    fg(DIM),
+                );
+            }
+            Rect::new(
+                body.x + column + 2,
+                body.y,
+                area.width - column - 2,
+                body.height,
+            )
         } else {
-            format!(" {key} confirm   Tab edit message   j/k scroll   [ ] files   Esc back")
+            below(body, files.bottom() - body.y + 1)
         };
-        paint(f, row(area, area.height - 1), tip, strong(BLUE));
+        self.pane.draw(f, patch);
+        let hint_row = row(area, area.height - 1);
+        let right = self
+            .notice
+            .as_ref()
+            .map(|(notice, _)| Span::styled(format!("{notice} "), fg(WARN)));
+        let pairs: Vec<(String, &str)> = if c.editing {
+            vec![
+                ("enter".into(), "commit"),
+                ("alt+enter".into(), "new line"),
+                ("tab".into(), "review patch"),
+                ("esc".into(), "keep draft"),
+            ]
+        } else {
+            vec![
+                ("enter".into(), "commit"),
+                ("tab".into(), "edit message"),
+                ("j k".into(), "scroll"),
+                ("[ ]".into(), "files"),
+                ("esc".into(), "keep draft"),
+            ]
+        };
+        let rw = right.as_ref().map_or(0, |s| s.content.width());
+        let mut line = hints(&pairs, (area.width as usize).saturating_sub(rw));
+        if let Some(right) = right {
+            let pad = (area.width as usize).saturating_sub(width(&line) + rw);
+            line.push(Span::raw(" ".repeat(pad)));
+            line.push(right);
+        }
+        f.render_widget(Line::from(line), hint_row);
     }
 
     fn draw_text(&mut self, f: &mut Frame, title: &str, text: &str, start: usize, confirm: bool) {
-        let width = f.area().width.saturating_sub(2).min(90).saturating_sub(4);
+        let wrap = f.area().width.saturating_sub(2).min(76).saturating_sub(6);
         let body = text.lines().map(label).collect::<Vec<_>>().join("\n");
         let content = TextBox::with(&body);
-        let (rows, _) = content.wrap(width.into());
-        let area = popup(f, title, 90, (rows.len().min(21) as u16 + 5).max(7));
-        let height = area.height.saturating_sub(1);
+        let (rows, _) = content.wrap(wrap.into());
+        let area = panel(f, title, 76, (rows.len().min(20) as u16 + 4).max(6));
+        let height = area.height.saturating_sub(2);
         self.hit.scroll_end = rows.len().saturating_sub(height as usize);
         let lines = rows
             .iter()
@@ -656,68 +1028,111 @@ impl Workspace {
             .map(|&(from, to)| Line::from(content.chars()[from..to].iter().collect::<String>()))
             .collect::<Vec<_>>();
         f.render_widget(Paragraph::new(lines), Rect { height, ..area });
-        let hint = if confirm {
-            "y confirm   n/Esc cancel   ↑↓ scroll"
+        let pairs: Vec<(String, &str)> = if confirm {
+            vec![("enter".into(), "confirm"), ("esc".into(), "cancel")]
         } else {
-            "Esc close   ↑↓ scroll"
+            vec![("esc".into(), "close")]
         };
-        paint(
-            f,
-            row(area, height),
-            hint,
-            strong(if confirm { YELLOW } else { BLUE }),
-        );
+        let mut line = hints(&pairs, area.width.into());
+        if self.hit.scroll_end > 0 {
+            line.push(Span::styled("↑↓ scroll", fg(DIM)));
+        }
+        f.render_widget(Line::from(line), row(area, area.height.saturating_sub(1)));
     }
 
     fn draw_search(&self, f: &mut Frame, search: &Search, menu: bool) {
-        let title = if menu { "Actions and keys" } else { "Find" };
-        let area = popup(f, title, 82, 24);
-        paint(
-            f,
+        let title = if menu { "actions" } else { "find" };
+        let area = panel(f, title, 72, 22);
+        let prompt = if search.query.is_empty() {
+            Span::styled(
+                if menu {
+                    "type to find an action or a key"
+                } else {
+                    "type to filter"
+                },
+                fg(DIM),
+            )
+        } else {
+            Span::raw(label(&search.query))
+        };
+        f.render_widget(
+            Line::from(vec![
+                Span::styled("/ ", fg(ACCENT)),
+                prompt,
+                Span::styled("▏", fg(ACCENT)),
+            ]),
             row(area, 0),
-            format!("› {}▏", label(&search.query)),
-            strong(BLUE),
         );
         let room = area.height.saturating_sub(3) as usize;
         let first = (search.selected + 1).saturating_sub(room);
-        let labels: Vec<_> = if menu {
+        let rows: Vec<Line> = if menu {
             self.menu(search)
                 .into_iter()
+                .enumerate()
                 .skip(first)
                 .take(room)
-                .map(|action| format!("{:13} {}", self.keys.label(action), action.description()))
+                .map(|(n, action)| {
+                    let chosen = n == search.selected;
+                    Line::from(vec![
+                        Span::styled(if chosen { "▸ " } else { "  " }, fg(ACCENT)),
+                        Span::styled(format!("{:11}", self.keys.label(action)), fg(ACCENT)),
+                        Span::styled(
+                            action.description().to_owned(),
+                            if chosen {
+                                strong(ACCENT)
+                            } else {
+                                Style::default()
+                            },
+                        ),
+                    ])
+                })
                 .collect()
         } else {
             self.find(search)
                 .into_iter()
+                .enumerate()
                 .skip(first)
                 .take(room)
-                .map(|index| self.items[index].name())
+                .map(|(n, index)| {
+                    let chosen = n == search.selected;
+                    Line::from(vec![
+                        Span::styled(if chosen { "▸ " } else { "  " }, fg(ACCENT)),
+                        Span::styled(
+                            self.items[index].name(),
+                            if chosen {
+                                strong(ACCENT)
+                            } else {
+                                Style::default()
+                            },
+                        ),
+                    ])
+                })
                 .collect()
         };
-        for (n, title) in labels.iter().enumerate() {
-            paint(
-                f,
-                row(area, n as u16 + 2),
-                title,
-                marked(first + n == search.selected, true),
-            );
+        if rows.is_empty() {
+            paint(f, row(area, 2), "  no match", fg(DIM));
         }
-        if labels.is_empty() {
-            paint(f, row(area, 2), "No matches", fg(DIM));
+        for (n, line) in rows.into_iter().enumerate() {
+            f.render_widget(line, row(area, n as u16 + 2));
         }
-        paint(
-            f,
-            row(area, area.height.saturating_sub(1)),
-            "Type to filter   ↑↓ choose   Enter open   Esc cancel",
-            fg(DIM),
+        let line = hints(
+            &[
+                ("↑↓".into(), "move"),
+                ("enter".into(), if menu { "run" } else { "open" }),
+                ("esc".into(), "close"),
+            ],
+            area.width.into(),
         );
+        f.render_widget(Line::from(line), row(area, area.height.saturating_sub(1)));
     }
 }
 
 /// Long review notes and worktree handoffs can use a few lines without
 /// pushing the selected patch out of a short terminal.
 fn patch_heading(f: &mut Frame, area: Rect, text: &str, style: Style) -> Rect {
+    if text.is_empty() {
+        return area;
+    }
     let width = usize::from(area.width.saturating_sub(3).max(1));
     let lines: usize = text
         .lines()

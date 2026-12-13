@@ -216,34 +216,40 @@ Keys are written as `q`, `G`, `ctrl+d`, `alt+enter`, `shift+tab`, `space`, `ente
 
 Run `leaf git` in a Git checkout or `leaf git path/to/worktree`. In Rex, choose **Leaf: Git Workspace**. Run `leaf git status` for a text list.
 
-The list separates edits to working files from changes already staged for the next commit. A file can appear in both sections. On narrow terminals, `tab` switches between the list and the patch.
+The list shows working edits under **changes** and **untracked**, and what the next commit holds under **staged**. A file can appear in both. The patch for the selected file sits beside the list. The bottom of the list shows your commit draft, or what `c` would commit. The keys follow lazygit where the verbs match.
 
 | Key | Action |
 | --- | --- |
-| `j` / `k`, `enter`, `tab` | Move, inspect, switch focus |
-| `s` | Stage or unstage the selected file in the list, or the current hunk in a patch |
-| `V`, then `j` / `k` and `s` | Stage or unstage selected lines of a modified text file |
+| `j` / `k`, `enter`, `tab` | Move, review the patch, switch between list and patch |
+| `space` | Stage or unstage the file in the list, or the hunk under the cursor in the patch |
+| `v`, then `j` / `k` and `space` | Stage or unstage selected lines of a modified text file |
+| `a` | Stage everything, or unstage everything when all of it is staged |
+| `d` | Discard working edits to the file, hunk or selected lines. Leaf asks first. Staged changes stay. |
+| `c` | Write a message and press `enter` to commit. The screen lists what's staged and what's left out, beside the full staged patch. `esc` keeps the draft. |
+| `A`, `u` | Amend the last commit, undo the last commit and keep its changes staged |
+| `f`, `p`, `P` | Fetch, pull by fast-forward, push without force |
+| `n`, `z` | New branch, stash |
 | `[` / `]`, `{` / `}` | Move between files or hunks |
 | `e`, `i`, `W` | Open the editor, switch inline and split views, toggle wrapping |
-| `ctrl+k` | Preview the entire index, including work staged outside Leaf. Enter a message and press `ctrl+k` again to commit locally. `esc` keeps the draft. |
 | `1` to `6` | Changes, history, branches, worktrees, stashes and proposed commits |
-| `f`, `p`, `P` | Fetch, pull by fast-forward, preview a push |
 | `o` | Open `leaf pr` for the selected checkout |
 | `/`, `:`, `?` | Find an item, search actions, see keys |
 
-Use `:` to switch branches, create a worktree, apply a stash, cherry-pick, undo a commit while keeping its changes staged, or start an interactive rebase in Git's editor. In Worktrees, `enter` changes which checkout Leaf inspects. It leaves your original branch in place. For a conflict, `x` cycles through the working result, base, ours and theirs. Edit the result, then find `resolve` and `continue` under `:`. Leaf runs Git with your hooks and signing settings. After a failed command, check the refreshed status before retrying.
+Fetch, pull, push, stash and branch changes run in the background with a spinner in the footer. Git can't prompt there, so a remote that needs a password fails with Git's message. Run that command once in a shell. Leaf asks before anything that rewrites history, merges or deletes saved work. It hands the terminal to Git for an interactive rebase and for commits signed with GnuPG.
+
+Use `:` to switch branches, create a worktree, apply a stash, cherry-pick, or start an interactive rebase in Git's editor. In Worktrees, `enter` changes which checkout Leaf inspects. It leaves your original branch in place. For a conflict, `x` cycles through the working result, base, ours and theirs. Edit the result, then find `resolve` and `continue` under `:`. Leaf runs Git with your hooks and signing settings. The workspace checks Git's status every 1.6 seconds and reloads only when something changed. Turn this off with `auto_refresh = false` under `[diff]`.
 
 ### Review another revision
 
-Press `c` to comment on a file or selection, `m` to read notes, `@` to ask a question and `S` to review the destination and send feedback. Sending a review records a checkpoint. Press `B` for a checkpoint without an agent. `R` shows what changed since the checkpoint, including full reversions. `enter` returns to the live change when one exists. Staging alone doesn't count as a revision. Checkpoints and drafts live in memory for the current session. A branch or HEAD change requires a fresh review.
+Press `m` to comment on a file or selection, `M` to read notes, `@` to ask a question and `S` to review the destination and send feedback. Sending a review records a checkpoint. Press `B` for a checkpoint without an agent. `R` shows what changed since the checkpoint, including full reversions. `enter` returns to the live change when one exists. Staging alone doesn't count as a revision. Checkpoints and drafts live in memory for the current session. A branch or HEAD change requires a fresh review.
 
-Agents can run `leaf git handoff "Retry fix" --checks "cargo test passed"` in the target worktree. Add `--reply-to PANE` to suggest a return pane. Leaf labels these checks as reported. Use `:` and search for `suggest` to request a commit proposal. The agent reads `leaf git status --json`, inspects `git diff` and pipes JSON into `leaf git propose`.
+Agents can run `leaf git handoff "Retry fix" --checks "cargo test passed"` in the target worktree. Add `--reply-to PANE` to suggest a return pane, and `--message "fix(retry): Stop after three tries"` to suggest a commit message. Leaf shows the task above the list, labels the checks as reported, and fills an empty commit draft with the message. Use `:` and search for `suggest` to request a commit proposal. The agent reads `leaf git status --json`, inspects `git diff` and pipes JSON into `leaf git propose`.
 
 ```json
 {"groups":[{"message":"Limit retries","hunks":["ID from status"]}]}
 ```
 
-IDs cover unambiguous hunks in modified, unstaged text files. Leaf scans up to 256 such files and 32 MiB of patches. Press `6` to inspect proposals and unassigned changes. Press `s` and confirm to stage one group. Previous staging stays in place. Handoff metadata and proposals are saved under Leaf's data directory for this worktree and branch. No agent or account is needed to use Git locally.
+IDs cover unambiguous hunks in modified, unstaged text files. Leaf scans up to 256 such files and 32 MiB of patches. Press `6` to inspect proposals and unassigned changes. Press `space` and confirm to stage one group. Previous staging stays in place. Handoff metadata and proposals are saved under Leaf's data directory for this worktree and branch. No agent or account is needed to use Git locally.
 
 ## Diffs
 

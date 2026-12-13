@@ -2,7 +2,7 @@
 //! Git retains responsibility for hooks, signing and updating the branch.
 
 use crate::diff::Diff;
-use crate::git::{Basis, Checkout, Failed, Result, Status, fail, short};
+use crate::git::{Basis, Checkout, Failed, Result, Status, fail, label, short};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -37,7 +37,9 @@ impl Preview {
         let (parents, initial) = match kind {
             Kind::Commit => {
                 if status.staged().next().is_none() {
-                    return fail("No files staged. Stage a file or hunk before committing.");
+                    return fail(
+                        "Nothing is staged. Press space to stage this file, or a to stage everything.",
+                    );
                 }
                 (basis.head.clone().unwrap_or_default(), String::new())
             }
@@ -74,7 +76,23 @@ impl Preview {
         ))
     }
 
+    /// GnuPG signing may ask for a passphrase in the terminal. Those commits
+    /// leave the screen to Git; all others run behind the workspace.
+    pub fn needs_terminal(repo: &Checkout) -> bool {
+        let signs = repo
+            .text(&["config", "--bool", "commit.gpgsign"])
+            .is_ok_and(|v| v == "true");
+        let format = repo.text(&["config", "gpg.format"]).unwrap_or_default();
+        signs && format != "ssh"
+    }
+
     pub fn commit(&self, repo: &Checkout, message: &str) -> Result<Committed> {
+        self.commit_with(repo, message, false)
+    }
+
+    /// With `capture`, hook output comes back in the error instead of the
+    /// terminal, and Git can't prompt.
+    pub fn commit_with(&self, repo: &Checkout, message: &str, capture: bool) -> Result<Committed> {
         let message = message.trim();
         if message.is_empty() || message.contains('\0') {
             return fail("Enter a commit message before committing.");
@@ -88,18 +106,37 @@ impl Preview {
         if self.kind == Kind::Amend {
             command.arg("--amend");
         }
-        let result = command
-            .arg("-m")
-            .arg(message)
-            .status()
-            .map_err(|source| Failed::Start {
-                action: "git commit".into(),
-                source,
-            })?;
-        if !result.success() {
-            return fail(format!(
-                "Git commit stopped ({result}). Check the hook or signing output and inspect the refreshed index before retrying."
-            ));
+        command.arg("-m").arg(message);
+        let start = |source| Failed::Start {
+            action: "git commit".into(),
+            source,
+        };
+        if capture {
+            let output = command
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .stdin(std::process::Stdio::null())
+                .output()
+                .map_err(start)?;
+            if !output.status.success() {
+                let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+                let said = if said.is_empty() {
+                    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+                } else {
+                    said
+                };
+                return fail(format!(
+                    "Git didn't commit ({}). The staged changes and your message are kept. Fix what the hook reports and press c again.\n\n{}",
+                    output.status,
+                    said.lines().map(label).collect::<Vec<_>>().join("\n")
+                ));
+            }
+        } else {
+            let result = command.status().map_err(start)?;
+            if !result.success() {
+                return fail(format!(
+                    "Git commit stopped ({result}). Check the hook or signing output and inspect the refreshed index before retrying."
+                ));
+            }
         }
         match self.verify(repo) {
             Ok(report) => Ok(report),
@@ -123,10 +160,7 @@ impl Preview {
             && parents == self.parents
             && current.basis.branch == self.status.basis.branch
         {
-            Ok(Committed::Verified(format!(
-                "Committed {} locally",
-                short(head)
-            )))
+            Ok(Committed::Verified(format!("committed {}", short(head))))
         } else {
             let bytes = repo.diff(&[&self.tree, &actual], &[])?;
             Ok(Committed::Different {
