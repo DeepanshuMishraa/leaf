@@ -146,6 +146,17 @@ impl Diff {
         self.files.get(index)
     }
 
+    /// One file's part of the patch, from its `diff --git` line.
+    pub fn file_patch(&self, file: usize) -> Option<&str> {
+        let start = self.rows.get(self.files.get(file)?.header_row)?.start as usize;
+        let end = self
+            .files
+            .get(file + 1)
+            .and_then(|next| self.rows.get(next.header_row))
+            .map_or(self.patch.len(), |row| row.start as usize);
+        self.patch.get(start..end)
+    }
+
     pub fn file_index(&self, row: usize) -> Option<usize> {
         self.rows
             .get(row)

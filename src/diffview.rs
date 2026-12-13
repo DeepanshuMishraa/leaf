@@ -1786,6 +1786,16 @@ impl PatchView {
         self.0.rebuild_split();
     }
 
+    pub fn diff(&self) -> &Diff {
+        &self.0.loaded.diff
+    }
+
+    /// The file under the cursor, as an index into the diff's files.
+    pub fn file(&self) -> Option<usize> {
+        let diff = &self.0.loaded.diff;
+        diff.file_index(self.0.current_row()?)
+    }
+
     pub fn hunk(&self) -> Option<(usize, usize)> {
         let diff = &self.0.loaded.diff;
         let row = diff.rows().get(self.0.current_row()?)?;
