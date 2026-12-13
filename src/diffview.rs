@@ -275,7 +275,7 @@ struct Confirm {
 enum Dialog {
     None,
     Help,
-    Find(String),
+    Find(TextBox),
     Comments {
         selected: usize,
     },
@@ -283,7 +283,7 @@ enum Dialog {
         /// The highlighted row, counted in filtered files.
         selected: usize,
         /// What has been typed into the search bar.
-        query: String,
+        query: TextBox,
     },
     Error(String),
     Confirm(Confirm),
@@ -2066,7 +2066,7 @@ impl App {
             DiffAction::PageUp => self.page(false, false),
             DiffAction::First => self.go_edge(false),
             DiffAction::Last => self.go_edge(true),
-            DiffAction::Find => self.dialog = Dialog::Find(String::new()),
+            DiffAction::Find => self.dialog = Dialog::Find(TextBox::default()),
             DiffAction::NextMatch => return self.next_match(true),
             DiffAction::PreviousMatch => return self.next_match(false),
             DiffAction::NextFile => self.next_file(true),
@@ -2452,7 +2452,12 @@ impl App {
 
     fn paste(&mut self, text: &str) {
         if let Dialog::Find(query) = &mut self.dialog {
-            query.push_str(text.lines().next().unwrap_or_default());
+            query.insert_line(text);
+            return;
+        }
+        if let Dialog::Files { selected, query } = &mut self.dialog {
+            query.insert_line(text);
+            *selected = 0;
             return;
         }
         if let Some(editor) = &mut self.note_editor {
@@ -2626,16 +2631,10 @@ impl App {
         let Dialog::Find(query) = &mut self.dialog else {
             return;
         };
-        let control = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
             KeyCode::Esc => self.dialog = Dialog::None,
-            KeyCode::Backspace => {
-                query.pop();
-            }
-            KeyCode::Char('u') if control => query.clear(),
-            KeyCode::Char(c) if !control => query.push(c),
             KeyCode::Enter => {
-                let text = std::mem::take(query);
+                let text = std::mem::take(query).text();
                 self.dialog = Dialog::None;
                 self.toast = None;
                 if text.is_empty() {
@@ -2660,7 +2659,9 @@ impl App {
                 self.search = Some(search);
                 self.next_match(true);
             }
-            _ => {}
+            _ => {
+                query.line_key(&key);
+            }
         }
     }
 
@@ -2734,14 +2735,14 @@ impl App {
         let selected = self.current_file().unwrap_or(0);
         self.dialog = Dialog::Files {
             selected,
-            query: String::new(),
+            query: TextBox::default(),
         };
     }
 
     /// The files the picker lists, in diff order, filtered by the search bar.
     fn picker_files(&self) -> Vec<usize> {
         match &self.dialog {
-            Dialog::Files { query, .. } => filtered_files(&self.loaded.diff, query),
+            Dialog::Files { query, .. } => filtered_files(&self.loaded.diff, &query.text()),
             _ => Vec::new(),
         }
     }
@@ -2771,18 +2772,6 @@ impl App {
             KeyCode::Char('p') if control => self.pick_move(-1),
             KeyCode::Home => self.pick_to(0),
             KeyCode::End => self.pick_to(usize::MAX),
-            KeyCode::Backspace => {
-                if let Dialog::Files { selected, query } = &mut self.dialog {
-                    query.pop();
-                    *selected = 0;
-                }
-            }
-            KeyCode::Char('u') if control => {
-                if let Dialog::Files { selected, query } = &mut self.dialog {
-                    query.clear();
-                    *selected = 0;
-                }
-            }
             KeyCode::Enter => {
                 let files = self.picker_files();
                 if let Some(&index) = files.get(self.pick_selected()) {
@@ -2790,13 +2779,15 @@ impl App {
                     self.open_file(index);
                 }
             }
-            KeyCode::Char(c) if !control => {
-                if let Dialog::Files { selected, query } = &mut self.dialog {
-                    query.push(c);
+            // `home` and `end` already go to the first and last file, so the
+            // query's cursor moves with `ctrl+a` and `ctrl+e`.
+            _ => {
+                if let Dialog::Files { selected, query } = &mut self.dialog
+                    && query.line_key(&key)
+                {
                     *selected = 0;
                 }
             }
-            _ => {}
         }
     }
 
@@ -4304,10 +4295,10 @@ impl App {
                     return;
                 };
                 let bar = Rect::new(area.x, area.bottom() - 1, area.width, 1);
-                let prompt = Line::from(format!(" /{query}▏"));
-                let scroll = prompt.width().saturating_sub(bar.width as usize);
+                let (before, after) = query.shown((bar.width as usize).saturating_sub(4));
+                let prompt = Line::from(format!(" /{before}▏{after}"));
                 f.render_widget(Clear, bar);
-                f.render_widget(Paragraph::new(prompt).scroll((0, scroll as u16)), bar);
+                f.render_widget(Paragraph::new(prompt), bar);
             }
             DialogKind::Loading => {
                 let text = match &self.dialog {
@@ -4356,9 +4347,10 @@ impl App {
         };
         let selected = *selected;
         let files = self.loaded.diff.files();
-        let showing = filtered_files(&self.loaded.diff, query);
+        let showing = filtered_files(&self.loaded.diff, &query.text());
         let width = 66.min(area.width.saturating_sub(8)).max(24);
         let text_width = width.saturating_sub(6) as usize;
+        let (before, after) = query.shown(text_width.saturating_sub(4));
         let rows = (area.height as usize).saturating_sub(6).clamp(1, 14);
         let start = selected.saturating_sub(rows.saturating_sub(1));
         let mut lines = Vec::new();
@@ -4367,9 +4359,10 @@ impl App {
             if query.is_empty() {
                 Span::styled("filter changed files", Style::default().fg(DIM))
             } else {
-                Span::styled(query.clone(), Style::default())
+                Span::styled(before, Style::default())
             },
             Span::styled("▏", Style::default().fg(ACCENT)),
+            Span::styled(after, Style::default()),
         ]));
         if showing.is_empty() {
             lines.push(Line::from(Span::styled(
@@ -6724,6 +6717,60 @@ diff --git a/a.rs b/a.rs
         press(&mut app, KeyCode::Esc);
         assert!(matches!(app.dialog, Dialog::None));
         assert!(!app.quit);
+    }
+
+    #[test]
+    fn the_find_bar_edits_at_the_cursor() {
+        let mut app = app();
+        type_text(&mut app, "/mn");
+        press(&mut app, KeyCode::Left);
+        type_text(&mut app, "ai");
+        assert!(draw(&mut app, 80, 12).contains("/mai▏n"));
+        press(&mut app, KeyCode::Home);
+        app.paste("x\ny");
+        press_ctrl(&mut app, KeyCode::Char('e'));
+        press(&mut app, KeyCode::Backspace);
+        assert!(draw(&mut app, 80, 12).contains("/xmai▏"));
+        press(&mut app, KeyCode::Left);
+        press(&mut app, KeyCode::Left);
+        press_ctrl(&mut app, KeyCode::Char('u'));
+        assert!(draw(&mut app, 80, 12).contains("/▏ai"));
+    }
+
+    #[test]
+    fn the_file_picker_query_edits_at_the_cursor_and_keeps_its_list_keys() {
+        let mut app = App::new(loaded(TWO_FILES), Options::default());
+        press(&mut app, KeyCode::Char('f'));
+        type_text(&mut app, "brs");
+        press(&mut app, KeyCode::Left);
+        press(&mut app, KeyCode::Left);
+        type_text(&mut app, ".");
+        let screen = draw(&mut app, 100, 16);
+        assert!(screen.contains("/ b.▏rs"), "{screen}");
+        assert!(screen.contains("1 of 1 · 2 total"), "{screen}");
+
+        press_ctrl(&mut app, KeyCode::Char('u'));
+        let screen = draw(&mut app, 100, 16);
+        assert!(screen.contains("/ ▏rs"), "{screen}");
+        assert!(screen.contains("1 of 2 · 2 total"), "{screen}");
+
+        // The arrows and home still pick a row; moving the cursor leaves it.
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Right);
+        assert!(matches!(app.dialog, Dialog::Files { selected: 1, .. }));
+        press_ctrl(&mut app, KeyCode::Char('e'));
+        press(&mut app, KeyCode::Home);
+        assert!(matches!(app.dialog, Dialog::Files { selected: 0, .. }));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.loaded.diff.file_index(app.cursor), Some(1));
+
+        press(&mut app, KeyCode::Char('f'));
+        app.paste("b.rs\nignored");
+        press_ctrl(&mut app, KeyCode::Char('a'));
+        type_text(&mut app, "/");
+        let screen = draw(&mut app, 100, 16);
+        assert!(screen.contains("/ /▏b.rs"), "{screen}");
     }
 
     #[test]

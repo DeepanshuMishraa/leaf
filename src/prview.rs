@@ -53,6 +53,7 @@ use crate::prkeys::{PrAction, PrListAction};
 use crate::prmedia::{self, Gallery, Shown};
 use crate::prstatus;
 use crate::render::{self, DIM, Figure};
+use crate::textbox::TextBox;
 use crate::usage;
 use crate::video::PlayFailed;
 
@@ -358,7 +359,7 @@ struct List {
     me: Option<String>,
     /// Where each tab's and switch's label was drawn, for clicks.
     tab_hits: Vec<(Rect, ListHit)>,
-    typed: String,
+    typed: TextBox,
     selected: usize,
     /// The selected pull request and when it was picked, to fetch it once it rests there.
     resting: Option<(PrRef, Instant)>,
@@ -398,7 +399,7 @@ impl List {
 
     /// The shown tab's rows that match the filter.
     fn entries(&self) -> Vec<Entry> {
-        let filter = self.typed.to_lowercase();
+        let filter = self.typed.text().to_lowercase();
         self.all(self.kind)
             .into_iter()
             .filter(|e| {
@@ -1131,7 +1132,7 @@ impl App {
             slots,
             me,
             tab_hits: Vec::new(),
-            typed: String::new(),
+            typed: TextBox::default(),
             selected: 0,
             resting: None,
             hits: Vec::new(),
@@ -2744,10 +2745,12 @@ fn draw_list(
             Span::styled("Filter by title, repository, number or author", dim),
         ]
     } else {
+        let (before, after) = list.typed.shown(w.saturating_sub(5));
         vec![
             Span::styled("/  ", dim),
-            Span::raw(list.typed.clone()),
+            Span::raw(before),
             Span::styled("▏", bold),
+            Span::raw(after),
         ]
     };
     let used: usize = field.iter().chain(&aside).map(|s| s.content.width()).sum();
@@ -2784,7 +2787,7 @@ fn draw_list(
                 format!("No {state} {what} in this repository.")
             }
         } else {
-            format!("Nothing matches “{}”.", list.typed)
+            format!("Nothing matches “{}”.", list.typed.text())
         };
         if let (true, Some(ink)) = (list.loading(), ink) {
             let field = Rect::new(area.x, top + 2, area.width, room.saturating_sub(2) as u16);
@@ -5449,7 +5452,7 @@ mod tests {
                 .unwrap()
         );
         let list = app.list.unwrap();
-        assert_eq!(list.typed, "?");
+        assert_eq!(list.typed.text(), "?");
         assert_eq!(list.scope, Scope::All);
     }
 
@@ -6178,7 +6181,7 @@ mod tests {
             slots,
             me: Some("me".into()),
             tab_hits: Vec::new(),
-            typed: String::new(),
+            typed: TextBox::default(),
             selected: 0,
             resting: None,
             hits: Vec::new(),

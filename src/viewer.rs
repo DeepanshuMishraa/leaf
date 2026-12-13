@@ -407,7 +407,7 @@ enum Dialog {
         page_count: usize,
     },
     Find {
-        typed: String,
+        typed: TextBox,
     },
     /// A question about `passage`, the selection copied when the box opened.
     Ask {
@@ -422,7 +422,7 @@ enum Dialog {
     /// The voices to read aloud with, filtered by what's typed.
     /// `selected` is the row moved to; until then, the voice reading now.
     Voices {
-        typed: String,
+        typed: TextBox,
         selected: Option<usize>,
     },
     /// The tree stays in `outline`; this only holds the keys.
@@ -3095,20 +3095,23 @@ impl App {
         )
     }
 
-    fn draw_find(&self, f: &mut Frame, area: Rect, typed: &str) -> Rect {
+    fn draw_find(&self, f: &mut Frame, area: Rect, typed: &TextBox) -> Rect {
         let hint = "enter find · esc cancel";
+        // `panel` adds 8 cells around the text, so a long text is cut to the rest.
+        let width = (hint.chars().count() as u16)
+            .max(typed.text().width() as u16 + 1)
+            .min(area.width.saturating_sub(8).max(2));
+        let bold = Style::default().add_modifier(Modifier::BOLD);
+        let (before, after) = typed.shown(usize::from(width) - 1);
         let lines = vec![
             Line::from(vec![
-                Span::styled(
-                    typed.to_owned(),
-                    Style::default().add_modifier(Modifier::BOLD),
-                ),
+                Span::styled(before, bold),
                 Span::raw("▏"),
+                Span::styled(after, bold),
             ]),
             Line::default(),
             Line::from(Span::styled(hint, Style::default().fg(DIM))).centered(),
         ];
-        let width = (hint.chars().count() as u16).max(typed.chars().count() as u16 + 1);
         Self::panel(f, area, self.tints(), "Find", lines, width)
     }
 
@@ -3228,18 +3231,17 @@ impl App {
         &mut self,
         f: &mut Frame,
         area: Rect,
-        typed: &str,
+        typed: &TextBox,
         selected: Option<usize>,
     ) -> Rect {
         let hint = "↑/↓ pick · enter use · esc close";
         let current = self.narrator.voice().to_owned();
+        let (before, after) = typed.shown(40);
         let search = Line::from(vec![
             Span::styled("search  ", Style::default().fg(DIM)),
-            Span::styled(
-                typed.to_owned(),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(before, Style::default().add_modifier(Modifier::BOLD)),
             Span::raw("▏"),
+            Span::styled(after, Style::default().add_modifier(Modifier::BOLD)),
             Span::styled(
                 if typed.is_empty() {
                     "name, language or gender"
@@ -3257,8 +3259,9 @@ impl App {
             ];
             return Self::panel(f, area, self.tints(), "Voice", lines, 52);
         };
-        let ranked = aloud::rank(voices, typed);
-        let picked = picked_voice(&ranked, &current, typed, selected);
+        let typed = typed.text();
+        let ranked = aloud::rank(voices, &typed);
+        let picked = picked_voice(&ranked, &current, &typed, selected);
         let room = (area.height as usize)
             .saturating_sub(12)
             .clamp(1, voices.len().max(1));
@@ -3327,12 +3330,13 @@ impl App {
 
     /// Typing in the voice picker searches; enter reads in the picked voice
     /// from the word being read. While the list loads, only the search works.
-    fn voices_key(&mut self, key: &KeyEvent, typed: String, selected: Option<usize>) {
+    fn voices_key(&mut self, key: &KeyEvent, mut typed: TextBox, selected: Option<usize>) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let current = self.narrator.voice().to_owned();
+        let query = typed.text();
         let pick = self.narrator.voices().map(|voices| {
-            let ranked = aloud::rank(voices, &typed);
-            let at = picked_voice(&ranked, &current, &typed, selected);
+            let ranked = aloud::rank(voices, &query);
+            let at = picked_voice(&ranked, &current, &query, selected);
             (
                 at,
                 ranked.len(),
@@ -3363,21 +3367,13 @@ impl App {
                     selected: Some((at + 1).min(count.saturating_sub(1))),
                 }
             }
-            (KeyCode::Backspace, _) => {
-                let mut typed = typed;
-                typed.pop();
+            _ => {
+                let changed = typed.line_key(key);
                 self.dialog = Dialog::Voices {
                     typed,
-                    selected: None,
+                    selected: if changed { None } else { selected },
                 };
             }
-            (KeyCode::Char(c), _) if !ctrl => {
-                self.dialog = Dialog::Voices {
-                    typed: format!("{typed}{c}"),
-                    selected: None,
-                }
-            }
-            _ => {}
         }
     }
 
@@ -3457,7 +3453,7 @@ impl App {
     fn open_voices(&mut self) {
         self.narrator.prepare_voices();
         self.dialog = Dialog::Voices {
-            typed: String::new(),
+            typed: TextBox::default(),
             selected: None,
         };
     }
@@ -4370,12 +4366,12 @@ impl App {
     }
 
     /// Typing in the find box; enter searches from the page being read.
-    fn find_key(&mut self, key: &KeyEvent, typed: String) {
+    fn find_key(&mut self, key: &KeyEvent, mut typed: TextBox) {
         match key.code {
             KeyCode::Esc => self.dialog = Dialog::None,
             KeyCode::Enter => {
                 self.dialog = Dialog::None;
-                if let Some(query) = Query::new(&typed) {
+                if let Some(query) = Query::new(&typed.text()) {
                     self.seek(
                         query,
                         Direction::Forward,
@@ -4386,17 +4382,10 @@ impl App {
                     );
                 }
             }
-            KeyCode::Backspace => {
-                let mut typed = typed;
-                typed.pop();
+            _ => {
+                typed.line_key(key);
                 self.dialog = Dialog::Find { typed };
             }
-            KeyCode::Char(c) => {
-                self.dialog = Dialog::Find {
-                    typed: format!("{typed}{c}"),
-                }
-            }
-            _ => {}
         }
     }
 
@@ -4546,7 +4535,7 @@ impl App {
             }
             ReaderAction::Find => {
                 self.dialog = Dialog::Find {
-                    typed: String::new(),
+                    typed: TextBox::default(),
                 }
             }
             ReaderAction::NextMatch if self.found_here().is_some() => {
@@ -9703,6 +9692,80 @@ mod tests {
     }
 
     #[test]
+    fn the_voice_search_edits_at_the_cursor_and_arrows_leave_the_picked_row() {
+        let voices = Rc::new(RefCell::new(Vec::new()));
+        let heard = voices.clone();
+        let mut s = Screen::new(
+            book(&["Alpha beta."]),
+            90,
+            30,
+            aloud(ViewerOptions {
+                on_voice: Box::new(move |voice: &str| heard.borrow_mut().push(voice.to_owned())),
+                ..ViewerOptions::default()
+            }),
+        );
+        s.press(KeyCode::Char('s'));
+        for c in "kingdm".chars() {
+            s.press(KeyCode::Char(c));
+        }
+        s.press(KeyCode::Left);
+        let frame = s.press(KeyCode::Char('o'));
+        assert!(frame.contains("search  kingdo▏m"), "{frame}");
+        s.press(KeyCode::Down);
+        let frame = s.press(KeyCode::Left);
+        assert!(frame.contains("2 of 14"), "{frame}");
+        s.press(KeyCode::Home);
+        let frame = s.press(KeyCode::Delete);
+        assert!(frame.contains("search  ▏ingdom"), "{frame}");
+        s.press(KeyCode::End);
+        s.press(KeyCode::Backspace);
+        let frame = s.press(KeyCode::Char('o'));
+        assert!(frame.contains("search  ingdoo▏"), "{frame}");
+    }
+
+    #[test]
+    fn the_find_box_edits_at_the_cursor() {
+        let mut s = Screen::new(
+            book(&["Alpha text", "Bravo text"]),
+            120,
+            30,
+            ViewerOptions::default(),
+        );
+        s.press(KeyCode::Char('f'));
+        for c in "alha".chars() {
+            s.press(KeyCode::Char(c));
+        }
+        s.press(KeyCode::Left);
+        s.press(KeyCode::Left);
+        let frame = s.press(KeyCode::Char('p'));
+        assert!(frame.contains("alp▏ha"), "{frame}");
+        s.press(KeyCode::Home);
+        let frame = s.press(KeyCode::Char('x'));
+        assert!(frame.contains("x▏alpha"), "{frame}");
+        s.press(KeyCode::Delete);
+        let frame = s.press(KeyCode::Delete);
+        assert!(frame.contains("x▏pha"), "{frame}");
+    }
+
+    #[test]
+    fn a_long_find_text_keeps_its_caret_on_the_panel() {
+        let mut s = Screen::new(book(&["Alpha text"]), 100, 30, ViewerOptions::default());
+        s.press(KeyCode::Char('f'));
+        for _ in 0..150 {
+            s.press(KeyCode::Char('a'));
+        }
+        let frame = s.draw();
+        let line = frame.lines().find(|line| line.contains("aaaaaaaaaa"));
+        assert!(line.is_some_and(|line| line.contains('▏')), "{frame}");
+        for _ in 0..3 {
+            s.press(KeyCode::Left);
+        }
+        let frame = s.draw();
+        let line = frame.lines().find(|line| line.contains("aaaaaaaaaa"));
+        assert!(line.is_some_and(|line| line.contains('▏')), "{frame}");
+    }
+
+    #[test]
     fn the_voice_list_shows_only_once_every_voice_is_there() {
         let mut s = Screen::new(
             book(&["Alpha beta."]),
@@ -10082,10 +10145,10 @@ mod tests {
         assert_eq!(shown(&s), ["Alpha", "Beta", "Beta again"]);
         let frame = s.draw();
         assert_eq!(picked(&frame), "Beta");
-        assert!(frame.contains("“bet” · 2 of 4"), "{frame}");
+        assert!(frame.contains("“bet▏” · 2 of 4"), "{frame}");
         // Backspace takes a letter off the filter while it is typed.
         s.press(KeyCode::Backspace);
-        assert_eq!(s.app.outline.as_ref().unwrap().tree.filter, "be");
+        assert_eq!(s.app.outline.as_ref().unwrap().tree.filter.text(), "be");
         // Tab moves on to the next match; Enter puts the text there and ends the search.
         s.press(KeyCode::Tab);
         s.press(KeyCode::Enter);
@@ -10107,7 +10170,7 @@ mod tests {
         assert_eq!(picked(&s.draw()), "Alpha");
         s.press(KeyCode::Esc);
         assert_eq!(s.app.offset, before);
-        assert_eq!(s.app.outline.as_ref().unwrap().tree.filter, "");
+        assert_eq!(s.app.outline.as_ref().unwrap().tree.filter.text(), "");
         // Escape then closes the outline.
         s.press(KeyCode::Esc);
         assert!(s.app.outline.is_none());

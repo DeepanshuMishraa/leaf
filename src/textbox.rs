@@ -7,6 +7,9 @@
 //! A view with other meanings for a key matches it before it hands the key
 //! to `TextBox::key`. A view with its own editor can still share the cursor
 //! moves through `line_start`, `line_end`, `above` and `below`.
+//!
+//! A one-line field, such as a find bar or a list filter, hands its keys to
+//! `TextBox::line_key` and draws itself with `TextBox::shown`.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::{Modifier, Style};
@@ -43,6 +46,12 @@ impl PartialEq for TextBox {
 
 impl Eq for TextBox {}
 
+impl From<&str> for TextBox {
+    fn from(text: &str) -> Self {
+        TextBox::with(text)
+    }
+}
+
 impl TextBox {
     /// A box holding `text`, with the cursor at its end.
     pub fn with(text: &str) -> Self {
@@ -56,6 +65,15 @@ impl TextBox {
 
     pub fn text(&self) -> String {
         self.text.iter().collect()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.text.clear();
+        self.cursor = 0;
     }
 
     /// The line the cursor is on, counting lines split at `\n`, and the
@@ -79,6 +97,52 @@ impl TextBox {
             self.text.insert(self.cursor, ch);
             self.cursor += 1;
         }
+    }
+
+    /// Inserts the first line of `text`, for a field that holds one line.
+    pub fn insert_line(&mut self, text: &str) {
+        self.insert(text.lines().next().unwrap_or_default());
+    }
+
+    /// A key in a field that holds one line: the editing and cursor keys of
+    /// `key`, and nothing for `enter`, `esc`, `tab`, the up and down arrows
+    /// or `ctrl+j`, which the view decides. Says whether the text changed.
+    pub fn line_key(&mut self, key: &KeyEvent) -> bool {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if matches!(
+            key.code,
+            KeyCode::Enter
+                | KeyCode::Esc
+                | KeyCode::Tab
+                | KeyCode::BackTab
+                | KeyCode::Up
+                | KeyCode::Down
+        ) || (ctrl && key.code == KeyCode::Char('j'))
+        {
+            return false;
+        }
+        match key.code {
+            KeyCode::Home => {
+                self.jump_start();
+                return false;
+            }
+            KeyCode::End => {
+                self.jump_end();
+                return false;
+            }
+            KeyCode::Char('a') if ctrl => {
+                self.jump_start();
+                return false;
+            }
+            KeyCode::Char('e') if ctrl => {
+                self.jump_end();
+                return false;
+            }
+            _ => {}
+        }
+        let before = self.text.clone();
+        self.key(key);
+        self.text != before
     }
 
     pub fn key(&mut self, key: &KeyEvent) -> Edit {
@@ -181,6 +245,17 @@ impl TextBox {
         self.cursor = (self.cursor + 1).min(self.text.len());
     }
 
+    /// The start of the whole text, for a field that holds one line even
+    /// when its text has a `\n`.
+    pub fn jump_start(&mut self) {
+        self.cursor = 0;
+    }
+
+    /// The end of the whole text.
+    pub fn jump_end(&mut self) {
+        self.cursor = self.text.len();
+    }
+
     pub fn home(&mut self) {
         self.cursor = line_start(&self.text, self.cursor);
     }
@@ -214,6 +289,50 @@ impl TextBox {
         }
         self.text.drain(at..self.cursor);
         self.cursor = at;
+    }
+
+    /// The text before and after the cursor, cut to `room` columns together
+    /// so the cursor stays in view. A view draws its caret between them.
+    pub fn shown(&self, room: usize) -> (String, String) {
+        let cells = |chars: &[char]| {
+            chars
+                .iter()
+                // A control character, such as a `\n`, is drawn as one space.
+                .map(|ch| ch.width().unwrap_or(1))
+                .sum::<usize>()
+        };
+        let (before, after) = self.text.split_at(self.cursor);
+        let (before_width, after_width) = (cells(before), cells(after));
+        let after_keep = if before_width + after_width <= room {
+            after_width
+        } else {
+            after_width.min((room / 3).max(room.saturating_sub(before_width)))
+        };
+        let before_keep = room - after_keep;
+        let mut used = 0;
+        let mut start = before.len();
+        while start > 0 {
+            let next = used + before[start - 1].width().unwrap_or(1);
+            if next > before_keep {
+                break;
+            }
+            used = next;
+            start -= 1;
+        }
+        let mut used = 0;
+        let mut end = 0;
+        while end < after.len() {
+            let next = used + after[end].width().unwrap_or(1);
+            if next > after_keep {
+                break;
+            }
+            used = next;
+            end += 1;
+        }
+        (
+            before[start..].iter().collect(),
+            after[..end].iter().collect(),
+        )
     }
 
     /// The lines of the text wrapped at `width`, with the cursor as a reversed
@@ -400,6 +519,54 @@ mod tests {
             .map(|span| span.content.as_ref())
             .collect();
         assert_eq!(reversed, ["c"]);
+    }
+
+    #[test]
+    fn a_one_line_field_leaves_enter_esc_tab_and_the_vertical_arrows_to_the_view() {
+        let mut text = TextBox::from("ab");
+        for code in [
+            KeyCode::Enter,
+            KeyCode::Esc,
+            KeyCode::Tab,
+            KeyCode::Up,
+            KeyCode::Down,
+        ] {
+            assert!(!text.line_key(&press(code, KeyModifiers::NONE)));
+        }
+        assert!(!text.line_key(&press(KeyCode::Char('j'), KeyModifiers::CONTROL)));
+        assert_eq!(text.text(), "ab");
+        assert!(!text.line_key(&press(KeyCode::Left, KeyModifiers::NONE)));
+        assert!(text.line_key(&press(KeyCode::Char('x'), KeyModifiers::NONE)));
+        assert_eq!(text.with_caret('|'), "ax|b");
+        text.insert_line("1\n2");
+        assert_eq!(text.text(), "ax1b");
+    }
+
+    #[test]
+    fn a_one_line_field_goes_to_the_start_and_end_of_the_whole_text() {
+        let mut text = TextBox::from("ab\ncd");
+        text.line_key(&press(KeyCode::Left, KeyModifiers::NONE));
+        text.line_key(&press(KeyCode::Home, KeyModifiers::NONE));
+        assert_eq!(text.position(), (0, 0));
+        text.line_key(&press(KeyCode::End, KeyModifiers::NONE));
+        assert_eq!(text.position(), (1, 2));
+        text.line_key(&press(KeyCode::Char('a'), KeyModifiers::CONTROL));
+        assert_eq!(text.position(), (0, 0));
+        text.line_key(&press(KeyCode::Char('e'), KeyModifiers::CONTROL));
+        assert_eq!(text.position(), (1, 2));
+    }
+
+    #[test]
+    fn a_narrow_room_shows_the_text_around_the_cursor() {
+        let mut text = TextBox::from("abcdefghij");
+        assert_eq!(text.shown(20), ("abcdefghij".to_owned(), String::new()));
+        assert_eq!(text.shown(4), ("ghij".to_owned(), String::new()));
+        for _ in 0..5 {
+            text.left();
+        }
+        assert_eq!(text.shown(6), ("bcde".to_owned(), "fg".to_owned()));
+        text.home();
+        assert_eq!(text.shown(4), (String::new(), "abcd".to_owned()));
     }
 
     #[test]

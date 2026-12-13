@@ -18,6 +18,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::picker::{self, Entry};
 use crate::render::DIM;
+use crate::textbox::TextBox;
 use crate::usage::{self, Date};
 
 /// Widest the home column gets.
@@ -31,7 +32,7 @@ pub struct View<'a> {
     pub name: &'a str,
     /// Seconds used, by day key.
     pub usage: &'a HashMap<String, u64>,
-    pub typed: &'a str,
+    pub typed: &'a TextBox,
     /// Where the picker started, so recent paths read short.
     pub here: &'a Path,
     pub entries: &'a [(String, Vec<Entry>)],
@@ -81,17 +82,29 @@ pub fn draw(f: &mut Frame, view: &View) {
     y += 3;
 
     // The field: what's typed in bold after its folder, else a hint.
-    let (folder, filter) = field_parts(view.typed, view.here);
+    let (folder, filter) = field_parts(&view.typed.text(), view.here);
+    let (before, after) = view.typed.shown(usize::MAX);
     let spans = if filter.is_empty() && folder.is_empty() {
         vec![
             Span::styled("▏", bold),
             Span::styled("Search, or type a path or link", dim),
         ]
-    } else {
+    } else if after.chars().count() <= filter.chars().count() {
+        let kept = filter.chars().count() - after.chars().count();
         vec![
             Span::styled(folder, dim),
-            Span::styled(filter, bold),
+            Span::styled(filter.chars().take(kept).collect::<String>(), bold),
             Span::styled("▏", bold),
+            Span::styled(after, bold),
+        ]
+    } else {
+        // The cursor is in the folder, which then shows whole so it sits where it is.
+        let in_folder = after.chars().count() - filter.chars().count();
+        vec![
+            Span::styled(before, dim),
+            Span::styled("▏", bold),
+            Span::styled(after.chars().take(in_folder).collect::<String>(), dim),
+            Span::styled(filter, bold),
         ]
     };
     f.render_widget(Paragraph::new(Line::from(spans)), Rect { y, ..text });

@@ -32,6 +32,7 @@ use crate::{
     popover::{self, Edit},
     render::DIM,
     scheme::{Colors, Scheme},
+    textbox::TextBox,
 };
 
 const MAX_HEADERS: u64 = 8192;
@@ -330,7 +331,7 @@ fn question_panel(selection: Selection, browser_pane: &str) -> io::Result<()> {
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" "),
-        typed: String::new(),
+        typed: TextBox::default(),
         failed: None,
     };
     let mut elements = vec![selection.text];
@@ -364,14 +365,17 @@ fn question_panel(selection: Selection, browser_pane: &str) -> io::Result<()> {
                 continue;
             }
             match event::read()? {
-                Event::Paste(text) => panel
-                    .typed
-                    .extend(text.chars().map(|c| if c.is_control() { ' ' } else { c })),
+                Event::Paste(text) => panel.typed.insert(
+                    &text
+                        .chars()
+                        .map(|c| if c.is_control() { ' ' } else { c })
+                        .collect::<String>(),
+                ),
                 Event::Key(key) if key.kind != KeyEventKind::Release => {
                     match popover::edit(key.code, key.modifiers, &mut panel.typed, &mut 0, 0) {
                         Edit::Quit => return Ok(()),
                         Edit::Choose => {
-                            ask.question = panel.typed.clone();
+                            ask.question = panel.typed.text();
                             let prompt = ask.prompt();
                             match agent::deliver_rex(&prompt, Some(browser_pane)) {
                                 Ok(found) => {
@@ -418,7 +422,7 @@ struct Panel {
     agent: String,
     /// The element's text on one line.
     element: String,
-    typed: String,
+    typed: TextBox,
     /// Why the last send failed, shown in place of the keys.
     failed: Option<String>,
 }
@@ -507,12 +511,17 @@ impl Panel {
         let footer_y = bottom.saturating_sub(footer.len() as u16);
         let room = usize::from(footer_y.saturating_sub(gap).saturating_sub(y)).max(1);
         let field = width - PROMPT.width();
-        let mut rows = wrap(&self.typed, field);
+        let mut rows = wrap(&self.typed.text(), field);
         // A full last row puts the cursor at the start of the next one.
         if rows.last().is_some_and(|row| row.width() == field) {
             rows.push(String::new());
         }
-        let first = rows.len().saturating_sub(room);
+        let mut before = wrap(&self.typed.shown(usize::MAX).0, field);
+        if before.last().is_some_and(|row| row.width() == field) {
+            before.push(String::new());
+        }
+        let cursor_at = before.len() - 1;
+        let first = (cursor_at + 1).saturating_sub(room);
         let mut lines: Vec<Line> = Vec::new();
         for (index, row) in rows.iter().enumerate().skip(first) {
             let lead = if index == 0 {
@@ -527,8 +536,8 @@ impl Panel {
         {
             line.push_span(Span::styled("Ask about this element", dim));
         }
-        let cursor_row = (rows.len() - first - 1) as u16;
-        let cursor_col = rows.last().map_or(0, |row| row.width()) + PROMPT.width();
+        let cursor_row = (cursor_at - first) as u16;
+        let cursor_col = before.last().map_or(0, |row| row.width()) + PROMPT.width();
         frame.render_widget(
             Paragraph::new(lines),
             Rect::new(inner.x, y, inner.width, room as u16),
@@ -635,6 +644,19 @@ mod tests {
         assert_eq!(rows[4], "  › make this button f");
         assert_eq!(rows[5], "    ull width please");
         assert_eq!(cursor, (20, 5));
+    }
+
+    #[test]
+    fn the_cursor_sits_where_the_arrows_left_it() {
+        let mut moved = panel("make this big");
+        for _ in 0..4 {
+            moved.typed.left();
+        }
+        let (rows, cursor) = rendered(&moved, 40, 9);
+        assert_eq!(rows[4], "  › make this big");
+        assert_eq!(cursor, (4 + 9, 4));
+        moved.typed.home();
+        assert_eq!(rendered(&moved, 40, 9).1, (4, 4));
     }
 
     #[test]
