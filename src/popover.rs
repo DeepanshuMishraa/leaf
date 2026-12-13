@@ -2,7 +2,7 @@
 //! a chip naming the picker, a search field, then titled sections of rows,
 //! the picked one filled with Rex's accent.
 
-use crossterm::event::{KeyCode, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -11,6 +11,7 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
 use crate::render::DIM;
+use crate::textbox::TextBox;
 
 /// Rex's accent, as in its palette and pickers.
 const ACCENT: Color = Color::Rgb(171, 74, 46);
@@ -32,7 +33,8 @@ pub struct Section {
 
 /// What a key did to the search field and the picked row.
 pub enum Edit {
-    /// The text changed; the first row is picked again.
+    /// The text changed; the first row is picked again. A cursor move is
+    /// `Nothing`.
     Typed,
     Moved,
     /// Enter on the picked row.
@@ -46,7 +48,7 @@ pub enum Edit {
 pub fn edit(
     code: KeyCode,
     mods: KeyModifiers,
-    typed: &mut String,
+    typed: &mut TextBox,
     selected: &mut usize,
     rows: usize,
 ) -> Edit {
@@ -73,18 +75,7 @@ pub fn edit(
             *selected = (*selected + 1).min(last);
             Edit::Moved
         }
-        KeyCode::Backspace => {
-            typed.pop();
-            *selected = 0;
-            Edit::Typed
-        }
-        KeyCode::Char('u') if ctrl => {
-            typed.clear();
-            *selected = 0;
-            Edit::Typed
-        }
-        KeyCode::Char(c) if !ctrl => {
-            typed.push(c);
+        _ if typed.line_key(&KeyEvent::new(code, mods)) => {
             *selected = 0;
             Edit::Typed
         }
@@ -94,7 +85,7 @@ pub fn edit(
 
 pub struct View<'a> {
     pub chip: &'a str,
-    pub typed: &'a str,
+    pub typed: &'a TextBox,
     pub placeholder: &'a str,
     pub sections: &'a [Section],
     pub selected: usize,
@@ -112,7 +103,7 @@ pub fn draw(f: &mut Frame, view: &View) {
     let chip = format!(" {} ", view.chip);
     let chip_width = chip.width() as u16;
     let room = (width as usize).saturating_sub(chip_width as usize + 3);
-    let shown = tail(view.typed, room.saturating_sub(1));
+    let (before, after) = view.typed.shown(room.saturating_sub(1));
     let mut field = vec![
         Span::styled(" ", Style::default().bg(FIELD)),
         Span::styled(
@@ -131,8 +122,9 @@ pub fn draw(f: &mut Frame, view: &View) {
             Style::default().bg(FIELD).fg(DIM),
         ));
     } else {
-        field.push(Span::styled(shown, Style::default().bg(FIELD).fg(WHITE)));
+        field.push(Span::styled(before, Style::default().bg(FIELD).fg(WHITE)));
         field.push(Span::styled("▏", Style::default().bg(FIELD).fg(ACCENT)));
+        field.push(Span::styled(after, Style::default().bg(FIELD).fg(WHITE)));
     }
     let used: usize = field.iter().map(|s| s.content.width()).sum();
     field.push(Span::styled(
@@ -236,24 +228,6 @@ fn row_line(row: &Row, picked: bool, width: u16) -> Line<'static> {
     ])
 }
 
-/// The end of `text` that fits in `room` columns.
-fn tail(text: &str, room: usize) -> String {
-    if text.width() <= room {
-        return text.to_owned();
-    }
-    let mut out: Vec<char> = Vec::new();
-    let mut used = 1;
-    for c in text.chars().rev() {
-        used += c.to_string().width();
-        if used > room {
-            break;
-        }
-        out.push(c);
-    }
-    out.reverse();
-    format!("…{}", out.into_iter().collect::<String>())
-}
-
 /// The start of `text` that fits in `room` columns.
 fn tail_front(text: &str, room: usize) -> String {
     let mut out = String::new();
@@ -272,44 +246,66 @@ fn tail_front(text: &str, room: usize) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn long_paths_keep_their_end() {
-        assert_eq!(tail("/Users/me/Code/leaf/", 10), "…ode/leaf/");
-        assert_eq!(tail("short", 10), "short");
+    fn press(typed: &mut TextBox, selected: &mut usize, code: KeyCode, mods: KeyModifiers) {
+        edit(code, mods, typed, selected, 3);
     }
 
     #[test]
     fn keys_move_within_the_rows() {
-        let (mut typed, mut selected) = (String::new(), 0);
-        edit(
-            KeyCode::Down,
-            KeyModifiers::NONE,
-            &mut typed,
-            &mut selected,
-            3,
-        );
-        edit(
-            KeyCode::Down,
-            KeyModifiers::NONE,
-            &mut typed,
-            &mut selected,
-            3,
-        );
-        edit(
-            KeyCode::Down,
-            KeyModifiers::NONE,
-            &mut typed,
-            &mut selected,
-            3,
-        );
+        let (mut typed, mut selected) = (TextBox::default(), 0);
+        for _ in 0..3 {
+            press(&mut typed, &mut selected, KeyCode::Down, KeyModifiers::NONE);
+        }
         assert_eq!(selected, 2);
-        edit(
+        press(
+            &mut typed,
+            &mut selected,
             KeyCode::Char('a'),
             KeyModifiers::NONE,
+        );
+        assert_eq!((typed.text().as_str(), selected), ("a", 0));
+    }
+
+    #[test]
+    fn the_search_edits_at_the_cursor_and_arrows_keep_the_picked_row() {
+        let (mut typed, mut selected) = (TextBox::from("ac"), 0);
+        press(&mut typed, &mut selected, KeyCode::Down, KeyModifiers::NONE);
+        press(&mut typed, &mut selected, KeyCode::Left, KeyModifiers::NONE);
+        assert_eq!(selected, 1, "moving the cursor leaves the picked row");
+        press(
             &mut typed,
             &mut selected,
-            3,
+            KeyCode::Char('b'),
+            KeyModifiers::NONE,
         );
-        assert_eq!((typed.as_str(), selected), ("a", 0));
+        assert_eq!((typed.text().as_str(), selected), ("abc", 0));
+        press(&mut typed, &mut selected, KeyCode::Home, KeyModifiers::NONE);
+        press(
+            &mut typed,
+            &mut selected,
+            KeyCode::Char('>'),
+            KeyModifiers::NONE,
+        );
+        press(
+            &mut typed,
+            &mut selected,
+            KeyCode::Char('e'),
+            KeyModifiers::CONTROL,
+        );
+        press(
+            &mut typed,
+            &mut selected,
+            KeyCode::Backspace,
+            KeyModifiers::NONE,
+        );
+        assert_eq!(typed.text(), ">ab");
+        press(&mut typed, &mut selected, KeyCode::Left, KeyModifiers::NONE);
+        press(
+            &mut typed,
+            &mut selected,
+            KeyCode::Char('u'),
+            KeyModifiers::CONTROL,
+        );
+        assert_eq!(typed.text(), "b", "ctrl+u deletes before the cursor");
     }
 }

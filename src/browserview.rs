@@ -31,8 +31,7 @@ use base64::Engine;
 use crossterm::event::{
     self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
     EnableFocusChange, EnableMouseCapture, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind,
-    KeyModifiers, KeyboardEnhancementFlags, MouseButton, MouseEvent, MouseEventKind,
-    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    KeyModifiers, MouseButton, MouseEvent, MouseEventKind, PopKeyboardEnhancementFlags,
 };
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate, SetTitle};
 use crossterm::{execute, queue};
@@ -1336,10 +1335,7 @@ pub(crate) fn run_helper(
             execute!(io::stdout(), EnableFocusChange)?;
         }
         if enhanced {
-            execute!(
-                io::stdout(),
-                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
-            )?;
+            crate::keyboard::enhance()?;
         }
         if pixel_mouse {
             io::stdout().write_all(b"\x1b[?1016h")?;
@@ -1360,9 +1356,7 @@ pub(crate) fn run_helper(
     ));
     let _ = app.kitty.flush(&mut io::stdout(), &[]);
     let _ = io::stdout().write_all(b"\x1b[?1016l");
-    if enhanced {
-        let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
-    }
+    crate::keyboard::restore();
     let _ = execute!(
         io::stdout(),
         DisableMouseCapture,

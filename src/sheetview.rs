@@ -29,6 +29,7 @@ use crate::keymap::{Action, Keymap};
 use crate::render::DIM;
 use crate::sheet::{self, Sheet, SheetFailed};
 use crate::sheetkeys::SheetAction;
+use crate::textbox::TextBox;
 use crate::theme::{self, Theme};
 
 #[path = "dbview.rs"]
@@ -695,17 +696,17 @@ struct Snapshot {
 /// Text being typed at the bottom of the screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Prompt {
-    Find(String),
-    GoTo(String),
-    Filter(String),
+    Find(TextBox),
+    GoTo(TextBox),
+    Filter(TextBox),
     /// The cursor's cell, being edited.
-    Edit(String),
+    Edit(TextBox),
     /// A question for the agent about the selected cells.
-    Ask(String),
+    Ask(TextBox),
 }
 
 impl Prompt {
-    fn text(&mut self) -> &mut String {
+    fn text(&mut self) -> &mut TextBox {
         match self {
             Prompt::Find(t)
             | Prompt::GoTo(t)
@@ -1007,7 +1008,7 @@ impl App {
         };
         match action {
             A::Edit => {
-                self.prompt = Some(Prompt::Edit(tab.cell(tab.cursor).to_owned()));
+                self.prompt = Some(Prompt::Edit(TextBox::exact(tab.cell(tab.cursor))));
             }
             A::Clear => {
                 self.record();
@@ -1096,13 +1097,9 @@ impl App {
                         self.submit(prompt);
                     }
                 }
-                KeyCode::Backspace => {
-                    prompt.text().pop();
+                _ => {
+                    prompt.text().line_key(&key);
                 }
-                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    prompt.text().push(c);
-                }
-                _ => {}
             }
             return;
         }
@@ -1138,9 +1135,9 @@ impl App {
                 let n = self.tabs.len().max(1);
                 self.switch((self.current + n - 1) % n);
             }
-            A::Find => self.prompt = Some(Prompt::Find(String::new())),
-            A::GoTo => self.prompt = Some(Prompt::GoTo(String::new())),
-            A::Filter => self.prompt = Some(Prompt::Filter(String::new())),
+            A::Find => self.prompt = Some(Prompt::Find(TextBox::default())),
+            A::GoTo => self.prompt = Some(Prompt::GoTo(TextBox::default())),
+            A::Filter => self.prompt = Some(Prompt::Filter(TextBox::default())),
             A::NextMatch | A::PreviousMatch => {
                 let Some(query) = self.found.clone() else {
                     self.notice = Some(format!(
@@ -1151,7 +1148,7 @@ impl App {
                 };
                 self.find(&query, action == A::NextMatch);
             }
-            A::Ask => self.prompt = Some(Prompt::Ask(String::new())),
+            A::Ask => self.prompt = Some(Prompt::Ask(TextBox::default())),
             A::Copy => self.copy_selected(),
             action => {
                 let Some(tab) = self.tab() else { return true };
@@ -1229,21 +1226,21 @@ impl App {
 
     fn submit(&mut self, prompt: Prompt) {
         match prompt {
-            Prompt::Ask(question) => self.ask(&question),
+            Prompt::Ask(question) => self.ask(&question.text()),
             Prompt::Edit(text) => {
                 self.record();
                 if let Some(tab) = self.tab() {
-                    tab.set(tab.cursor, text);
+                    tab.set(tab.cursor, text.text());
                     tab.step(1, 0, false);
                 }
             }
-            Prompt::Find(text) if !text.is_empty() => self.find(&text, true),
+            Prompt::Find(text) if !text.is_empty() => self.find(&text.text(), true),
             Prompt::Find(_) => {}
             Prompt::GoTo(text) => {
                 let Some(tab) = self.tabs.get_mut(self.current) else {
                     return;
                 };
-                match tab.locate(&text) {
+                match tab.locate(&text.text()) {
                     Ok(pos) => tab.go(pos, false),
                     Err(why) => self.notice = Some(format!("Can't go there: {why}.")),
                 }
@@ -1252,7 +1249,7 @@ impl App {
                 let Some(tab) = self.tabs.get_mut(self.current) else {
                     return;
                 };
-                tab.filter = (!text.is_empty()).then_some((tab.cursor.col, text));
+                tab.filter = (!text.is_empty()).then_some((tab.cursor.col, text.text()));
                 tab.arrange();
                 if tab.order.is_empty() && tab.filter.is_some() {
                     self.notice = Some("No row matches. Press esc to show every row.".to_owned());
@@ -1472,24 +1469,22 @@ impl App {
                     (format!("Edit {address}"), t)
                 }
             };
-            // A long text shows its end, where the typing is.
+            // A long text shows the part around the cursor.
             let head = format!(" {label}: ");
             let room = width.saturating_sub(head.width() + 2);
-            let shown: String = if text.width() > room {
-                let mut tail: Vec<char> = Vec::new();
-                let mut used = 1;
-                for c in text.chars().rev() {
-                    used += c.width().unwrap_or(0);
-                    if used > room {
-                        break;
-                    }
-                    tail.push(c);
-                }
-                std::iter::once('…').chain(tail.into_iter().rev()).collect()
-            } else {
-                text.clone()
+            let (before, after) = text.shown(room.saturating_sub(1));
+            let flat = |part: &str| -> String {
+                part.chars()
+                    .map(|c| {
+                        if c.is_whitespace() || c.is_control() {
+                            ' '
+                        } else {
+                            c
+                        }
+                    })
+                    .collect()
             };
-            let line = format!("{head}{}▏", one_line(&shown));
+            let line = format!("{head}{}▏{}", flat(&before), flat(&after));
             buf.set_string(area.x, y, fit(&line, width), self.colors.accent);
             let hint = "enter · esc cancel ";
             if line.width() + hint.width() + 2 < width {
@@ -2320,6 +2315,82 @@ mod tests {
         press(&mut app, "q");
         assert!(app.quit);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), PEOPLE);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    fn tap(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
+        app.key(KeyEvent::new(code, modifiers));
+    }
+
+    #[test]
+    fn a_prompt_edits_at_the_cursor() {
+        let mut app = app(vec![people()]);
+        press(&mut app, "/Lodon");
+        for _ in 0..3 {
+            tap(&mut app, KeyCode::Left, KeyModifiers::NONE);
+        }
+        press(&mut app, "n");
+        assert!(screen(&mut app, 60, 10)[9].contains("Find: Lon▏don"));
+        press(&mut app, "\n");
+        assert_eq!(app.tabs[0].cursor, Pos { row: 1, col: 2 });
+
+        press(&mut app, "/ab");
+        tap(&mut app, KeyCode::Left, KeyModifiers::NONE);
+        tap(&mut app, KeyCode::Home, KeyModifiers::NONE);
+        press(&mut app, "x");
+        assert!(screen(&mut app, 60, 10)[9].contains("Find: x▏ab"));
+        tap(&mut app, KeyCode::Char('e'), KeyModifiers::CONTROL);
+        tap(&mut app, KeyCode::Backspace, KeyModifiers::NONE);
+        tap(&mut app, KeyCode::Left, KeyModifiers::NONE);
+        tap(&mut app, KeyCode::Delete, KeyModifiers::NONE);
+        assert!(screen(&mut app, 60, 10)[9].contains("Find: x▏"));
+        tap(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
+        assert!(screen(&mut app, 60, 10)[9].contains("Find: ▏"));
+    }
+
+    #[test]
+    fn home_and_end_in_a_cell_with_a_newline_go_to_the_start_and_end_of_the_field() {
+        let keys = [
+            (KeyCode::Home, KeyCode::End, KeyModifiers::NONE),
+            (
+                KeyCode::Char('a'),
+                KeyCode::Char('e'),
+                KeyModifiers::CONTROL,
+            ),
+        ];
+        for (start, end, modifiers) in keys {
+            let (mut app, path) = csv_app("fieldends", "x,y\n\"ab\ncd\",z\n");
+            press(&mut app, "je");
+            tap(&mut app, start, modifiers);
+            press(&mut app, "X");
+            tap(&mut app, end, modifiers);
+            press(&mut app, "Y");
+            let Some(Prompt::Edit(text)) = &app.prompt else {
+                panic!("expected the edit prompt");
+            };
+            assert_eq!(text.text(), "Xab\ncdY");
+            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn editing_a_cell_and_pressing_enter_keeps_its_carriage_returns() {
+        let (mut app, path) = csv_app("carriage", "x,y\n\"ab\rcd\r\nef\",z\n");
+        let before = app.tabs[0].cell(Pos { row: 1, col: 0 }).to_owned();
+        assert!(before.contains('\r'), "{before:?}");
+        press(&mut app, "je");
+        tap(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.tabs[0].cell(Pos { row: 1, col: 0 }), before);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn the_caret_stays_on_screen_in_a_cell_with_many_newlines() {
+        let cell = "a\n".repeat(30);
+        let (mut app, path) = csv_app("newlines", &format!("x,y\n\"{cell}\",z\n"));
+        press(&mut app, "je");
+        let rows = screen(&mut app, 50, 10);
+        assert!(rows[9].contains('▏'), "{rows:#?}");
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

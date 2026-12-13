@@ -28,6 +28,7 @@ use crate::planblocks::{self, Block};
 use crate::plankeys::{PlanAction, PlanNotesAction, PlanQuitAction};
 use crate::render::{self, DIM, Laid};
 use crate::review::{Notes, Outcome, PlanEdit, PlanNote, PlanTarget, Review, Verdict};
+use crate::textbox::{self, TextBox};
 
 /// Widest the plan's text gets.
 const MAX_TEXT_WIDTH: u16 = 80;
@@ -82,7 +83,7 @@ enum Writing {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Composer {
     writing: Writing,
-    text: String,
+    text: TextBox,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1055,7 +1056,7 @@ impl App {
                 target,
                 editing: None,
             },
-            text: String::new(),
+            text: TextBox::default(),
         });
     }
 
@@ -1079,14 +1080,14 @@ impl App {
         };
         self.composer = Some(Composer {
             writing: Writing::Replace { target, editing },
-            text,
+            text: TextBox::with(&text),
         });
     }
 
     fn compose_global(&mut self) {
         self.composer = Some(Composer {
             writing: Writing::Global,
-            text: self.global.clone().unwrap_or_default(),
+            text: TextBox::with(&self.global.clone().unwrap_or_default()),
         });
     }
 
@@ -1120,7 +1121,10 @@ impl App {
             }
         };
         self.dialog = Dialog::None;
-        self.composer = Some(Composer { writing, text });
+        self.composer = Some(Composer {
+            writing,
+            text: TextBox::with(&text),
+        });
     }
 
     fn block_target(&self, block: usize) -> PlanTarget {
@@ -1169,7 +1173,7 @@ impl App {
         let Some(composer) = self.composer.take() else {
             return;
         };
-        let text = composer.text.trim().to_owned();
+        let text = composer.text.text().trim().to_owned();
         match composer.writing {
             Writing::Global => {
                 self.global = (!text.is_empty()).then_some(text);
@@ -1519,31 +1523,26 @@ impl App {
         let Some(composer) = self.composer.as_mut() else {
             return;
         };
-        let alt = key.modifiers.contains(KeyModifiers::ALT);
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        match key.code {
-            KeyCode::Esc => {
+        let ctrl_enter =
+            key.code == KeyCode::Enter && key.modifiers.contains(KeyModifiers::CONTROL);
+        let edit = if ctrl_enter {
+            textbox::Edit::Save
+        } else {
+            composer.text.key(&key)
+        };
+        match edit {
+            textbox::Edit::Typed => {}
+            textbox::Edit::Save => self.save_composer(),
+            textbox::Edit::Cancel => {
                 self.composer = None;
                 self.toast = Some("discarded".into());
             }
-            KeyCode::Enter if alt || key.modifiers.contains(KeyModifiers::SHIFT) => {
-                composer.text.push('\n')
-            }
-            KeyCode::Enter => self.save_composer(),
-            KeyCode::Backspace if alt || ctrl => crate::comment::delete_word(&mut composer.text),
-            KeyCode::Char('w') if ctrl => crate::comment::delete_word(&mut composer.text),
-            KeyCode::Backspace => {
-                composer.text.pop();
-            }
-            KeyCode::Char('u') if ctrl => composer.text.clear(),
-            KeyCode::Char(c) if !ctrl => composer.text.push(c),
-            _ => {}
         }
     }
 
     fn paste(&mut self, text: &str) {
         if let Some(composer) = self.composer.as_mut() {
-            composer.text.push_str(&text.replace('\r', ""));
+            composer.text.insert(text);
         }
     }
 
@@ -1772,7 +1771,7 @@ impl App {
         }
         let composer_height = self.composer.as_ref().map_or(0, |c| {
             let width = area.width.saturating_sub(4).max(1) as usize;
-            (wrapped(&c.text, width).len() as u16 + 2)
+            (wrapped(&c.text.text(), width).len() as u16 + 2)
                 .clamp(3, (area.height / 2).max(3))
                 .min(area.height.saturating_sub(3).max(1))
         });
@@ -2107,10 +2106,12 @@ impl App {
         let inner = frame.inner(area);
         f.render_widget(Clear, area);
         f.render_widget(frame, area);
-        let lines = wrapped(&format!("{}▏", composer.text), inner.width.max(1) as usize);
-        let skip = lines.len().saturating_sub(inner.height as usize);
-        let shown: Vec<Line> = lines.into_iter().skip(skip).map(Line::from).collect();
-        f.render_widget(Paragraph::new(shown), inner);
+        // One cell short of the width, so a cursor at the end of a full line fits.
+        let width = (inner.width as usize).saturating_sub(1).max(1);
+        f.render_widget(
+            Paragraph::new(composer.text.lines(width, inner.height as usize)),
+            inner,
+        );
     }
 
     fn draw_footer(&self, f: &mut Frame, area: Rect) {
@@ -2133,7 +2134,7 @@ impl App {
                 let keys: Vec<(String, &str)> = if self.composer.is_some() {
                     vec![
                         ("enter".to_owned(), "save"),
-                        ("alt+enter".to_owned(), "new line"),
+                        (crate::keyboard::newline().to_owned(), "new line"),
                         ("esc".to_owned(), "cancel"),
                     ]
                 } else if self.selection.is_some_and(|s| s.single_block().is_some()) {
@@ -2542,12 +2543,14 @@ pub fn run(plan: Plan, keys: KeysConfig, settings: PlanConfig) -> io::Result<(Ou
         EnableMouseCapture,
         crossterm::event::EnableBracketedPaste,
         SetTitle(&title)
-    );
+    )
+    .and_then(|()| crate::keyboard::enhance());
     let mut app = App::new(plan);
     app.keys = keys;
     app.jump = settings.jump;
     app.scrolloff = settings.scrolloff;
     let result = setup.and_then(|_| event_loop(&mut app, &mut terminal));
+    crate::keyboard::restore();
     let _ = execute!(
         io::stdout(),
         DisableMouseCapture,
@@ -2790,7 +2793,7 @@ create table tokens (id int);
         assert!(screen.contains("Whole plan · whole plan"), "{screen}");
         press(&mut app, KeyCode::Char('e'));
         assert_eq!(
-            app.composer.as_ref().map(|c| c.text.as_str()),
+            app.composer.as_ref().map(|c| c.text.text()).as_deref(),
             Some("whole plan")
         );
         assert_eq!(app.dialog, Dialog::None, "the editor replaces the list");
@@ -2846,16 +2849,76 @@ create table tokens (id int);
         type_text(&mut app, "keep this word  ");
         app.key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
         assert_eq!(
-            app.composer.as_ref().map(|c| c.text.as_str()),
+            app.composer.as_ref().map(|c| c.text.text()).as_deref(),
             Some("keep this ")
         );
         app.paste("wide\u{3000}gap");
         app.key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
         assert_eq!(
-            app.composer.as_ref().map(|c| c.text.as_str()),
+            app.composer.as_ref().map(|c| c.text.text()).as_deref(),
             Some("keep this wide\u{3000}"),
             "a wide space is kept whole"
         );
+    }
+
+    #[test]
+    fn a_comment_is_edited_at_the_cursor() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('c'));
+        type_text(&mut app, "ac");
+        press(&mut app, KeyCode::Left);
+        type_text(&mut app, "b");
+        assert_eq!(
+            app.composer.as_ref().map(|c| c.text.text()).as_deref(),
+            Some("abc")
+        );
+        press(&mut app, KeyCode::End);
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
+        type_text(&mut app, "def");
+        press(&mut app, KeyCode::Up);
+        app.paste("X\r");
+        assert_eq!(
+            app.composer.as_ref().map(|c| c.text.text()).as_deref(),
+            Some("abcX\ndef")
+        );
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Home);
+        press(&mut app, KeyCode::Delete);
+        press(&mut app, KeyCode::Backspace);
+        assert_eq!(
+            app.composer.as_ref().map(|c| c.text.text()).as_deref(),
+            Some("abcXef")
+        );
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.notes[0].edit, PlanEdit::Comment("abcXef".into()));
+    }
+
+    #[test]
+    fn ctrl_enter_saves_a_comment() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('c'));
+        type_text(&mut app, "hi");
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL));
+        assert!(app.composer.is_none());
+        assert_eq!(app.notes[0].edit, PlanEdit::Comment("hi".into()));
+    }
+
+    #[test]
+    fn the_composer_draws_its_cursor_where_it_is() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('c'));
+        type_text(&mut app, "abc");
+        press(&mut app, KeyCode::Left);
+        let mut terminal = Terminal::new(TestBackend::new(90, 30)).expect("test terminal");
+        terminal.draw(|f| app.draw(f)).expect("draws");
+        let buffer = terminal.backend().buffer();
+        let reversed: Vec<&str> = buffer
+            .content()
+            .iter()
+            .filter(|cell| cell.modifier.contains(Modifier::REVERSED))
+            .map(|cell| cell.symbol())
+            .collect();
+        assert_eq!(reversed, ["c"]);
     }
 
     #[test]
@@ -2870,7 +2933,7 @@ create table tokens (id int);
         assert_eq!(app.dialog, Dialog::Notes { selected: 0 });
         press(&mut app, KeyCode::Char('e'));
         assert_eq!(
-            app.composer.as_ref().map(|c| c.text.as_str()),
+            app.composer.as_ref().map(|c| c.text.text()).as_deref(),
             Some("first")
         );
         type_text(&mut app, " and better");
@@ -3190,14 +3253,14 @@ create table tokens (id int);
         let mut app = app();
         press(&mut app, KeyCode::Char('r'));
         assert_eq!(
-            app.composer.as_ref().map(|c| c.text.as_str()),
+            app.composer.as_ref().map(|c| c.text.text()).as_deref(),
             Some("# Auth\n\nMove sessions to tokens.")
         );
         press(&mut app, KeyCode::Enter);
         assert!(app.notes.is_empty());
         press(&mut app, KeyCode::Char('r'));
         if let Some(composer) = app.composer.as_mut() {
-            composer.text = "# Auth\n\nMove sessions to signed tokens.".into();
+            composer.text = TextBox::with("# Auth\n\nMove sessions to signed tokens.");
         }
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.notes.len(), 1);
@@ -3305,7 +3368,7 @@ create table tokens (id int);
         std::thread::sleep(WATCH_TICK);
         app.reload();
         assert_eq!(app.blocks.len(), 3);
-        assert_eq!(app.composer.as_ref().unwrap().text, "Still writing");
+        assert_eq!(app.composer.as_ref().unwrap().text.text(), "Still writing");
         press(&mut app, KeyCode::Enter);
         app.reload();
         std::thread::sleep(WATCH_TICK);

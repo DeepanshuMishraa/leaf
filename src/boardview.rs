@@ -45,6 +45,7 @@ use crate::hue::Hue;
 use crate::keymap::Keymap;
 use crate::kitty::{self, Kitty};
 use crate::mono::Rgb;
+use crate::textbox::TextBox;
 
 /// How many steps back undo can go.
 const UNDO_DEPTH: usize = 200;
@@ -329,7 +330,7 @@ enum Gesture {
 struct Typing {
     /// The text's top-left corner, for text not inside a shape.
     at: Pt,
-    text: String,
+    text: TextBox,
     size: f64,
     color: String,
     /// The text element being changed; `None` while writing a new one.
@@ -342,7 +343,7 @@ enum Mode {
     Board,
     Typing(Typing),
     /// Writing a message to the agent.
-    Asking(String),
+    Asking(TextBox),
     Help,
 }
 
@@ -1053,7 +1054,7 @@ impl App {
         if let Shape::Text { text, size } = &element.shape {
             self.mode = Mode::Typing(Typing {
                 at: Pt::new(element.x, element.y),
-                text: text.clone(),
+                text: TextBox::with(text),
                 size: *size,
                 color: element.color.clone(),
                 editing: Some(element.id.clone()),
@@ -1079,7 +1080,7 @@ impl App {
         self.selected = vec![id.clone()];
         self.mode = Mode::Typing(Typing {
             at: self.board.elements[index].center(),
-            text: String::new(),
+            text: TextBox::default(),
             size: TEXT_SIZE,
             color,
             editing: None,
@@ -1090,7 +1091,7 @@ impl App {
     fn start_text(&mut self, at: Pt) {
         self.mode = Mode::Typing(Typing {
             at,
-            text: String::new(),
+            text: TextBox::default(),
             size: TEXT_SIZE * self.view.scale / SCALE,
             color: self.ink(),
             editing: None,
@@ -1102,7 +1103,7 @@ impl App {
     fn typing_at(&self, typing: &Typing) -> Pt {
         match typing.container.as_deref().and_then(|c| self.board.get(c)) {
             Some(holder) => {
-                let (w, h) = text_size(&typing.text, typing.size, 1);
+                let (w, h) = text_size(&typing.text.text(), typing.size, 1);
                 let c = holder.center();
                 Pt::new(c.x - w / 2.0, c.y - h / 2.0)
             }
@@ -1114,12 +1115,13 @@ impl App {
         let Mode::Typing(typing) = std::mem::replace(&mut self.mode, Mode::Board) else {
             return;
         };
-        let empty = typing.text.trim().is_empty();
+        let text = typing.text.text();
+        let empty = text.trim().is_empty();
         match typing.editing.as_deref().and_then(|id| self.board.find(id)) {
             Some(index) => {
                 let unchanged = matches!(
                     &self.board.elements[index].shape,
-                    Shape::Text { text, .. } if *text == typing.text
+                    Shape::Text { text: old, .. } if *old == text
                 );
                 if unchanged {
                     return;
@@ -1132,7 +1134,7 @@ impl App {
                     }
                 } else {
                     self.board.elements[index].shape = Shape::Text {
-                        text: typing.text.clone(),
+                        text,
                         size: typing.size,
                     };
                 }
@@ -1143,7 +1145,7 @@ impl App {
                 let at = self.typing_at(&typing);
                 let mut element = Element::new(
                     Shape::Text {
-                        text: typing.text.clone(),
+                        text,
                         size: typing.size,
                     },
                     at,
@@ -1248,26 +1250,24 @@ impl App {
                 KeyCode::Enter if ctrl || key.modifiers.contains(KeyModifiers::ALT) => {
                     self.finish_typing();
                 }
-                KeyCode::Enter => typing.text.push('\n'),
-                KeyCode::Backspace => {
-                    typing.text.pop();
+                KeyCode::Enter => typing.text.insert("\n"),
+                _ => {
+                    typing.text.key(&key);
                 }
-                KeyCode::Char(c) => typing.text.push(c),
-                _ => {}
             },
             Mode::Asking(draft) => match key.code {
                 KeyCode::Esc => self.mode = Mode::Board,
                 KeyCode::Char('c') if ctrl => self.quit = true,
                 KeyCode::Enter => {
-                    let question = std::mem::take(draft);
+                    let question = draft.text();
                     self.mode = Mode::Board;
                     self.ask(&question);
                 }
-                KeyCode::Backspace => {
-                    draft.pop();
+                // The message is one line.
+                KeyCode::Char('j') if ctrl => {}
+                _ => {
+                    draft.key(&key);
                 }
-                KeyCode::Char(c) => draft.push(c),
-                _ => {}
             },
             Mode::Help => self.mode = Mode::Board,
             Mode::Board => self.board_key(key),
@@ -1307,7 +1307,7 @@ impl App {
             A::Color1 | A::Color2 | A::Color3 | A::Color4 | A::Color5 | A::Color6 => {
                 self.recolor(action.hue())
             }
-            A::Ask => self.mode = Mode::Asking(String::new()),
+            A::Ask => self.mode = Mode::Asking(TextBox::default()),
             A::Fit => {
                 if self.movable() {
                     self.fit();
@@ -1449,8 +1449,8 @@ impl App {
             return;
         }
         match &mut self.mode {
-            Mode::Typing(typing) => typing.text.push_str(&text.replace('\r', "")),
-            Mode::Asking(draft) => draft.push_str(&text.replace(['\r', '\n'], " ")),
+            Mode::Typing(typing) => typing.text.insert(text),
+            Mode::Asking(draft) => draft.insert(&text.replace(['\r', '\n'], " ")),
             Mode::Help => {}
             Mode::Board => self.paste_on_board(text),
         }
@@ -2231,7 +2231,16 @@ impl App {
             Mode::Typing(t) => Some(t),
             _ => None,
         };
-        let caret = typing.map(|t| (self.typing_at(t), t.text.as_str(), t.size, t.color.as_str()));
+        let written = typing.map(|t| t.text.text());
+        let caret = typing
+            .zip(written.as_deref())
+            .map(|(t, text)| boardsvg::Caret {
+                at: self.typing_at(t),
+                text,
+                cursor: t.text.position(),
+                size: t.size,
+                color: t.color.as_str(),
+            });
         let preview = match &self.gesture {
             Gesture::Drawing { element, .. } => Some(element.as_ref()),
             _ => None,
@@ -2401,7 +2410,8 @@ impl App {
             }
         }
         if let Mode::Typing(typing) = &self.mode {
-            let lines: Vec<&str> = typing.text.split('\n').collect();
+            let written = typing.text.text();
+            let lines: Vec<&str> = written.split('\n').collect();
             // Terminal text is one cell per character, so text in a shape is
             // centered by cells, as `labels` does, not by the font's measure.
             let start = match typing.container.as_deref().and_then(|c| self.board.get(c)) {
@@ -2415,14 +2425,22 @@ impl App {
                 }
                 None => self.typing_at(typing),
             };
-            let last = lines.len() - 1;
-            let color = self.screen_color(&typing.color);
+            let (caret_line, caret_column) = typing.text.position();
+            let ink = Style::new().fg(self.screen_color(&typing.color));
             for (i, line) in lines.iter().enumerate() {
                 let at = Pt::new(start.x, start.y + i as f64 * view.row());
-                let mut spans = vec![Span::styled(line.to_string(), Style::new().fg(color))];
-                if i == last {
-                    spans.push(Span::styled("▏", Style::new().fg(accent)));
-                }
+                let spans = if i == caret_line {
+                    // The cursor is a reversed cell, so the text after it stays put.
+                    let mut rest = line.chars().skip(caret_column);
+                    let under = rest.next().map_or(" ".to_owned(), |ch| ch.to_string());
+                    vec![
+                        Span::styled(line.chars().take(caret_column).collect::<String>(), ink),
+                        Span::styled(under, ink.add_modifier(Modifier::REVERSED)),
+                        Span::styled(rest.collect::<String>(), ink),
+                    ]
+                } else {
+                    vec![Span::styled(line.to_string(), ink)]
+                };
                 write(buf, area, view, at, Line::from(spans));
             }
         }
@@ -2516,12 +2534,17 @@ impl App {
             self.paint.accent[2],
         );
         let line = match &self.mode {
-            Mode::Asking(draft) => Line::from(vec![
-                Span::styled("Ask the agent › ", Style::new().fg(accent)),
-                Span::raw(draft.clone()),
-                Span::styled("▏", Style::new().fg(accent)),
-                Span::styled("   enter send · esc cancel", dim),
-            ]),
+            Mode::Asking(draft) => {
+                let text = draft.text();
+                let (_, at) = draft.position();
+                Line::from(vec![
+                    Span::styled("Ask the agent › ", Style::new().fg(accent)),
+                    Span::raw(text.chars().take(at).collect::<String>()),
+                    Span::styled("▏", Style::new().fg(accent)),
+                    Span::raw(text.chars().skip(at).collect::<String>()),
+                    Span::styled("   enter send · esc cancel", dim),
+                ])
+            }
             Mode::Typing(_) => {
                 Line::styled("Typing · enter new line · esc or ctrl+enter done", dim)
             }
@@ -3037,7 +3060,8 @@ pub(crate) fn run(
         EnableMouseCapture,
         EnableBracketedPaste,
         SetTitle(&title)
-    );
+    )
+    .and_then(|()| crate::keyboard::enhance());
     let paint = query_paint();
     let picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
     let pixels = match picker.protocol_type() {
@@ -3071,6 +3095,7 @@ pub(crate) fn run(
     {
         let _ = kitty.flush(&mut io::stdout(), &[]);
     }
+    crate::keyboard::restore();
     let _ = execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste);
     ratatui::restore();
     match app.recovery {
@@ -3847,6 +3872,56 @@ mod tests {
                 .as_deref()
                 .is_some_and(|m| m.contains("claude in %1"))
         );
+    }
+
+    #[test]
+    fn the_ask_draft_is_edited_at_the_cursor() {
+        let path = temp("ask-cursor");
+        let (mut app, sent) = app(&path);
+        boxed(&mut app);
+        press(&mut app, KeyCode::Char('@'));
+        type_text(&mut app, "ac");
+        press(&mut app, KeyCode::Left);
+        type_text(&mut app, "b");
+        let screen = draw(&mut app);
+        assert!(screen.contains("Ask the agent › ab▏c"), "{screen}");
+        press(&mut app, KeyCode::Home);
+        press(&mut app, KeyCode::Delete);
+        press(&mut app, KeyCode::Enter);
+        assert!(sent.borrow()[0].ends_with("bc\n"), "{:?}", sent.borrow());
+    }
+
+    #[test]
+    fn typed_text_is_edited_at_the_cursor_and_drawn_there() {
+        let path = temp("text-cursor");
+        let (mut app, _) = app(&path);
+        press(&mut app, KeyCode::Char('t'));
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 20, 8);
+        type_text(&mut app, "ac");
+        press(&mut app, KeyCode::Left);
+        type_text(&mut app, "b");
+        press(&mut app, KeyCode::Left);
+        let mut terminal = Terminal::new(TestBackend::new(110, 30)).expect("test terminal");
+        terminal.draw(|f| app.draw(f)).expect("draws");
+        let buffer = terminal.backend().buffer();
+        let canvas = buffer.area.height.min(app.canvas.height);
+        let reversed: Vec<&str> = (app.canvas.y..app.canvas.y + canvas)
+            .flat_map(|y| (0..buffer.area.width).map(move |x| (x, y)))
+            .map(|at| &buffer[at])
+            .filter(|cell| cell.modifier.contains(Modifier::REVERSED))
+            .map(|cell| cell.symbol())
+            .collect();
+        assert_eq!(reversed, ["b"]);
+        press(&mut app, KeyCode::End);
+        press(&mut app, KeyCode::Enter);
+        type_text(&mut app, "def");
+        press(&mut app, KeyCode::Up);
+        type_text(&mut app, "X");
+        press(&mut app, KeyCode::Esc);
+        assert!(matches!(
+            &on_disk(&path).elements[0].shape,
+            Shape::Text { text, .. } if text == "abcX\ndef"
+        ));
     }
 
     #[test]

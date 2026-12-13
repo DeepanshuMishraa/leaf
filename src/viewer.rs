@@ -52,6 +52,7 @@ use crate::readertext::{self, Paint};
 use crate::remote::{self, Command};
 use crate::render::{self, DIM, Laid};
 use crate::stroke::{self, Cells, Corner, FRAME_PAD, Point, Stroke, Trace};
+use crate::textbox::TextBox;
 use crate::translate;
 use crate::usage;
 
@@ -406,11 +407,11 @@ enum Dialog {
         page_count: usize,
     },
     Find {
-        typed: String,
+        typed: TextBox,
     },
     /// A question about `passage`, the selection copied when the box opened.
     Ask {
-        typed: String,
+        typed: TextBox,
         passage: String,
         context: String,
         persist: bool,
@@ -421,7 +422,7 @@ enum Dialog {
     /// The voices to read aloud with, filtered by what's typed.
     /// `selected` is the row moved to; until then, the voice reading now.
     Voices {
-        typed: String,
+        typed: TextBox,
         selected: Option<usize>,
     },
     /// The tree stays in `outline`; this only holds the keys.
@@ -3094,27 +3095,34 @@ impl App {
         )
     }
 
-    fn draw_find(&self, f: &mut Frame, area: Rect, typed: &str) -> Rect {
+    fn draw_find(&self, f: &mut Frame, area: Rect, typed: &TextBox) -> Rect {
         let hint = "enter find · esc cancel";
+        // `panel` adds 8 cells around the text, so a long text is cut to the rest.
+        let width = (hint.chars().count() as u16)
+            .max(typed.text().width() as u16 + 1)
+            .min(area.width.saturating_sub(8).max(2));
+        let bold = Style::default().add_modifier(Modifier::BOLD);
+        let (before, after) = typed.shown(usize::from(width) - 1);
         let lines = vec![
             Line::from(vec![
-                Span::styled(
-                    typed.to_owned(),
-                    Style::default().add_modifier(Modifier::BOLD),
-                ),
+                Span::styled(before, bold),
                 Span::raw("▏"),
+                Span::styled(after, bold),
             ]),
             Line::default(),
             Line::from(Span::styled(hint, Style::default().fg(DIM))).centered(),
         ];
-        let width = (hint.chars().count() as u16).max(typed.chars().count() as u16 + 1);
         Self::panel(f, area, self.tints(), "Find", lines, width)
     }
 
-    fn draw_ask(&self, f: &mut Frame, area: Rect, typed: &str, passage: &str) -> Rect {
-        let hint = "enter ask · alt+enter line · esc cancel";
+    fn draw_ask(&self, f: &mut Frame, area: Rect, typed: &TextBox, passage: &str) -> Rect {
+        let hint = format!(
+            "enter ask · {} line · esc cancel",
+            crate::keyboard::newline()
+        );
         let preview: String = passage.chars().take(42).collect();
         let widest = typed
+            .text()
             .split('\n')
             .map(|line| line.width())
             .max()
@@ -3124,12 +3132,13 @@ impl App {
             .max(preview.chars().count() as u16 + 2)
             .max(widest.min(64) as u16 + 1)
             .min(area.width.saturating_sub(8));
-        let mut question = wrap_question(typed, width.saturating_sub(1) as usize);
+        // The caret takes a cell of its own, which `width` already holds: it is one more than the widest line.
+        let (question, caret) =
+            wrap_question_at(&typed.with_caret('▏'), width as usize, typed.cursor());
         // The preview, the hint, two blank rows and the panel's own 4 rows take 8 rows.
-        // When the question is taller than the rest, its last lines show, with the cursor.
+        // When the question is taller than the rest, the lines up to the cursor's show.
         let rows = (area.height.saturating_sub(8) as usize).max(1);
-        question.drain(..question.len().saturating_sub(rows));
-        let last = question.pop().unwrap_or_default();
+        let first = (caret + 1).saturating_sub(rows);
         let bold = Style::default().add_modifier(Modifier::BOLD);
         let mut lines = vec![
             Line::from(Span::styled(
@@ -3141,9 +3150,10 @@ impl App {
         lines.extend(
             question
                 .into_iter()
+                .skip(first)
+                .take(rows)
                 .map(|line| Line::from(Span::styled(line, bold))),
         );
-        lines.push(Line::from(vec![Span::styled(last, bold), Span::raw("▏")]));
         lines.push(Line::default());
         lines.push(Line::from(Span::styled(hint, Style::default().fg(DIM))).centered());
         Self::panel(f, area, self.tints(), "Ask", lines, width)
@@ -3221,18 +3231,17 @@ impl App {
         &mut self,
         f: &mut Frame,
         area: Rect,
-        typed: &str,
+        typed: &TextBox,
         selected: Option<usize>,
     ) -> Rect {
         let hint = "↑/↓ pick · enter use · esc close";
         let current = self.narrator.voice().to_owned();
+        let (before, after) = typed.shown(40);
         let search = Line::from(vec![
             Span::styled("search  ", Style::default().fg(DIM)),
-            Span::styled(
-                typed.to_owned(),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(before, Style::default().add_modifier(Modifier::BOLD)),
             Span::raw("▏"),
+            Span::styled(after, Style::default().add_modifier(Modifier::BOLD)),
             Span::styled(
                 if typed.is_empty() {
                     "name, language or gender"
@@ -3250,8 +3259,9 @@ impl App {
             ];
             return Self::panel(f, area, self.tints(), "Voice", lines, 52);
         };
-        let ranked = aloud::rank(voices, typed);
-        let picked = picked_voice(&ranked, &current, typed, selected);
+        let typed = typed.text();
+        let ranked = aloud::rank(voices, &typed);
+        let picked = picked_voice(&ranked, &current, &typed, selected);
         let room = (area.height as usize)
             .saturating_sub(12)
             .clamp(1, voices.len().max(1));
@@ -3320,12 +3330,13 @@ impl App {
 
     /// Typing in the voice picker searches; enter reads in the picked voice
     /// from the word being read. While the list loads, only the search works.
-    fn voices_key(&mut self, key: &KeyEvent, typed: String, selected: Option<usize>) {
+    fn voices_key(&mut self, key: &KeyEvent, mut typed: TextBox, selected: Option<usize>) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let current = self.narrator.voice().to_owned();
+        let query = typed.text();
         let pick = self.narrator.voices().map(|voices| {
-            let ranked = aloud::rank(voices, &typed);
-            let at = picked_voice(&ranked, &current, &typed, selected);
+            let ranked = aloud::rank(voices, &query);
+            let at = picked_voice(&ranked, &current, &query, selected);
             (
                 at,
                 ranked.len(),
@@ -3356,21 +3367,13 @@ impl App {
                     selected: Some((at + 1).min(count.saturating_sub(1))),
                 }
             }
-            (KeyCode::Backspace, _) => {
-                let mut typed = typed;
-                typed.pop();
+            _ => {
+                let changed = typed.line_key(key);
                 self.dialog = Dialog::Voices {
                     typed,
-                    selected: None,
+                    selected: if changed { None } else { selected },
                 };
             }
-            (KeyCode::Char(c), _) if !ctrl => {
-                self.dialog = Dialog::Voices {
-                    typed: format!("{typed}{c}"),
-                    selected: None,
-                }
-            }
-            _ => {}
         }
     }
 
@@ -3450,7 +3453,7 @@ impl App {
     fn open_voices(&mut self) {
         self.narrator.prepare_voices();
         self.dialog = Dialog::Voices {
-            typed: String::new(),
+            typed: TextBox::default(),
             selected: None,
         };
     }
@@ -4256,7 +4259,7 @@ impl App {
             return;
         }
         self.dialog = Dialog::Ask {
-            typed: String::new(),
+            typed: TextBox::default(),
             context: self.selection_context(&passage),
             persist: self.translation == translate::Mode::Original,
             passage,
@@ -4267,31 +4270,30 @@ impl App {
     fn ask_key(
         &mut self,
         key: &KeyEvent,
-        mut typed: String,
+        mut typed: TextBox,
         passage: String,
         context: String,
         persist: bool,
     ) {
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key
+            .modifiers
+            .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT);
         match key.code {
             KeyCode::Esc => {
                 self.dialog = Dialog::None;
                 agent::report_status("idle", "Reading");
                 return;
             }
-            KeyCode::Enter if key.modifiers.contains(KeyModifiers::ALT) => typed.push('\n'),
-            KeyCode::Enter if typed.trim().is_empty() => {
+            KeyCode::Enter if !alt && typed.text().trim().is_empty() => {
                 self.notice = Some("type a question".into());
             }
-            KeyCode::Enter => {
+            KeyCode::Enter if !alt => {
                 self.dialog = Dialog::None;
-                return self.send_question(&passage, &context, &typed, persist);
+                return self.send_question(&passage, &context, &typed.text(), persist);
             }
-            KeyCode::Backspace => {
-                typed.pop();
+            _ => {
+                typed.key(key);
             }
-            KeyCode::Char(c) if !ctrl => typed.push(c),
-            _ => {}
         }
         self.dialog = Dialog::Ask {
             typed,
@@ -4366,12 +4368,12 @@ impl App {
     }
 
     /// Typing in the find box; enter searches from the page being read.
-    fn find_key(&mut self, key: &KeyEvent, typed: String) {
+    fn find_key(&mut self, key: &KeyEvent, mut typed: TextBox) {
         match key.code {
             KeyCode::Esc => self.dialog = Dialog::None,
             KeyCode::Enter => {
                 self.dialog = Dialog::None;
-                if let Some(query) = Query::new(&typed) {
+                if let Some(query) = Query::new(&typed.text()) {
                     self.seek(
                         query,
                         Direction::Forward,
@@ -4382,17 +4384,10 @@ impl App {
                     );
                 }
             }
-            KeyCode::Backspace => {
-                let mut typed = typed;
-                typed.pop();
+            _ => {
+                typed.line_key(key);
                 self.dialog = Dialog::Find { typed };
             }
-            KeyCode::Char(c) => {
-                self.dialog = Dialog::Find {
-                    typed: format!("{typed}{c}"),
-                }
-            }
-            _ => {}
         }
     }
 
@@ -4542,7 +4537,7 @@ impl App {
             }
             ReaderAction::Find => {
                 self.dialog = Dialog::Find {
-                    typed: String::new(),
+                    typed: TextBox::default(),
                 }
             }
             ReaderAction::NextMatch if self.found_here().is_some() => {
@@ -6061,7 +6056,8 @@ pub(crate) fn run(
     });
     ratatui::init();
     // The title names the terminal tab; on screen it would only take rows from the text.
-    let setup = execute!(io::stdout(), EnableMouseCapture, SetTitle(&doc.title));
+    let setup = execute!(io::stdout(), EnableMouseCapture, SetTitle(&doc.title))
+        .and_then(|()| crate::keyboard::enhance());
     let picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
     // Lets Rex's command palette find this reader; Rex drops it if leaf dies.
     remote::announce(remote::Kind::Document, &doc.title);
@@ -6076,6 +6072,7 @@ pub(crate) fn run(
         let mut terminal = ratatui::Terminal::new(CrosstermBackend::new(output.clone()))?;
         app.event_loop(&mut terminal, &mut output, history)
     });
+    crate::keyboard::restore();
     remote::withdraw(remote::Kind::Document);
     // The frames went through `FrameOutput`, so the cursor the viewer's
     // terminal shows as it drops never reached stdout.
@@ -6084,22 +6081,41 @@ pub(crate) fn run(
     result.map(|()| app.go.take())
 }
 
+#[cfg(test)]
+fn wrap_question(text: &str, width: usize) -> Vec<String> {
+    wrap_question_at(text, width, usize::MAX).0
+}
+
 /// Breaks a question at its line breaks, then at the last space that fits in
 /// `width` cells. A word wider than that breaks where it must. A typed space
-/// stays, so the cursor stays after it.
-fn wrap_question(text: &str, width: usize) -> Vec<String> {
+/// stays, so the cursor stays after it. Also says which line holds
+/// character `mark` of `text`.
+fn wrap_question_at(text: &str, width: usize, mark: usize) -> (Vec<String>, usize) {
     let width = width.max(1);
     let mut lines = Vec::new();
+    let mut marked = 0;
+    // Where each character of `line` came from in `text`.
+    let mut from: Vec<usize> = Vec::new();
+    let mut push = |lines: &mut Vec<String>, line: String, from: &[usize]| {
+        if from.contains(&mark) {
+            marked = lines.len();
+        }
+        lines.push(line);
+    };
+    let mut at = 0;
     for paragraph in text.split('\n') {
         let mut line = String::new();
         let mut used = 0;
+        from.clear();
         for ch in paragraph.chars() {
             let cells = ch.width().unwrap_or(0);
             if used + cells > width && !line.is_empty() {
                 // A space that doesn't fit is where the line breaks.
                 if ch == ' ' {
-                    lines.push(std::mem::take(&mut line));
+                    push(&mut lines, std::mem::take(&mut line), &from);
+                    from.clear();
                     used = 0;
+                    at += 1;
                     continue;
                 }
                 // The word being typed moves down whole when a space comes before it.
@@ -6107,15 +6123,21 @@ fn wrap_question(text: &str, width: usize) -> Vec<String> {
                     Some(space) if space + 1 < line.len() => line.split_off(space + 1),
                     _ => String::new(),
                 };
-                lines.push(std::mem::replace(&mut line, carried));
+                let carried_from = from.split_off(from.len() - carried.chars().count());
+                push(&mut lines, std::mem::replace(&mut line, carried), &from);
+                from = carried_from;
                 used = line.width();
             }
             line.push(ch);
+            from.push(at);
             used += cells;
+            at += 1;
         }
-        lines.push(line);
+        push(&mut lines, line, &from);
+        // The `\n` after the paragraph.
+        at += 1;
     }
-    lines
+    (lines, marked)
 }
 
 #[cfg(test)]
@@ -9699,6 +9721,80 @@ mod tests {
     }
 
     #[test]
+    fn the_voice_search_edits_at_the_cursor_and_arrows_leave_the_picked_row() {
+        let voices = Rc::new(RefCell::new(Vec::new()));
+        let heard = voices.clone();
+        let mut s = Screen::new(
+            book(&["Alpha beta."]),
+            90,
+            30,
+            aloud(ViewerOptions {
+                on_voice: Box::new(move |voice: &str| heard.borrow_mut().push(voice.to_owned())),
+                ..ViewerOptions::default()
+            }),
+        );
+        s.press(KeyCode::Char('s'));
+        for c in "kingdm".chars() {
+            s.press(KeyCode::Char(c));
+        }
+        s.press(KeyCode::Left);
+        let frame = s.press(KeyCode::Char('o'));
+        assert!(frame.contains("search  kingdo▏m"), "{frame}");
+        s.press(KeyCode::Down);
+        let frame = s.press(KeyCode::Left);
+        assert!(frame.contains("2 of 14"), "{frame}");
+        s.press(KeyCode::Home);
+        let frame = s.press(KeyCode::Delete);
+        assert!(frame.contains("search  ▏ingdom"), "{frame}");
+        s.press(KeyCode::End);
+        s.press(KeyCode::Backspace);
+        let frame = s.press(KeyCode::Char('o'));
+        assert!(frame.contains("search  ingdoo▏"), "{frame}");
+    }
+
+    #[test]
+    fn the_find_box_edits_at_the_cursor() {
+        let mut s = Screen::new(
+            book(&["Alpha text", "Bravo text"]),
+            120,
+            30,
+            ViewerOptions::default(),
+        );
+        s.press(KeyCode::Char('f'));
+        for c in "alha".chars() {
+            s.press(KeyCode::Char(c));
+        }
+        s.press(KeyCode::Left);
+        s.press(KeyCode::Left);
+        let frame = s.press(KeyCode::Char('p'));
+        assert!(frame.contains("alp▏ha"), "{frame}");
+        s.press(KeyCode::Home);
+        let frame = s.press(KeyCode::Char('x'));
+        assert!(frame.contains("x▏alpha"), "{frame}");
+        s.press(KeyCode::Delete);
+        let frame = s.press(KeyCode::Delete);
+        assert!(frame.contains("x▏pha"), "{frame}");
+    }
+
+    #[test]
+    fn a_long_find_text_keeps_its_caret_on_the_panel() {
+        let mut s = Screen::new(book(&["Alpha text"]), 100, 30, ViewerOptions::default());
+        s.press(KeyCode::Char('f'));
+        for _ in 0..150 {
+            s.press(KeyCode::Char('a'));
+        }
+        let frame = s.draw();
+        let line = frame.lines().find(|line| line.contains("aaaaaaaaaa"));
+        assert!(line.is_some_and(|line| line.contains('▏')), "{frame}");
+        for _ in 0..3 {
+            s.press(KeyCode::Left);
+        }
+        let frame = s.draw();
+        let line = frame.lines().find(|line| line.contains("aaaaaaaaaa"));
+        assert!(line.is_some_and(|line| line.contains('▏')), "{frame}");
+    }
+
+    #[test]
     fn the_voice_list_shows_only_once_every_voice_is_there() {
         let mut s = Screen::new(
             book(&["Alpha beta."]),
@@ -10078,10 +10174,10 @@ mod tests {
         assert_eq!(shown(&s), ["Alpha", "Beta", "Beta again"]);
         let frame = s.draw();
         assert_eq!(picked(&frame), "Beta");
-        assert!(frame.contains("“bet” · 2 of 4"), "{frame}");
+        assert!(frame.contains("“bet▏” · 2 of 4"), "{frame}");
         // Backspace takes a letter off the filter while it is typed.
         s.press(KeyCode::Backspace);
-        assert_eq!(s.app.outline.as_ref().unwrap().tree.filter, "be");
+        assert_eq!(s.app.outline.as_ref().unwrap().tree.filter.text(), "be");
         // Tab moves on to the next match; Enter puts the text there and ends the search.
         s.press(KeyCode::Tab);
         s.press(KeyCode::Enter);
@@ -10103,7 +10199,7 @@ mod tests {
         assert_eq!(picked(&s.draw()), "Alpha");
         s.press(KeyCode::Esc);
         assert_eq!(s.app.offset, before);
-        assert_eq!(s.app.outline.as_ref().unwrap().tree.filter, "");
+        assert_eq!(s.app.outline.as_ref().unwrap().tree.filter.text(), "");
         // Escape then closes the outline.
         s.press(KeyCode::Esc);
         assert!(s.app.outline.is_none());
@@ -10467,7 +10563,7 @@ mod tests {
     /// Opens the Ask dialog on a passage and types `question`; `\n` is alt+enter.
     fn ask(screen: &mut Screen, question: &str) -> String {
         screen.app.dialog = Dialog::Ask {
-            typed: String::new(),
+            typed: TextBox::default(),
             passage: "Body text.".into(),
             context: String::new(),
             persist: false,
@@ -10498,6 +10594,14 @@ mod tests {
     }
 
     #[test]
+    fn a_one_line_question_wider_than_the_hint_stays_on_one_line() {
+        let mut screen = Screen::new(book(&["Body text."]), 100, 20, ViewerOptions::default());
+        let question = "aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj";
+        let shown = ask(&mut screen, question);
+        assert!(shown.contains(&format!("{question}▏")), "{shown}");
+    }
+
+    #[test]
     fn alt_enter_in_the_ask_dialog_starts_a_new_line() {
         let mut screen = Screen::new(book(&["Body text."]), 60, 20, ViewerOptions::default());
         let shown = ask(&mut screen, "first line\nsecond line");
@@ -10508,12 +10612,55 @@ mod tests {
     }
 
     #[test]
+    fn the_ask_dialog_edits_at_the_cursor_and_draws_the_cursor_there() {
+        let mut screen = Screen::new(book(&["Body text."]), 60, 20, ViewerOptions::default());
+        ask(&mut screen, "ac");
+        let tap = |screen: &mut Screen, code, modifiers| {
+            screen.key(KeyEvent {
+                code,
+                modifiers,
+                kind: KeyEventKind::Press,
+                state: KeyEventState::NONE,
+            });
+        };
+        tap(&mut screen, KeyCode::Left, KeyModifiers::NONE);
+        tap(&mut screen, KeyCode::Char('b'), KeyModifiers::NONE);
+        tap(&mut screen, KeyCode::End, KeyModifiers::NONE);
+        tap(&mut screen, KeyCode::Enter, KeyModifiers::ALT);
+        tap(&mut screen, KeyCode::Char('d'), KeyModifiers::NONE);
+        tap(&mut screen, KeyCode::Char('e'), KeyModifiers::NONE);
+        tap(&mut screen, KeyCode::Up, KeyModifiers::NONE);
+        tap(&mut screen, KeyCode::Delete, KeyModifiers::NONE);
+        let shown = screen.draw();
+        assert!(shown.contains("ab▏"), "{shown}");
+        let Dialog::Ask { typed, .. } = &screen.app.dialog else {
+            panic!("expected the Ask dialog");
+        };
+        assert_eq!(typed.text(), "ab\nde");
+    }
+
+    #[test]
     fn the_ask_dialog_keeps_the_cursor_visible_when_the_question_is_taller_than_the_screen() {
         let mut screen = Screen::new(book(&["Body text."]), 60, 12, ViewerOptions::default());
         let question = "word ".repeat(80) + "zebra";
         let shown = ask(&mut screen, &question);
         assert!(shown.contains("zebra▏"), "{shown}");
         assert!(shown.contains("enter ask"), "{shown}");
+    }
+
+    #[test]
+    fn a_typed_caret_character_does_not_hide_the_real_cursor() {
+        let mut screen = Screen::new(book(&["Body text."]), 60, 12, ViewerOptions::default());
+        let shown = ask(&mut screen, "▏\na\nb\nc\nd");
+        assert!(shown.contains("d▏"), "{shown}");
+    }
+
+    #[test]
+    fn the_wrapped_question_names_the_line_that_holds_a_character() {
+        let text = "one two three";
+        assert_eq!(wrap_question_at(text, 8, 0).1, 0);
+        assert_eq!(wrap_question_at(text, 8, 9).1, 1, "three moved down");
+        assert_eq!(wrap_question_at("ab\ncd", 20, 3).1, 1);
     }
 
     #[test]

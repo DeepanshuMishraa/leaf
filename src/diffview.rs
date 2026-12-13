@@ -45,6 +45,7 @@ use crate::render::DIM;
 use crate::review::{Outcome, Verdict};
 use crate::scheme;
 use crate::syntax;
+use crate::textbox::{self, TextBox};
 use crate::theme::{self, Theme};
 use crate::usage;
 
@@ -274,7 +275,7 @@ struct Confirm {
 enum Dialog {
     None,
     Help,
-    Find(String),
+    Find(TextBox),
     Comments {
         selected: usize,
     },
@@ -282,7 +283,7 @@ enum Dialog {
         /// The highlighted row, counted in filtered files.
         selected: usize,
         /// What has been typed into the search bar.
-        query: String,
+        query: TextBox,
     },
     Error(String),
     Confirm(Confirm),
@@ -1103,7 +1104,7 @@ enum NoteTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct NoteEditor {
     target: NoteTarget,
-    text: String,
+    text: TextBox,
 }
 
 impl App {
@@ -1257,6 +1258,7 @@ impl App {
             }
         };
         remote::withdraw(remote::Kind::Diff);
+        crate::keyboard::restore();
         execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste)?;
         terminal.show_cursor()?;
         ratatui::try_restore()?;
@@ -1706,6 +1708,7 @@ fn setup_diff(title: &str) -> io::Result<()> {
         EnableBracketedPaste,
         SetTitle(title)
     )?;
+    crate::keyboard::enhance()?;
     // Lets Rex's command palette find this diff; Rex drops it if leaf dies.
     remote::announce(remote::Kind::Diff, title);
     Ok(())
@@ -1721,6 +1724,7 @@ fn open(loaded: Loaded, options: Options) -> io::Result<App> {
     let setup = setup_diff(&loaded.title);
     let mut app = App::new(loaded, options);
     let result = setup.and_then(|_| app.event_loop(&mut terminal));
+    crate::keyboard::restore();
     remote::withdraw(remote::Kind::Diff);
     let _ = execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste);
     ratatui::restore();
@@ -1881,6 +1885,10 @@ impl Composer {
     }
 
     fn edit(&mut self, key: KeyEvent) -> Edit {
+        if let Some(to) = textbox::jump(&self.text, self.cursor, &key) {
+            self.cursor = to;
+            return Edit::None;
+        }
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             return match key.code {
                 KeyCode::Enter => Edit::Agent,
@@ -1902,7 +1910,11 @@ impl Composer {
             };
         }
         match key.code {
-            KeyCode::Enter if key.modifiers.contains(KeyModifiers::ALT) => {
+            KeyCode::Enter
+                if key
+                    .modifiers
+                    .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) =>
+            {
                 self.insert("\n");
                 Edit::None
             }
@@ -1922,6 +1934,14 @@ impl Composer {
             }
             KeyCode::Right => {
                 self.right();
+                Edit::None
+            }
+            KeyCode::Up => {
+                self.cursor = textbox::above(&self.text, self.cursor);
+                Edit::None
+            }
+            KeyCode::Down => {
+                self.cursor = textbox::below(&self.text, self.cursor);
                 Edit::None
             }
             KeyCode::Home => {
@@ -2057,7 +2077,7 @@ impl App {
             DiffAction::PageUp => self.page(false, false),
             DiffAction::First => self.go_edge(false),
             DiffAction::Last => self.go_edge(true),
-            DiffAction::Find => self.dialog = Dialog::Find(String::new()),
+            DiffAction::Find => self.dialog = Dialog::Find(TextBox::default()),
             DiffAction::NextMatch => return self.next_match(true),
             DiffAction::PreviousMatch => return self.next_match(false),
             DiffAction::NextFile => self.next_file(true),
@@ -2443,13 +2463,16 @@ impl App {
 
     fn paste(&mut self, text: &str) {
         if let Dialog::Find(query) = &mut self.dialog {
-            query.push_str(text.lines().next().unwrap_or_default());
+            query.insert_line(text);
+            return;
+        }
+        if let Dialog::Files { selected, query } = &mut self.dialog {
+            query.insert_line(text);
+            *selected = 0;
             return;
         }
         if let Some(editor) = &mut self.note_editor {
-            for ch in text.chars().filter(|ch| *ch != '\r') {
-                editor.text.push(ch);
-            }
+            editor.text.insert(text);
             return;
         }
         if let Some(composer) = &mut self.composer {
@@ -2619,16 +2642,10 @@ impl App {
         let Dialog::Find(query) = &mut self.dialog else {
             return;
         };
-        let control = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
             KeyCode::Esc => self.dialog = Dialog::None,
-            KeyCode::Backspace => {
-                query.pop();
-            }
-            KeyCode::Char('u') if control => query.clear(),
-            KeyCode::Char(c) if !control => query.push(c),
             KeyCode::Enter => {
-                let text = std::mem::take(query);
+                let text = std::mem::take(query).text();
                 self.dialog = Dialog::None;
                 self.toast = None;
                 if text.is_empty() {
@@ -2653,7 +2670,9 @@ impl App {
                 self.search = Some(search);
                 self.next_match(true);
             }
-            _ => {}
+            _ => {
+                query.line_key(&key);
+            }
         }
     }
 
@@ -2727,14 +2746,14 @@ impl App {
         let selected = self.current_file().unwrap_or(0);
         self.dialog = Dialog::Files {
             selected,
-            query: String::new(),
+            query: TextBox::default(),
         };
     }
 
     /// The files the picker lists, in diff order, filtered by the search bar.
     fn picker_files(&self) -> Vec<usize> {
         match &self.dialog {
-            Dialog::Files { query, .. } => filtered_files(&self.loaded.diff, query),
+            Dialog::Files { query, .. } => filtered_files(&self.loaded.diff, &query.text()),
             _ => Vec::new(),
         }
     }
@@ -2764,18 +2783,6 @@ impl App {
             KeyCode::Char('p') if control => self.pick_move(-1),
             KeyCode::Home => self.pick_to(0),
             KeyCode::End => self.pick_to(usize::MAX),
-            KeyCode::Backspace => {
-                if let Dialog::Files { selected, query } = &mut self.dialog {
-                    query.pop();
-                    *selected = 0;
-                }
-            }
-            KeyCode::Char('u') if control => {
-                if let Dialog::Files { selected, query } = &mut self.dialog {
-                    query.clear();
-                    *selected = 0;
-                }
-            }
             KeyCode::Enter => {
                 let files = self.picker_files();
                 if let Some(&index) = files.get(self.pick_selected()) {
@@ -2783,13 +2790,15 @@ impl App {
                     self.open_file(index);
                 }
             }
-            KeyCode::Char(c) if !control => {
-                if let Dialog::Files { selected, query } = &mut self.dialog {
-                    query.push(c);
+            // `home` and `end` already go to the first and last file, so the
+            // query's cursor moves with `ctrl+a` and `ctrl+e`.
+            _ => {
+                if let Dialog::Files { selected, query } = &mut self.dialog
+                    && query.line_key(&key)
+                {
                     *selected = 0;
                 }
             }
-            _ => {}
         }
     }
 
@@ -3614,7 +3623,10 @@ impl App {
         } else if self.note_editor.is_some() {
             Line::from(Span::styled(
                 clip(
-                    " enter save · alt+enter new line · empty clears it · esc discard",
+                    &format!(
+                        " enter save · {} new line · empty clears it · esc discard",
+                        crate::keyboard::newline()
+                    ),
                     area.width as usize,
                 ),
                 Style::default().fg(DIM),
@@ -3645,16 +3657,17 @@ impl App {
             spans.push(Span::styled(right, Style::default().fg(ACCENT)));
             Line::from(spans)
         } else if let Some(composer) = &self.composer {
+            let newline = crate::keyboard::newline();
             let keys = match composer.purpose {
-                Purpose::Comment => {
-                    " enter comment · ctrl+enter send · alt+enter line · ctrl+g github · esc cancel"
-                }
-                Purpose::Ask => {
-                    " ask the agent about these lines · enter send · alt+enter line · esc cancel"
-                }
+                Purpose::Comment => format!(
+                    " enter comment · ctrl+enter send · {newline} line · ctrl+g github · esc cancel"
+                ),
+                Purpose::Ask => format!(
+                    " ask the agent about these lines · enter send · {newline} line · esc cancel"
+                ),
             };
             Line::from(Span::styled(
-                clip(keys, area.width as usize),
+                clip(&keys, area.width as usize),
                 Style::default().fg(DIM),
             ))
         } else if self.stale {
@@ -4297,10 +4310,10 @@ impl App {
                     return;
                 };
                 let bar = Rect::new(area.x, area.bottom() - 1, area.width, 1);
-                let prompt = Line::from(format!(" /{query}▏"));
-                let scroll = prompt.width().saturating_sub(bar.width as usize);
+                let (before, after) = query.shown((bar.width as usize).saturating_sub(4));
+                let prompt = Line::from(format!(" /{before}▏{after}"));
                 f.render_widget(Clear, bar);
-                f.render_widget(Paragraph::new(prompt).scroll((0, scroll as u16)), bar);
+                f.render_widget(Paragraph::new(prompt), bar);
             }
             DialogKind::Loading => {
                 let text = match &self.dialog {
@@ -4349,9 +4362,10 @@ impl App {
         };
         let selected = *selected;
         let files = self.loaded.diff.files();
-        let showing = filtered_files(&self.loaded.diff, query);
+        let showing = filtered_files(&self.loaded.diff, &query.text());
         let width = 66.min(area.width.saturating_sub(8)).max(24);
         let text_width = width.saturating_sub(6) as usize;
+        let (before, after) = query.shown(text_width.saturating_sub(4));
         let rows = (area.height as usize).saturating_sub(6).clamp(1, 14);
         let start = selected.saturating_sub(rows.saturating_sub(1));
         let mut lines = Vec::new();
@@ -4360,9 +4374,10 @@ impl App {
             if query.is_empty() {
                 Span::styled("filter changed files", Style::default().fg(DIM))
             } else {
-                Span::styled(query.clone(), Style::default())
+                Span::styled(before, Style::default())
             },
             Span::styled("▏", Style::default().fg(ACCENT)),
+            Span::styled(after, Style::default()),
         ]));
         if showing.is_empty() {
             lines.push(Line::from(Span::styled(
@@ -5296,14 +5311,14 @@ impl App {
         let text = self.notes.files.get(&path).cloned().unwrap_or_default();
         self.note_editor = Some(NoteEditor {
             target: NoteTarget::File(path),
-            text,
+            text: TextBox::with(&text),
         });
     }
 
     fn edit_global_note(&mut self) {
         self.note_editor = Some(NoteEditor {
             target: NoteTarget::Global,
-            text: self.notes.global.clone().unwrap_or_default(),
+            text: TextBox::with(&self.notes.global.clone().unwrap_or_default()),
         });
     }
 
@@ -5311,23 +5326,27 @@ impl App {
         let Some(editor) = self.note_editor.as_mut() else {
             return;
         };
-        let alt = key.modifiers.contains(KeyModifiers::ALT);
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        match key.code {
-            KeyCode::Esc => {
+        let ctrl_enter =
+            key.code == KeyCode::Enter && key.modifiers.contains(KeyModifiers::CONTROL);
+        let edit = if ctrl_enter {
+            textbox::Edit::Save
+        } else {
+            editor.text.key(&key)
+        };
+        match edit {
+            textbox::Edit::Typed => {}
+            textbox::Edit::Cancel => {
                 self.note_editor = None;
                 self.toast("Note discarded");
             }
-            KeyCode::Enter if alt || key.modifiers.contains(KeyModifiers::SHIFT) => {
-                editor.text.push('\n')
-            }
-            KeyCode::Enter => {
+            textbox::Edit::Save => {
                 let Some(editor) = self.note_editor.take() else {
                     return;
                 };
+                let text = editor.text.text();
                 let message = match &editor.target {
                     NoteTarget::Global => {
-                        self.notes.set_global(&editor.text);
+                        self.notes.set_global(&text);
                         if self.notes.global.is_some() {
                             "Global note saved"
                         } else {
@@ -5335,7 +5354,7 @@ impl App {
                         }
                     }
                     NoteTarget::File(path) => {
-                        self.notes.set_file(path, &editor.text);
+                        self.notes.set_file(path, &text);
                         if self.notes.files.contains_key(path) {
                             "File note saved"
                         } else {
@@ -5346,14 +5365,6 @@ impl App {
                 self.persist_notes();
                 self.toast(message);
             }
-            KeyCode::Backspace if alt || ctrl => crate::comment::delete_word(&mut editor.text),
-            KeyCode::Char('w') if ctrl => crate::comment::delete_word(&mut editor.text),
-            KeyCode::Backspace => {
-                editor.text.pop();
-            }
-            KeyCode::Char('u') if ctrl => editor.text.clear(),
-            KeyCode::Char(c) if !ctrl => editor.text.push(c),
-            _ => {}
         }
     }
 
@@ -5578,10 +5589,10 @@ impl App {
             NoteTarget::Global => " Global note on the whole change ".to_owned(),
             NoteTarget::File(path) => format!(" Note on {path} "),
         };
-        let inner_width = area.width.saturating_sub(4).max(1) as usize;
-        let text = format!("{}▏", editor.text);
-        let lines = wrap_text(&text, inner_width);
-        let height = (lines.len() as u16 + 2)
+        // One cell short of the inside, so a cursor at the end of a full line fits.
+        let inner_width = area.width.saturating_sub(3).max(1) as usize;
+        let rows = editor.text.wrap(inner_width).0.len();
+        let height = (rows as u16 + 2)
             .clamp(3, (area.height / 2 + 1).max(3))
             .min(area.height);
         let rect = Rect {
@@ -5596,9 +5607,10 @@ impl App {
             .title(Line::from(title).style(Style::default().fg(ACCENT)));
         let inner = block.inner(rect);
         f.render_widget(block, rect);
-        let skip = lines.len().saturating_sub(inner.height as usize);
-        let shown: Vec<Line> = lines.into_iter().skip(skip).map(Line::from).collect();
-        f.render_widget(Paragraph::new(shown), inner);
+        f.render_widget(
+            Paragraph::new(editor.text.lines(inner_width, inner.height as usize)),
+            inner,
+        );
     }
 
     fn draw_verdict(&self, f: &mut Frame, area: Rect) {
@@ -6723,6 +6735,60 @@ diff --git a/a.rs b/a.rs
     }
 
     #[test]
+    fn the_find_bar_edits_at_the_cursor() {
+        let mut app = app();
+        type_text(&mut app, "/mn");
+        press(&mut app, KeyCode::Left);
+        type_text(&mut app, "ai");
+        assert!(draw(&mut app, 80, 12).contains("/mai▏n"));
+        press(&mut app, KeyCode::Home);
+        app.paste("x\ny");
+        press_ctrl(&mut app, KeyCode::Char('e'));
+        press(&mut app, KeyCode::Backspace);
+        assert!(draw(&mut app, 80, 12).contains("/xmai▏"));
+        press(&mut app, KeyCode::Left);
+        press(&mut app, KeyCode::Left);
+        press_ctrl(&mut app, KeyCode::Char('u'));
+        assert!(draw(&mut app, 80, 12).contains("/▏ai"));
+    }
+
+    #[test]
+    fn the_file_picker_query_edits_at_the_cursor_and_keeps_its_list_keys() {
+        let mut app = App::new(loaded(TWO_FILES), Options::default());
+        press(&mut app, KeyCode::Char('f'));
+        type_text(&mut app, "brs");
+        press(&mut app, KeyCode::Left);
+        press(&mut app, KeyCode::Left);
+        type_text(&mut app, ".");
+        let screen = draw(&mut app, 100, 16);
+        assert!(screen.contains("/ b.▏rs"), "{screen}");
+        assert!(screen.contains("1 of 1 · 2 total"), "{screen}");
+
+        press_ctrl(&mut app, KeyCode::Char('u'));
+        let screen = draw(&mut app, 100, 16);
+        assert!(screen.contains("/ ▏rs"), "{screen}");
+        assert!(screen.contains("1 of 2 · 2 total"), "{screen}");
+
+        // The arrows and home still pick a row; moving the cursor leaves it.
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Right);
+        assert!(matches!(app.dialog, Dialog::Files { selected: 1, .. }));
+        press_ctrl(&mut app, KeyCode::Char('e'));
+        press(&mut app, KeyCode::Home);
+        assert!(matches!(app.dialog, Dialog::Files { selected: 0, .. }));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.loaded.diff.file_index(app.cursor), Some(1));
+
+        press(&mut app, KeyCode::Char('f'));
+        app.paste("b.rs\nignored");
+        press_ctrl(&mut app, KeyCode::Char('a'));
+        type_text(&mut app, "/");
+        let screen = draw(&mut app, 100, 16);
+        assert!(screen.contains("/ /▏b.rs"), "{screen}");
+    }
+
+    #[test]
     fn the_composer_is_a_rule_above_the_footer() {
         let mut app = app();
         press(&mut app, KeyCode::Char('C'));
@@ -6736,6 +6802,43 @@ diff --git a/a.rs b/a.rs
                 .any(|line| line.contains("src/main.rs L10") && line.contains('─'))
         );
         assert!(screen.contains("why?"));
+    }
+
+    #[test]
+    fn the_comment_box_moves_between_lines_with_up_and_down() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('C'));
+        type_text(&mut app, "abcd");
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
+        type_text(&mut app, "ef");
+        press(&mut app, KeyCode::Up);
+        type_text(&mut app, "X");
+        assert_eq!(
+            app.composer.as_ref().map(Composer::text).as_deref(),
+            Some("abXcd\nef")
+        );
+        press(&mut app, KeyCode::Down);
+        type_text(&mut app, "Y");
+        assert_eq!(
+            app.composer.as_ref().map(Composer::text).as_deref(),
+            Some("abXcd\nefY")
+        );
+    }
+
+    #[test]
+    fn shift_enter_starts_a_line_in_the_comment_box_and_alt_arrows_jump_a_word() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('C'));
+        type_text(&mut app, "ab cd");
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
+        type_text(&mut app, "ef");
+        app.key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        app.key(KeyEvent::new(KeyCode::Left, KeyModifiers::ALT));
+        type_text(&mut app, "X");
+        assert_eq!(
+            app.composer.as_ref().map(Composer::text).as_deref(),
+            Some("Xab cd\nef")
+        );
     }
 
     #[test]
@@ -7727,9 +7830,66 @@ diff --git a/x b/x
         press(&mut app, KeyCode::Char('C'));
         app.paste("one\r\ntwo");
         assert_eq!(
-            app.note_editor.as_ref().map(|e| e.text.as_str()),
+            app.note_editor.as_ref().map(|e| e.text.text()).as_deref(),
             Some("one\ntwo")
         );
+    }
+
+    #[test]
+    fn the_note_editor_edits_at_the_cursor() {
+        let mut app = reviewing(TWO_FILES);
+        press(&mut app, KeyCode::Char('C'));
+        type_text(&mut app, "ac");
+        press(&mut app, KeyCode::Left);
+        type_text(&mut app, "b");
+        press(&mut app, KeyCode::End);
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
+        type_text(&mut app, "def");
+        press(&mut app, KeyCode::Up);
+        app.paste("X");
+        assert_eq!(
+            app.note_editor.as_ref().map(|e| e.text.text()).as_deref(),
+            Some("abcX\ndef")
+        );
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Home);
+        press(&mut app, KeyCode::Delete);
+        press(&mut app, KeyCode::Backspace);
+        assert_eq!(
+            app.note_editor.as_ref().map(|e| e.text.text()).as_deref(),
+            Some("abcXef")
+        );
+    }
+
+    #[test]
+    fn ctrl_enter_saves_a_note() {
+        let mut app = reviewing(TWO_FILES);
+        press(&mut app, KeyCode::Char('C'));
+        type_text(&mut app, "hi");
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL));
+        assert!(app.note_editor.is_none());
+        assert_eq!(app.notes.global.as_deref(), Some("hi"));
+    }
+
+    #[test]
+    fn the_note_editor_draws_its_cursor_where_it_is() {
+        let mut app = reviewing(TWO_FILES);
+        press(&mut app, KeyCode::Char('C'));
+        type_text(&mut app, "abc");
+        press(&mut app, KeyCode::Left);
+        let mut terminal = Terminal::new(TestBackend::new(30, 10)).expect("test terminal");
+        terminal
+            .draw(|f| app.draw_note_editor(f, f.area()))
+            .expect("draws");
+        let reversed: Vec<&str> = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .filter(|cell| cell.modifier.contains(Modifier::REVERSED))
+            .map(|cell| cell.symbol())
+            .collect();
+        assert_eq!(reversed, ["c"]);
     }
 
     #[test]
@@ -7744,7 +7904,7 @@ diff --git a/x b/x
             state: KeyEventState::NONE,
         });
         assert_eq!(
-            app.note_editor.as_ref().map(|e| e.text.as_str()),
+            app.note_editor.as_ref().map(|e| e.text.text()).as_deref(),
             Some("foo\u{3000}")
         );
     }
@@ -7756,7 +7916,7 @@ diff --git a/x b/x
         app.paste("keep this word");
         app.key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
         assert_eq!(
-            app.note_editor.as_ref().map(|e| e.text.as_str()),
+            app.note_editor.as_ref().map(|e| e.text.text()).as_deref(),
             Some("keep this ")
         );
     }

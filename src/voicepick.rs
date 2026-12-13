@@ -10,6 +10,7 @@ use crossterm::event::{self, Event, KeyEventKind};
 use crate::aloud;
 use crate::edge::{self, Voice};
 use crate::popover::{self, Edit, Row, Section};
+use crate::textbox::TextBox;
 
 fn listing(
     voices: &[Voice],
@@ -44,7 +45,7 @@ pub fn pick(current: &str) -> io::Result<Option<String>> {
     });
     let mut voices = edge::built_in();
     let mut complete = false;
-    let mut typed = String::new();
+    let mut typed = TextBox::default();
     // Starts on the voice reading now.
     let mut selected = voices.iter().position(|v| v.name == current).unwrap_or(0);
     let mut terminal = ratatui::init();
@@ -65,7 +66,7 @@ pub fn pick(current: &str) -> io::Result<Option<String>> {
                 }
             }
         }
-        let (sections, names) = listing(&voices, &typed, current, complete);
+        let (sections, names) = listing(&voices, &typed.text(), current, complete);
         selected = selected.min(names.len().saturating_sub(1));
         terminal.draw(|f| {
             popover::draw(
