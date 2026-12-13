@@ -170,6 +170,13 @@ pub enum Item {
         side: Side,
         path: PathBuf,
     },
+    /// A submodule, with the commit it is at and Git's state mark: `-` not
+    /// checked out, `+` at another commit than recorded, `U` conflicted.
+    Submodule {
+        path: PathBuf,
+        oid: String,
+        state: char,
+    },
 }
 
 impl Item {
@@ -188,6 +195,7 @@ impl Item {
             Self::Group(group) => label(group.message.lines().next().unwrap_or_default()),
             Self::Tag { name, .. } | Self::Remote { name, .. } => name.clone(),
             Self::Dir { path, .. } => format!("{}/", path_label(path)),
+            Self::Submodule { path, .. } => path_label(path),
         }
     }
 
@@ -206,7 +214,9 @@ impl Item {
         match self {
             Self::File(change) => Some(&change.path),
             Self::Left(rest) => Some(&rest.change.path),
-            Self::Revision(path) | Self::Dir { path, .. } => Some(path),
+            Self::Revision(path) | Self::Dir { path, .. } | Self::Submodule { path, .. } => {
+                Some(path)
+            }
             _ => None,
         }
     }
@@ -224,7 +234,13 @@ impl Item {
     }
 }
 
-fn history(repo: &Checkout, basis: &Basis, limit: usize, path: Option<&Path>) -> Result<Vec<Item>> {
+fn history(
+    repo: &Checkout,
+    basis: &Basis,
+    limit: usize,
+    path: Option<&Path>,
+    rev: Option<&str>,
+) -> Result<Vec<Item>> {
     if basis.head.is_none() {
         return Ok(Vec::new());
     }
@@ -238,7 +254,8 @@ fn history(repo: &Checkout, basis: &Basis, limit: usize, path: Option<&Path>) ->
             "--decorate=full",
             "--no-show-signature",
             "--format=%H%x00%P%x00%an%x00%ar%x00%s%x00%D",
-            "HEAD",
+            "--end-of-options",
+            rev.unwrap_or("HEAD"),
         ],
         &paths,
     )?;
@@ -430,6 +447,25 @@ fn reflog(repo: &Checkout, basis: &Basis, limit: usize) -> Result<Vec<Item>> {
         .collect()
 }
 
+/// Submodules from `git submodule status`, when the repository has any.
+fn submodules(repo: &Checkout) -> Result<Vec<Item>> {
+    if !repo.root.join(".gitmodules").exists() {
+        return Ok(Vec::new());
+    }
+    let text = repo.text(&["submodule", "status"])?;
+    Ok(text
+        .lines()
+        .filter_map(|line| {
+            let mut chars = line.chars();
+            let state = chars.next()?;
+            let mut words = chars.as_str().split_whitespace();
+            let oid = words.next()?.to_owned();
+            let path = PathBuf::from(words.next()?);
+            Some(Item::Submodule { path, oid, state })
+        })
+        .collect())
+}
+
 /// One line of `git blame`: the commit that last changed it and who wrote it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Blamed {
@@ -525,9 +561,20 @@ impl Detail {
         item: &Item,
         round: Option<&Round>,
         side: Conflict,
+        compare: Option<&str>,
     ) -> Result<Self> {
         let title = item.name();
         let parsed = |raw: Vec<u8>| Diff::parse(String::from_utf8_lossy(&raw).into_owned());
+        if let (Some(base), Some(oid)) = (compare, item.oid())
+            && !matches!(item, Item::Stash { .. })
+        {
+            let raw = repo.diff(&["--find-renames", base, oid], &[])?;
+            return Ok(Self::read(
+                title,
+                format!("changes from {} to {}", short(base), short(oid)),
+                parsed(raw),
+            ));
+        }
         match item {
             Item::Left(rest) => Ok(Self::read(
                 title,
@@ -688,6 +735,16 @@ impl Detail {
                 };
                 Ok(Self::read(title, String::new(), parsed(raw)))
             }
+            Item::Submodule { path, oid, state } => {
+                let info = match state {
+                    '-' => "not checked out · u checks it out".to_owned(),
+                    '+' => format!("at {}, not the recorded commit · u updates it", short(oid)),
+                    'U' => "conflicted".to_owned(),
+                    _ => format!("at {} · enter opens it", short(oid)),
+                };
+                let raw = repo.diff(&["--submodule=log"], &[path])?;
+                Ok(Self::read(title, info, parsed(raw)))
+            }
             Item::Group(group) => {
                 let (selection, diff) = Selection::load(repo, status, group)?;
                 Ok(Self {
@@ -719,6 +776,10 @@ pub struct Request {
     pub tree: bool,
     /// A commit to select once the list arrives.
     pub want: Option<String>,
+    /// History of this branch instead of HEAD.
+    pub rev: Option<String>,
+    /// A commit to compare the selected commit, branch or tag against.
+    pub compare: Option<String>,
 }
 
 pub struct Page {
@@ -747,7 +808,13 @@ impl Request {
                 .into_iter()
                 .map(Item::Revision)
                 .collect(),
-            Tab::History => history(repo, &status.basis, self.limit, self.path.as_deref())?,
+            Tab::History => history(
+                repo,
+                &status.basis,
+                self.limit,
+                self.path.as_deref(),
+                self.rev.as_deref(),
+            )?,
             Tab::Reflog => reflog(repo, &status.basis, self.limit)?,
             Tab::Branches => {
                 let mut items = branches(repo)?;
@@ -755,7 +822,11 @@ impl Request {
                 items.extend(remotes(repo)?);
                 items
             }
-            Tab::Trees => worktrees(repo)?,
+            Tab::Trees => {
+                let mut items = worktrees(repo)?;
+                items.extend(submodules(repo)?);
+                items
+            }
             Tab::Stashes => stashes(repo)?,
             Tab::Groups => {
                 let (groups, rest) = Proposal::list(repo, &status)?;
@@ -778,9 +849,17 @@ impl Request {
             })
             .unwrap_or_else(|| self.index.min(items.len().saturating_sub(1)));
         let detail = match items.get(index) {
-            Some(item) => Detail::load(repo, &status, item, round, self.side).map(Some),
+            Some(item) => Detail::load(
+                repo,
+                &status,
+                item,
+                round,
+                self.side,
+                self.compare.as_deref(),
+            )
+            .map(Some),
             None if self.tab == Tab::Changes && status.basis.head.is_some() => {
-                let summaries = history(repo, &status.basis, 8, None)?
+                let summaries = history(repo, &status.basis, 8, None, None)?
                     .into_iter()
                     .map(|item| item.name())
                     .collect::<Vec<_>>();
@@ -820,6 +899,8 @@ mod tests {
             path: None,
             tree: false,
             want: None,
+            rev: None,
+            compare: None,
         }
         .load(&f.repo)
         .unwrap()
