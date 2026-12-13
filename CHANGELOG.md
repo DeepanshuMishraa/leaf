@@ -3,6 +3,10 @@
 ## Unreleased
 
 - Open `leaf git` to stage files, hunks or lines with `space`, discard them with `d`, and commit with `c` and `enter`. The keys follow lazygit. Fetch, pull and push run in the background without leaving the screen. Browse history, branches, worktrees and stashes, resolve conflicts, and find Git actions with `:`.
+- `leaf git` rewrites history without an editor: reword, squash, fixup, drop, move and edit a commit from History, and undo or redo any change to HEAD with `z` and `ctrl+z`. Reset, check out, tag or branch from a commit, and copy its ID with `y`.
+- `leaf git` manages branches, tags and remotes in place: delete, rename, track an upstream, push a tag, and force push with `--force-with-lease` on `F`. Press `7` for the reflog.
+- Resolve a conflict in `leaf git` with `o`, `t` or `+` to keep ours, theirs or both, per block or for the whole file. See a file's history with `L` and blame it with `b`. Press `` ` `` for a folder tree that stages or discards a folder at once, and `I` to ignore an untracked path.
+- When a remote asks for a password or passphrase, `leaf git` runs the command in the terminal so Git can ask. Every key is configurable under `[keys.git]`.
 - Comment with `m`, save a review checkpoint with `B` or send a review with `S` in `leaf git`. Press `R` to see edits since that review. Agents can leave a task, reported checks and a suggested commit message with `leaf git handoff`, or suggest groups of hunks with `leaf git propose`.
 
 ## 0.21.2

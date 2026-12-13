@@ -221,23 +221,39 @@ The list shows working edits under **changes** and **untracked**, and what the n
 | Key | Action |
 | --- | --- |
 | `j` / `k`, `enter`, `tab` | Move, review the patch, switch between list and patch |
-| `space` | Stage or unstage the file in the list, or the hunk under the cursor in the patch |
+| `space` | Stage or unstage the file or folder in the list, or the hunk under the cursor in the patch |
 | `v`, then `j` / `k` and `space` | Stage or unstage selected lines of a modified text file |
 | `a` | Stage everything, or unstage everything when all of it is staged |
-| `d` | Discard working edits to the file, hunk or selected lines. Leaf asks first. Staged changes stay. |
+| `d` | Discard working edits to the file, folder, hunk or selected lines. Leaf asks first. Staged changes stay. |
+| `` ` ``, `I` | Show changes as a folder tree, add an untracked path to `.gitignore` |
 | `c` | Write a message and press `enter` to commit. The screen lists what's staged and what's left out, beside the full staged patch. `esc` keeps the draft. |
-| `A`, `u` | Amend the last commit, undo the last commit and keep its changes staged |
-| `f`, `p`, `P` | Fetch, pull by fast-forward, push without force |
-| `n`, `z` | New branch, stash |
+| `A` | Amend the last commit |
+| `z`, `ctrl+z` | Undo the last change to HEAD (a commit, reset, rebase or branch switch), redo it |
+| `f`, `p`, `P`, `F` | Fetch, pull by fast-forward, push, push with `--force-with-lease` |
+| `n`, `Z` | New branch, stash |
+| `L`, `b` | History of the selected file, blame it. In blame, `enter` shows the commit. |
 | `[` / `]`, `{` / `}` | Move between files or hunks |
 | `e`, `i`, `W` | Open the editor, switch inline and split views, toggle wrapping |
-| `1` to `6` | Changes, history, branches, worktrees, stashes and proposed commits |
+| `1` to `7` | Changes, history, branches, worktrees, stashes, proposed commits and the reflog |
 | `o` | Open `leaf pr` for the selected checkout |
 | `/`, `:`, `?` | Find an item, search actions, see keys |
 
-Fetch, pull, push, stash and branch changes run in the background with a spinner in the footer. Git can't prompt there, so a remote that needs a password fails with Git's message. Run that command once in a shell. Leaf asks before anything that rewrites history, merges or deletes saved work. It hands the terminal to Git for an interactive rebase and for commits signed with GnuPG.
+A key acts on what is selected, so some keys mean more in other lists:
 
-Use `:` to switch branches, create a worktree, apply a stash, cherry-pick, or start an interactive rebase in Git's editor. In Worktrees, `enter` changes which checkout Leaf inspects. It leaves your original branch in place. For a conflict, `x` cycles through the working result, base, ours and theirs. Edit the result, then find `resolve` and `continue` under `:`. Leaf runs Git with your hooks and signing settings. The workspace checks Git's status every 1.6 seconds and reloads only when something changed. Turn this off with `auto_refresh = false` under `[diff]`.
+| Selected | Keys |
+| --- | --- |
+| A commit in history | `r` reword, `s` squash into the commit before, `f` fixup, `d` drop, `K` / `J` move up or down, `e` stop a rebase there, `space` check out, `n` branch from it, `T` tag, `X` reset to it, `y` copy its ID |
+| A reflog entry | `space` check out, `X` reset to it, `n` branch from it, `y` copy its ID |
+| A branch | `space` switch, `d` delete, `D` force delete, `r` rename, `u` track a remote branch |
+| A tag or remote | `space` check out, `P` push, `d` delete |
+| A stash | `space` apply, `p` pop, `d` drop |
+| A conflict | `o` ours, `t` theirs, `+` both. From the patch they keep one block, from the list the whole file. A file left with no markers is staged. |
+
+Rebases run without an editor: Leaf edits Git's plan and message itself and stashes your changes around it. Press `z` to take one back. Reset soft and hard, stash only the staged changes or one file, add a remote, merge, cherry-pick and revert are under `:`. Every key can be changed under `[keys.git]` in `config.toml`. Run `leaf config keys` for the names.
+
+Fetch, pull, push and branch changes run in the background with a spinner in the footer. When Git needs a password or an SSH passphrase, Leaf runs the command again in the terminal so Git can ask. Leaf asks before anything that rewrites published history, drops work or deletes a branch, tag or remote. It hands the terminal to Git for an interactive rebase and for commits signed with GnuPG.
+
+In Worktrees, `enter` changes which checkout Leaf inspects. It leaves your original branch in place. For a conflict, `x` cycles through the working result, base, ours and theirs. Find `continue` and `abort` under `:`. Leaf runs Git with your hooks and signing settings. The workspace checks Git's status every 1.6 seconds and reloads only when something changed. Turn this off with `auto_refresh = false` under `[diff]`.
 
 ### Review another revision
 
