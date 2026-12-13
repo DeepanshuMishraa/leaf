@@ -33,6 +33,9 @@ pub enum Failed {
     Format(&'static str),
     #[error("{0} changed. Nothing was applied. Review the refreshed changes and try again.")]
     Stale(&'static str),
+    /// Git wanted a password or passphrase and couldn't ask for one.
+    #[error("Git needs a password or passphrase. Run the command again where Git can ask.")]
+    Prompt,
 }
 
 pub fn fail<T>(why: impl Into<String>) -> Result<T> {
@@ -538,6 +541,24 @@ pub fn command_line(args: &[String]) -> std::process::ExitCode {
     {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
+    }
+    // Leaf as Git's editors during a rebase it started. Not for people.
+    if let [role, file] = args
+        && matches!(role.as_str(), "__todo" | "__message")
+    {
+        let file = Path::new(file);
+        let done = if role == "__todo" {
+            crate::gitops::edit_todo(file)
+        } else {
+            crate::gitops::write_message(file)
+        };
+        return match done {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(why) => {
+                eprintln!("leaf: {why}. The rebase stops; abort it from leaf git with : abort.");
+                ExitCode::FAILURE
+            }
+        };
     }
     let path = match args {
         [] => Path::new("."),

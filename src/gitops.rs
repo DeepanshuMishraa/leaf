@@ -50,7 +50,7 @@ enum Program {
     Clove,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Plan {
     action: Action,
     basis: Basis,
@@ -58,6 +58,8 @@ pub struct Plan {
     input: String,
     program: Program,
     args: Vec<String>,
+    /// Variables for Git, such as Leaf as its editor during a rebase.
+    env: Vec<(String, String)>,
     work: Option<Fingerprint>,
     pub effect: String,
 }
@@ -178,6 +180,7 @@ impl Plan {
         let mut args = Vec::new();
         let mut add = |parts: &[&str]| args.extend(parts.iter().map(|s| (*s).to_owned()));
         let mut work = None;
+        let mut env: Vec<(String, String)> = Vec::new();
         let effect = match action {
             Switch | Merge | Rebase => {
                 let Some(Item::Branch {
@@ -382,7 +385,7 @@ impl Plan {
                     }
                 }
             }
-            Undo => {
+            UndoCommit => {
                 let old = head(basis)?;
                 let parent = repo.text(&["rev-parse", "--verify", "HEAD^"])?;
                 add(&["reset", "--soft", &parent]);
@@ -391,6 +394,250 @@ impl Plan {
                     basis.name(),
                     short(&parent)
                 )
+            }
+            Undo | Redo => {
+                let step = Step::find(repo, action == Redo)?;
+                add(&step.args.iter().map(String::as_str).collect::<Vec<_>>());
+                env.push(("GIT_REFLOG_ACTION".into(), step.reflog));
+                step.effect
+            }
+            Reword | Squash | FixupCommit | DropCommit | MoveUp | MoveDown | EditCommit => {
+                let (oid, subject) = commit(item)?;
+                let target = format!("{}  {subject}", short(oid));
+                if action == Reword && input.trim().is_empty() {
+                    return fail("Enter a commit message.");
+                }
+                if action == Reword && basis.head.as_deref() == Some(oid.as_str()) {
+                    // The newest commit needs no rebase.
+                    add(&[
+                        "commit",
+                        "--amend",
+                        "--only",
+                        "--allow-empty",
+                        "-m",
+                        input.trim(),
+                    ]);
+                    format!("Change the message of {target}.")
+                } else {
+                    let base = rebase_base(repo, oid, action)?;
+                    add(&["rebase", "-i", "--autostash"]);
+                    add(&[base.as_deref().unwrap_or("--root")]);
+                    let verb = match action {
+                        Reword => "reword",
+                        Squash => "squash",
+                        FixupCommit => "fixup",
+                        DropCommit => "drop",
+                        MoveUp => "up",
+                        MoveDown => "down",
+                        _ => "edit",
+                    };
+                    env.push(("GIT_SEQUENCE_EDITOR".into(), editor("todo")?));
+                    env.push(("LEAF_GIT_TODO".into(), format!("{verb} {oid}")));
+                    if action == Reword {
+                        env.push(("GIT_EDITOR".into(), editor("message")?));
+                        env.push(("LEAF_GIT_MESSAGE".into(), input.trim().to_owned()));
+                    } else {
+                        // Squashing keeps both messages as Git combines them.
+                        env.push(("GIT_EDITOR".into(), "true".into()));
+                    }
+                    match action {
+                        Reword => format!(
+                            "Change the message of {target}. This rewrites the commits after it."
+                        ),
+                        Squash => format!(
+                            "Squash {target} into the commit before it, keeping both messages."
+                        ),
+                        FixupCommit => {
+                            format!("Fold {target} into the commit before it and drop its message.")
+                        }
+                        DropCommit => format!(
+                            "Remove {target} and its changes from {}. This rewrites the commits after it. z undoes it.",
+                            basis.name()
+                        ),
+                        MoveUp => format!("Move {target} after its child."),
+                        MoveDown => format!("Move {target} before its parent."),
+                        _ => format!(
+                            "Stop the rebase at {target}. Change files, stage them and choose amend, then continue from :."
+                        ),
+                    }
+                }
+            }
+            ResetTo | ResetSoft | ResetHard => {
+                let (oid, subject) = commit(item)?;
+                head(basis)?;
+                let (mode, keep) = match action {
+                    ResetSoft => ("--soft", "Keep its changes staged."),
+                    ResetHard => {
+                        work = Some(dirty_state(repo, status)?);
+                        (
+                            "--hard",
+                            "Discard every staged and working change. z undoes the move, not lost edits.",
+                        )
+                    }
+                    _ => (
+                        "--mixed",
+                        "Keep its changes in the working files, unstaged.",
+                    ),
+                };
+                add(&["reset", mode, oid]);
+                format!("Move {} to {}  {subject}. {keep}", basis.name(), short(oid))
+            }
+            Checkout => {
+                let (oid, subject) = commit(item)?;
+                add(&["switch", "--detach", oid]);
+                format!("Check out {}  {subject} without a branch.", short(oid))
+            }
+            BranchFrom => {
+                let (oid, _) = commit(item)?;
+                branch_name(repo, input)?;
+                add(&["switch", "-c", input, oid]);
+                format!("Create {input} at {} and switch to it.", short(oid))
+            }
+            Tag => {
+                let (oid, _) = commit(item)?;
+                if input.is_empty()
+                    || input.starts_with('-')
+                    || repo
+                        .read(&["check-ref-format", &format!("refs/tags/{input}")])
+                        .is_err()
+                {
+                    return fail("Enter a valid tag name, for example v1.2.0.");
+                }
+                add(&["tag", input, oid]);
+                format!("Tag {} as {input}.", short(oid))
+            }
+            DeleteBranch | ForceDelete | RenameBranch | Upstream => {
+                let Some(Item::Branch { name, remote, .. }) = item else {
+                    return fail("Select a branch in Branches first.");
+                };
+                match (action, *remote) {
+                    (DeleteBranch, true) => {
+                        let (remote_name, branch) = name
+                            .split_once('/')
+                            .ok_or(Failed::Format("remote branch name"))?;
+                        add(&["push", remote_name, "--delete", branch]);
+                        format!(
+                            "Delete {branch} on {remote_name}. Others lose it on their next fetch."
+                        )
+                    }
+                    (DeleteBranch | ForceDelete, false) => {
+                        if basis.branch.as_deref() == Some(name.as_str()) {
+                            return fail("Switch to another branch before deleting this one.");
+                        }
+                        let flag = if action == ForceDelete { "-D" } else { "-d" };
+                        add(&["branch", flag, name]);
+                        if action == ForceDelete {
+                            format!("Delete {name}, even with commits no other branch has.")
+                        } else {
+                            format!(
+                                "Delete {name}. Git refuses if it has unmerged commits; D forces it."
+                            )
+                        }
+                    }
+                    (RenameBranch, false) => {
+                        branch_name(repo, input)?;
+                        add(&["branch", "-m", name, input]);
+                        format!("Rename {name} to {input}.")
+                    }
+                    (Upstream, true) => {
+                        let current = basis
+                            .branch
+                            .as_deref()
+                            .ok_or_else(|| Failed::Message("Switch to a branch first.".into()))?;
+                        add(&["branch", &format!("--set-upstream-to={name}"), current]);
+                        format!("Make {current} track {name}.")
+                    }
+                    (Upstream, false) => {
+                        let remote_name = first_remote(repo)?;
+                        let upstream = format!("{remote_name}/{name}");
+                        if repo
+                            .read(&["rev-parse", "--verify", &format!("refs/remotes/{upstream}")])
+                            .is_err()
+                        {
+                            return fail(format!(
+                                "{upstream} doesn't exist. Push the branch with P first."
+                            ));
+                        }
+                        add(&["branch", &format!("--set-upstream-to={upstream}"), name]);
+                        format!("Make {name} track {upstream}.")
+                    }
+                    _ => return fail("Select a local branch to change it."),
+                }
+            }
+            DeleteTag | PushTag => {
+                let Some(Item::Tag { name, .. }) = item else {
+                    return fail("Select a tag in Branches first.");
+                };
+                if action == DeleteTag {
+                    add(&["tag", "-d", name]);
+                    format!("Delete the tag {name} here. Copies on remotes stay.")
+                } else {
+                    let remote_name = first_remote(repo)?;
+                    add(&["push", &remote_name, &format!("refs/tags/{name}")]);
+                    format!("Push the tag {name} to {remote_name}.")
+                }
+            }
+            RemoveRemote => {
+                let Some(Item::Remote { name, url }) = item else {
+                    return fail("Select a remote in Branches first.");
+                };
+                add(&["remote", "remove", name]);
+                format!("Remove the remote {name} ({url}) and its remote branches here.")
+            }
+            AddRemote => {
+                let mut words = input.split_whitespace();
+                let (Some(name), Some(url), None) = (words.next(), words.next(), words.next())
+                else {
+                    return fail(
+                        "Enter a name and a URL, for example upstream git@github.com:org/repo.git.",
+                    );
+                };
+                if name.starts_with('-') || url.starts_with('-') {
+                    return fail("Enter a name and a URL that don't start with -.");
+                }
+                add(&["remote", "add", name, url]);
+                format!("Add the remote {name} at {url}.")
+            }
+            ForcePush => {
+                let (remote_name, dest, first) = outgoing(repo, basis)?;
+                let branch = basis.name();
+                add(&[
+                    "push",
+                    "--force-with-lease",
+                    "--no-follow-tags",
+                    "--recurse-submodules=no",
+                ]);
+                if first {
+                    add(&["--set-upstream"]);
+                }
+                add(&["--", &remote_name, &format!("refs/heads/{branch}:{dest}")]);
+                format!(
+                    "Overwrite {remote_name}/{} with {branch}, unless someone pushed since your last fetch.",
+                    dest.trim_start_matches("refs/heads/")
+                )
+            }
+            StashStaged | StashFile => {
+                head(basis)?;
+                work = Some(dirty_state(repo, status)?);
+                if action == StashStaged {
+                    if status.staged().next().is_none() {
+                        return fail("Nothing is staged. Stage what you want to stash first.");
+                    }
+                    add(&["stash", "push", "--staged"]);
+                    "Save the staged changes in a stash and remove them from the worktree.".into()
+                } else {
+                    let Some(Item::File(change)) = item else {
+                        return fail("Select a file in Changes first.");
+                    };
+                    let path = change.path.to_str().ok_or_else(|| {
+                        Failed::Message("This file's name isn't UTF-8. Stash it in a shell.".into())
+                    })?;
+                    add(&["stash", "push", "--include-untracked", "--", path]);
+                    format!(
+                        "Save {} in a stash and remove it from the worktree.",
+                        change.label()
+                    )
+                }
             }
             Continue | Abort => {
                 let op = basis
@@ -419,6 +666,7 @@ impl Plan {
             input: input.into(),
             program,
             args,
+            env,
             work,
             effect,
         })
@@ -464,8 +712,27 @@ impl Plan {
                 | Action::NewTree
                 | Action::Switch
                 | Action::Stash
+                | Action::StashStaged
+                | Action::StashFile
                 | Action::Apply
                 | Action::Pop
+                | Action::Checkout
+                | Action::BranchFrom
+                | Action::Tag
+                | Action::RenameBranch
+                | Action::Upstream
+                | Action::PushTag
+                | Action::AddRemote
+                | Action::Reword
+                | Action::Squash
+                | Action::FixupCommit
+                | Action::MoveUp
+                | Action::MoveDown
+                | Action::EditCommit
+                | Action::ResetTo
+                | Action::ResetSoft
+                | Action::Undo
+                | Action::Redo
         )
     }
 
@@ -486,7 +753,29 @@ impl Plan {
             Action::Apply => "applied stash".into(),
             Action::Pop => "popped stash".into(),
             Action::Drop => "dropped stash".into(),
-            Action::Undo => "undid the last commit, changes stay staged".into(),
+            Action::UndoCommit => "undid the last commit, changes stay staged".into(),
+            Action::Undo | Action::Redo => self.effect.to_lowercase(),
+            Action::Reword => "reworded".into(),
+            Action::Squash => "squashed".into(),
+            Action::FixupCommit => "folded into the commit before".into(),
+            Action::DropCommit => "dropped the commit · z undoes it".into(),
+            Action::MoveUp | Action::MoveDown => "moved the commit".into(),
+            Action::EditCommit => "stopped at the commit · amend, then continue from :".into(),
+            Action::ResetTo | Action::ResetSoft | Action::ResetHard => {
+                format!("reset {}", self.basis.name())
+            }
+            Action::Checkout => "checked out the commit".into(),
+            Action::BranchFrom => format!("switched to {}", label(&self.input)),
+            Action::Tag => format!("tagged {}", label(&self.input)),
+            Action::DeleteBranch | Action::ForceDelete => "deleted the branch".into(),
+            Action::RenameBranch => format!("renamed to {}", label(&self.input)),
+            Action::Upstream => "set the upstream".into(),
+            Action::DeleteTag => "deleted the tag".into(),
+            Action::PushTag => "pushed the tag".into(),
+            Action::RemoveRemote => "removed the remote".into(),
+            Action::AddRemote => "added the remote".into(),
+            Action::ForcePush => format!("force pushed {}", self.basis.name()),
+            Action::StashStaged | Action::StashFile => "stashed".into(),
             _ => self.action.description().to_owned(),
         }
     }
@@ -511,6 +800,7 @@ impl Plan {
             }
         };
         let action = self.action.description().to_owned();
+        command.envs(self.env.iter().map(|(k, v)| (k, v)));
         command.args(self.args);
         if !capture {
             let exit = command.status().map_err(|source| Failed::Start {
@@ -541,6 +831,9 @@ impl Plan {
             } else {
                 said.to_owned()
             };
+            if PROMPTS.iter().any(|p| said.contains(p)) {
+                return Err(Failed::Prompt);
+            }
             return fail(format!(
                 "Couldn't {action} ({}). The worktree has been refreshed; check it before retrying. If Git needs a password or passphrase, run the command in a shell once.\n\n{}",
                 output.status,
@@ -554,6 +847,305 @@ impl Plan {
 /// Git's own words, without control characters, newlines kept.
 fn label_lines(text: &str) -> String {
     text.lines().map(label).collect::<Vec<_>>().join("\n")
+}
+
+/// What Git prints when it wanted to ask for credentials and couldn't.
+const PROMPTS: &[&str] = &[
+    "terminal prompts disabled",
+    "could not read Username",
+    "could not read Password",
+    "Permission denied (publickey",
+    "passphrase",
+    "Host key verification failed",
+];
+
+/// Leaf marks its own undo and redo in the reflog with this, so the next
+/// undo steps past them, as lazygit does.
+const UNDO: &str = "leaf undo";
+const REDO: &str = "leaf redo";
+
+fn commit(item: Option<&Item>) -> Result<(&String, &String)> {
+    match item {
+        Some(Item::Commit { oid, subject, .. } | Item::Tag { oid, subject, .. }) => {
+            Ok((oid, subject))
+        }
+        _ => fail("Select a commit in History or the reflog first."),
+    }
+}
+
+/// Which side of a conflict to keep.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keep {
+    Ours,
+    Theirs,
+    Both,
+}
+
+/// Rewrites the conflict blocks in a file's text, keeping one side or both.
+/// With a line number, only the block containing that line changes.
+/// Returns `None` when no block matched.
+pub fn keep(text: &str, keep: Keep, line: Option<usize>) -> Option<String> {
+    enum Part {
+        Outside,
+        Ours,
+        Base,
+        Theirs,
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut block = String::new();
+    let (mut ours, mut theirs) = (String::new(), String::new());
+    let mut part = Part::Outside;
+    let mut start = 0;
+    let mut changed = false;
+    for (index, raw) in text.split_inclusive('\n').enumerate() {
+        let number = index + 1;
+        match part {
+            Part::Outside if raw.starts_with("<<<<<<<") => {
+                part = Part::Ours;
+                start = number;
+                block.clear();
+                ours.clear();
+                theirs.clear();
+                block.push_str(raw);
+                continue;
+            }
+            Part::Outside => {
+                out.push_str(raw);
+                continue;
+            }
+            _ => block.push_str(raw),
+        }
+        match part {
+            Part::Ours | Part::Base if raw.starts_with("=======") => part = Part::Theirs,
+            Part::Ours if raw.starts_with("|||||||") => part = Part::Base,
+            Part::Ours => ours.push_str(raw),
+            Part::Theirs if raw.starts_with(">>>>>>>") => {
+                part = Part::Outside;
+                if line.is_none_or(|l| (start..=number).contains(&l)) {
+                    changed = true;
+                    match keep {
+                        Keep::Ours => out.push_str(&ours),
+                        Keep::Theirs => out.push_str(&theirs),
+                        Keep::Both => {
+                            out.push_str(&ours);
+                            out.push_str(&theirs);
+                        }
+                    }
+                } else {
+                    out.push_str(&block);
+                }
+            }
+            Part::Theirs => theirs.push_str(raw),
+            Part::Base | Part::Outside => {}
+        }
+    }
+    // An unterminated block stays as it was.
+    if !matches!(part, Part::Outside) {
+        out.push_str(&block);
+    }
+    changed.then_some(out)
+}
+
+/// Whether a file's text still has conflict markers.
+pub fn has_markers(text: &str) -> bool {
+    text.lines().any(|l| l.starts_with("<<<<<<<"))
+}
+
+fn first_remote(repo: &Checkout) -> Result<String> {
+    let remotes = repo.text(&["remote"])?;
+    let mut names = remotes.lines();
+    let first = names.next().map(str::to_owned);
+    if remotes.lines().any(|r| r == "origin") {
+        return Ok("origin".into());
+    }
+    first.ok_or_else(|| Failed::Message("Add a remote first: find add remote under :.".into()))
+}
+
+/// Leaf itself, as a shell command Git can run as an editor.
+fn editor(role: &str) -> Result<String> {
+    let exe = std::env::current_exe()
+        .map_err(|e| Failed::Message(format!("Couldn't find Leaf's own path ({e}).")))?;
+    let exe = exe.to_str().ok_or_else(|| {
+        Failed::Message("Leaf's path isn't UTF-8. Use : interactive rebase.".into())
+    })?;
+    Ok(format!("'{}' git __{role}", exe.replace('\'', r"'\''")))
+}
+
+/// The commit a one-commit rebase starts after, or `None` for the root.
+/// Squash, fixup and moving down also rewrite the parent, so they start
+/// one further back.
+fn rebase_base(repo: &Checkout, oid: &str, action: Action) -> Result<Option<String>> {
+    if repo
+        .read(&["merge-base", "--is-ancestor", oid, "HEAD"])
+        .is_err()
+    {
+        return fail("Select a commit on the current branch.");
+    }
+    let parents = |id: &str| -> Result<Vec<String>> {
+        Ok(repo
+            .text(&["show", "-s", "--format=%P", id])?
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect())
+    };
+    let mine = parents(oid)?;
+    if mine.len() > 1 {
+        return fail("This is a merge commit. Use : interactive rebase for it.");
+    }
+    if action == Action::MoveUp && repo.text(&["rev-parse", "HEAD"])? == oid {
+        return fail("This is the newest commit. There is nothing after it.");
+    }
+    let base = if matches!(
+        action,
+        Action::Squash | Action::FixupCommit | Action::MoveDown
+    ) {
+        let Some(parent) = mine.first() else {
+            return fail("This is the first commit. There is nothing before it.");
+        };
+        let grand = parents(parent)?;
+        if grand.len() > 1 {
+            return fail("The commit before this one is a merge. Use : interactive rebase.");
+        }
+        grand.first().cloned()
+    } else {
+        mine.first().cloned()
+    };
+    let range = base
+        .as_ref()
+        .map_or_else(|| "HEAD".to_owned(), |b| format!("{b}..HEAD"));
+    if !repo.text(&["rev-list", "--merges", &range])?.is_empty() {
+        return fail("Merges follow this commit. Use : interactive rebase to keep them.");
+    }
+    Ok(base)
+}
+
+/// One step back or forward through what changed HEAD.
+struct Step {
+    args: Vec<String>,
+    reflog: String,
+    effect: String,
+}
+
+impl Step {
+    fn find(repo: &Checkout, redo: bool) -> Result<Self> {
+        let raw = repo.text(&[
+            "reflog",
+            "--max-count=500",
+            "--format=%H%x00%gs",
+            "HEAD",
+            "--",
+        ])?;
+        let entries: Vec<(&str, &str)> = raw
+            .lines()
+            .filter_map(|line| line.split_once('\0'))
+            .collect();
+        let mut pending: i64 = 0;
+        for (i, (_, subject)) in entries.iter().enumerate() {
+            let before = entries.get(i + 1).map(|(oid, _)| *oid);
+            if subject.starts_with(UNDO) {
+                if redo && pending == 0 {
+                    let before = before.ok_or(Failed::Format("reflog"))?;
+                    // An undone switch names where it came from.
+                    let back = subject
+                        .split_once("moving from ")
+                        .and_then(|(_, rest)| rest.split_once(" to "))
+                        .map(|(from, _)| from);
+                    return Ok(Self::to(repo, REDO, back, before, subject));
+                }
+                pending += 1;
+            } else if subject.starts_with(REDO) {
+                pending -= 1;
+            } else if redo {
+                break;
+            } else if pending <= 0 {
+                let before = before.ok_or_else(|| {
+                    Failed::Message(
+                        "Nothing to undo: this is the oldest entry in the reflog.".into(),
+                    )
+                })?;
+                let back = subject
+                    .strip_prefix("checkout: moving from ")
+                    .and_then(|rest| rest.split_once(" to "))
+                    .map(|(from, _)| from);
+                return Ok(Self::to(repo, UNDO, back, before, subject));
+            } else {
+                pending -= 1;
+            }
+        }
+        if redo {
+            fail("Nothing to redo. Redo follows an undo.")
+        } else {
+            fail("Nothing to undo in the reflog.")
+        }
+    }
+
+    /// Back to a branch by name when the step was a switch, else moves the
+    /// branch with `reset --keep`, which refuses to overwrite local edits.
+    fn to(repo: &Checkout, mark: &str, branch: Option<&str>, oid: &str, subject: &str) -> Self {
+        let verb = if mark == UNDO { "Undo" } else { "Redo" };
+        let effect = format!("{verb}: {}", label(subject));
+        let here = repo
+            .text(&["symbolic-ref", "--short", "-q", "HEAD"])
+            .unwrap_or_default();
+        match branch {
+            Some(name)
+                if repo
+                    .read(&["rev-parse", "--verify", "-q", &format!("refs/heads/{name}")])
+                    .is_ok() =>
+            {
+                Self {
+                    args: vec!["switch".into(), name.into()],
+                    reflog: format!("{mark}: checkout: moving from {here} to {name}"),
+                    effect,
+                }
+            }
+            Some(_) => Self {
+                args: vec!["switch".into(), "--detach".into(), oid.into()],
+                reflog: format!("{mark}: checkout: moving from {here} to {}", short(oid)),
+                effect,
+            },
+            None => Self {
+                args: vec!["reset".into(), "--keep".into(), oid.into()],
+                reflog: mark.into(),
+                effect,
+            },
+        }
+    }
+}
+
+/// `leaf git __todo FILE`: Git's sequence editor for a one-commit rebase.
+/// `LEAF_GIT_TODO` holds the verb and the commit, such as `drop 1a2b…`.
+pub fn edit_todo(path: &std::path::Path) -> std::result::Result<(), String> {
+    let order = std::env::var("LEAF_GIT_TODO").map_err(|_| "LEAF_GIT_TODO isn't set")?;
+    let (verb, oid) = order
+        .split_once(' ')
+        .ok_or("LEAF_GIT_TODO needs a verb and a commit")?;
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let at = lines
+        .iter()
+        .position(|line| {
+            let mut words = line.split_whitespace();
+            matches!(words.next(), Some("pick" | "p"))
+                && words
+                    .next()
+                    .is_some_and(|id| id.len() >= 4 && oid.starts_with(id))
+        })
+        .ok_or("The commit isn't in the rebase plan")?;
+    let rest = lines[at].split_once(' ').map_or("", |(_, r)| r).to_owned();
+    match verb {
+        "up" if at + 1 < lines.len() => lines.swap(at, at + 1),
+        "down" if at > 0 => lines.swap(at, at - 1),
+        "reword" | "squash" | "fixup" | "drop" | "edit" => lines[at] = format!("{verb} {rest}"),
+        _ => return Err(format!("Can't {verb} here")),
+    }
+    std::fs::write(path, lines.join("\n") + "\n").map_err(|e| e.to_string())
+}
+
+/// `leaf git __message FILE`: Git's editor for a reworded commit.
+pub fn write_message(path: &std::path::Path) -> std::result::Result<(), String> {
+    let message = std::env::var("LEAF_GIT_MESSAGE").map_err(|_| "LEAF_GIT_MESSAGE isn't set")?;
+    std::fs::write(path, message + "\n").map_err(|e| e.to_string())
 }
 
 pub fn resolve(repo: &Checkout, live: &Live) -> Result<()> {
@@ -595,6 +1187,9 @@ mod tests {
             side: Conflict::Result,
             limit: 20,
             round: None,
+            path: None,
+            tree: false,
+            want: None,
         };
         let page = request.load(&f.repo).unwrap();
         Plan::prepare(&f.repo, &page.status, action, page.items.first(), input).unwrap()
@@ -628,7 +1223,7 @@ mod tests {
         assert_eq!(f.git(&["branch", "--show-current"]), "topic");
         f.file("file", "local change\n");
         f.git(&["commit", "-qam", "change"]);
-        prepare(&f, Action::Undo, Tab::Changes, "")
+        prepare(&f, Action::UndoCommit, Tab::Changes, "")
             .execute(&f.repo, true)
             .unwrap();
         assert_eq!(f.git(&["show", ":file"]), "local change");
@@ -677,5 +1272,41 @@ mod tests {
         assert_eq!(f.git(&["branch", "--show-current"]), "main");
         drop(first);
         let _second = f.repo.write_lock().unwrap();
+    }
+
+    const CONFLICTS: &str = "a\n<<<<<<< HEAD\nours 1\n=======\ntheirs 1\n>>>>>>> topic\nb\n<<<<<<< HEAD\nours 2\n||||||| base\nold 2\n=======\ntheirs 2\n>>>>>>> topic\n";
+
+    #[test]
+    fn keeping_a_side_rewrites_only_the_block_under_the_line() {
+        let once = keep(CONFLICTS, Keep::Theirs, Some(9)).unwrap();
+        assert_eq!(
+            once,
+            "a\n<<<<<<< HEAD\nours 1\n=======\ntheirs 1\n>>>>>>> topic\nb\ntheirs 2\n"
+        );
+        assert!(has_markers(&once));
+        let both = keep(&once, Keep::Both, None).unwrap();
+        assert_eq!(both, "a\nours 1\ntheirs 1\nb\ntheirs 2\n");
+        assert!(!has_markers(&both));
+        assert_eq!(keep(CONFLICTS, Keep::Ours, Some(7)), None);
+    }
+
+    #[test]
+    fn the_todo_editor_rewrites_or_moves_the_one_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("todo");
+        std::fs::write(&path, "pick 1111111 one\npick 2222222 two\n# help\n").unwrap();
+        // SAFETY: the variable is read only by edit_todo, on this thread.
+        unsafe { std::env::set_var("LEAF_GIT_TODO", "drop 2222222abcdef") };
+        edit_todo(&path).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "pick 1111111 one\ndrop 2222222 two\n# help\n"
+        );
+        unsafe { std::env::set_var("LEAF_GIT_TODO", "up 1111111abcdef") };
+        edit_todo(&path).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "drop 2222222 two\npick 1111111 one\n# help\n"
+        );
     }
 }
