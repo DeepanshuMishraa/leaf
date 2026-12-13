@@ -22,6 +22,7 @@ pub enum Tab {
     Stashes,
     Groups,
     Since,
+    Reflog,
 }
 
 impl Tab {
@@ -34,6 +35,7 @@ impl Tab {
             Self::Stashes => "No stashes",
             Self::Groups => "No proposals or unstaged changes",
             Self::Since => "No edits since review",
+            Self::Reflog => "No reflog yet",
         }
     }
 }
@@ -154,6 +156,20 @@ pub enum Item {
     },
     Group(Group),
     Left(Leftover),
+    Tag {
+        name: String,
+        oid: String,
+        subject: String,
+    },
+    Remote {
+        name: String,
+        url: String,
+    },
+    /// A folder of changes in the tree view, on one side.
+    Dir {
+        side: Side,
+        path: PathBuf,
+    },
 }
 
 impl Item {
@@ -170,6 +186,19 @@ impl Item {
                 .unwrap_or_else(|| format!("detached {}", short(&tree.head))),
             Self::Stash { key, subject, .. } => format!("{key}  {subject}"),
             Self::Group(group) => label(group.message.lines().next().unwrap_or_default()),
+            Self::Tag { name, .. } | Self::Remote { name, .. } => name.clone(),
+            Self::Dir { path, .. } => format!("{}/", path_label(path)),
+        }
+    }
+
+    /// The commit a history, reflog, branch or tag row points at.
+    pub fn oid(&self) -> Option<&str> {
+        match self {
+            Self::Commit { oid, .. }
+            | Self::Branch { oid, .. }
+            | Self::Tag { oid, .. }
+            | Self::Stash { oid, .. } => Some(oid),
+            _ => None,
         }
     }
 
@@ -177,7 +206,7 @@ impl Item {
         match self {
             Self::File(change) => Some(&change.path),
             Self::Left(rest) => Some(&rest.change.path),
-            Self::Revision(path) => Some(path),
+            Self::Revision(path) | Self::Dir { path, .. } => Some(path),
             _ => None,
         }
     }
@@ -189,26 +218,30 @@ impl Item {
                     oid.starts_with(query) || by.to_lowercase().contains(query)
                 }
                 Self::Tree(tree) => path_label(&tree.root).to_lowercase().contains(query),
+                Self::Remote { url, .. } => url.to_lowercase().contains(query),
                 _ => false,
             }
     }
 }
 
-fn history(repo: &Checkout, basis: &Basis, limit: usize) -> Result<Vec<Item>> {
+fn history(repo: &Checkout, basis: &Basis, limit: usize, path: Option<&Path>) -> Result<Vec<Item>> {
     if basis.head.is_none() {
         return Ok(Vec::new());
     }
-    let bytes = repo.read(&[
-        "log",
-        &format!("--max-count={limit}"),
-        "--no-color",
-        "--topo-order",
-        "--decorate=full",
-        "--no-show-signature",
-        "--format=%H%x00%P%x00%an%x00%ar%x00%s%x00%D",
-        "HEAD",
-        "--",
-    ])?;
+    let paths: Vec<&Path> = path.into_iter().collect();
+    let bytes = repo.paths(
+        &[
+            "log",
+            &format!("--max-count={limit}"),
+            "--no-color",
+            "--topo-order",
+            "--decorate=full",
+            "--no-show-signature",
+            "--format=%H%x00%P%x00%an%x00%ar%x00%s%x00%D",
+            "HEAD",
+        ],
+        &paths,
+    )?;
     let mut items = Vec::new();
     for line in String::from_utf8_lossy(&bytes).lines() {
         let fields: Vec<_> = line.split('\0').collect();
@@ -319,6 +352,148 @@ fn stashes(repo: &Checkout) -> Result<Vec<Item>> {
             })
         })
         .collect()
+}
+
+fn tags(repo: &Checkout) -> Result<Vec<Item>> {
+    let raw = repo.read(&[
+        "for-each-ref",
+        "--sort=-creatordate",
+        "--format=%(refname:short)%00%(objectname)%00%(*objectname)%00%(subject)",
+        "refs/tags",
+    ])?;
+    String::from_utf8_lossy(&raw)
+        .lines()
+        .map(|line| {
+            let fields: Vec<_> = line.split('\0').collect();
+            let [name, oid, peeled, subject] = fields.as_slice() else {
+                return Err(Failed::Format("tag record"));
+            };
+            // An annotated tag names its tag object; the commit is under it.
+            let oid = if peeled.is_empty() { oid } else { peeled };
+            Ok(Item::Tag {
+                name: label(name),
+                oid: (*oid).into(),
+                subject: label(subject),
+            })
+        })
+        .collect()
+}
+
+fn remotes(repo: &Checkout) -> Result<Vec<Item>> {
+    let raw = repo.text(&["remote", "-v"])?;
+    let mut items: Vec<Item> = Vec::new();
+    for line in raw.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(name), Some(url)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        if !items
+            .iter()
+            .any(|i| matches!(i, Item::Remote { name: n, .. } if n == name))
+        {
+            items.push(Item::Remote {
+                name: label(name),
+                url: label(url),
+            });
+        }
+    }
+    Ok(items)
+}
+
+fn reflog(repo: &Checkout, basis: &Basis, limit: usize) -> Result<Vec<Item>> {
+    if basis.head.is_none() {
+        return Ok(Vec::new());
+    }
+    let raw = repo.read(&[
+        "reflog",
+        &format!("--max-count={limit}"),
+        "--no-color",
+        "--format=%H%x00%gd%x00%gs%x00%cr",
+        "HEAD",
+        "--",
+    ])?;
+    String::from_utf8_lossy(&raw)
+        .lines()
+        .map(|line| {
+            let fields: Vec<_> = line.split('\0').collect();
+            let [oid, selector, subject, date] = fields.as_slice() else {
+                return Err(Failed::Format("reflog record"));
+            };
+            Ok(Item::Commit {
+                oid: (*oid).into(),
+                parents: Vec::new(),
+                subject: label(subject),
+                by: label(date),
+                refs: vec![label(selector)],
+            })
+        })
+        .collect()
+}
+
+/// One line of `git blame`: the commit that last changed it and who wrote it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Blamed {
+    pub oid: String,
+    pub who: String,
+    pub text: String,
+}
+
+/// Who last changed each line of a committed file.
+pub fn blame(repo: &Checkout, path: &Path) -> Result<Vec<Blamed>> {
+    let raw = repo.paths(&["blame", "--porcelain"], &[path])?;
+    Ok(parse_blame(&String::from_utf8_lossy(&raw)))
+}
+
+/// Porcelain blame names each commit's author once, at its first line.
+fn parse_blame(text: &str) -> Vec<Blamed> {
+    let mut authors = std::collections::HashMap::<&str, String>::new();
+    let mut lines = Vec::new();
+    let mut oid = "";
+    for line in text.lines() {
+        if let Some(content) = line.strip_prefix('\t') {
+            lines.push(Blamed {
+                oid: oid.to_owned(),
+                who: authors.get(oid).cloned().unwrap_or_default(),
+                text: content.replace('\t', "    "),
+            });
+        } else if let Some(name) = line.strip_prefix("author ") {
+            authors.insert(oid, label(name));
+        } else if let Some(first) = line.split(' ').next()
+            && first.len() >= 40
+            && first.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            oid = first;
+        }
+    }
+    lines
+}
+
+/// Changes as a folder tree: each side's files under rows for their
+/// folders, so a folder can be staged or discarded at once.
+fn tree(changes: &[Change]) -> Vec<Item> {
+    let mut items = Vec::new();
+    let mut open: Vec<PathBuf> = Vec::new();
+    let mut side = None;
+    for change in changes {
+        if side != Some(change.side) {
+            side = Some(change.side);
+            open.clear();
+        }
+        let parent = change.path.parent().unwrap_or(Path::new(""));
+        open.retain(|dir| parent.starts_with(dir));
+        for dir in parent.ancestors().collect::<Vec<_>>().into_iter().rev() {
+            if dir.as_os_str().is_empty() || open.iter().any(|o| o == dir) {
+                continue;
+            }
+            open.push(dir.to_owned());
+            items.push(Item::Dir {
+                side: change.side,
+                path: dir.to_owned(),
+            });
+        }
+        items.push(Item::File(change.clone()));
+    }
+    items
 }
 
 pub enum Source {
@@ -461,6 +636,58 @@ impl Detail {
                 ])?;
                 Ok(Self::read(title, short(oid).into(), parsed(raw)))
             }
+            Item::Tag { oid, subject, .. } => {
+                let raw = repo.read(&[
+                    "show",
+                    "--format=",
+                    "--first-parent",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-color",
+                    "--no-show-signature",
+                    "--patch",
+                    oid,
+                    "--",
+                ])?;
+                Ok(Self::read(
+                    title,
+                    format!("{}  {subject}", short(oid)),
+                    parsed(raw),
+                ))
+            }
+            Item::Remote { name, url } => {
+                let branches = repo.text(&[
+                    "for-each-ref",
+                    "--format=%(refname:lstrip=3)",
+                    &format!("refs/remotes/{name}"),
+                ])?;
+                Ok(Self::read(
+                    title,
+                    format!("{url}\n\n{}", label(&branches)),
+                    Diff::parse(String::new()),
+                ))
+            }
+            Item::Dir { side, path } => {
+                let raw = match side {
+                    Side::Index => repo.diff(&["--cached"], &[path])?,
+                    Side::New => {
+                        // Untracked files have no diff in Git; list them.
+                        let names = status
+                            .changes
+                            .iter()
+                            .filter(|c| c.side == Side::New && c.path.starts_with(path))
+                            .map(|c| c.label())
+                            .collect::<Vec<_>>();
+                        return Ok(Self::read(
+                            title,
+                            names.join("\n"),
+                            Diff::parse(String::new()),
+                        ));
+                    }
+                    _ => repo.diff(&[], &[path])?,
+                };
+                Ok(Self::read(title, String::new(), parsed(raw)))
+            }
             Item::Group(group) => {
                 let (selection, diff) = Selection::load(repo, status, group)?;
                 Ok(Self {
@@ -486,6 +713,12 @@ pub struct Request {
     pub round: Option<Arc<Round>>,
     pub side: Conflict,
     pub limit: usize,
+    /// History of one file instead of the branch.
+    pub path: Option<PathBuf>,
+    /// Show changes as a folder tree.
+    pub tree: bool,
+    /// A commit to select once the list arrives.
+    pub want: Option<String>,
 }
 
 pub struct Page {
@@ -507,14 +740,21 @@ impl Request {
             .map(|paths| paths.as_ref().map_or(0, Vec::len))
             .map_err(|e| Failed::Message(e.to_string()));
         let items = match self.tab {
+            Tab::Changes if self.tree => tree(&status.changes),
             Tab::Changes => status.changes.iter().cloned().map(Item::File).collect(),
             Tab::Since => changed?
                 .ok_or_else(|| Failed::Message("Save a checkpoint or send a review first.".into()))?
                 .into_iter()
                 .map(Item::Revision)
                 .collect(),
-            Tab::History => history(repo, &status.basis, self.limit)?,
-            Tab::Branches => branches(repo)?,
+            Tab::History => history(repo, &status.basis, self.limit, self.path.as_deref())?,
+            Tab::Reflog => reflog(repo, &status.basis, self.limit)?,
+            Tab::Branches => {
+                let mut items = branches(repo)?;
+                items.extend(tags(repo)?);
+                items.extend(remotes(repo)?);
+                items
+            }
             Tab::Trees => worktrees(repo)?,
             Tab::Stashes => stashes(repo)?,
             Tab::Groups => {
@@ -526,15 +766,21 @@ impl Request {
                     .collect()
             }
         };
-        let index = self
-            .item
-            .as_ref()
-            .and_then(|item| items.iter().position(|other| other == item))
+        let wanted = self
+            .want
+            .as_deref()
+            .and_then(|want| items.iter().position(|item| item.oid() == Some(want)));
+        let index = wanted
+            .or_else(|| {
+                self.item
+                    .as_ref()
+                    .and_then(|item| items.iter().position(|other| other == item))
+            })
             .unwrap_or_else(|| self.index.min(items.len().saturating_sub(1)));
         let detail = match items.get(index) {
             Some(item) => Detail::load(repo, &status, item, round, self.side).map(Some),
             None if self.tab == Tab::Changes && status.basis.head.is_some() => {
-                let summaries = history(repo, &status.basis, 8)?
+                let summaries = history(repo, &status.basis, 8, None)?
                     .into_iter()
                     .map(|item| item.name())
                     .collect::<Vec<_>>();
@@ -571,9 +817,23 @@ mod tests {
             round: None,
             side: Conflict::Result,
             limit: 50,
+            path: None,
+            tree: false,
+            want: None,
         }
         .load(&f.repo)
         .unwrap()
+    }
+
+    #[test]
+    fn blame_names_the_author_on_every_line_of_a_commit() {
+        let a = "a".repeat(40);
+        let text =
+            format!("{a} 1 1 2\nauthor Ada\nsummary one\nfilename f\n\tfirst\n{a} 2 2\n\tsecond\n");
+        let lines = parse_blame(&text);
+        assert_eq!(lines.len(), 2);
+        assert!(lines.iter().all(|l| l.who == "Ada" && l.oid == a));
+        assert_eq!(lines[1].text, "second");
     }
 
     #[test]
