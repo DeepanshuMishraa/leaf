@@ -622,6 +622,17 @@ impl Browser {
                     ) => {
                         if let Some(prompt) = &mut self.grid.prompt {
                             let text = prompt.text();
+                            // `left` and `right` reach these held with `ctrl`,
+                            // `alt` or `cmd` too, which move by a word or to
+                            // an end instead.
+                            let held =
+                                KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER;
+                            if matches!(key.code, KeyCode::Left | KeyCode::Right)
+                                && key.modifiers.intersects(held)
+                            {
+                                text.line_key(&key);
+                                return;
+                            }
                             match action {
                                 Input::Backspace => text.backspace(),
                                 Input::Delete => text.delete(),
@@ -1380,6 +1391,28 @@ mod tests {
         tap(&mut app, KeyCode::Left, none);
         tap(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
         assert_eq!(text(&mut app), "|y");
+    }
+
+    #[test]
+    fn ctrl_and_alt_arrows_in_the_find_prompt_move_by_word() {
+        let mut app = browser();
+        app.key(KeyEvent::from(KeyCode::Char('/')));
+        for c in "one two".chars() {
+            app.key(KeyEvent::from(KeyCode::Char(c)));
+        }
+        let text = |app: &mut Browser| app.grid.prompt.as_mut().unwrap().text().with_caret('|');
+        app.key(KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL));
+        assert_eq!(text(&mut app), "one |two");
+        app.key(KeyEvent::new(KeyCode::Left, KeyModifiers::ALT));
+        assert_eq!(text(&mut app), "|one two");
+        app.key(KeyEvent::new(KeyCode::Right, KeyModifiers::CONTROL));
+        assert_eq!(text(&mut app), "one| two");
+        app.key(KeyEvent::from(KeyCode::Left));
+        assert_eq!(
+            text(&mut app),
+            "on|e two",
+            "a plain arrow moves one character"
+        );
     }
 
     #[test]

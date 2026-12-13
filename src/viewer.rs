@@ -3133,14 +3133,11 @@ impl App {
             .max(widest.min(64) as u16 + 1)
             .min(area.width.saturating_sub(8));
         // The caret takes a cell of its own, which `width` already holds: it is one more than the widest line.
-        let question = wrap_question(&typed.with_caret('▏'), width as usize);
+        let (question, caret) =
+            wrap_question_at(&typed.with_caret('▏'), width as usize, typed.cursor());
         // The preview, the hint, two blank rows and the panel's own 4 rows take 8 rows.
         // When the question is taller than the rest, the lines up to the cursor's show.
         let rows = (area.height.saturating_sub(8) as usize).max(1);
-        let caret = question
-            .iter()
-            .position(|line| line.contains('▏'))
-            .unwrap_or(question.len().saturating_sub(1));
         let first = (caret + 1).saturating_sub(rows);
         let bold = Style::default().add_modifier(Modifier::BOLD);
         let mut lines = vec![
@@ -6084,22 +6081,41 @@ pub(crate) fn run(
     result.map(|()| app.go.take())
 }
 
+#[cfg(test)]
+fn wrap_question(text: &str, width: usize) -> Vec<String> {
+    wrap_question_at(text, width, usize::MAX).0
+}
+
 /// Breaks a question at its line breaks, then at the last space that fits in
 /// `width` cells. A word wider than that breaks where it must. A typed space
-/// stays, so the cursor stays after it.
-fn wrap_question(text: &str, width: usize) -> Vec<String> {
+/// stays, so the cursor stays after it. Also says which line holds
+/// character `mark` of `text`.
+fn wrap_question_at(text: &str, width: usize, mark: usize) -> (Vec<String>, usize) {
     let width = width.max(1);
     let mut lines = Vec::new();
+    let mut marked = 0;
+    // Where each character of `line` came from in `text`.
+    let mut from: Vec<usize> = Vec::new();
+    let mut push = |lines: &mut Vec<String>, line: String, from: &[usize]| {
+        if from.contains(&mark) {
+            marked = lines.len();
+        }
+        lines.push(line);
+    };
+    let mut at = 0;
     for paragraph in text.split('\n') {
         let mut line = String::new();
         let mut used = 0;
+        from.clear();
         for ch in paragraph.chars() {
             let cells = ch.width().unwrap_or(0);
             if used + cells > width && !line.is_empty() {
                 // A space that doesn't fit is where the line breaks.
                 if ch == ' ' {
-                    lines.push(std::mem::take(&mut line));
+                    push(&mut lines, std::mem::take(&mut line), &from);
+                    from.clear();
                     used = 0;
+                    at += 1;
                     continue;
                 }
                 // The word being typed moves down whole when a space comes before it.
@@ -6107,15 +6123,21 @@ fn wrap_question(text: &str, width: usize) -> Vec<String> {
                     Some(space) if space + 1 < line.len() => line.split_off(space + 1),
                     _ => String::new(),
                 };
-                lines.push(std::mem::replace(&mut line, carried));
+                let carried_from = from.split_off(from.len() - carried.chars().count());
+                push(&mut lines, std::mem::replace(&mut line, carried), &from);
+                from = carried_from;
                 used = line.width();
             }
             line.push(ch);
+            from.push(at);
             used += cells;
+            at += 1;
         }
-        lines.push(line);
+        push(&mut lines, line, &from);
+        // The `\n` after the paragraph.
+        at += 1;
     }
-    lines
+    (lines, marked)
 }
 
 #[cfg(test)]
@@ -10624,6 +10646,21 @@ mod tests {
         let shown = ask(&mut screen, &question);
         assert!(shown.contains("zebra▏"), "{shown}");
         assert!(shown.contains("enter ask"), "{shown}");
+    }
+
+    #[test]
+    fn a_typed_caret_character_does_not_hide_the_real_cursor() {
+        let mut screen = Screen::new(book(&["Body text."]), 60, 12, ViewerOptions::default());
+        let shown = ask(&mut screen, "▏\na\nb\nc\nd");
+        assert!(shown.contains("d▏"), "{shown}");
+    }
+
+    #[test]
+    fn the_wrapped_question_names_the_line_that_holds_a_character() {
+        let text = "one two three";
+        assert_eq!(wrap_question_at(text, 8, 0).1, 0);
+        assert_eq!(wrap_question_at(text, 8, 9).1, 1, "three moved down");
+        assert_eq!(wrap_question_at("ab\ncd", 20, 3).1, 1);
     }
 
     #[test]

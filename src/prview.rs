@@ -3624,10 +3624,13 @@ fn footer(f: &mut Frame, page: &Page, area: Rect, x: u16, width: u16, keys: &Key
             let mut body: String = text[..*cursor].iter().collect();
             body.push('▏');
             body.extend(&text[*cursor..]);
-            for line in wrap(&body, width as usize) {
+            let (wrapped, caret) = wrap_at(&body, width as usize, *cursor);
+            let caret = lines.len() + caret;
+            for line in wrapped {
                 lines.push(Line::from(line));
             }
-            let skip = lines.len().saturating_sub(height as usize);
+            // The last rows show, unless the cursor is above them.
+            let skip = lines.len().saturating_sub(height as usize).min(caret);
             let rect = Rect::new(x, top.saturating_sub(1), width, height + 1);
             f.render_widget(Clear, rect);
             f.render_widget(
@@ -3899,12 +3902,22 @@ fn draw_help(
 
 /// Word-wraps `text` to `width` columns, keeping its own line breaks.
 fn wrap(text: &str, width: usize) -> Vec<String> {
+    wrap_at(text, width, usize::MAX).0
+}
+
+/// `wrap`, and the row that holds character `mark` of `text`.
+fn wrap_at(text: &str, width: usize, mark: usize) -> (Vec<String>, usize) {
     let width = width.max(1);
     let mut out = Vec::new();
+    let (mut at, mut marked) = (0, 0);
     for paragraph in text.split('\n') {
         let mut line = String::new();
         let mut used = 0;
-        for word in paragraph.split(' ') {
+        for (n, word) in paragraph.split(' ').enumerate() {
+            if n > 0 {
+                // The space before this word.
+                at += 1;
+            }
             let w = word.width();
             if used > 0 && used + 1 + w > width {
                 out.push(std::mem::take(&mut line));
@@ -3921,13 +3934,19 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
                     out.push(std::mem::take(&mut line));
                     used = 0;
                 }
+                if at == mark {
+                    marked = out.len();
+                }
                 line.push(c);
                 used += cw;
+                at += 1;
             }
         }
         out.push(line);
+        // The `\n` after the paragraph.
+        at += 1;
     }
-    out
+    (out, marked)
 }
 
 /// A label in the summary's left column, then its value.
@@ -5815,6 +5834,59 @@ mod tests {
             *refused = empty_comment("", false);
         }
         assert!(draw(&page).contains("Can't post an empty comment"));
+    }
+
+    #[test]
+    fn a_long_comment_keeps_the_cursor_row_on_screen() {
+        let draw = |page: &Page| {
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 24))
+                .expect("test terminal");
+            terminal
+                .draw(|f| footer(f, page, f.area(), 0, 40, &Keymap::default()))
+                .expect("draws");
+            let buffer = terminal.backend().buffer();
+            (0..buffer.area.height)
+                .map(|y| {
+                    (0..buffer.area.width)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                        + "\n"
+                })
+                .collect::<String>()
+        };
+        let text: Vec<char> = (1..=12)
+            .map(|n| format!("line{n}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .chars()
+            .collect();
+        let mut page = Page::new(
+            PrRef {
+                repo: "o/r".into(),
+                number: 1,
+                instance: None,
+            },
+            Kind::Pull,
+            Load::Loading,
+        );
+        page.mode = Mode::Compose {
+            cursor: text.len(),
+            text,
+            reply: None,
+            refused: None,
+        };
+        assert!(draw(&page).contains("line12▏"), "at the end");
+        if let Mode::Compose { cursor, .. } = &mut page.mode {
+            *cursor = 0;
+        }
+        assert!(draw(&page).contains("▏line1"), "at the start");
+    }
+
+    #[test]
+    fn wrapping_names_the_row_that_holds_a_character() {
+        assert_eq!(wrap_at("one two three", 8, 0).1, 0);
+        assert_eq!(wrap_at("one two three", 8, 8).1, 1);
+        assert_eq!(wrap_at("ab\ncd", 20, 3).1, 1);
     }
 
     #[test]

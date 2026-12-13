@@ -516,11 +516,7 @@ impl Panel {
         if rows.last().is_some_and(|row| row.width() == field) {
             rows.push(String::new());
         }
-        let mut before = wrap(&self.typed.shown(usize::MAX).0, field);
-        if before.last().is_some_and(|row| row.width() == field) {
-            before.push(String::new());
-        }
-        let cursor_at = before.len() - 1;
+        let (cursor_at, cursor_col) = caret(&self.typed.text(), field, self.typed.cursor());
         let first = (cursor_at + 1).saturating_sub(room);
         let mut lines: Vec<Line> = Vec::new();
         for (index, row) in rows.iter().enumerate().skip(first) {
@@ -537,7 +533,7 @@ impl Panel {
             line.push_span(Span::styled("Ask about this element", dim));
         }
         let cursor_row = (cursor_at - first) as u16;
-        let cursor_col = before.last().map_or(0, |row| row.width()) + PROMPT.width();
+        let cursor_col = cursor_col + PROMPT.width();
         frame.render_widget(
             Paragraph::new(lines),
             Rect::new(inner.x, y, inner.width, room as u16),
@@ -570,6 +566,29 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     rows
 }
 
+/// The row and column of the caret before character `cursor` in
+/// `wrap(text, width)`. Before a character that doesn't fit on its row the
+/// caret starts the next row, and after a full last row it starts a new one.
+fn caret(text: &str, width: usize, cursor: usize) -> (usize, usize) {
+    let (mut row, mut used) = (0, 0);
+    for (at, c) in text.chars().enumerate() {
+        let size = c.width().unwrap_or(0);
+        if used + size > width && used > 0 {
+            row += 1;
+            used = 0;
+        }
+        if at == cursor {
+            return (row, used);
+        }
+        used += size;
+    }
+    if used >= width && used > 0 {
+        (row + 1, 0)
+    } else {
+        (row, used)
+    }
+}
+
 /// The start of `text` that fits in `width` columns.
 fn truncate(text: &str, width: usize) -> String {
     let mut used = 0;
@@ -590,6 +609,16 @@ mod tests {
         assert_eq!(wrap("", 4), vec![""]);
         assert_eq!(wrap("abcdefghij", 4), vec!["abcd", "efgh", "ij"]);
         assert_eq!(wrap("界界界", 4), vec!["界界", "界"]);
+    }
+
+    #[test]
+    fn the_caret_follows_the_wrap_of_the_whole_text() {
+        let text = format!("{}界", "a".repeat(17));
+        assert_eq!(caret(&text, 18, 17), (1, 0), "界 starts the next row");
+        assert_eq!(caret(&"a".repeat(18), 18, 17), (0, 17), "a fits");
+        assert_eq!(caret(&"a".repeat(18), 18, 18), (1, 0), "a full row");
+        assert_eq!(caret("ab", 18, 1), (0, 1));
+        assert_eq!(caret("", 18, 0), (0, 0));
     }
 
     #[test]

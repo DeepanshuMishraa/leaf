@@ -84,7 +84,8 @@ pub fn draw(f: &mut Frame, view: &View) {
     // The field: what's typed in bold after its folder, else a hint.
     let (folder, filter) = field_parts(&view.typed.text(), view.here);
     let (before, after) = view.typed.shown(usize::MAX);
-    let spans = if filter.is_empty() && folder.is_empty() {
+    // The folder hides only while the cursor is after it.
+    let spans = if filter.is_empty() && folder.is_empty() && after.is_empty() {
         vec![
             Span::styled("▏", bold),
             Span::styled("Search, or type a path or link", dim),
@@ -349,6 +350,38 @@ mod tests {
             describe(&recent("https://example.com/essay"), here).0,
             "example.com/essay"
         );
+    }
+
+    #[test]
+    fn the_folder_shows_when_the_cursor_moves_into_it() {
+        let here = Path::new("/home/a/docs");
+        let mut typed = TextBox::with("/home/a/docs/");
+        let usage = HashMap::new();
+        let field = |typed: &TextBox| {
+            let view = View {
+                name: "",
+                usage: &usage,
+                typed,
+                here,
+                entries: &[],
+                selected: 0,
+            };
+            let backend = ratatui::backend::TestBackend::new(80, 24);
+            let mut terminal = ratatui::Terminal::new(backend).expect("a test terminal");
+            terminal.draw(|f| draw(f, &view)).expect("drawn");
+            let buffer = terminal.backend().buffer().clone();
+            (0..buffer.area.height)
+                .map(|y| {
+                    (0..buffer.area.width)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .find(|row| row.contains('▏'))
+                .expect("the field has a caret")
+        };
+        assert!(field(&typed).contains("▏Search"), "at the end");
+        typed.jump_start();
+        assert!(field(&typed).contains("▏/home/a/docs/"), "at the start");
     }
 
     #[test]

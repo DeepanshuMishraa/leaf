@@ -16,6 +16,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use std::cell::Cell;
 
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthChar;
 
 /// What a key did to the box.
@@ -63,8 +64,25 @@ impl TextBox {
         }
     }
 
+    /// A box holding `text` exactly as given, `\r` included, with the cursor
+    /// at its end. For a value read from a file, such as a quoted CSV cell,
+    /// that must come back unchanged when the person saves without editing.
+    pub fn exact(text: &str) -> Self {
+        let text: Vec<char> = text.chars().collect();
+        TextBox {
+            cursor: text.len(),
+            text,
+            drawn_width: Cell::new(0),
+        }
+    }
+
     pub fn text(&self) -> String {
         self.text.iter().collect()
+    }
+
+    /// The number of characters before the cursor.
+    pub fn cursor(&self) -> usize {
+        self.cursor
     }
 
     pub fn is_empty(&self) -> bool {
@@ -374,13 +392,19 @@ impl TextBox {
             .take(rows)
             .map(|(at, &(start, end))| {
                 let mut spans: Vec<Span<'static>> = Vec::new();
-                for (ch_at, ch) in self.text[start..end].iter().enumerate() {
-                    let style = if start + ch_at == self.cursor {
+                // Each grapheme cluster stays in one span: ratatui drops a
+                // span holding only a combining mark or a joiner.
+                let row: String = self.text[start..end].iter().collect();
+                let mut char_at = start;
+                for cluster in row.graphemes(true) {
+                    let len = cluster.chars().count();
+                    let style = if (char_at..char_at + len).contains(&self.cursor) {
                         cursor
                     } else {
                         Style::new()
                     };
-                    spans.push(Span::styled(ch.to_string(), style));
+                    spans.push(Span::styled(cluster.to_owned(), style));
+                    char_at += len;
                 }
                 if at == cursor_line && self.cursor == end {
                     spans.push(Span::styled(" ", cursor));
@@ -696,6 +720,33 @@ mod tests {
         assert_eq!(text.with_caret('|'), "abcdefghij|");
         text.key(&press(KeyCode::Up, KeyModifiers::NONE));
         assert_eq!(text.with_caret('|'), "abcdef|ghij");
+    }
+
+    #[test]
+    fn combining_accents_and_joined_emoji_are_drawn_whole_and_keep_the_text() {
+        let typed = "e\u{301}x\u{1F469}\u{200D}\u{1F4BB}";
+        let mut text = TextBox::with(typed);
+        text.jump_start();
+        let lines = text.lines(20, 1);
+        let drawn: Vec<&str> = lines[0]
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert_eq!(drawn, ["e\u{301}", "x", "\u{1F469}\u{200D}\u{1F4BB}"]);
+        assert!(
+            lines[0].spans[0]
+                .style
+                .add_modifier
+                .contains(Modifier::REVERSED)
+        );
+        assert_eq!(text.text(), typed);
+    }
+
+    #[test]
+    fn an_exact_box_keeps_carriage_returns() {
+        assert_eq!(TextBox::exact("ab\r\ncd\r").text(), "ab\r\ncd\r");
+        assert_eq!(TextBox::with("ab\r\ncd").text(), "ab\ncd");
     }
 
     #[test]

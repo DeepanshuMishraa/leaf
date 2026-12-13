@@ -1008,7 +1008,7 @@ impl App {
         };
         match action {
             A::Edit => {
-                self.prompt = Some(Prompt::Edit(TextBox::from(tab.cell(tab.cursor))));
+                self.prompt = Some(Prompt::Edit(TextBox::exact(tab.cell(tab.cursor))));
             }
             A::Clear => {
                 self.record();
@@ -2371,6 +2371,17 @@ mod tests {
             assert_eq!(text.text(), "Xab\ncdY");
             std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
         }
+    }
+
+    #[test]
+    fn editing_a_cell_and_pressing_enter_keeps_its_carriage_returns() {
+        let (mut app, path) = csv_app("carriage", "x,y\n\"ab\rcd\r\nef\",z\n");
+        let before = app.tabs[0].cell(Pos { row: 1, col: 0 }).to_owned();
+        assert!(before.contains('\r'), "{before:?}");
+        press(&mut app, "je");
+        tap(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.tabs[0].cell(Pos { row: 1, col: 0 }), before);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
