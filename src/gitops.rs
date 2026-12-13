@@ -48,6 +48,8 @@ impl Checkout {
 enum Program {
     Git,
     Clove,
+    /// Two Git commands in a row, through `sh`.
+    Shell,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -347,7 +349,7 @@ impl Plan {
                     dest.trim_start_matches("refs/heads/")
                 )
             }
-            Pick | Revert | Interactive => {
+            Pick | Revert | Interactive if action != Pick || input.trim().is_empty() => {
                 let Some(Item::Commit { oid, subject, .. }) = item else {
                     return fail("Select a commit in History first.");
                 };
@@ -400,6 +402,138 @@ impl Plan {
                 add(&step.args.iter().map(String::as_str).collect::<Vec<_>>());
                 env.push(("GIT_REFLOG_ACTION".into(), step.reflog));
                 step.effect
+            }
+            Squash | FixupCommit | DropCommit if input.split_whitespace().count() > 1 => {
+                // A range from the list, newest first.
+                let oids: Vec<&str> = input.split_whitespace().collect();
+                let oldest = oids[oids.len() - 1];
+                let base = rebase_base(repo, oldest, DropCommit)?;
+                for oid in &oids {
+                    if repo
+                        .read(&["merge-base", "--is-ancestor", oid, "HEAD"])
+                        .is_err()
+                    {
+                        return fail("Select commits on the current branch.");
+                    }
+                }
+                let (verb, rest) = match action {
+                    DropCommit => ("drop", &oids[..]),
+                    Squash => ("squash", &oids[..oids.len() - 1]),
+                    _ => ("fixup", &oids[..oids.len() - 1]),
+                };
+                add(&["rebase", "-i", "--autostash"]);
+                add(&[base.as_deref().unwrap_or("--root")]);
+                env.push(("GIT_SEQUENCE_EDITOR".into(), editor("todo")?));
+                env.push(("LEAF_GIT_TODO".into(), format!("{verb} {}", rest.join(","))));
+                env.push(("GIT_EDITOR".into(), "true".into()));
+                let count = oids.len();
+                match action {
+                    DropCommit => format!(
+                        "Remove {count} commits and their changes from {}. z undoes it.",
+                        basis.name()
+                    ),
+                    Squash => format!(
+                        "Squash {count} commits into the oldest of them, keeping every message."
+                    ),
+                    _ => format!(
+                        "Squash {count} commits into the oldest of them, keeping only its message."
+                    ),
+                }
+            }
+            Pick | PasteCommits if !input.trim().is_empty() => {
+                // Oldest first, so they apply in their order.
+                let oids: Vec<&str> = input.split_whitespace().collect();
+                add(&["cherry-pick"]);
+                add(&oids);
+                let count = oids.len();
+                let noun = if count == 1 { "commit" } else { "commits" };
+                format!("Apply {count} {noun} on top of {}.", basis.name())
+            }
+            PasteCommits => return fail("Copy commits first: select them in History and press C."),
+            AmendInto => {
+                let (oid, subject) = commit(item)?;
+                let target = format!("{}  {subject}", short(oid));
+                if status.staged().next().is_none() {
+                    return fail("Stage the changes to put into this commit first.");
+                }
+                if basis.head.as_deref() == Some(oid.as_str()) {
+                    add(&["commit", "--amend", "--no-edit", "--no-verify"]);
+                    format!("Add the staged changes to {target}.")
+                } else {
+                    let base = rebase_base(repo, oid, DropCommit)?;
+                    program = Program::Shell;
+                    add(&[
+                        "-c",
+                        "git commit -q --no-verify --fixup=\"$1\" && GIT_SEQUENCE_EDITOR=: git rebase -q -i --autosquash --autostash \"$2\"",
+                        "sh",
+                        oid,
+                        base.as_deref().unwrap_or("--root"),
+                    ]);
+                    format!(
+                        "Add the staged changes to {target}. This rewrites the commits after it."
+                    )
+                }
+            }
+            BisectBad | BisectGood | BisectSkip => {
+                let (oid, subject) = commit(item)?;
+                let target = format!("{}  {subject}", short(oid));
+                let bisecting = repo.dir.join("BISECT_LOG").exists();
+                match (action, bisecting) {
+                    (BisectBad, false) => {
+                        add(&["bisect", "start", oid]);
+                        format!(
+                            "Start a bisect with {target} as the first commit with the bug. Then mark a commit without it as good."
+                        )
+                    }
+                    (_, false) => {
+                        return fail(
+                            "Mark a commit that has the bug first: find bisect bad under :.",
+                        );
+                    }
+                    (BisectBad, true) => {
+                        add(&["bisect", "bad", oid]);
+                        format!("Mark {target} as having the bug.")
+                    }
+                    (BisectGood, true) => {
+                        add(&["bisect", "good", oid]);
+                        format!("Mark {target} as free of the bug.")
+                    }
+                    _ => {
+                        add(&["bisect", "skip", oid]);
+                        format!("Skip {target}.")
+                    }
+                }
+            }
+            BisectReset => {
+                if !repo.dir.join("BISECT_LOG").exists() {
+                    return fail("No bisect is running in this worktree.");
+                }
+                add(&["bisect", "reset"]);
+                "Stop bisecting and return to the branch you started on.".into()
+            }
+            RemoveTree => {
+                let Some(Item::Tree(tree)) = item else {
+                    return fail("Select a worktree in Worktrees first.");
+                };
+                if tree.root == repo.root {
+                    return fail(
+                        "Leaf is showing this worktree. Open another one with enter first.",
+                    );
+                }
+                let path = tree.root.to_string_lossy().into_owned();
+                add(&["worktree", "remove", &path]);
+                format!(
+                    "Remove the worktree at {}. Its branch stays. Git refuses if it has uncommitted changes.",
+                    path_label(&tree.root)
+                )
+            }
+            UpdateSubmodule => {
+                let Some(Item::Submodule { path, .. }) = item else {
+                    return fail("Select a submodule in Worktrees first.");
+                };
+                let name = path.to_string_lossy().into_owned();
+                add(&["submodule", "update", "--init", "--recursive", "--", &name]);
+                format!("Check out the recorded commit in {}.", path_label(path))
             }
             Reword | Squash | FixupCommit | DropCommit | MoveUp | MoveDown | EditCommit => {
                 let (oid, subject) = commit(item)?;
@@ -676,6 +810,7 @@ impl Plan {
         let program = match self.program {
             Program::Git => "git",
             Program::Clove => "clove",
+            Program::Shell => "sh",
         };
         let args = self
             .args
@@ -733,6 +868,13 @@ impl Plan {
                 | Action::ResetSoft
                 | Action::Undo
                 | Action::Redo
+                | Action::PasteCommits
+                | Action::AmendInto
+                | Action::BisectBad
+                | Action::BisectGood
+                | Action::BisectSkip
+                | Action::BisectReset
+                | Action::UpdateSubmodule
         )
     }
 
@@ -776,6 +918,12 @@ impl Plan {
             Action::AddRemote => "added the remote".into(),
             Action::ForcePush => format!("force pushed {}", self.basis.name()),
             Action::StashStaged | Action::StashFile => "stashed".into(),
+            Action::PasteCommits => "pasted the commits".into(),
+            Action::AmendInto => "amended the commit · z undoes it".into(),
+            Action::BisectBad | Action::BisectGood | Action::BisectSkip => "marked".into(),
+            Action::BisectReset => "stopped bisecting".into(),
+            Action::RemoveTree => "removed the worktree".into(),
+            Action::UpdateSubmodule => "updated the submodule".into(),
             _ => self.action.description().to_owned(),
         }
     }
@@ -793,8 +941,12 @@ impl Plan {
         let done = self.done();
         let mut command = match self.program {
             Program::Git => repo.command(),
-            Program::Clove => {
-                let mut cmd = Command::new("clove");
+            Program::Clove | Program::Shell => {
+                let mut cmd = Command::new(if self.program == Program::Clove {
+                    "clove"
+                } else {
+                    "sh"
+                });
                 cmd.current_dir(&repo.root);
                 cmd
             }
@@ -839,6 +991,16 @@ impl Plan {
                 output.status,
                 label_lines(&said)
             ));
+        }
+        if matches!(
+            self.action,
+            Action::BisectBad | Action::BisectGood | Action::BisectSkip
+        ) {
+            // Git says how many steps are left, or which commit it found.
+            let said = String::from_utf8_lossy(&output.stdout);
+            if let Some(line) = said.lines().find(|l| !l.trim().is_empty()) {
+                return Ok(label(line));
+            }
         }
         Ok(done)
     }
@@ -944,6 +1106,106 @@ pub fn keep(text: &str, keep: Keep, line: Option<usize>) -> Option<String> {
         out.push_str(&block);
     }
     changed.then_some(out)
+}
+
+/// Moves part of a commit out of it and into the staged changes. `patch` is
+/// that part as the commit made it, built so it also applies in reverse to
+/// the commit's tree. The commit is rebuilt without it, the commits after
+/// it are replayed, and the part is staged.
+pub fn uncommit(repo: &Checkout, basis: &Basis, oid: &str, patch: &[u8]) -> Result<String> {
+    let _lock = repo.write_lock()?;
+    let status = repo.check(basis)?;
+    if basis.operation.is_some() || status.conflicts() {
+        return fail("Finish the current Git operation first.");
+    }
+    let head = head(basis)?.to_owned();
+    if repo
+        .read(&["merge-base", "--is-ancestor", oid, "HEAD"])
+        .is_err()
+    {
+        return fail("Select a commit on the current branch.");
+    }
+    let newest = head == oid;
+    if !newest && status.staged().next().is_some() {
+        return fail(
+            "Commit or unstage the staged changes first, so they stay apart from the lines you move.",
+        );
+    }
+    let saved = repo.dir.join("leaf-uncommit.patch");
+    std::fs::write(&saved, patch)
+        .map_err(|e| Failed::Message(format!("Couldn't save the patch ({e}). Nothing changed.")))?;
+    // Rebuild the commit's tree without the part, in a scratch index.
+    let index = repo.dir.join("leaf-uncommit.index");
+    let scratch = |args: &[&str]| -> Result<String> {
+        let out = repo
+            .command()
+            .env("GIT_INDEX_FILE", &index)
+            .args(args)
+            .output()
+            .map_err(|source| Failed::Start {
+                action: "rebuild the commit".into(),
+                source,
+            })?;
+        if !out.status.success() {
+            return fail(format!(
+                "Couldn't take the lines out of the commit; it is unchanged.\n\n{}",
+                label_lines(String::from_utf8_lossy(&out.stderr).trim())
+            ));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    };
+    scratch(&["read-tree", oid])?;
+    let saved_path = saved.to_string_lossy().into_owned();
+    scratch(&["apply", "--cached", "--reverse", &saved_path])?;
+    let tree = scratch(&["write-tree"])?;
+    let _ = std::fs::remove_file(&index);
+    let parents = repo.text(&["show", "-s", "--format=%P", oid])?;
+    let who = repo.text(&[
+        "show",
+        "-s",
+        "--format=%an%x00%ae%x00%ad",
+        "--date=raw",
+        oid,
+    ])?;
+    let message = repo.text(&["show", "-s", "--format=%B", oid])?;
+    let mut fields = who.split('\0');
+    let mut make = repo.command();
+    make.args(["commit-tree", &tree, "-m", &message]);
+    for parent in parents.split_whitespace() {
+        make.args(["-p", parent]);
+    }
+    for var in ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE"] {
+        make.env(var, fields.next().unwrap_or_default());
+    }
+    let out = make.output().map_err(|source| Failed::Start {
+        action: "rebuild the commit".into(),
+        source,
+    })?;
+    if !out.status.success() {
+        return fail(format!(
+            "Couldn't rebuild the commit; it is unchanged.\n\n{}",
+            label_lines(String::from_utf8_lossy(&out.stderr).trim())
+        ));
+    }
+    let rebuilt = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if newest {
+        // The index and working files keep the lines, so they show as staged.
+        repo.write(&["reset", "--soft", &rebuilt], &[])?;
+    } else {
+        repo.write(&["rebase", "--autostash", "--onto", &rebuilt, oid], &[])
+            .map_err(|e| Failed::Message(format!(
+                "Later commits change the same lines, so the rebase stopped. Resolve the conflicts and continue from :, then stage the lines with `git apply --index {}`.\n\n{e}",
+                path_label(&saved)
+            )))?;
+        repo.write(&["apply", "--index", &saved_path], &[]).map_err(|e| {
+            Failed::Message(format!(
+                "The lines left the commit, but your working files changed them too. Stage them by hand with `git apply --index --3way {}`.\n\n{e}",
+                path_label(&saved)
+            ))
+        })?;
+    }
+    let _ = std::fs::remove_file(&saved);
+    Ok("moved the lines out · they're staged · z undoes it".into())
 }
 
 /// Whether a file's text still has conflict markers.
@@ -1117,27 +1379,29 @@ impl Step {
 /// `LEAF_GIT_TODO` holds the verb and the commit, such as `drop 1a2b…`.
 pub fn edit_todo(path: &std::path::Path) -> std::result::Result<(), String> {
     let order = std::env::var("LEAF_GIT_TODO").map_err(|_| "LEAF_GIT_TODO isn't set")?;
-    let (verb, oid) = order
+    let (verb, oids) = order
         .split_once(' ')
         .ok_or("LEAF_GIT_TODO needs a verb and a commit")?;
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
-    let at = lines
-        .iter()
-        .position(|line| {
-            let mut words = line.split_whitespace();
-            matches!(words.next(), Some("pick" | "p"))
-                && words
-                    .next()
-                    .is_some_and(|id| id.len() >= 4 && oid.starts_with(id))
-        })
-        .ok_or("The commit isn't in the rebase plan")?;
-    let rest = lines[at].split_once(' ').map_or("", |(_, r)| r).to_owned();
-    match verb {
-        "up" if at + 1 < lines.len() => lines.swap(at, at + 1),
-        "down" if at > 0 => lines.swap(at, at - 1),
-        "reword" | "squash" | "fixup" | "drop" | "edit" => lines[at] = format!("{verb} {rest}"),
-        _ => return Err(format!("Can't {verb} here")),
+    for oid in oids.split(',') {
+        let at = lines
+            .iter()
+            .position(|line| {
+                let mut words = line.split_whitespace();
+                matches!(words.next(), Some("pick" | "p"))
+                    && words
+                        .next()
+                        .is_some_and(|id| id.len() >= 4 && oid.starts_with(id))
+            })
+            .ok_or("The commit isn't in the rebase plan")?;
+        let rest = lines[at].split_once(' ').map_or("", |(_, r)| r).to_owned();
+        match verb {
+            "up" if at + 1 < lines.len() => lines.swap(at, at + 1),
+            "down" if at > 0 => lines.swap(at, at - 1),
+            "reword" | "squash" | "fixup" | "drop" | "edit" => lines[at] = format!("{verb} {rest}"),
+            _ => return Err(format!("Can't {verb} here")),
+        }
     }
     std::fs::write(path, lines.join("\n") + "\n").map_err(|e| e.to_string())
 }
@@ -1190,6 +1454,8 @@ mod tests {
             path: None,
             tree: false,
             want: None,
+            rev: None,
+            compare: None,
         };
         let page = request.load(&f.repo).unwrap();
         Plan::prepare(&f.repo, &page.status, action, page.items.first(), input).unwrap()
@@ -1288,6 +1554,68 @@ mod tests {
         assert_eq!(both, "a\nours 1\ntheirs 1\nb\ntheirs 2\n");
         assert!(!has_markers(&both));
         assert_eq!(keep(CONFLICTS, Keep::Ours, Some(7)), None);
+    }
+
+    #[test]
+    fn uncommit_moves_one_hunk_of_an_older_commit_into_the_staged_changes() {
+        let f = Fixture::new();
+        let lines: Vec<String> = (1..=12).map(|n| format!("line {n}\n")).collect();
+        f.base(&lines.concat());
+        let mut edited = lines.clone();
+        edited[1] = "two\n".into();
+        edited[10] = "eleven\n".into();
+        f.file("file", &edited.concat());
+        f.git(&["commit", "-qam", "Edit"]);
+        let edit = f.git(&["rev-parse", "HEAD"]);
+        f.file("later", "x\n");
+        f.git(&["add", "later"]);
+        f.git(&["commit", "-qm", "Later"]);
+        let raw = f.git(&["show", "--format=", &edit]) + "\n";
+        let diff = crate::diff::Diff::parse(raw);
+        let text = diff.file_patch(0).unwrap();
+        let patch = crate::gitpatch::partial(text, &crate::gitpatch::Unit::Hunk(0), true).unwrap();
+        let basis = f.repo.status().unwrap().basis;
+        uncommit(&f.repo, &basis, &edit, &patch).unwrap();
+        assert_eq!(f.git(&["log", "--format=%s"]), "Later\nEdit\nBase");
+        let kept = f.git(&["show", "--format=", "HEAD~1"]);
+        assert!(kept.contains("+eleven") && !kept.contains("+two"), "{kept}");
+        let staged = f.git(&["diff", "--cached"]);
+        assert!(
+            staged.contains("+two") && !staged.contains("eleven"),
+            "{staged}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(f.repo.root.join("file")).unwrap(),
+            edited.concat()
+        );
+    }
+
+    #[test]
+    fn a_range_drops_every_commit_in_it() {
+        let f = Fixture::new();
+        f.base("a\n");
+        for name in ["one", "two", "three"] {
+            f.file(name, "x\n");
+            f.git(&["add", name]);
+            f.git(&["commit", "-qm", name]);
+        }
+        let two = f.git(&["rev-parse", "HEAD~1"]);
+        let three = f.git(&["rev-parse", "HEAD"]);
+        let status = f.repo.status().unwrap();
+        let plan = Plan::prepare(
+            &f.repo,
+            &status,
+            Action::DropCommit,
+            None,
+            &format!("{three} {two}"),
+        )
+        .unwrap();
+        assert!(plan.effect.contains("Remove 2 commits"), "{}", plan.effect);
+        assert!(
+            plan.env
+                .iter()
+                .any(|(k, v)| k == "LEAF_GIT_TODO" && v == &format!("drop {three},{two}"))
+        );
     }
 
     #[test]
