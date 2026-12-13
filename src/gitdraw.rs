@@ -82,7 +82,8 @@ fn hints(pairs: &[(String, &str)], room: usize) -> Vec<Span<'static>> {
             continue;
         }
         let size = key.width() + 1 + action.width() + 3;
-        if used + size > room {
+        // The last pair needs no gap after it.
+        if used + size - 3 > room {
             break;
         }
         used += size;
@@ -170,15 +171,25 @@ fn path_spans(path: &str, style: Style) -> Vec<Span<'static>> {
     }
 }
 fn section_name(item: &Item) -> &'static str {
+    let side = |side| match side {
+        Side::Conflict => "conflicts",
+        Side::Work => "changes",
+        Side::New => "untracked",
+        Side::Index => "staged",
+    };
     match item {
-        Item::File(c) => match c.side {
-            Side::Conflict => "conflicts",
-            Side::Work => "changes",
-            Side::New => "untracked",
-            Side::Index => "staged",
-        },
+        Item::File(c) => side(c.side),
+        Item::Dir { side: s, .. } => side(*s),
         Item::Revision(_) => "edited since review",
+        // Reflog rows carry their selector, such as HEAD@{2}, as a ref.
+        Item::Commit { parents, refs, .. }
+            if parents.is_empty() && refs.first().is_some_and(|r| r.contains("@{")) =>
+        {
+            "reflog"
+        }
         Item::Commit { .. } => "history",
+        Item::Tag { .. } => "tags",
+        Item::Remote { .. } => "remotes",
         Item::Branch { remote: true, .. } => "remote",
         Item::Branch { .. } => "local",
         Item::Tree(_) => "worktrees",
@@ -196,7 +207,13 @@ fn tab_name(tab: Tab) -> &'static str {
         Tab::Stashes => "stashes",
         Tab::Groups => "proposals",
         Tab::Since => "since review",
+        Tab::Reflog => "reflog",
     }
+}
+
+/// How deep a path sits in the folder tree.
+fn depth(path: &std::path::Path) -> usize {
+    path.components().count().saturating_sub(1)
 }
 
 impl Workspace {
@@ -241,6 +258,7 @@ impl Workspace {
                     Some(Dialog::Report(title, text, offset)) => {
                         self.draw_text(f, &title.to_lowercase(), text, *offset, false)
                     }
+                    Some(Dialog::Blame(blame)) => self.draw_blame(f, blame),
                     _ => {}
                 }
             }
@@ -255,6 +273,13 @@ impl Workspace {
     fn draw_prompt(&self, f: &mut Frame, purpose: &Input, input: &TextBox) {
         let (title, placeholder) = match purpose {
             Input::Git(A::Stash) => ("stash".to_owned(), "message, optional"),
+            Input::Git(A::Reword) => ("reword".to_owned(), "commit message"),
+            Input::Git(A::Tag) => ("tag".to_owned(), "tag name, like v1.2.0"),
+            Input::Git(A::RenameBranch) => ("rename branch".to_owned(), "new branch name"),
+            Input::Git(A::AddRemote) => (
+                "add remote".to_owned(),
+                "name and URL, like origin git@github.com:you/repo.git",
+            ),
             Input::Git(A::NewTree) => {
                 ("new worktree".to_owned(), "branch name, like feature/retry")
             }
@@ -325,9 +350,12 @@ impl Workspace {
             Tab::Stashes,
             Tab::Groups,
             Tab::Since,
+            Tab::Reflog,
         ]
         .into_iter()
         .filter(|tab| *tab != Tab::Since || self.session.round.is_some())
+        // The reflog is a place to recover from; it shows only while open.
+        .filter(|tab| *tab != Tab::Reflog || self.tab == Tab::Reflog)
         .map(|tab| {
             let name = if tab == Tab::Since {
                 match self.revisions {
@@ -407,7 +435,7 @@ impl Workspace {
             area.height.saturating_sub(top + 1),
         );
         let wide = area.width >= 80;
-        let list = if wide && self.tab == Tab::History {
+        let list = if wide && matches!(self.tab, Tab::History | Tab::Reflog) {
             // Subjects need the room; the diff still fits beside them.
             (area.width * 9 / 20).clamp(40, 90)
         } else if wide {
@@ -492,6 +520,7 @@ impl Workspace {
                         Tab::Stashes => "no stashes",
                         Tab::Groups => "no proposals · ask an agent with : suggest",
                         Tab::Since => "no edits since the review",
+                        Tab::Reflog => "no reflog yet",
                     }
                 }
             });
@@ -539,15 +568,22 @@ impl Workspace {
                 let count = self
                     .items
                     .iter()
-                    .filter(|i| section_name(i) == section)
+                    .filter(|i| !matches!(i, Item::Dir { .. }) && section_name(i) == section)
                     .count();
-                f.render_widget(
-                    Line::from(vec![
-                        Span::styled(format!(" {section} "), fg(DIM).add_modifier(Modifier::BOLD)),
-                        Span::styled(count.to_string(), fg(DIM)),
-                    ]),
-                    row(area, y),
-                );
+                let mut head = vec![
+                    Span::styled(format!(" {section} "), fg(DIM).add_modifier(Modifier::BOLD)),
+                    Span::styled(count.to_string(), fg(DIM)),
+                ];
+                if section == "history"
+                    && let Some(path) = &self.path
+                {
+                    head.push(Span::styled(format!("  {}", path_label(path)), fg(ACCENT)));
+                    head.push(Span::styled(
+                        format!("  {} all", self.keys.first(A::Escape)),
+                        fg(DIM),
+                    ));
+                }
+                f.render_widget(Line::from(head), row(area, y));
                 y += 1;
                 if y >= area.height {
                     break;
@@ -579,9 +615,35 @@ impl Workspace {
                 marks.push_str(" ✓");
             }
             match item {
+                Item::File(c) if self.tree && !c.label().contains(" → ") => {
+                    spans.push(Span::raw("  ".repeat(depth(&c.path))));
+                    spans.push(Span::styled(format!("{} ", c.code), fg(code_color(c.code))));
+                    let name = c.path.file_name().map(|n| n.to_string_lossy());
+                    spans.push(Span::styled(
+                        label(name.as_deref().unwrap_or_default()),
+                        name_style,
+                    ));
+                }
                 Item::File(c) => {
                     spans.push(Span::styled(format!("{} ", c.code), fg(code_color(c.code))));
                     spans.extend(path_spans(&c.label(), name_style));
+                }
+                Item::Dir { path, .. } => {
+                    spans.push(Span::raw("  ".repeat(depth(path))));
+                    let name = path.file_name().map(|n| n.to_string_lossy());
+                    spans.push(Span::styled("▾ ", fg(DIM)));
+                    spans.push(Span::styled(
+                        format!("{}/", label(name.as_deref().unwrap_or_default())),
+                        if selected { name_style } else { fg(DIM) },
+                    ));
+                }
+                Item::Tag { name, subject, .. } => {
+                    spans.push(Span::styled(name.clone(), name_style));
+                    spans.push(Span::styled(format!("  {subject}"), fg(DIM)));
+                }
+                Item::Remote { name, url } => {
+                    spans.push(Span::styled(name.clone(), name_style));
+                    spans.push(Span::styled(format!("  {url}"), fg(DIM)));
                 }
                 Item::Left(rest) => {
                     let c = &rest.change;
@@ -622,6 +684,8 @@ impl Workspace {
                             (tag, fg(WARN))
                         } else if let Some(remote) = name.strip_prefix("refs/remotes/") {
                             (remote, fg(DIM))
+                        } else if name.contains("@{") {
+                            (name.as_str(), fg(DIM))
                         } else {
                             (
                                 name.strip_prefix("refs/heads/").unwrap_or(name),
@@ -782,9 +846,21 @@ impl Workspace {
         let hunk;
         match self.current() {
             Some(Item::File(change)) if change.side == Side::Conflict => {
-                pairs.push((k(A::ConflictSide), "compare sides"));
+                pairs.push((k(A::Ours), "ours"));
+                pairs.push((k(A::Theirs), "theirs"));
+                if in_patch {
+                    pairs.push((k(A::Both), "both"));
+                }
+                pairs.push((k(A::ConflictSide), "compare"));
                 pairs.push((k(A::Edit), "edit"));
-                pairs.push((k(A::Actions), "resolve"));
+            }
+            Some(Item::Dir { side, .. }) => {
+                let staged = *side == Side::Index;
+                pairs.push((k(A::Stage), if staged { "unstage" } else { "stage" }));
+                if !staged {
+                    pairs.push((k(A::Discard), "discard"));
+                }
+                pairs.push((k(A::Tree), "flat list"));
             }
             Some(Item::File(change)) => {
                 let staged = change.side == Side::Index;
@@ -808,7 +884,6 @@ impl Workspace {
                     pairs.push((k(A::Discard), "discard"));
                 }
                 pairs.push((k(A::Commit), "commit"));
-                pairs.push((k(A::Comment), "comment"));
                 if !self.session.notes.is_empty() {
                     pairs.push((k(A::Send), "send review"));
                 }
@@ -816,17 +891,42 @@ impl Workspace {
             Some(Item::Tree(_)) => pairs.push((k(A::Open), "open")),
             Some(Item::Revision(_) | Item::Left(_)) => pairs.push((k(A::Open), "go to change")),
             Some(Item::Group(_)) => pairs.push((k(A::Stage), "stage proposal")),
-            Some(Item::Branch { .. }) => {
-                pairs.push((k(A::Open), "diff"));
-                pairs.push((k(A::Actions), "switch · merge · rebase"));
+            Some(Item::Branch { remote, .. }) => {
+                pairs.push((k(A::Switch), "switch"));
+                pairs.push((k(A::DeleteBranch), "delete"));
+                if !*remote {
+                    pairs.push((k(A::RenameBranch), "rename"));
+                }
+                pairs.push((k(A::Upstream), "track"));
+                pairs.push((k(A::Actions), "merge · rebase"));
+            }
+            Some(Item::Tag { .. }) => {
+                pairs.push((k(A::Checkout), "check out"));
+                pairs.push((k(A::PushTag), "push"));
+                pairs.push((k(A::DeleteTag), "delete"));
+            }
+            Some(Item::Remote { .. }) => {
+                pairs.push((k(A::RemoveRemote), "remove"));
+                pairs.push((k(A::Actions), "add remote"));
             }
             Some(Item::Stash { .. }) => {
+                pairs.push((k(A::Apply), "apply"));
+                pairs.push((k(A::Pop), "pop"));
+                pairs.push((k(A::Drop), "drop"));
+            }
+            Some(Item::Commit { .. }) if self.tab == Tab::History && self.path.is_none() => {
                 pairs.push((k(A::Open), "diff"));
-                pairs.push((k(A::Actions), "apply · pop · drop"));
+                pairs.push((k(A::Reword), "reword"));
+                pairs.push((k(A::Squash), "squash"));
+                pairs.push((k(A::FixupCommit), "fixup"));
+                pairs.push((k(A::DropCommit), "drop"));
+                pairs.push((k(A::Undo), "undo"));
             }
             Some(Item::Commit { .. }) => {
                 pairs.push((k(A::Open), "diff"));
-                pairs.push((k(A::Actions), "pick · revert · rebase"));
+                pairs.push((k(A::Checkout), "check out"));
+                pairs.push((k(A::ResetTo), "reset here"));
+                pairs.push((k(A::BranchFrom), "branch"));
             }
             None => {
                 if self.tab == Tab::Changes {
@@ -837,7 +937,7 @@ impl Workspace {
         }
         if !matches!(
             self.current(),
-            Some(Item::Branch { .. } | Item::Stash { .. } | Item::Commit { .. })
+            Some(Item::Branch { .. } | Item::Remote { .. })
         ) {
             pairs.push((k(A::Actions), "actions"));
         }
@@ -848,6 +948,59 @@ impl Workspace {
         line.push(Span::raw(" ".repeat(pad)));
         line.extend(right);
         f.render_widget(Line::from(line), area);
+    }
+
+    fn draw_blame(&self, f: &mut Frame, blame: &Blame) {
+        let a = f.area();
+        let title = format!("blame · {}", path_label(&blame.path));
+        let area = panel(
+            f,
+            &title,
+            a.width.saturating_sub(4),
+            a.height.saturating_sub(2),
+        );
+        let height = area.height.saturating_sub(2) as usize;
+        let first = blame
+            .selected
+            .saturating_sub(height / 2)
+            .min(blame.lines.len().saturating_sub(height));
+        let number = blame.lines.len().to_string().len();
+        for (y, (index, line)) in blame
+            .lines
+            .iter()
+            .enumerate()
+            .skip(first)
+            .take(height)
+            .enumerate()
+        {
+            let selected = index == blame.selected;
+            // A run of lines from one commit names it once.
+            let repeat = index > first && blame.lines[index - 1].oid == line.oid;
+            let (oid, who) = if repeat && !selected {
+                (String::new(), String::new())
+            } else {
+                (
+                    line.oid.get(..7).unwrap_or(&line.oid).to_owned(),
+                    clip(&line.who, 14),
+                )
+            };
+            let spans = vec![
+                Span::styled(if selected { "▸ " } else { "  " }, fg(ACCENT)),
+                Span::styled(format!("{oid:7} "), fg(if selected { ACCENT } else { DIM })),
+                Span::styled(format!("{who:14} "), fg(DIM)),
+                Span::styled(format!("{:>number$}  ", index + 1), fg(DIM)),
+                Span::styled(
+                    line.text.clone(),
+                    if selected { bold() } else { Style::default() },
+                ),
+            ];
+            f.render_widget(Line::from(spans), row(area, y as u16));
+        }
+        let line = hints(
+            &[("enter".into(), "show commit"), ("esc".into(), "close")],
+            area.width.into(),
+        );
+        f.render_widget(Line::from(line), row(area, area.height.saturating_sub(1)));
     }
 
     fn draw_commit(&mut self, f: &mut Frame, area: Rect, c: &Composer) {

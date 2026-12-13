@@ -27,8 +27,8 @@ use crate::git::{
 use crate::gitagent::{self, Handoff};
 use crate::gitcommit::{Committed, Kind, Preview};
 use crate::gitkeys::GitAction as A;
-use crate::gitlist::{Conflict, Detail, Item, Page, Request, Source, Tab};
-use crate::gitops::{self, Plan};
+use crate::gitlist::{self, Blamed, Conflict, Detail, Item, Page, Request, Source, Tab};
+use crate::gitops::{self, Keep, Plan};
 use crate::gitpatch::{Live, Unit};
 use crate::gitreview::Round;
 use crate::keymap::{Action, Keymap};
@@ -55,6 +55,14 @@ enum Update {
 }
 
 type Receiver<T> = mpsc::Receiver<Result<T>>;
+
+/// Copies text to the clipboard through the terminal (OSC 52).
+fn clipboard(text: &str) -> Result<()> {
+    let encoded = base64::engine::general_purpose::STANDARD.encode(text);
+    write!(io::stdout(), "\x1b]52;c;{encoded}\x07")
+        .and_then(|_| io::stdout().flush())
+        .map_err(|e| Failed::Message(format!("Couldn't copy to the terminal clipboard ({e}).")))
+}
 
 fn worker<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Receiver<T> {
     let (tx, rx) = mpsc::sync_channel(1);
@@ -131,6 +139,9 @@ enum Task {
     /// A Git operation finished. The text says what it did.
     Done(String),
     Committed(Committed, Kind),
+    /// Git wanted a password or passphrase. Run it again in the terminal.
+    Terminal(Box<Plan>),
+    Blame(Box<Blame>),
 }
 
 struct Message {
@@ -149,6 +160,8 @@ enum Input {
 enum Confirm {
     Git(Plan),
     Discard(Live, Unit),
+    /// Discard a folder's working edits, or delete its untracked files.
+    Folder(Side, PathBuf),
     Resolve(Live),
     Group,
     Send(Box<Message>, agent::Agent),
@@ -177,6 +190,13 @@ enum Dialog {
     Commit(Box<Composer>),
     Report(String, String, usize),
     Actual(String),
+    Blame(Box<Blame>),
+}
+
+struct Blame {
+    path: PathBuf,
+    lines: Vec<Blamed>,
+    selected: usize,
 }
 
 enum Foreground {
@@ -241,6 +261,12 @@ struct Workspace {
     graph_image: Option<(GraphKey, kitty::Image)>,
     /// Images to show after this frame's cells are drawn.
     placements: Vec<(kitty::Image, Rect)>,
+    /// History of one file instead of the branch.
+    path: Option<PathBuf>,
+    /// Changes as a folder tree.
+    tree: bool,
+    /// A commit to select when the next page arrives.
+    want: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -290,6 +316,9 @@ impl Workspace {
             cell: (8, 16),
             graph_image: None,
             placements: Vec::new(),
+            path: None,
+            tree: false,
+            want: None,
         }
     }
 
@@ -327,6 +356,9 @@ impl Workspace {
             round: self.session.round.clone(),
             side: self.conflict,
             limit: self.limit,
+            path: self.path.clone().filter(|_| self.tab == Tab::History),
+            tree: self.tree,
+            want: self.want.clone(),
         }
     }
 
@@ -344,7 +376,9 @@ impl Workspace {
         self.revisions = page.revisions.map_err(|e| e.to_string());
         self.items = page.items;
         self.index = page.index;
-        let graph = (self.tab == Tab::History).then(|| {
+        self.want = None;
+        // A file's history skips commits, so its lanes would mislead.
+        let graph = (self.tab == Tab::History && self.path.is_none()).then(|| {
             gitgraph::Graph::layout(self.items.iter().filter_map(|item| match item {
                 Item::Commit { oid, parents, .. } => Some((oid.as_str(), parents.as_slice())),
                 _ => None,
@@ -459,6 +493,8 @@ impl Workspace {
                     self.toast("result staged · check the remaining conflicts before continuing")
                 }
                 Ok(Task::Done(text)) => self.toast(text),
+                Ok(Task::Terminal(plan)) => self.foreground = Some(Foreground::Operation(*plan)),
+                Ok(Task::Blame(blame)) => self.dialog = Some(Dialog::Blame(blame)),
                 Ok(Task::Committed(done, kind)) => {
                     match kind {
                         Kind::Commit => self.session.commit.clear(),
@@ -585,6 +621,9 @@ impl Workspace {
     }
 
     fn switch(&mut self, tab: Tab) {
+        if tab != Tab::History {
+            self.path = None;
+        }
         self.tab = tab;
         self.index = 0;
         self.offset = 0;
@@ -685,6 +724,18 @@ impl Workspace {
     }
 
     fn discard(&mut self) -> Result<()> {
+        if let Some(Item::Dir { side, path }) = self.current().cloned() {
+            let text = match side {
+                Side::Index => return fail("These changes are staged. Unstage the folder first."),
+                Side::New => format!("Delete the untracked files in {}/?", path_label(&path)),
+                _ => format!("Discard every working edit in {}/?", path_label(&path)),
+            };
+            self.confirm(
+                Confirm::Folder(side, path),
+                format!("{text}\n\nGit can't bring them back. Staged changes stay."),
+            );
+            return Ok(());
+        }
         let live = self.live()?.clone();
         let unit = self.unit()?;
         let what = match (&unit, live.change.side) {
@@ -741,6 +792,22 @@ impl Workspace {
                 text.push_str(&format!("\n\nAlready staged  ·  {count}\nThese changes stay in the next commit. Review the full index before committing."));
             }
             self.confirm(Confirm::Group, text);
+            return Ok(());
+        }
+        if let Some(Item::Dir { side, path }) = self.current().cloned() {
+            if side == Side::Conflict {
+                return fail("Resolve each conflicted file on its own.");
+            }
+            let unstage = side == Side::Index;
+            self.begin(if unstage { "unstaging" } else { "staging" }, move |repo| {
+                let _lock = repo.write_lock()?;
+                if unstage {
+                    repo.write(&["reset", "-q"], &[&path])?;
+                } else {
+                    repo.write(&["add", "--all"], &[&path])?;
+                }
+                Ok(Task::Staged(None))
+            });
             return Ok(());
         }
         let live = self.live()?.clone();
@@ -927,9 +994,16 @@ impl Workspace {
             A::Stash => "stashing",
             A::Switch | A::NewBranch => "switching",
             A::NewTree => "creating worktree",
+            A::ForcePush => "pushing",
+            A::Undo => "undoing",
+            A::Redo => "redoing",
             _ => "working",
         };
-        self.begin(name, move |repo| Ok(Task::Done(plan.execute(&repo, true)?)));
+        let retry = plan.clone();
+        self.begin(name, move |repo| match plan.execute(&repo, true) {
+            Err(Failed::Prompt) => Ok(Task::Terminal(Box::new(retry))),
+            done => Ok(Task::Done(done?)),
+        });
     }
 
     fn confirmed(&mut self, action: Confirm) -> Result<()> {
@@ -940,6 +1014,15 @@ impl Workspace {
             Confirm::Discard(live, unit) => self.begin("discarding", move |repo| {
                 let _lock = repo.write_lock()?;
                 live.discard(&repo, unit)?;
+                Ok(Task::Done("discarded".into()))
+            }),
+            Confirm::Folder(side, path) => self.begin("discarding", move |repo| {
+                let _lock = repo.write_lock()?;
+                if side == Side::New {
+                    repo.write(&["clean", "-fdq"], &[&path])?;
+                } else {
+                    repo.write(&["restore", "--worktree"], &[&path])?;
+                }
                 Ok(Task::Done("discarded".into()))
             }),
             Confirm::Resolve(live) => self.begin("checking the result", move |repo| {
@@ -1029,6 +1112,9 @@ impl Workspace {
                     self.pane.select();
                 } else if self.focus == Focus::Patch {
                     self.focus = Focus::List;
+                } else if self.path.is_some() && self.tab == Tab::History {
+                    self.path = None;
+                    self.switch(Tab::History);
                 } else if self.tab != Tab::Changes {
                     self.switch(Tab::Changes);
                 }
@@ -1042,6 +1128,7 @@ impl Workspace {
             Trees => self.switch(Tab::Trees),
             Stashes => self.switch(Tab::Stashes),
             Groups => self.switch(Tab::Groups),
+            Reflog => self.switch(Tab::Reflog),
             Since => {
                 if self.session.round.is_none() {
                     return fail("Save a checkpoint or send a review first.");
@@ -1146,13 +1233,7 @@ impl Workspace {
                 "Discard unsent comments for this worktree?".into(),
             ),
             Copy => {
-                let text = self.review()?.feedback();
-                let encoded = base64::engine::general_purpose::STANDARD.encode(text);
-                write!(io::stdout(), "\x1b]52;c;{encoded}\x07")
-                    .and_then(|_| io::stdout().flush())
-                    .map_err(|e| {
-                        Failed::Message(format!("Couldn't copy to the terminal clipboard ({e})."))
-                    })?;
+                clipboard(&self.review()?.feedback())?;
                 self.toast("Review sent to terminal clipboard");
             }
             Send => {
@@ -1195,8 +1276,69 @@ impl Workspace {
                     composer.input = TextBox::with(&message);
                 }
             }
-            NewBranch | NewTree | Stash => {
+            NewBranch | NewTree | Stash | BranchFrom | Tag | AddRemote => {
                 self.dialog = Some(Dialog::Prompt(Input::Git(action), TextBox::default()))
+            }
+            Reword => {
+                let (oid, _) = self.selected_commit()?;
+                let message = self.repo.text(&["show", "-s", "--format=%B", &oid])?;
+                self.dialog = Some(Dialog::Prompt(
+                    Input::Git(action),
+                    TextBox::with(message.trim_end()),
+                ));
+            }
+            RenameBranch => {
+                let Some(Item::Branch {
+                    name,
+                    remote: false,
+                    ..
+                }) = self.current()
+                else {
+                    return fail("Select a local branch to rename.");
+                };
+                let input = TextBox::with(name);
+                self.dialog = Some(Dialog::Prompt(Input::Git(action), input));
+            }
+            CopySha => {
+                let oid = self
+                    .current()
+                    .and_then(Item::oid)
+                    .ok_or_else(|| Failed::Message("Select a commit, branch or tag first.".into()))?
+                    .to_owned();
+                clipboard(&oid)?;
+                self.toast(format!("copied {}", &oid[..oid.len().min(10)]));
+            }
+            Ours | Theirs | Both => self.keep(match action {
+                Ours => Keep::Ours,
+                Theirs => Keep::Theirs,
+                _ => Keep::Both,
+            })?,
+            Tree => {
+                self.tree = !self.tree;
+                self.refresh(false);
+            }
+            Ignore => self.ignore()?,
+            FileLog => {
+                let path = self.current().and_then(Item::path).ok_or_else(|| {
+                    Failed::Message("Select a file in Changes to see its history.".into())
+                })?;
+                self.path = Some(path.to_owned());
+                self.limit = HISTORY_BATCH;
+                self.switch(Tab::History);
+            }
+            Blame => {
+                let path = match self.current() {
+                    Some(Item::File(change)) if change.side != Side::New => change.path.clone(),
+                    _ => return fail("Select a tracked file in Changes to blame it."),
+                };
+                self.begin("blaming", move |repo| {
+                    let lines = gitlist::blame(&repo, &path)?;
+                    Ok(Task::Blame(Box::new(self::Blame {
+                        path,
+                        lines,
+                        selected: 0,
+                    })))
+                });
             }
             PullRequests => {
                 let mut cmd = Command::new(
@@ -1224,9 +1366,128 @@ impl Workspace {
                 );
                 self.confirm(Confirm::Resolve(live), text);
             }
-            Undo | Switch | Apply | Pop | Drop | Fetch | Pull | PullRebase | Push | Merge
-            | Pick | Revert | Rebase | Interactive | Continue | Abort => self.plan(action, "")?,
+            Undo | Redo | UndoCommit | Switch | Apply | Pop | Drop | Fetch | Pull | PullRebase
+            | Push | ForcePush | Merge | Pick | Revert | Rebase | Interactive | Continue
+            | Abort | Checkout | Squash | FixupCommit | DropCommit | MoveUp | MoveDown
+            | EditCommit | ResetTo | ResetSoft | ResetHard | DeleteBranch | ForceDelete
+            | Upstream | DeleteTag | PushTag | RemoveRemote | StashStaged | StashFile => {
+                self.plan(action, "")?
+            }
         }
+        Ok(())
+    }
+
+    /// Whether an action applies to the selection. Several actions share a
+    /// key, and the key runs the first one in the table that fits.
+    fn fits(&self, action: A) -> bool {
+        use A::*;
+        let item = self.current();
+        let commit = matches!(item, Some(Item::Commit { .. }));
+        match action {
+            Checkout | BranchFrom | Tag | CopySha | ResetTo | ResetSoft | ResetHard => {
+                (commit && matches!(self.tab, Tab::History | Tab::Reflog))
+                    || matches!(item, Some(Item::Tag { .. }))
+            }
+            Reword | Squash | FixupCommit | DropCommit | MoveUp | MoveDown | EditCommit => {
+                commit && self.tab == Tab::History && self.path.is_none()
+            }
+            Switch | DeleteBranch | ForceDelete | RenameBranch | Upstream => {
+                matches!(item, Some(Item::Branch { .. }))
+            }
+            DeleteTag | PushTag => matches!(item, Some(Item::Tag { .. })),
+            RemoveRemote => matches!(item, Some(Item::Remote { .. })),
+            Apply | Pop | Drop => matches!(item, Some(Item::Stash { .. })),
+            Ours | Theirs | Both => {
+                matches!(item, Some(Item::File(change)) if change.side == Side::Conflict)
+            }
+            _ => true,
+        }
+    }
+
+    fn selected_commit(&self) -> Result<(String, String)> {
+        match self.current() {
+            Some(Item::Commit { oid, subject, .. } | Item::Tag { oid, subject, .. }) => {
+                Ok((oid.clone(), subject.clone()))
+            }
+            _ => fail("Select a commit in History first."),
+        }
+    }
+
+    /// Keeps one side of a conflict: the block under the cursor in the
+    /// patch, or every block from the list. A file left with no markers is
+    /// staged, which marks it resolved.
+    fn keep(&mut self, side: Keep) -> Result<()> {
+        let Some(Item::File(change)) = self.current() else {
+            return fail("Select a conflicted file first.");
+        };
+        if change.side != Side::Conflict {
+            return fail("Select a conflicted file first.");
+        }
+        let line = if self.focus == Focus::Patch {
+            let (line, _) = self
+                .pane
+                .location()
+                .ok_or_else(|| Failed::Message("Move onto a conflict in the patch.".into()))?;
+            Some(line as usize)
+        } else {
+            None
+        };
+        let path = change.path.clone();
+        self.begin("resolving", move |repo| {
+            let _lock = repo.write_lock()?;
+            let file = repo.root.join(&path);
+            let text = std::fs::read_to_string(&file).map_err(|e| {
+                Failed::Message(format!("Couldn't read {} ({e}).", path_label(&path)))
+            })?;
+            let Some(kept) = gitops::keep(&text, side, line) else {
+                return fail("There is no conflict at the cursor. Move onto one, or press the key from the list for the whole file.");
+            };
+            std::fs::write(&file, &kept).map_err(|e| {
+                Failed::Message(format!(
+                    "Couldn't write {} ({e}). The file is unchanged.",
+                    path_label(&path)
+                ))
+            })?;
+            if gitops::has_markers(&kept) {
+                return Ok(Task::Done("kept · more conflicts left in this file".into()));
+            }
+            repo.write(&["add"], &[&path])?;
+            Ok(Task::Done(format!("resolved {}", path_label(&path))))
+        });
+        Ok(())
+    }
+
+    /// Adds the selected untracked path to the top .gitignore.
+    fn ignore(&mut self) -> Result<()> {
+        let path = match self.current() {
+            Some(Item::File(change)) if change.side == Side::New => change.path.clone(),
+            Some(Item::Dir {
+                side: Side::New,
+                path,
+            }) => path.clone(),
+            _ => {
+                return fail(
+                    "Select an untracked file or folder. Git keeps tracking files it already knows; untrack one with `git rm --cached` first.",
+                );
+            }
+        };
+        let Some(name) = path.to_str().map(|p| p.replace('\\', "/")) else {
+            return fail("This path isn't UTF-8. Add it to .gitignore by hand.");
+        };
+        let dir = matches!(self.current(), Some(Item::Dir { .. }));
+        self.begin("ignoring", move |repo| {
+            let _lock = repo.write_lock()?;
+            let file = repo.root.join(".gitignore");
+            let mut text = std::fs::read_to_string(&file).unwrap_or_default();
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&format!("/{name}{}\n", if dir { "/" } else { "" }));
+            std::fs::write(&file, text).map_err(|e| {
+                Failed::Message(format!("Couldn't write .gitignore ({e}). Nothing changed."))
+            })?;
+            Ok(Task::Done(format!("ignored {}", label(&name))))
+        });
         Ok(())
     }
 
@@ -1387,6 +1648,36 @@ impl Workspace {
                     self.dialog = Some(Dialog::Report(title, text, scroll));
                 }
             },
+            Some(Dialog::Blame(mut blame)) => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => {}
+                KeyCode::Enter => {
+                    let Some(line) = blame.lines.get(blame.selected) else {
+                        return Ok(());
+                    };
+                    if line.oid.bytes().all(|b| b == b'0') {
+                        return fail("This line isn't committed yet.");
+                    }
+                    self.want = Some(line.oid.clone());
+                    self.path = Some(blame.path);
+                    self.limit = HISTORY_BATCH;
+                    self.switch(Tab::History);
+                }
+                _ => {
+                    let page = self.hit.list.height.max(2) as usize;
+                    let last = blame.lines.len().saturating_sub(1);
+                    blame.selected = match self.keys.actions(&key).first() {
+                        Some(A::Down) => blame.selected + 1,
+                        Some(A::Up) => blame.selected.saturating_sub(1),
+                        Some(A::PageDown | A::HalfDown) => blame.selected + page,
+                        Some(A::PageUp | A::HalfUp) => blame.selected.saturating_sub(page),
+                        Some(A::First) => 0,
+                        Some(A::Last) => last,
+                        _ => blame.selected,
+                    }
+                    .min(last);
+                    self.dialog = Some(Dialog::Blame(blame));
+                }
+            },
             Some(Dialog::Actual(text)) => match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => self.refresh(false),
                 _ => {
@@ -1403,7 +1694,12 @@ impl Workspace {
                 }
             },
             None => {
-                if let Some(&action) = self.keys.actions(&key).first()
+                if let Some(action) = self
+                    .keys
+                    .actions(&key)
+                    .iter()
+                    .copied()
+                    .find(|action| self.fits(*action))
                     && (pressed
                         || matches!(
                             action,
@@ -1707,6 +2003,51 @@ mod tests {
 
     fn press(app: &mut Workspace, key: KeyCode) {
         app.key(KeyEvent::new(key, KeyModifiers::NONE)).unwrap();
+    }
+
+    #[test]
+    fn a_shared_key_runs_the_action_that_fits_the_selection() {
+        let f = Fixture::new();
+        f.base("old\n");
+        f.file("file", "edited\n");
+        let mut app = workspace(&f);
+        press(&mut app, KeyCode::Char('d'));
+        assert!(matches!(
+            app.dialog,
+            Some(Dialog::Confirm(Confirm::Discard(..), ..))
+        ));
+        app.dialog = None;
+        app.switch(Tab::History);
+        load(&mut app);
+        press(&mut app, KeyCode::Char('d'));
+        assert!(
+            matches!(&app.dialog, Some(Dialog::Confirm(Confirm::Git(plan), ..)) if plan.action() == A::DropCommit)
+        );
+        app.dialog = None;
+        press(&mut app, KeyCode::Char('r'));
+        assert!(matches!(
+            &app.dialog,
+            Some(Dialog::Prompt(Input::Git(A::Reword), input)) if input.text() == "Base"
+        ));
+    }
+
+    #[test]
+    fn a_file_history_lists_its_commits_and_escape_returns_to_the_branch() {
+        let f = Fixture::new();
+        f.base("old\n");
+        f.file("other", "x\n");
+        f.git(&["add", "other"]);
+        f.git(&["commit", "-qm", "Other"]);
+        f.file("file", "edited\n");
+        let mut app = workspace(&f);
+        press(&mut app, KeyCode::Char('L'));
+        load(&mut app);
+        assert_eq!(app.tab, Tab::History);
+        assert_eq!(app.items.len(), 1);
+        assert!(app.graph.is_none());
+        press(&mut app, KeyCode::Esc);
+        load(&mut app);
+        assert_eq!(app.items.len(), 2);
     }
 
     #[test]
