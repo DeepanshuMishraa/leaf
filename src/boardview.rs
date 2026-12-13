@@ -3060,7 +3060,8 @@ pub(crate) fn run(
         EnableMouseCapture,
         EnableBracketedPaste,
         SetTitle(&title)
-    );
+    )
+    .and_then(|()| crate::keyboard::enhance());
     let paint = query_paint();
     let picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
     let pixels = match picker.protocol_type() {
@@ -3094,6 +3095,7 @@ pub(crate) fn run(
     {
         let _ = kitty.flush(&mut io::stdout(), &[]);
     }
+    crate::keyboard::restore();
     let _ = execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste);
     ratatui::restore();
     match app.recovery {

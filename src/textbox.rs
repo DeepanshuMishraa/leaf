@@ -1,7 +1,7 @@
 //! A few lines of text the person types into a terminal view: the comment
 //! box on the design canvas, the notes in `leaf diff` and `leaf plan`, the
 //! reader's Ask box. Its keys match the diff view's comment box: `enter`
-//! saves, `alt+enter` or `ctrl+j` starts a new line, `esc` cancels, and the
+//! saves, `shift+enter`, `alt+enter` or `ctrl+j` starts a new line, `esc` cancels, and the
 //! arrows, `home`, `end`, `ctrl+a` and `ctrl+e` move the cursor.
 //!
 //! A view with other meanings for a key matches it before it hands the key
@@ -109,6 +109,19 @@ impl TextBox {
     /// or `ctrl+j`, which the view decides. Says whether the text changed.
     pub fn line_key(&mut self, key: &KeyEvent) -> bool {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if key.modifiers.contains(KeyModifiers::SUPER) {
+            match key.code {
+                KeyCode::Up => {
+                    self.jump_start();
+                    return false;
+                }
+                KeyCode::Down => {
+                    self.jump_end();
+                    return false;
+                }
+                _ => {}
+            }
+        }
         if matches!(
             key.code,
             KeyCode::Enter
@@ -130,6 +143,14 @@ impl TextBox {
                 self.jump_end();
                 return false;
             }
+            KeyCode::Left if key.modifiers.contains(KeyModifiers::SUPER) => {
+                self.jump_start();
+                return false;
+            }
+            KeyCode::Right if key.modifiers.contains(KeyModifiers::SUPER) => {
+                self.jump_end();
+                return false;
+            }
             KeyCode::Char('a') if ctrl => {
                 self.jump_start();
                 return false;
@@ -146,6 +167,10 @@ impl TextBox {
     }
 
     pub fn key(&mut self, key: &KeyEvent) -> Edit {
+        if let Some(to) = jump(&self.text, self.cursor, key) {
+            self.cursor = to;
+            return Edit::Typed;
+        }
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
                 KeyCode::Char('j') => self.insert("\n"),
@@ -413,6 +438,53 @@ pub fn line_end(text: &[char], cursor: usize) -> usize {
         .map_or(text.len(), |at| cursor + at)
 }
 
+/// Where a cursor key with a modifier moves `cursor`, as in macOS text
+/// fields: `alt` or `ctrl` with ←/→ (and `alt+b`/`alt+f`, which many
+/// terminals send for them) moves by a word, `cmd` with ←/→ to the line's
+/// start or end, and `cmd` with ↑/↓ or `ctrl` with `home`/`end` to the
+/// start or end of the text. None for any other key.
+pub fn jump(text: &[char], cursor: usize, key: &KeyEvent) -> Option<usize> {
+    let held = |m| key.modifiers.contains(m);
+    let word = held(KeyModifiers::ALT) || held(KeyModifiers::CONTROL);
+    Some(match key.code {
+        KeyCode::Left if held(KeyModifiers::SUPER) => line_start(text, cursor),
+        KeyCode::Right if held(KeyModifiers::SUPER) => line_end(text, cursor),
+        KeyCode::Up if held(KeyModifiers::SUPER) => 0,
+        KeyCode::Down if held(KeyModifiers::SUPER) => text.len(),
+        KeyCode::Home if held(KeyModifiers::CONTROL) => 0,
+        KeyCode::End if held(KeyModifiers::CONTROL) => text.len(),
+        KeyCode::Left if word => word_before(text, cursor),
+        KeyCode::Right if word => word_after(text, cursor),
+        KeyCode::Char('b') if held(KeyModifiers::ALT) => word_before(text, cursor),
+        KeyCode::Char('f') if held(KeyModifiers::ALT) => word_after(text, cursor),
+        _ => return None,
+    })
+}
+
+/// The start of the word before `cursor`, past any spaces and punctuation.
+pub fn word_before(text: &[char], cursor: usize) -> usize {
+    let mut at = cursor.min(text.len());
+    while at > 0 && !text[at - 1].is_alphanumeric() {
+        at -= 1;
+    }
+    while at > 0 && text[at - 1].is_alphanumeric() {
+        at -= 1;
+    }
+    at
+}
+
+/// The end of the word after `cursor`, past any spaces and punctuation.
+pub fn word_after(text: &[char], cursor: usize) -> usize {
+    let mut at = cursor.min(text.len());
+    while at < text.len() && !text[at].is_alphanumeric() {
+        at += 1;
+    }
+    while at < text.len() && text[at].is_alphanumeric() {
+        at += 1;
+    }
+    at
+}
+
 /// `cursor` moved to the same column on the line above, or to the end of that
 /// line when it is shorter. From the first line it goes to the start.
 pub fn above(text: &[char], cursor: usize) -> usize {
@@ -578,6 +650,32 @@ mod tests {
     }
 
     #[test]
+    fn alt_or_ctrl_arrows_move_by_word_and_cmd_arrows_to_the_ends() {
+        let mut text = TextBox::with("make it, bigger\nnow");
+        let alt = |code| press(code, KeyModifiers::ALT);
+        text.key(&press(KeyCode::Up, KeyModifiers::NONE));
+        text.key(&press(KeyCode::End, KeyModifiers::NONE));
+        text.key(&alt(KeyCode::Left));
+        assert_eq!(text.with_caret('|'), "make it, |bigger\nnow");
+        text.key(&press(KeyCode::Left, KeyModifiers::CONTROL));
+        assert_eq!(text.with_caret('|'), "make |it, bigger\nnow");
+        text.key(&alt(KeyCode::Char('b')));
+        assert_eq!(text.with_caret('|'), "|make it, bigger\nnow");
+        text.key(&alt(KeyCode::Right));
+        text.key(&alt(KeyCode::Char('f')));
+        assert_eq!(text.with_caret('|'), "make it|, bigger\nnow");
+        text.key(&press(KeyCode::Right, KeyModifiers::SUPER));
+        assert_eq!(text.with_caret('|'), "make it, bigger|\nnow");
+        text.key(&press(KeyCode::Left, KeyModifiers::SUPER));
+        assert_eq!(text.with_caret('|'), "|make it, bigger\nnow");
+        text.key(&press(KeyCode::Down, KeyModifiers::SUPER));
+        assert_eq!(text.with_caret('|'), "make it, bigger\nnow|");
+        text.key(&press(KeyCode::Home, KeyModifiers::CONTROL));
+        assert_eq!(text.with_caret('|'), "|make it, bigger\nnow");
+        assert_eq!(text.text(), "make it, bigger\nnow");
+    }
+
+    #[test]
     fn up_and_down_follow_the_wrapped_rows_once_drawn_and_go_to_the_ends_past_them() {
         let mut text = TextBox::with("abcdefghij");
         text.lines(4, 10);
@@ -598,5 +696,20 @@ mod tests {
         assert_eq!(text.with_caret('|'), "abcdefghij|");
         text.key(&press(KeyCode::Up, KeyModifiers::NONE));
         assert_eq!(text.with_caret('|'), "abcdef|ghij");
+    }
+
+    #[test]
+    fn a_one_line_field_takes_word_jumps_and_cmd_arrows_to_its_ends() {
+        let mut text = TextBox::with("one two");
+        assert!(!text.line_key(&press(KeyCode::Left, KeyModifiers::ALT)));
+        assert_eq!(text.with_caret('|'), "one |two");
+        text.line_key(&press(KeyCode::Left, KeyModifiers::SUPER));
+        assert_eq!(text.with_caret('|'), "|one two");
+        text.line_key(&press(KeyCode::Right, KeyModifiers::SUPER));
+        assert_eq!(text.with_caret('|'), "one two|");
+        text.line_key(&press(KeyCode::Up, KeyModifiers::SUPER));
+        assert_eq!(text.with_caret('|'), "|one two");
+        text.line_key(&press(KeyCode::Down, KeyModifiers::SUPER));
+        assert_eq!(text.with_caret('|'), "one two|");
     }
 }

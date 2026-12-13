@@ -51,6 +51,7 @@ mod hook;
 mod host;
 mod html;
 mod hue;
+mod keyboard;
 mod keymap;
 mod kitty;
 mod linediff;

@@ -2134,7 +2134,7 @@ impl App {
                 let keys: Vec<(String, &str)> = if self.composer.is_some() {
                     vec![
                         ("enter".to_owned(), "save"),
-                        ("alt+enter".to_owned(), "new line"),
+                        (crate::keyboard::newline().to_owned(), "new line"),
                         ("esc".to_owned(), "cancel"),
                     ]
                 } else if self.selection.is_some_and(|s| s.single_block().is_some()) {
@@ -2543,12 +2543,14 @@ pub fn run(plan: Plan, keys: KeysConfig, settings: PlanConfig) -> io::Result<(Ou
         EnableMouseCapture,
         crossterm::event::EnableBracketedPaste,
         SetTitle(&title)
-    );
+    )
+    .and_then(|()| crate::keyboard::enhance());
     let mut app = App::new(plan);
     app.keys = keys;
     app.jump = settings.jump;
     app.scrolloff = settings.scrolloff;
     let result = setup.and_then(|_| event_loop(&mut app, &mut terminal));
+    crate::keyboard::restore();
     let _ = execute!(
         io::stdout(),
         DisableMouseCapture,

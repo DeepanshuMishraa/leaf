@@ -1258,6 +1258,7 @@ impl App {
             }
         };
         remote::withdraw(remote::Kind::Diff);
+        crate::keyboard::restore();
         execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste)?;
         terminal.show_cursor()?;
         ratatui::try_restore()?;
@@ -1707,6 +1708,7 @@ fn setup_diff(title: &str) -> io::Result<()> {
         EnableBracketedPaste,
         SetTitle(title)
     )?;
+    crate::keyboard::enhance()?;
     // Lets Rex's command palette find this diff; Rex drops it if leaf dies.
     remote::announce(remote::Kind::Diff, title);
     Ok(())
@@ -1722,6 +1724,7 @@ fn open(loaded: Loaded, options: Options) -> io::Result<App> {
     let setup = setup_diff(&loaded.title);
     let mut app = App::new(loaded, options);
     let result = setup.and_then(|_| app.event_loop(&mut terminal));
+    crate::keyboard::restore();
     remote::withdraw(remote::Kind::Diff);
     let _ = execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste);
     ratatui::restore();
@@ -1882,6 +1885,10 @@ impl Composer {
     }
 
     fn edit(&mut self, key: KeyEvent) -> Edit {
+        if let Some(to) = textbox::jump(&self.text, self.cursor, &key) {
+            self.cursor = to;
+            return Edit::None;
+        }
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             return match key.code {
                 KeyCode::Enter => Edit::Agent,
@@ -1903,7 +1910,11 @@ impl Composer {
             };
         }
         match key.code {
-            KeyCode::Enter if key.modifiers.contains(KeyModifiers::ALT) => {
+            KeyCode::Enter
+                if key
+                    .modifiers
+                    .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) =>
+            {
                 self.insert("\n");
                 Edit::None
             }
@@ -3612,7 +3623,10 @@ impl App {
         } else if self.note_editor.is_some() {
             Line::from(Span::styled(
                 clip(
-                    " enter save · alt+enter new line · empty clears it · esc discard",
+                    &format!(
+                        " enter save · {} new line · empty clears it · esc discard",
+                        crate::keyboard::newline()
+                    ),
                     area.width as usize,
                 ),
                 Style::default().fg(DIM),
@@ -3643,16 +3657,17 @@ impl App {
             spans.push(Span::styled(right, Style::default().fg(ACCENT)));
             Line::from(spans)
         } else if let Some(composer) = &self.composer {
+            let newline = crate::keyboard::newline();
             let keys = match composer.purpose {
-                Purpose::Comment => {
-                    " enter comment · ctrl+enter send · alt+enter line · ctrl+g github · esc cancel"
-                }
-                Purpose::Ask => {
-                    " ask the agent about these lines · enter send · alt+enter line · esc cancel"
-                }
+                Purpose::Comment => format!(
+                    " enter comment · ctrl+enter send · {newline} line · ctrl+g github · esc cancel"
+                ),
+                Purpose::Ask => format!(
+                    " ask the agent about these lines · enter send · {newline} line · esc cancel"
+                ),
             };
             Line::from(Span::styled(
-                clip(keys, area.width as usize),
+                clip(&keys, area.width as usize),
                 Style::default().fg(DIM),
             ))
         } else if self.stale {
@@ -6807,6 +6822,22 @@ diff --git a/a.rs b/a.rs
         assert_eq!(
             app.composer.as_ref().map(Composer::text).as_deref(),
             Some("abXcd\nefY")
+        );
+    }
+
+    #[test]
+    fn shift_enter_starts_a_line_in_the_comment_box_and_alt_arrows_jump_a_word() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('C'));
+        type_text(&mut app, "ab cd");
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
+        type_text(&mut app, "ef");
+        app.key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        app.key(KeyEvent::new(KeyCode::Left, KeyModifiers::ALT));
+        type_text(&mut app, "X");
+        assert_eq!(
+            app.composer.as_ref().map(Composer::text).as_deref(),
+            Some("Xab cd\nef")
         );
     }
 

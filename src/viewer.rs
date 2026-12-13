@@ -3116,7 +3116,10 @@ impl App {
     }
 
     fn draw_ask(&self, f: &mut Frame, area: Rect, typed: &TextBox, passage: &str) -> Rect {
-        let hint = "enter ask · alt+enter line · esc cancel";
+        let hint = format!(
+            "enter ask · {} line · esc cancel",
+            crate::keyboard::newline()
+        );
         let preview: String = passage.chars().take(42).collect();
         let widest = typed
             .text()
@@ -4275,7 +4278,9 @@ impl App {
         context: String,
         persist: bool,
     ) {
-        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let alt = key
+            .modifiers
+            .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT);
         match key.code {
             KeyCode::Esc => {
                 self.dialog = Dialog::None;
@@ -6054,7 +6059,8 @@ pub(crate) fn run(
     });
     ratatui::init();
     // The title names the terminal tab; on screen it would only take rows from the text.
-    let setup = execute!(io::stdout(), EnableMouseCapture, SetTitle(&doc.title));
+    let setup = execute!(io::stdout(), EnableMouseCapture, SetTitle(&doc.title))
+        .and_then(|()| crate::keyboard::enhance());
     let picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
     // Lets Rex's command palette find this reader; Rex drops it if leaf dies.
     remote::announce(remote::Kind::Document, &doc.title);
@@ -6069,6 +6075,7 @@ pub(crate) fn run(
         let mut terminal = ratatui::Terminal::new(CrosstermBackend::new(output.clone()))?;
         app.event_loop(&mut terminal, &mut output, history)
     });
+    crate::keyboard::restore();
     remote::withdraw(remote::Kind::Document);
     // The frames went through `FrameOutput`, so the cursor the viewer's
     // terminal shows as it drops never reached stdout.

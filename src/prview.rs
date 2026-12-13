@@ -1038,7 +1038,8 @@ pub fn run(
         previous(info);
     }));
     let mut terminal = ratatui::init();
-    let setup = execute!(io::stdout(), EnableMouseCapture, SetTitle("leaf pr"));
+    let setup = execute!(io::stdout(), EnableMouseCapture, SetTitle("leaf pr"))
+        .and_then(|()| crate::keyboard::enhance());
     // Asked once the terminal is raw, as the reader does.
     let gallery = Gallery::detect();
     let (tx, rx) = mpsc::channel();
@@ -1073,6 +1074,7 @@ pub fn run(
         send_status(&prstatus::clearing());
     }
     let _ = app.gallery.clear();
+    crate::keyboard::restore();
     let _ = execute!(io::stdout(), DisableMouseCapture);
     ratatui::restore();
     result
@@ -1565,6 +1567,7 @@ impl App {
         options.tabs = true;
         self.gallery.stop();
         self.gallery.clear()?;
+        crate::keyboard::restore();
         let _ = execute!(io::stdout(), DisableMouseCapture);
         ratatui::restore();
         // Nothing reads the pull request again while the diff is open, so a
@@ -1577,6 +1580,7 @@ impl App {
         terminal.clear()?;
         self.gallery.reset();
         execute!(io::stdout(), EnableMouseCapture, SetTitle("leaf pr"))?;
+        crate::keyboard::enhance()?;
         if let Some(page) = &mut self.page {
             match &result {
                 Ok(Leave::Summary) => page.show(Tab::Summary),
@@ -2086,6 +2090,10 @@ impl App {
             } => {
                 let alt = key.modifiers.contains(KeyModifiers::ALT);
                 *refused = None;
+                if let Some(to) = crate::textbox::jump(text, *cursor, &key) {
+                    *cursor = to;
+                    return Ok(true);
+                }
                 match key.code {
                     KeyCode::Esc => page.mode = Mode::Normal,
                     KeyCode::Enter if alt || key.modifiers.contains(KeyModifiers::SHIFT) => {
@@ -3601,7 +3609,13 @@ fn footer(f: &mut Frame, page: &Page, area: Rect, x: u16, width: u16, keys: &Key
             // Why enter didn't send, until the next key; else the keys.
             let hint = match refused {
                 Some(why) => Span::styled(format!("   {why}"), Style::default().fg(RED)),
-                None => Span::styled("   enter send · alt+enter new line · esc cancel", dim),
+                None => Span::styled(
+                    format!(
+                        "   enter send · {} new line · esc cancel",
+                        crate::keyboard::newline()
+                    ),
+                    dim,
+                ),
             };
             let mut lines = vec![
                 Line::default(),

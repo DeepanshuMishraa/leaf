@@ -449,11 +449,15 @@ impl Chrome {
             ),
             None if self.typing() => {
                 let existing = self.ui.compose.as_ref().is_some_and(|c| c.existing);
-                hint(if existing {
-                    "enter save · alt+enter new line · esc cancel · save it empty to delete"
+                let delete = if existing {
+                    " · save it empty to delete"
                 } else {
-                    "enter save · alt+enter new line · esc cancel"
-                })
+                    ""
+                };
+                hint(&format!(
+                    "enter save · {} new line · esc cancel{delete}",
+                    crate::keyboard::newline()
+                ))
             }
             None if self.ui.help => hint("any key closes"),
             None if self.ui.card.is_some() => hint("c comment · i css · y copy · esc up"),
