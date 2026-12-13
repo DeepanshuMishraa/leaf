@@ -45,6 +45,7 @@ mod gec;
 mod git;
 mod gitagent;
 mod gitcommit;
+mod gitgraph;
 mod github;
 mod gitkeys;
 mod gitlist;
