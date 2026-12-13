@@ -3,20 +3,20 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>leaf | Terminal PDF and Markdown Reader &amp; Git Review</title>
-<meta name="description" content="Read PDFs, Markdown, EPUBs and web articles in your terminal. Review Git diffs, GitHub pull requests and AI coding agent plans with leaf on macOS, Linux and Windows.">
+<title>Leaf | A visual workspace for your terminal</title>
+<meta name="description" content="Open designs, query databases, read documents and review code in your terminal. Work with your coding agent in Leaf, with a native plugin for Rex.">
 <meta name="robots" content="max-image-preview:large">
 <link rel="canonical" href="https://leaf.dipxsy.app/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="leaf">
 <meta property="og:url" content="https://leaf.dipxsy.app/">
-<meta property="og:title" content="leaf | Terminal PDF and Markdown Reader &amp; Git Review">
-<meta property="og:description" content="Read PDFs, Markdown, EPUBs and web articles in your terminal. Review Git diffs, GitHub pull requests and AI coding agent plans with leaf on macOS, Linux and Windows.">
-<meta property="og:image" content="https://leaf.dipxsy.app/shots/read.webp">
+<meta property="og:title" content="Leaf | A visual workspace for your terminal">
+<meta property="og:description" content="Open designs, query databases, read documents and review code in your terminal. Work with your coding agent in Leaf, with a native plugin for Rex.">
+<meta property="og:image" content="https://leaf.dipxsy.app/shots/design.webp">
 <meta property="og:image:type" content="image/webp">
 <meta property="og:image:width" content="1600">
-<meta property="og:image:height" content="1137">
-<meta property="og:image:alt" content="leaf rendering an arXiv paper and its Transformer diagram in the terminal.">
+<meta property="og:image:height" content="1144">
+<meta property="og:image:alt" content="Claude Code alongside Leaf’s design canvas in Rex, with feedback pinned to three login screens.">
 <meta name="twitter:card" content="summary_large_image">
 <script type="application/ld+json">
 {
@@ -36,14 +36,18 @@
       "name": "leaf",
       "alternateName": "leaf-reader",
       "url": "https://leaf.dipxsy.app/",
-      "description": "An open-source terminal PDF and Markdown reader for macOS, Linux and Windows with Git diff, pull request and coding agent plan review.",
+      "description": "An open-source visual workspace for your terminal. Explore documents and data, design screens, test apps and review code on your own or with a coding agent. Leaf includes a native Rex plugin.",
       "applicationCategory": "DeveloperApplication",
-      "operatingSystem": "macOS, Linux",
+      "operatingSystem": "macOS, Linux, Windows",
       "isAccessibleForFree": true,
       "offers": { "@type": "Offer", "price": 0 },
       "license": "https://github.com/DeepanshuMishraa/leaf/blob/main/LICENSE",
       "downloadUrl": "https://github.com/DeepanshuMishraa/leaf/releases/latest",
-      "screenshot": "https://leaf.dipxsy.app/shots/read.webp",
+      "screenshot": [
+        "https://leaf.dipxsy.app/shots/design.webp",
+        "https://leaf.dipxsy.app/shots/db.webp",
+        "https://leaf.dipxsy.app/shots/ask.webp"
+      ],
       "sameAs": [
         "https://github.com/DeepanshuMishraa/leaf",
         "https://crates.io/crates/leaf-reader"
@@ -54,21 +58,28 @@
 </script>
 <link rel="icon" href="favicon.ico" sizes="any">
 <link rel="icon" href="favicon-32.png" type="image/png" sizes="32x32">
-<link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)">
+<link rel="preload" href="/fonts/stack-sans-headline.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&family=Caveat:wght@500;600&display=swap">
 <style>
+  @font-face {
+    font-family: "Stack Sans Headline";
+    src: url("/fonts/stack-sans-headline.woff2") format("woff2");
+    font-weight: 400 700;
+    font-display: swap;
+  }
+
   :root {
     --bg: #f7f7f5;
     --ink: #17171a;
     --muted: #6b6b72;
     --faint: #a3a3a9;
 
-    /* The five words in the headline. The only color on the page. */
+    /* View icons and Leaf’s highlighter colors. */
     --paper: #d93d42;
     --book: #e2620f;
     --docs: #0a7fd9;
@@ -232,7 +243,7 @@
   .menu-btn[aria-expanded="true"] svg { transform: rotate(180deg); }
   .menu {
     position: absolute; top: calc(100% + 8px); left: 50%;
-    width: min(540px, calc(100vw - 32px));
+    width: min(540px, calc(100vw - 32px)); max-height: calc(100dvh - 90px); overflow-y: auto;
     display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px;
     padding: 6px; border-radius: 16px;
     background: var(--surface); box-shadow: var(--raise-hi);
@@ -248,7 +259,6 @@
   .menu img { width: 26px; height: 26px; flex: none; border-radius: 7px; box-shadow: 0 1px 3px rgba(17, 17, 26, .2); }
   .menu span { display: grid; min-width: 0; font-size: 13px; line-height: 1.35; color: var(--muted); }
   .menu b { display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 500; color: var(--ink); }
-  .menu em { font: 600 10px/1 var(--sans); letter-spacing: .02em; text-transform: uppercase; font-style: normal; padding: 3px 5px; border-radius: 5px; color: var(--docs); background: color-mix(in oklab, var(--docs) 14%, transparent); }
   @media (max-width: 520px) {
     .menu { grid-template-columns: minmax(0, 1fr); }
     .menu a.wide { grid-column: auto; }
@@ -285,7 +295,6 @@
   }
 
   .site-analytics {
-    position: absolute; top: 12px; right: 0;
     display: flex; align-items: center; gap: 6px; min-height: 24px;
     font-size: 12.5px; color: var(--muted); transition: color .2s var(--ease);
   }
@@ -295,42 +304,51 @@
     font-size: 14px; font-weight: 600; letter-spacing: -.035em; color: var(--ink);
   }
   .site-analytics svg { height: .8em; width: auto; }
-  @media (max-width: 1000px) {
-    .site-analytics { top: auto; left: 0; width: fit-content; margin: 12px auto 0; }
+  @media (min-width: 1001px) {
+    .site-analytics { position: absolute; top: 12px; right: 0; }
   }
 
   /* Hero */
-  .hero { display: grid; justify-items: center; text-align: center; padding: clamp(72px, 12vw, 128px) 0 0; }
+  .hero {
+    display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center;
+    text-align: center; padding-top: clamp(43px, 4.5vw, 68px);
+  }
   .pill .gh-logo { width: 14px; height: 14px; color: var(--ink); }
   a.pill { display: inline-flex; align-items: center; gap: 8px; transition: color .2s var(--ease); }
   a.pill:hover { color: var(--ink); }
-  /* What's new: the release's headline feature, first thing in the hero. */
-  .news {
-    display: inline-flex; align-items: center; gap: 10px;
-    max-width: 100%; padding: 4px 10px 4px 4px;
-    border-radius: 8px;
-    font-size: 13.5px; font-weight: 500; letter-spacing: -.01em; color: var(--muted);
-    background: var(--surface); box-shadow: inset 0 0 0 1px rgba(var(--tint), .08);
-    transition: color .2s var(--ease), box-shadow .2s var(--ease);
-  }
-  .news:hover { color: var(--ink); box-shadow: inset 0 0 0 1px rgba(var(--tint), .16); }
-  .news-tag { padding: 3px 7px; border-radius: 5px; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink); background: var(--well); white-space: nowrap; }
-  .news-go { width: 13px; height: 13px; flex: none; fill: none; stroke: var(--faint); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: transform .25s var(--ease), stroke .25s var(--ease); }
-  .news:hover .news-go { transform: translateX(2px); stroke: var(--ink); }
-  @media (max-width: 520px) { .news { font-size: 13px; } }
   .pill { display: inline-block; padding: 6px 14px; border-radius: 999px; font-size: 13px; font-weight: 500; color: var(--muted); background: var(--surface); box-shadow: var(--raise); }
   h1 {
-    margin: 28px 0 0;
-    max-width: 1100px;
-    font-size: clamp(30px, 4.6vw, 54px);
-    line-height: 1.2;
-    font-weight: 600;
-    letter-spacing: -.04em;
-    text-wrap: balance;
+    margin: 0;
+    font: 510 clamp(19px, 6vw, 54px)/1.43 "Stack Sans Headline", var(--sans);
+    letter-spacing: -.025em;
   }
   h1 .line { display: block; }
-  h1 .dim { color: var(--faint); }
-  /* A raised word inside the headline, one color per kind of thing leaf opens. */
+  h1 .line:last-child { color: var(--muted); }
+  h1 .amp { font: 500 .94em/1 var(--hand); color: var(--muted); }
+  h1 .chip {
+    font: inherit; font-weight: 535; line-height: 1.12; letter-spacing: inherit;
+    padding: .04em .26em .075em .12em; border: 0; cursor: pointer;
+  }
+  h1 .tile { width: .8em; height: .8em; }
+  h1 .chip:hover, h1 .chip:focus-visible { transform: translateY(-.07em) rotate(0deg); box-shadow: var(--raise-hi); }
+  h1 .chip:active { transform: translateY(.02em) scale(.96); }
+  @media (max-width: 600px) {
+    h1 { line-height: 1.62; letter-spacing: -.031em; }
+    h1 .chip { padding: .1em .24em .13em .14em; gap: .15em; }
+    h1 .line:last-child { font-size: 1.1em; }
+  }
+  .compat {
+    display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px 16px;
+    margin-top: 14px; font-size: 14px; color: var(--muted);
+  }
+  .compat .rexlink { margin: 0; }
+  .compat .rexlink::before { content: ""; height: 14px; margin-right: 8px; border-left: 1px solid rgba(var(--tint), .18); }
+  @media (max-width: 420px) {
+    .compat { flex-direction: column; }
+    .compat .rexlink::before { display: none; }
+  }
+
+  /* The same view icons appear in the menu and command lists. */
   .chip {
     display: inline-block;
     padding: .02em .3em .08em;
@@ -367,10 +385,12 @@
   .hl.in { background-size: 100% 78%; }
 
   /* A pen stroke, as leaf's pen draws one. */
-  .ink { position: relative; display: inline-block; }
-  .ink svg { position: absolute; left: -2%; width: 104%; height: .32em; bottom: -.12em; overflow: visible; }
+  .ink { position: relative; display: inline-block; margin-right: .025em; }
+  .ink svg { position: absolute; left: -1%; width: 103%; height: .22em; bottom: -.12em; overflow: visible; }
   .ink path, .scribble path { fill: none; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1; stroke-dashoffset: 1; transition: stroke-dashoffset .9s cubic-bezier(.6, .1, .3, 1) .4s; }
-  .ink path { stroke: var(--paper); stroke-width: 3.5; }
+  .ink path { stroke: var(--pr); stroke-width: 3.6; transition-delay: .1s; }
+  .ink .sprout { stroke-width: 3.1; transition-duration: .45s; transition-delay: .8s; }
+  @media (max-width: 500px) { .ink path { stroke-width: 4; } }
   .ink.in path, .scribble.in path { stroke-dashoffset: 0; }
 
   /* Handwritten notes in the margin. */
@@ -386,12 +406,15 @@
   .scribble path { stroke: var(--pen); stroke-width: 1.8; transition-delay: .2s; }
   @media (max-width: 820px) { .scribble { display: none; } }
 
-  .lede { margin: 26px 0 0; max-width: 600px; font-size: clamp(18px, 2.2vw, 21px); line-height: 1.5; color: var(--muted); text-wrap: balance; }
+  .lede {
+    margin: 23px 0 0; max-width: 61ch; font-size: clamp(16px, 1.5vw, 19px);
+    line-height: 1.5; letter-spacing: -.02em; color: var(--muted); text-wrap: balance;
+  }
 
   .install {
     display: inline-flex; align-items: center; gap: 6px;
     max-width: 100%;
-    margin-top: 36px;
+    min-width: 0; margin-top: 27px;
     padding: 6px;
     border-radius: 16px;
     background: linear-gradient(180deg, var(--surface), var(--surface-2));
@@ -443,16 +466,76 @@
   .setup .cmd { padding: 0 8px 0 12px; white-space: nowrap; overflow-x: auto; scrollbar-width: none; min-width: 0; }
   .setup .cmd::before { content: "$ "; color: var(--faint); }
 
-  /* The hero shot tips back in 3D and flattens as you scroll. */
-  .tilt { position: relative; width: 100%; margin-top: clamp(56px, 9vw, 96px); perspective: 1600px; }
-  .tilt img {
-    display: block; width: 100%; height: auto;
-    transform-origin: 50% 0;
-    transform: rotateX(calc(var(--t, 1) * 16deg)) scale(calc(1 - var(--t, 1) * .06));
-    filter: drop-shadow(0 0 .5px rgba(0, 0, 0, .3)) drop-shadow(0 30px 50px rgba(17, 17, 26, .16)) drop-shadow(0 8px 16px rgba(17, 17, 26, .06));
-    will-change: transform;
+  /* Keep the neighboring previews visible without scrolling the page sideways. */
+  .tour { margin: clamp(24px, 2.25vw, 36px) 0 0; width: min(1200px, 100vw - 72px); }
+  @media (max-height: 835px) and (min-width: 980px) {
+    .hero { padding-top: 36px; }
+    h1 { font-size: clamp(46px, 6.25vh, 52px); }
+    .hero .install { margin-top: 20px; }
+    .tour { margin-top: 20px; }
   }
-  .shotnote { margin: 22px 0 0; font-size: 14px; color: var(--faint); text-align: center; }
+  .shots {
+    display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+    place-items: center; position: relative; isolation: isolate;
+    aspect-ratio: 2.1; touch-action: pan-y pinch-zoom; user-select: none; -webkit-user-select: none;
+  }
+  .shot {
+    grid-area: 1 / 1; width: 59%; border-radius: clamp(6px, 1vw, 16px);
+    box-shadow: 0 0 0 1px rgba(var(--tint), .06), 0 4px 14px -4px #17171d17, 0 32px 64px -20px #17171d45;
+    opacity: 0; visibility: hidden; transform: translateY(8%) scale(.8);
+    transition: transform .46s var(--ease), opacity .3s ease, visibility 0s .46s;
+  }
+  .shot img, .shot video { display: block; width: 100%; height: auto; border-radius: inherit; }
+  .shot img, .shot:not([data-place="front"]) video { pointer-events: none; }
+  .shot:not([data-place]) { pointer-events: none; }
+  .shot:has(video) { cursor: pointer; }
+  .shot:has(.card) { container-type: inline-size; }
+  .shot .card { margin: 0; max-width: none; }
+  @container (max-width: 600px) { .shot .card { zoom: .75; } }
+  @container (max-width: 455px) { .shot .card { zoom: .56; } }
+  @container (max-width: 335px) { .shot .card { zoom: .4; } }
+  .shot[data-place] { opacity: 1; visibility: visible; transition-delay: 0s; }
+  .shot[data-place="front"] { z-index: 2; transform: none; }
+  .shot[data-place="left"] { --side: -1; }
+  .shot[data-place="right"] { --side: 1; }
+  .shot:is([data-place="left"], [data-place="right"]) {
+    z-index: 1;
+    transform: translate(calc(var(--side) * 36%), 8%) rotate(calc(var(--side) * 5deg)) scale(.9);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .shot:is([data-place="left"], [data-place="right"]):hover {
+      transform: translate(calc(var(--side) * 38%), 5%) rotate(calc(var(--side) * 4deg)) scale(.91);
+    }
+  }
+  .tour figcaption { display: flex; align-items: center; justify-content: center; gap: 8px; }
+  .demo-picker {
+    position: relative; display: inline-flex; align-items: center; justify-content: center;
+    gap: 10px; min-width: 230px; padding: 12px; font-size: 15px; font-weight: 500;
+    border-radius: 12px; transition: background-color .2s var(--ease);
+  }
+  #position { color: var(--muted); font: 12px var(--mono); font-variant-numeric: tabular-nums; }
+  .demo-picker svg { width: 14px; height: 14px; transform: rotate(90deg); fill: none; stroke: currentColor; stroke-width: 1.6; }
+  .demo-picker select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+  .demo-picker:hover { background: rgba(var(--tint), .04); }
+  .demo-picker:has(:focus-visible) { outline: 2px solid var(--ink); }
+  .tour button {
+    display: grid; place-items: center; width: 40px; height: 40px;
+    border: 0; border-radius: 50%; background: transparent; color: var(--muted); cursor: pointer;
+    transition: transform .16s var(--ease), background-color .2s var(--ease);
+  }
+  .tour button:hover { background: rgba(var(--tint), .09); }
+  .tour button:active { transform: scale(.92); }
+  .tour button svg { width: 16px; height: 16px; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; fill: none; }
+  .tour button:first-child svg { transform: rotate(180deg); }
+  @media (max-width: 720px) {
+    .tour { width: 100%; margin-top: 24px; }
+    .shots { aspect-ratio: 1.68; }
+    .shot { width: 78%; }
+    .shot:is([data-place="left"], [data-place="right"]) { transform: translate(calc(var(--side) * 20%), 5%) rotate(calc(var(--side) * 6deg)) scale(.87); }
+    .tour figcaption { margin-bottom: 9px; gap: 4px; }
+    .demo-picker { min-width: 0; width: min(220px, 100% - 88px); padding-inline: 0; gap: 6px; font-size: 14px; }
+    #position { font-size: 11px; }
+  }
 
   /* Sections */
   section { padding-top: clamp(96px, 14vw, 160px); display: grid; justify-items: center; text-align: center; }
@@ -462,7 +545,7 @@
   .run { margin-top: 22px; padding: 9px 14px; border-radius: 12px; font: 14px var(--mono); letter-spacing: 0; background: var(--surface); box-shadow: var(--raise); }
   .run::before { content: "$ "; color: var(--faint); }
 
-  /* What it opens: one raised list, each row led by the same chip as the headline. */
+  /* Commands and keys for each view. */
   .kinds { width: 100%; max-width: 900px; margin-top: 48px; padding: 8px; border-radius: 22px; text-align: left; }
   .kinds ul { margin: 0; padding: 0; list-style: none; }
   .kinds li { display: grid; grid-template-columns: 180px minmax(0, 1fr) auto; align-items: center; gap: 24px; padding: 16px 18px; border-radius: 14px; transition: background-color .2s var(--ease); }
@@ -556,6 +639,7 @@
   /* A shot that brings its own backdrop, so it sits on the page as a card. */
   .framed { position: relative; width: 100%; margin-top: 48px; }
   .framed img { display: block; width: 100%; height: auto; border-radius: 28px; box-shadow: var(--raise); }
+  #read .framed { max-width: 880px; }
 
   /* Rex */
   .rexmark { width: 96px; height: 96px; display: block; border-radius: 22px; box-shadow: 0 0 0 1px rgba(17, 17, 26, .06), 0 2px 4px rgba(17, 17, 26, .06), 0 18px 36px -10px rgba(17, 17, 26, .28); }
@@ -621,7 +705,7 @@
   .co-icon { width: 28px; height: 28px; border-radius: 7px; flex: none; object-fit: contain; font-size: 13px; }
   .co-hero {
     display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px 18px;
-    max-width: 640px; margin: 26px 0 0;
+    max-width: min(640px, 100%); min-height: 20px; margin: 12px 0 0;
     font-size: 13px; color: var(--faint);
   }
   .co-hero a { position: relative; display: inline-flex; align-items: center; gap: 7px; font-weight: 500; color: var(--muted); transition: color .2s var(--ease); }
@@ -630,6 +714,10 @@
   .co-hero .co-join { gap: 5px; color: var(--faint); }
   .co-hero .co-join svg { width: 12px; height: 12px; transition: transform .35s var(--ease); }
   .co-hero .co-join:hover svg { color: var(--paper); transform: rotate(90deg); }
+  @media (max-width: 520px) {
+    .co-hero { gap: 8px 12px; }
+    .co-hero .co-label { flex-basis: 100%; }
+  }
 
   .co-grid { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; width: 100%; max-width: 760px; margin: 44px 0 0; padding: 0; list-style: none; }
   .co-grid li { width: 172px; }
@@ -650,51 +738,88 @@
   #companies .fine a { color: var(--muted); transition: color .2s var(--ease); }
   #companies .fine a:hover { color: var(--ink); }
 
-  /* Sponsor orbs: every sponsor's face drifts in the hero's margins, biggest backers biggest,
-     leaning away from the cursor. Laid out by script; hidden when the margins are too narrow. */
-  .hero-top { position: relative; width: 100%; display: grid; justify-items: center; }
-  .hero-top > :not(.orbit) { position: relative; z-index: 1; }
-  .orbit {
-    --mx: 0; --my: 0;
-    position: absolute; top: -48px; bottom: 0; left: 50%; z-index: 0;
-    width: min(100vw - 32px, 1440px); translate: -50% 0;
-    pointer-events: none; visibility: hidden;
+  /* Individual sponsors frame the headline like little photo prints. */
+  .hero-top { position: relative; width: 100%; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; }
+  .supporters {
+    --gutter: clamp(110px, 50vw - 450px, 274px);
+    --size: clamp(53px, 5.05vw, 76px);
+    position: absolute; inset: -20px auto -5px 50%; translate: -50% 0; z-index: 2;
+    width: min(100vw - 32px, 1440px); pointer-events: none;
   }
-  .orbiting .orbit { visibility: visible; }
-  .orb {
-    position: absolute; left: var(--x); top: var(--y);
-    width: var(--s); height: var(--s); margin: calc(var(--s) / -2) 0 0 calc(var(--s) / -2);
-    translate: calc(var(--mx) * var(--z) * -22px) calc(var(--my) * var(--z) * -14px);
-    transition: translate 1.4s cubic-bezier(.16, 1, .3, 1);
+  .supporters a { pointer-events: auto; }
+  #portraits { display: contents; }
+  .portrait, .sponsor-heart {
+    position: absolute; top: var(--y); left: calc(var(--gutter) * var(--x)); translate: -50% -50%;
+    width: calc(var(--size) * var(--scale, 1)); aspect-ratio: 1; border-radius: 20%;
   }
-  .orb:hover { z-index: 2; }
-  .orb .bob { display: block; width: 100%; height: 100%; animation: drift var(--d) ease-in-out var(--w) infinite alternate; }
-  .orb:hover .bob { animation-play-state: paused; }
-  .orb .bob > * {
-    position: relative; display: grid; place-items: center; width: 100%; height: 100%;
-    border-radius: 50%; pointer-events: auto;
-    background: var(--surface); box-shadow: 0 0 0 3px var(--surface), var(--raise-hi);
-    animation: pop .9s cubic-bezier(.34, 1.56, .64, 1) var(--in) both;
-    transition: transform .4s cubic-bezier(.34, 1.56, .64, 1);
+  .portrait:nth-child(even), .sponsor-heart { left: calc(100% - var(--gutter) * var(--x)); }
+  .portrait:nth-child(1) { --x: .72; --y: 12%; --tilt: -10deg; --scale: 1.08; --tape: #ffdf81c9; }
+  .portrait:nth-child(2) { --x: .65; --y: 11%; --tilt: 9deg; --scale: 1.08; }
+  .portrait:nth-child(3) { --x: .31; --y: 25%; --tilt: 8deg; --scale: .88; }
+  .portrait:nth-child(4) { --x: .27; --y: 27%; --tilt: -7deg; --scale: .88; }
+  .portrait:nth-child(5) { --x: .51; --y: 48%; --tilt: 8deg; }
+  .portrait:nth-child(6) { --x: .54; --y: 49%; --tilt: -11deg; --scale: .9; }
+  .portrait:nth-child(7) { --x: .28; --y: 72%; --tilt: -9deg; --scale: .9; }
+  .portrait:nth-child(8) { --x: .3; --y: 74%; --tilt: 10deg; --tape: #8ed6afbf; }
+  .portrait:nth-child(9) { --x: .57; --y: 86%; --tilt: 10deg; }
+  .print {
+    position: relative; display: block; width: 100%; height: 100%; padding: clamp(2px, .3vw, 4px);
+    background: #fff; border-radius: inherit; transform: rotate(var(--tilt));
+    box-shadow: 0 0 0 1px #17171a12, 0 2px 3px #17171a0a, 0 6px 9px -5px #17171a22, 0 16px 24px -12px #17171a42;
+    transition: transform .3s cubic-bezier(.2, .85, .3, 1.3);
   }
-  .orbit.settled .orb .bob > * { animation: none; }
-  .orb .bob > :hover { transform: scale(1.14); }
-  .orb img { display: block; width: 100%; height: 100%; border-radius: 50%; background: var(--well); }
-  .orb .initial { width: 100%; height: 100%; font-size: calc(var(--s) * .4); }
-  .orb.more .bob > * { font: 500 13px var(--sans); font-variant-numeric: tabular-nums; color: var(--muted); }
-  .orb.ghost .bob > * {
-    color: var(--faint); background: none; box-shadow: none;
-    background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3e%3ccircle cx='50' cy='50' r='48' fill='none' stroke='%23a3a3a9' stroke-opacity='.7' stroke-width='2' stroke-dasharray='6 7' stroke-linecap='round'/%3e%3c/svg%3e");
+  .print::before {
+    content: ""; position: absolute; width: 54%; height: 16%; left: 23%; top: -5%;
+    background: var(--tape, transparent); transform: rotate(-6deg);
   }
-  .orb.ghost svg { width: 32%; height: 32%; transition: transform .4s var(--ease); }
-  .orb.ghost .bob > :hover { color: var(--paper); }
-  .orb.ghost .bob > :hover svg { transform: rotate(90deg); }
-  @keyframes drift {
-    0% { transform: translate(0, 0) rotate(0deg); }
-    50% { transform: translate(var(--dx), calc(var(--dy) * -1)) rotate(var(--rot)); }
-    100% { transform: translate(calc(var(--dx) * -.6), var(--dy)) rotate(calc(var(--rot) * -1)); }
+  .portrait:nth-child(8) .print::before { transform: rotate(5deg); }
+  .print img, .print .initial { width: 100%; height: 100%; object-fit: cover; border-radius: 16%; font-size: calc(var(--size) * .4); }
+  .print img { display: block; }
+  .portrait:is(:hover, :focus-visible) { z-index: 3; }
+  .portrait:is(:hover, :focus-visible) .print { transform: translateY(-9%) scale(1.13); }
+  .supporters [data-name]::after {
+    inset: calc(100% + 4px) auto auto 0; width: max-content; max-width: min(40vw, 160px);
+    white-space: normal; overflow-wrap: anywhere; transform: none;
   }
-  @keyframes pop { from { scale: 0; opacity: 0; } to { scale: 1; opacity: 1; } }
+  .thanks {
+    display: none; position: absolute; top: 77%; left: calc(var(--gutter) * .57 + var(--size) * .7);
+    font: 500 20px/1 var(--hand); color: var(--muted); transform: rotate(-5deg);
+  }
+  .thanks svg { display: block; width: 54px; margin: 2px 0 0 -8px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; }
+  .thanks:hover { color: var(--ink); }
+  .sponsor-heart {
+    --x: .58; --y: 86%; display: grid; place-items: center; color: var(--paper);
+    font: 600 16px var(--sans);
+  }
+  .sponsor-heart svg {
+    width: 82%; transform: rotate(-8deg); stroke: currentColor; fill: transparent;
+    stroke-width: 3; stroke-linecap: round; stroke-linejoin: round;
+    transition: transform .25s var(--ease), fill .2s;
+  }
+  .sponsor-heart:is(:hover, :focus-visible) svg { transform: rotate(4deg) scale(1.13); fill: var(--hl-pink); }
+  .supporters .sponsor-heart::after { left: auto; right: 0; }
+  @media (min-width: 1101px) {
+    #portraits:has(:nth-child(9)) + .thanks { display: block; }
+    .portrait:nth-child(even)::after { left: auto; right: 0; }
+  }
+  @media (max-width: 1100px) {
+    .hero { padding-top: 33px; }
+    .supporters {
+      --size: clamp(32px, 9.7vw, 50px);
+      position: relative; inset: auto; translate: none; width: 100%; height: calc(var(--size) + 32px);
+      display: flex; justify-content: center; align-items: flex-start;
+    }
+    .portrait:nth-child(n), .sponsor-heart {
+      position: relative; inset: auto; width: var(--size); margin-inline: calc(-.09 * var(--size));
+      translate: 0 var(--rise, 0);
+    }
+    .portrait:is(:nth-child(1), :nth-child(9)) { --rise: 13%; }
+    .portrait:is(:nth-child(2), :nth-child(8)) { --rise: 5%; }
+    .portrait:is(:nth-child(4), :nth-child(6)) { --rise: -5%; }
+    .portrait:nth-child(5) { --rise: -9%; }
+    .portrait:nth-child(n+5)::after { left: auto; right: 0; }
+    .sponsor-heart { margin-left: 3px; font-size: 13px; }
+  }
 
   /* The wall: every sponsor by name, with an open spot at the end. */
   .wall { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; max-width: 820px; margin: 44px 0 0; padding: 0; list-style: none; }
@@ -761,15 +886,21 @@
   footer a { color: var(--muted); transition: color .2s var(--ease); }
   footer a:hover { color: var(--ink); }
 
-  @media (max-width: 560px) {
+  @media (max-width: 740px) {
     .install { flex-wrap: wrap; justify-content: center; }
-    .install .cmd { order: 3; width: 100%; padding: 10px 8px 8px; text-align: center; font-size: 13px; }
+    .install .cmd { order: 3; width: 100%; padding: 8px; font-size: 13px; line-height: 1.6; white-space: normal; overflow-wrap: anywhere; }
+  }
+  @media (max-width: 560px) {
+    .lede { max-width: 36ch; font-size: clamp(15px, 4.1vw, 16px); }
     .stage { border-radius: 20px; }
+    .end { padding-inline: 10px; grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (max-width: 360px) {
+    .via button { padding-inline: 8px; }
   }
   @media (prefers-reduced-motion: reduce) {
     html { scroll-behavior: auto; }
     *, *::before, *::after { animation: none !important; transition: none !important; }
-    .tilt img { transform: none; }
   }
 </style>
 <script src="https://app.kobbe.io/tracker.js" data-token="da22ffbb.QpNyGDvQp5s9DpbSPnpWye6S95xF7Q7d" defer></script>
@@ -806,13 +937,14 @@
   <symbol id="i-audio" viewBox="0 0 24 24"><path d="M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4"/></symbol>
   <symbol id="i-arrow" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5"/></symbol>
   <symbol id="i-plus" viewBox="0 0 16 16"><path class="plus" d="M8 3v10M3 8h10"/></symbol>
-  <symbol id="i-pr"viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5v7M18 15.5V10a3 3 0 0 0-3-3h-4M13 4.5 10.5 7 13 9.5"/></symbol>
+  <symbol id="i-pr" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5v7M18 15.5V10a3 3 0 0 0-3-3h-4M13 4.5 10.5 7 13 9.5"/></symbol>
 </svg>
 <div class="page">
   <nav>
     <a class="name" href="#">leaf</a>
     <button class="opt menu-btn" id="menu-btn" type="button" aria-expanded="false" aria-controls="menu">Features<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5"/></svg></button>
     <div class="menu" id="menu" hidden>
+      <a href="#design" style="--c: var(--pr)"><i class="tile"><svg><use href="#i-board"/></svg></i><span><b>Design canvas</b>Compare screens side by side</span></a>
       <a href="#read" style="--c: var(--book)"><i class="tile"><svg><use href="#i-book"/></svg></i><span><b>Read</b>Papers, books, docs and the web</span></a>
       <a href="#review" style="--c: var(--diff)"><i class="tile"><svg><use href="#i-diff"/></svg></i><span><b>Review</b>Diffs before you push</span></a>
       <a href="#agent" style="--c: var(--paper)"><i class="tile"><svg><use href="#i-skill"/></svg></i><span><b>Agents</b>Ask about what you select</span></a>
@@ -823,7 +955,7 @@
       <a href="#simulator" style="--c: var(--docs)"><i class="tile"><svg><use href="#i-phone"/></svg></i><span><b>Simulator</b>iPhone and Android apps beside your agent</span></a>
       <a href="#data" style="--c: var(--diff)"><i class="tile"><svg><use href="#i-db"/></svg></i><span><b>Databases</b>SQLite and Postgres tables</span></a>
       <a href="#sheets" style="--c: var(--gold)"><i class="tile"><svg><use href="#i-grid"/></svg></i><span><b>Spreadsheets</b>CSV and Excel in a grid</span></a>
-      <a href="#models" style="--c: var(--web)"><i class="tile"><svg><use href="#i-cube"/></svg></i><span><b>3D models <em>New</em></b>GLB, FBX, OBJ and USDZ</span></a>
+      <a href="#models" style="--c: var(--web)"><i class="tile"><svg><use href="#i-cube"/></svg></i><span><b>3D models</b>GLB, FBX, OBJ and USDZ</span></a>
       <a href="#audio" style="--c: var(--diff)"><i class="tile"><svg><use href="#i-audio"/></svg></i><span><b>Audio</b>Files and music from the web</span></a>
       <a href="#rex" class="wide"><img src="rex.png" width="26" height="26" alt=""><span><b>Rex</b>Every action in the command palette</span></a>
     </div>
@@ -836,22 +968,27 @@
       <span class="gh-count"><span class="gh-number">GitHub</span><span class="gh-particles" aria-hidden="true"><svg class="gh-star" viewBox="0 0 24 24" stroke-width="2" stroke-linejoin="round"><path d="M12 2.5l2.9 6.1 6.6.9-4.8 4.6 1.2 6.6L12 17.5l-5.9 3.2 1.2-6.6L2.5 9.5l6.6-.9z"/></svg></span></span>
     </a>
   </nav>
-  <a class="site-analytics" href="https://kobbe.io/">
-    Site analytics powered by
-    <span><svg viewBox="10 10 100 101" fill="currentColor" aria-hidden="true"><path d="M10 10H48V45L83 12L108 37L74 71.5H28Q10 71.5 10 53.5Z M10 71H110V111H64L49 96V111H10Z"/></svg>Kobbe</span>
-  </a>
-
   <main>
   <header class="hero">
-    <div class="hero-top" id="hero-top">
-    <div class="orbit" id="orbit" aria-hidden="true"></div>
-    <a class="news ver" href="#design"><span class="news-tag">New</span>Design screens with your agent<svg class="news-go" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+    <div class="hero-top">
+    <aside class="supporters" aria-label="Individual sponsors">
+      <div id="portraits"></div>
+      <a class="thanks" href="#sponsors" aria-label="Meet Leaf’s sponsors">thank you!
+        <svg viewBox="0 0 90 49" aria-hidden="true"><path d="M84 3C81 20 58 34 44 31C30 27 49 12 53 26C57 40 27 46 5 35M12 45L4 35L15 30"/></svg>
+      </a>
+      <a class="sponsor-heart" id="sponsor-heart" href="/sponsor" aria-label="Sponsor Leaf" data-name="Sponsor Leaf">
+        <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M31 52C25 45 5 30 10 19C15 8 26 9 32 23C38 7 54 4 56 18C58 30 38 44 31 52Z M16 22Q16 17 21 17"/></svg>
+      </a>
+    </aside>
     <h1>
-      <span class="line">Read <span class="chip" style="--c: var(--paper); --r: -2deg"><i class="tile"><svg><use href="#i-paper"/></svg></i>papers</span> <span class="chip" style="--c: var(--book); --r: 1.5deg"><i class="tile"><svg><use href="#i-book"/></svg></i>books</span> and <span class="chip" style="--c: var(--docs); --r: -1deg"><i class="tile"><svg><use href="#i-docs"/></svg></i>docs</span></span>
-      <span class="line">Review <span class="chip" style="--c: var(--diff); --r: 1.5deg"><i class="tile"><svg><use href="#i-diff"/></svg></i>diffs</span> and <span class="chip" style="--c: var(--pr); --r: -1.5deg"><i class="tile"><svg><use href="#i-pr"/></svg></i>pull requests</span></span>
-      <span class="line dim"><span class="ink" id="ink">All in your terminal<svg viewBox="0 0 300 12" preserveAspectRatio="none" aria-hidden="true"><path pathLength="1" d="M3 8 C 60 3, 120 10, 180 6 S 260 4, 297 7"/></svg></span></span>
+      <span class="line">Design <button class="chip" type="button" data-demo="design" style="--c: var(--pr); --r: -2deg"><i class="tile"><svg aria-hidden="true"><use href="#i-board"/></svg></i>screens</button> <span class="amp">&amp;</span> test <button class="chip" type="button" data-demo="simulator" style="--c: var(--docs); --r: 1.5deg"><i class="tile"><svg aria-hidden="true"><use href="#i-phone"/></svg></i>apps</button></span>
+      <span class="line">Explore <button class="chip" type="button" data-demo="data" style="--c: var(--book); --r: 1.5deg"><i class="tile"><svg aria-hidden="true"><use href="#i-db"/></svg></i>data</button> <span class="amp">&amp;</span> review <button class="chip" type="button" data-demo="review" style="--c: var(--diff); --r: -1.5deg"><i class="tile"><svg aria-hidden="true"><use href="#i-diff"/></svg></i>code</button></span>
+      <span class="line">All in your <span class="ink">terminal<svg viewBox="0 0 300 17" preserveAspectRatio="none" aria-hidden="true">
+        <path pathLength="1" d="M4 14C77 2 198 -1 282 9 C302 11 326 15 336 -3"/>
+        <path class="sprout" pathLength="1" d="M328 6C318 -3 320 -14 323 -21 C332 -16 337 -2 328 6ZM332 3C339 -10 349 -11 360 -8 C356 4 345 9 332 3Z"/>
+      </svg></span>.</span>
     </h1>
-    <p class="lede">leaf is a free, open-source terminal app for macOS, Linux and Windows. Read PDFs, Markdown and EPUBs, review Git diffs and pull requests, or comment on your coding agent's plans before it builds.</p>
+    <p class="lede">Leaf is an open-source visual workspace for you and your coding agent. Open a PDF, run SQL or point to a button in your app and ask for a change.</p>
 
     <div class="install">
       <div class="via" role="tablist" aria-label="Install with">
@@ -865,24 +1002,60 @@
         <svg class="tick" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>
       </button>
     </div>
-    <p class="note">macOS, Linux and Windows</p>
-    <a class="rexlink" href="#rex"><img src="rex.png" width="20" height="20" alt="">Ships as a native Rex plugin →</a>
+    <div class="compat">
+      macOS, Linux and Windows
+      <a class="rexlink" href="#rex"><img src="rex.png" width="20" height="20" alt="">Native Rex plugin →</a>
+    </div>
     <p class="co-hero" id="co-hero"><a class="co-join" href="/sponsor?as=company"><svg aria-hidden="true"><use href="#i-plus"/></svg>Your company here</a></p>
     </div>
 
-    <div class="tilt" id="tilt">
-      <span class="scribble" style="top: -64px; right: 6%; --r: 4deg">a real figure, in a real terminal
-        <svg width="70" height="58" viewBox="0 0 70 58" style="margin: 4px 0 0 40px" aria-hidden="true"><path pathLength="1" d="M8 2 C 4 22, 14 42, 52 50 M42 41 L 53 50 L 40 56"/></svg>
-      </span>
-      <img src="shots/read.webp" width="1600" height="1137" alt="leaf showing page 3 of the paper Attention Is All You Need, with the Transformer architecture figure drawn in the terminal.">
-    </div>
-    <p class="shotnote">"Attention Is All You Need", opened from its arXiv link. The figure is a real image in the terminal.</p>
+    <figure class="tour" aria-label="Leaf workspace demos">
+      <figcaption>
+        <button type="button" id="previous" aria-label="Previous demo"><svg aria-hidden="true"><use href="#i-arrow"/></svg></button>
+        <label class="demo-picker">
+          <span id="current-demo" aria-live="polite" aria-atomic="true">Design canvas</span>
+          <span id="position" aria-hidden="true"></span>
+          <svg aria-hidden="true"><use href="#i-arrow"/></svg>
+          <select id="demos" aria-label="Choose a workspace demo"></select>
+        </label>
+        <button type="button" id="next" aria-label="Next demo"><svg aria-hidden="true"><use href="#i-arrow"/></svg></button>
+      </figcaption>
+      <div class="shots" id="shots">
+        <a class="shot" data-place="front" data-title="Design canvas" href="#design">
+          <img src="shots/design.webp" width="1600" height="1144" fetchpriority="high" alt="Claude Code beside Leaf’s design canvas in Rex, with feedback pinned to three login screens.">
+        </a>
+        <a class="shot" data-place="right" data-title="iOS Simulator" href="#simulator">
+          <img src="shots/simulator.webp" width="1600" height="1058" alt="An iPhone simulator running beside Claude Code in Rex.">
+        </a>
+        <a class="shot" data-title="Android Emulator" href="#android"></a>
+        <a class="shot" data-title="Browser" href="#browser"></a>
+        <a class="shot" data-title="Databases" href="#data"></a>
+        <a class="shot" data-title="Spreadsheets" href="#sheets"></a>
+        <a class="shot" data-title="Git diffs" href="#review"></a>
+        <a class="shot" data-title="Pull requests" href="#prs"></a>
+        <a class="shot" data-title="Ask your agent" href="#agent"></a>
+        <a class="shot" data-title="Plan review" href="#plans"></a>
+        <a class="shot" data-title="Documents" href="#read"></a>
+        <div class="shot" data-title="Reader video">
+          <video width="1412" height="958" playsinline muted preload="none" data-poster="demo-poster.jpg" src="demo.mp4" aria-label="Reading demo. Open a book, jump to a page and highlight a passage in Leaf."></video>
+        </div>
+        <a class="shot" data-title="3D models" href="#models"></a>
+        <a class="shot" data-title="Audio player" href="#audio"></a>
+        <a class="shot" data-title="Rex plugin" href="#rex"></a>
+        <a class="shot" data-place="left" data-title="Whiteboard" href="#board">
+          <img src="shots/board.webp" width="1598" height="1080" alt="An architecture diagram drawn on Leaf’s whiteboard.">
+        </a>
+      </div>
+    </figure>
   </header>
 
   <section id="read">
     <span class="pill">Read</span>
     <h2>Read PDFs, Markdown and EPUBs <span class="hl" style="--hl: var(--hl-yellow)">in the terminal</span>.</h2>
     <p class="sub">Open a local file or a link. Search the text, highlight passages and pick up where you stopped.</p>
+    <div class="framed">
+      <img src="shots/read.webp" width="1600" height="1137" loading="lazy" alt="The Transformer diagram rendered in a paper opened from arXiv.">
+    </div>
     <div class="kinds card">
       <ul>
         <li><span class="chip" style="--c: var(--paper)"><i class="tile"><svg><use href="#i-paper"/></svg></i>Papers</span><p>PDFs and arXiv links, with headings and figures in place.</p><code>leaf open paper.pdf</code></li>
@@ -1000,7 +1173,7 @@
       <span class="scribble" style="top: 16px; left: 7%; --r: -3deg">Claude reads the screen, no screenshots</span>
       <img src="shots/simulator.webp" width="1600" height="1058" loading="lazy" alt="Rex split in two: Claude Code on the left, and an iPhone 18 Pro simulator drawn on a 3D iPhone on the right.">
     </div>
-    <div class="stage">
+    <div class="stage" id="android">
       <span class="scribble" style="top: 16px; left: 7%; --r: 3deg">or Android, with the same commands</span>
       <img src="shots/android.webp" width="1600" height="1048" loading="lazy" alt="Rex split in two: Claude Code on the left, and a Pixel 9 emulator on Android 15 drawn on a 3D phone on the right.">
     </div>
@@ -1189,6 +1362,10 @@
     <a href="https://github.com/DeepanshuMishraa/leaf/releases">Releases</a>
     <a href="https://crates.io/crates/leaf-reader">crates.io</a>
     <span>MIT licensed · Built in Rust</span>
+    <a class="site-analytics" href="https://kobbe.io/">
+      Site analytics powered by
+      <span><svg viewBox="10 10 100 101" fill="currentColor" aria-hidden="true"><path d="M10 10H48V45L83 12L108 37L74 71.5H28Q10 71.5 10 53.5Z M10 71H110V111H64L49 96V111H10Z"/></svg>Kobbe</span>
+    </a>
   </footer>
 </div>
 
@@ -1292,7 +1469,9 @@
   };
   const pickInstall = (via) => {
     for (const tab of document.querySelectorAll(".via button")) {
-      tab.setAttribute("aria-selected", String(tab.dataset.via === via));
+      const selected = tab.dataset.via === via;
+      tab.setAttribute("aria-selected", String(selected));
+      tab.tabIndex = selected ? 0 : -1;
     }
     for (const box of document.querySelectorAll(".install")) {
       box.dataset.via = via;
@@ -1300,10 +1479,21 @@
       if (cmd) cmd.textContent = installs[via];
     }
   };
-  for (const pick of document.querySelectorAll(".via button")) {
-    pick.addEventListener("click", () => pickInstall(pick.dataset.via));
+  for (const list of document.querySelectorAll(".via")) {
+    const tabs = [...list.children];
+    tabs.forEach((tab, index) => {
+      tab.addEventListener("click", () => pickInstall(tab.dataset.via));
+      tab.addEventListener("keydown", (event) => {
+        const offset = { ArrowLeft: -1, ArrowRight: 1, Home: -index, End: tabs.length - 1 - index }[event.key];
+        if (offset === undefined) return;
+        event.preventDefault();
+        const next = tabs[(index + offset + tabs.length) % tabs.length];
+        next.focus();
+        pickInstall(next.dataset.via);
+      });
+    });
   }
-  if (/Windows/.test(navigator.userAgent)) pickInstall("windows");
+  pickInstall(/Windows/.test(navigator.userAgent) ? "windows" : "curl");
 
   // Copy buttons
   for (const btn of document.querySelectorAll(".copy")) {
@@ -1338,6 +1528,17 @@
     }
   }
 
+  // Pause the looping examples while they're offscreen.
+  function whileVisible(element, advance, delay) {
+    if (still || !("IntersectionObserver" in window)) return;
+    let timer;
+    const observer = new IntersectionObserver(([entry]) => {
+      clearInterval(timer);
+      if (entry.isIntersecting) timer = setInterval(advance, delay);
+    });
+    observer.observe(element);
+  }
+
   // The details: a hand-drawn ring around one word, and words read aloud in turn.
   {
     const word = $("ring-word"), ring = $("ring");
@@ -1360,7 +1561,7 @@
     let at = 3;
     const say = () => spans.forEach((sp, i) => { sp.className = i === at ? "now" : i < at ? "dim" : ""; });
     say();
-    if (!still) setInterval(() => { at = (at + 1) % spans.length; say(); }, 420);
+    whileVisible(aloud, () => { at = (at + 1) % spans.length; say(); }, 420);
   }
 
   // Features menu: opens on click, or on hover with a mouse; closes on a pick,
@@ -1392,14 +1593,14 @@
   {
     const items = [...document.querySelectorAll("#palette li")];
     let picked = 0;
-    if (!still) setInterval(() => {
+    whileVisible($("palette"), () => {
       items[picked].classList.remove("on");
       picked = (picked + 1) % items.length;
       items[picked].classList.add("on");
     }, 1600);
   }
 
-  // Sponsors: the company line and #companies, the hero orbs and the wall all
+  // Sponsors: the company line and #companies, the portraits and the wall all
   // fill from /api/sponsors ({ people: [{ name, github? }], companies:
   // [{ name, domain, url?, logo? }] }). Giving happens on /sponsor.
   {
@@ -1413,7 +1614,11 @@
 
     // A face: their GitHub avatar, or their initial on a color picked from their name.
     const face = (s, px) => {
-      if (s.github) return el("img", { src: avatarOf(s.github, px * 2), alt: "", width: px, height: px, loading: "lazy" });
+      if (s.github) {
+        const img = el("img", { src: avatarOf(s.github, px * 2), alt: "", width: px, height: px, loading: "lazy" });
+        img.addEventListener("error", () => img.replaceWith(face({ name: s.name }, px)), { once: true });
+        return img;
+      }
       const hue = HUES[[...s.name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % HUES.length];
       const i = el("i", { className: "initial", textContent: [...s.name][0].toUpperCase() });
       i.style.setProperty("--c", `var(${hue})`);
@@ -1451,7 +1656,9 @@
       const rest = companies.length - shown.length;
       const more = rest > 0 ? [el("a", { href: "#companies", textContent: `+${rest} more` })] : [];
       $("co-hero").replaceChildren(
-        ...(shown.length ? ["Sponsored by", ...shown, ...more, joinLink("You?")] : [joinLink("Your company here")]),
+        ...(shown.length
+          ? [el("span", { className: "co-label", textContent: "Company sponsors" }), ...shown, ...more, joinLink("You?")]
+          : [joinLink("Your company here")]),
       );
 
       const tiles = companies.map((c) => {
@@ -1476,103 +1683,29 @@
         ? el("a", { href: `https://github.com/${s.github}`, ariaLabel: `${s.name} (@${s.github}) on GitHub` })
         : el("span", { ariaLabel: s.name });
 
-    // The orbs: placed by best-candidate sampling in the margins either side of
-    // the headline, seeded so the layout is the same on every visit.
-    const orbit = $("orbit"), heroTop = $("hero-top");
-    const KEEP_OUT = 900;
-    const seeded = (seed) => () => {
-      seed = (seed + 0x6d2b79f5) | 0;
-      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    // The same nine portraits sit in the margins on desktop and in a row on phones.
+    const heart = $("sponsor-heart");
+    const drawing = heart.firstElementChild;
+    const renderPortraits = (people) => {
+      const photos = people.slice(0, 9).map((person) => {
+        const link = person.github ? holder(person) : el("a", { href: "#sponsors", ariaLabel: person.name });
+        link.className = "portrait";
+        link.dataset.name = person.name;
+        const print = el("span", { className: "print" });
+        print.append(face(person, 80));
+        link.append(print);
+        return link;
+      });
+      $("portraits").replaceChildren(...photos);
+      const rest = people.length - photos.length;
+      heart.href = rest ? "#sponsors" : "/sponsor";
+      heart.ariaLabel = heart.dataset.name = rest ? `See all ${people.length} sponsors` : "Sponsor Leaf";
+      heart.replaceChildren(rest ? `+${rest}` : drawing);
     };
-    let sponsorsNow = [];
-    const layout = () => {
-      const W = orbit.clientWidth, H = orbit.clientHeight, band = (W - KEEP_OUT) / 2;
-      const on = band >= 90 && H > 200;
-      heroTop.classList.toggle("orbiting", on);
-      if (!on) return orbit.replaceChildren();
-      const rand = seeded(42), placed = [], orbs = [];
-      const place = (size, n) => {
-        const left = n % 2 === 0;
-        let best = null;
-        for (let k = 0; k < 24; k++) {
-          const xIn = size / 2 + 10 + rand() * Math.max(0, band - size - 20);
-          const x = left ? xIn : W - xIn, y = size / 2 + 10 + rand() * (H - size - 20);
-          const gap = Math.min(Infinity, ...placed.map((p) => Math.hypot(p.x - x, p.y - y) - (p.size + size) / 2));
-          if (gap >= 20 && (!best || gap > best.gap)) best = { x, y, size, gap };
-        }
-        if (best) placed.push(best);
-        return best;
-      };
-      const orb = (spot, inner, kind) => {
-        const o = el("div", { className: `orb${kind ? ` ${kind}` : ""}` });
-        const r = rand();
-        for (const [k, v] of Object.entries({
-          x: `${spot.x}px`, y: `${spot.y}px`, s: `${spot.size}px`, z: (spot.size / 76).toFixed(2),
-          d: `${(6 + r * 6).toFixed(2)}s`, w: `${(-r * 12).toFixed(2)}s`, in: `${(.25 + orbs.length * .05).toFixed(2)}s`,
-          dx: `${((rand() * 2 - 1) * 12).toFixed(1)}px`, dy: `${(6 + rand() * 9).toFixed(1)}px`, rot: `${((rand() * 2 - 1) * 4).toFixed(1)}deg`,
-        })) o.style.setProperty(`--${k}`, v);
-        inner.tabIndex = -1;
-        const bob = el("span", { className: "bob" });
-        bob.append(inner);
-        o.append(bob);
-        orbs.push(o);
-      };
-      // Top sponsors float biggest; the size steps down with rank.
-      const cap = Math.min(band * .7, 80);
-      let shown = 0;
-      for (const s of sponsorsNow) {
-        const spot = place(Math.max(38, cap - shown * 4), orbs.length);
-        if (!spot) break;
-        const inner = holder(s);
-        inner.dataset.name = s.name;
-        inner.append(face(s, Math.round(spot.size)));
-        orb(spot, inner);
-        shown++;
-      }
-      const rest = sponsorsNow.length - shown;
-      if (rest > 0) {
-        const spot = place(46, orbs.length);
-        if (spot) orb(spot, el("a", { href: "#sponsors", textContent: `+${rest}`, ariaLabel: `${rest} more sponsors` }), "more");
-      }
-      // Open spots invite the next sponsor: a few when there are few faces, one otherwise.
-      for (let g = 0, want = Math.max(1, 6 - sponsorsNow.length); g < want; g++) {
-        const spot = place(48, orbs.length);
-        if (!spot) break;
-        const a = el("a", { href: "/sponsor", ariaLabel: "Sponsor leaf" });
-        a.dataset.name = sponsorsNow.length ? "Your face here" : "Be the first";
-        a.innerHTML = '<svg aria-hidden="true"><use href="#i-plus"/></svg>';
-        orb(spot, a, "ghost");
-      }
-      orbit.replaceChildren(...orbs);
-    };
-    // Nothing is laid out until the list arrives, so the orbs pop in once, together.
-    let ready = false, laidOut = false, queued = false;
-    const relayout = () => {
-      if (!ready || queued) return;
-      queued = true;
-      requestAnimationFrame(() => { queued = false; if (laidOut) orbit.classList.add("settled"); layout(); laidOut = true; });
-    };
-    new ResizeObserver(relayout).observe(heroTop);
-    // The orbs lean away from the cursor, the big ones most.
-    if (!still && matchMedia("(pointer: fine)").matches) {
-      let frame = 0;
-      addEventListener("pointermove", (e) => {
-        cancelAnimationFrame(frame);
-        frame = requestAnimationFrame(() => {
-          orbit.style.setProperty("--mx", (e.clientX / innerWidth * 2 - 1).toFixed(3));
-          orbit.style.setProperty("--my", (e.clientY / innerHeight * 2 - 1).toFixed(3));
-        });
-      }, { passive: true });
-    }
 
-    // Fill the companies, the orbs and the wall. Safe to call again.
     const render = ({ people: sponsors, companies }) => {
       renderCompanies(companies);
-      sponsorsNow = sponsors;
-      ready = true;
-      relayout();
+      renderPortraits(sponsors);
       if (!sponsors.length) return;
 
       const wall = sponsors.map((s) => {
@@ -1596,7 +1729,7 @@
           const people = Array.isArray(wall) ? wall : Array.isArray(wall?.people) ? wall.people : [];
           const companies = Array.isArray(wall?.companies) ? wall.companies : [];
           return {
-            people: people.filter((s) => typeof s?.name === "string" && (!s.github || LOGIN.test(s.github))),
+            people: people.filter((s) => typeof s?.name === "string" && s.name.trim() && (!s.github || LOGIN.test(s.github))),
             companies: companies.filter(validCompany),
           };
         });
@@ -1660,19 +1793,86 @@
     }
   }
 
-  // The hero shot starts tipped back and lies flat once it's well into view.
-  if (!still) {
-    const tilt = $("tilt");
-    let queued = false;
-    const update = () => {
-      queued = false;
-      const top = tilt.getBoundingClientRect().top;
-      const t = Math.min(Math.max((top - innerHeight * .2) / (innerHeight * .6), 0), 1);
-      tilt.style.setProperty("--t", t.toFixed(3));
-    };
-    addEventListener("scroll", () => { if (!queued) { queued = true; requestAnimationFrame(update); } }, { passive: true });
-    addEventListener("resize", update);
-    update();
+  // Reuse each section's real demo when it first comes into view.
+  {
+    const shots = $("shots");
+    const slides = [...shots.children];
+    const picker = $("demos");
+    let current = 0;
+    for (const [index, slide] of slides.entries()) {
+      picker.add(new Option(slide.dataset.title, index));
+    }
+
+    function show(slide, place) {
+      if (!slide.firstElementChild) {
+        const source = document.querySelector(slide.hash + " :is(.stage img, .framed img, .plan, .palette)");
+        const demo = source.cloneNode(true);
+        demo.removeAttribute("id");
+        demo.querySelectorAll("[id]").forEach((el) => el.removeAttribute("id"));
+        if (demo instanceof HTMLImageElement) demo.loading = "eager";
+        slide.append(demo);
+      }
+      slide.inert = false;
+      slide.dataset.place = place;
+      if (slide instanceof HTMLAnchorElement) slide.tabIndex = place === "front" ? 0 : -1;
+      const video = slide.querySelector("video");
+      if (video) {
+        if (!video.poster) video.poster = video.dataset.poster;
+        video.controls = place === "front";
+      }
+    }
+
+    function select(index) {
+      const moveFocus = shots.contains(document.activeElement);
+      slides[current].querySelector("video")?.pause();
+      current = (index + slides.length) % slides.length;
+      for (const slide of slides) {
+        slide.removeAttribute("data-place");
+        slide.inert = true;
+      }
+      const front = slides[current];
+      show(front, "front");
+      show(slides.at(current - 1), "left");
+      show(slides[(current + 1) % slides.length], "right");
+      picker.selectedIndex = current;
+      $("current-demo").textContent = front.dataset.title;
+      $("position").textContent = (current + 1) + " / " + slides.length;
+      if (moveFocus) (front.querySelector("video") || front).focus({ preventScroll: true });
+    }
+
+    select(0);
+    picker.addEventListener("change", () => select(picker.selectedIndex));
+    $("previous").addEventListener("click", () => select(current - 1));
+    $("next").addEventListener("click", () => select(current + 1));
+    for (const chip of document.querySelectorAll("[data-demo]")) {
+      chip.addEventListener("click", () => {
+        select(slides.findIndex((slide) => slide.hash === "#" + chip.dataset.demo));
+        shots.parentElement.scrollIntoView({ block: "nearest" });
+      });
+    }
+    shots.addEventListener("click", (event) => {
+      const place = event.target.closest(".shot")?.dataset.place;
+      if (place !== "left" && place !== "right") return;
+      event.preventDefault();
+      select(current + (place === "left" ? -1 : 1));
+    });
+    shots.parentElement.addEventListener("keydown", (event) => {
+      if (event.target.matches("select, video") || event.altKey || event.metaKey) return;
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      select(current + (event.key === "ArrowLeft" ? -1 : 1));
+    });
+    let start;
+    shots.addEventListener("touchstart", (event) => {
+      start = event.touches.length === 1 && !event.target.matches("video") ? event.touches[0] : null;
+    }, { passive: true });
+    shots.addEventListener("touchend", (event) => {
+      if (!start) return;
+      const end = event.changedTouches[0];
+      const dx = end.clientX - start.clientX;
+      if (Math.abs(dx) > Math.max(40, Math.abs(end.clientY - start.clientY))) select(current + (dx > 0 ? -1 : 1));
+      start = null;
+    }, { passive: true });
   }
 </script>
 </body>
