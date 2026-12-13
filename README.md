@@ -210,6 +210,20 @@ Keys are written as `q`, `G`, `ctrl+d`, `alt+enter`, `shift+tab`, `space`, `ente
 
 `[keys.layout]` makes the keys work while another keyboard layout is on. Each row gives the characters that layout types, then the Latin keys in the same places, in any number of rows. A typed character that no action is bound to then acts as its Latin key, in every view with a key table: with the rows above, `о` scrolls down as `j` does. A letter's capital acts as the shifted key of a US keyboard, so `Й` is `Q` and `Ж` is `:`; a row can place a capital elsewhere. Text you type, such as comments and find, stays as typed.
 
+Add your own commands to `leaf git` with `[[git.commands]]`. Each shows under `:` and can have a key. `run` goes to `sh` in the worktree, with `{oid}`, `{branch}`, `{path}` and `{root}` replaced, quoted, for the selection. Leaf shows what it prints, or gives it the terminal with `terminal = true`:
+
+```toml
+[[git.commands]]
+name = "open on GitHub"
+run = "gh browse {oid}"
+key = "ctrl+o"
+
+[[git.commands]]
+name = "log graph"
+run = "git log --graph --oneline --all | less"
+terminal = true
+```
+
 `leaf config check` reads the file as leaf would. A file that doesn't read stops the reader, `leaf diff`, `leaf review`, `leaf plan`, `leaf board` and `leaf pr` with a message naming the line. If it breaks while `leaf pr` is open, opening the Code tab shows the error instead and `leaf pr` stays as it was. A misspelled action lists the actions its table has, and a misspelled key says how to write one. `leaf config path` prints where the file is.
 
 ## Git workspace
@@ -236,20 +250,25 @@ The list shows working edits under **changes** and **untracked**, and what the n
 | `e`, `i`, `W` | Open the editor, switch inline and split views, toggle wrapping |
 | `1` to `7` | Changes, history, branches, worktrees, stashes, proposed commits and the reflog |
 | `o` | Open `leaf pr` for the selected checkout |
-| `/`, `:`, `?` | Find an item, search actions, see keys |
+| `/`, `:`, `?` | Find an item, list actions, see keys. The list starts with what fits the selection. |
 
 A key acts on what is selected, so some keys mean more in other lists:
 
 | Selected | Keys |
 | --- | --- |
-| A commit in history | `r` reword, `s` squash into the commit before, `f` fixup, `d` drop, `K` / `J` move up or down, `e` stop a rebase there, `space` check out, `n` branch from it, `T` tag, `X` reset to it, `y` copy its ID |
+| A commit in history | `r` reword, `s` squash into the commit before, `f` fixup, `d` drop, `K` / `J` move up or down, `e` stop a rebase there, `A` put the staged changes into it, `space` check out, `n` branch from it, `T` tag, `X` reset to it, `y` copy its ID, `=` compare |
+| Commits selected with `v` | `s` squash into the oldest, `f` the same keeping only its message, `d` drop them all, `C` copy them |
+| A commit's patch | `u` moves the hunk, or the lines selected with `v`, out of the commit and into the staged changes |
 | A reflog entry | `space` check out, `X` reset to it, `n` branch from it, `y` copy its ID |
-| A branch | `space` switch, `d` delete, `D` force delete, `r` rename, `u` track a remote branch |
+| A branch | `space` switch, `d` delete, `D` force delete, `r` rename, `u` track a remote branch, `L` its commits, `=` compare |
+| A worktree or submodule | `enter` open it, `d` remove the worktree, `u` check out the submodule's recorded commit |
 | A tag or remote | `space` check out, `P` push, `d` delete |
 | A stash | `space` apply, `p` pop, `d` drop |
 | A conflict | `o` ours, `t` theirs, `+` both. From the patch they keep one block, from the list the whole file. A file left with no markers is staged. |
 
-Rebases run without an editor: Leaf edits Git's plan and message itself and stashes your changes around it. Press `z` to take one back. Reset soft and hard, stash only the staged changes or one file, add a remote, merge, cherry-pick and revert are under `:`. Every key can be changed under `[keys.git]` in `config.toml`. Run `leaf config keys` for the names.
+Rebases run without an editor: Leaf edits Git's plan and message itself and stashes your changes around it. Press `z` to take one back.
+
+To move lines from one commit to another, open the first commit's patch, press `u` on the hunk or the selected lines, then select the other commit and press `A`. To copy commits to another branch, select them in History (or in a branch's commits, from `L` in Branches), press `C`, switch branch, and press `V` in History. To compare two commits, branches or tags, press `=` on one and select the other. A line under the header says when one of these is under way, and `esc` ends it. Find `bisect bad` under `:` on a commit with the bug to start a bisect, then `bisect good` or `bisect bad` on the commits Git checks out. Reset soft and hard, stash only the staged changes or one file, add a remote, merge, cherry-pick and revert are under `:`. Every key can be changed under `[keys.git]` in `config.toml`. Run `leaf config keys` for the names.
 
 Fetch, pull, push and branch changes run in the background with a spinner in the footer. When Git needs a password or an SSH passphrase, Leaf runs the command again in the terminal so Git can ask. Leaf asks before anything that rewrites published history, drops work or deletes a branch, tag or remote. It hands the terminal to Git for an interactive rebase and for commits signed with GnuPG.
 

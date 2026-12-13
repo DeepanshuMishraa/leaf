@@ -6,6 +6,9 @@
 - `leaf git` rewrites history without an editor: reword, squash, fixup, drop, move and edit a commit from History, and undo or redo any change to HEAD with `z` and `ctrl+z`. Reset, check out, tag or branch from a commit, and copy its ID with `y`.
 - `leaf git` manages branches, tags and remotes in place: delete, rename, track an upstream, push a tag, and force push with `--force-with-lease` on `F`. Press `7` for the reflog.
 - Resolve a conflict in `leaf git` with `o`, `t` or `+` to keep ours, theirs or both, per block or for the whole file. See a file's history with `L` and blame it with `b`. Press `` ` `` for a folder tree that stages or discards a folder at once, and `I` to ignore an untracked path.
+- Select a range of commits in `leaf git` with `v` to squash, fixup, drop or copy them together. Paste copied commits onto another branch with `V`. Move a hunk or lines out of a commit with `u` and into another with `A`.
+- Compare any two commits, branches or tags with `=`, see a branch's commits with `L`, and bisect from `:`. Worktrees list submodules to open or update, and `d` removes a worktree.
+- Add your own commands to `leaf git` with `[[git.commands]]`. The `:` list now starts with what fits the selection, and a line under the header says when a range, a comparison, copied commits, a bisect or a stopped rebase changes what keys do.
 - When a remote asks for a password or passphrase, `leaf git` runs the command in the terminal so Git can ask. Every key is configurable under `[keys.git]`.
 - Comment with `m`, save a review checkpoint with `B` or send a review with `S` in `leaf git`. Press `R` to see edits since that review. Agents can leave a task, reported checks and a suggested commit message with `leaf git handoff`, or suggest groups of hunks with `leaf git propose`.
 
