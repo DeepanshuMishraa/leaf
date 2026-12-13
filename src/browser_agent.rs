@@ -23,6 +23,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::{
@@ -547,19 +548,20 @@ impl Panel {
     }
 }
 
-/// `text` in rows of at most `width` columns, broken at any character, as a
-/// text field wraps. Always at least one row.
+/// `text` in rows of at most `width` columns, broken between any two
+/// grapheme clusters, as a text field wraps. Always at least one row.
 fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut rows = vec![String::new()];
     let mut used = 0;
-    for c in text.chars() {
-        let size = c.width().unwrap_or(0);
+    for cluster in text.graphemes(true) {
+        // Measured whole, as ratatui draws it: a joined emoji takes two cells.
+        let size = cluster.width();
         if used + size > width && used > 0 {
             rows.push(String::new());
             used = 0;
         }
         if let Some(row) = rows.last_mut() {
-            row.push(c);
+            row.push_str(cluster);
         }
         used += size;
     }
@@ -567,20 +569,23 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 }
 
 /// The row and column of the caret before character `cursor` in
-/// `wrap(text, width)`. Before a character that doesn't fit on its row the
+/// `wrap(text, width)`. Before a cluster that doesn't fit on its row the
 /// caret starts the next row, and after a full last row it starts a new one.
+/// A cursor inside a cluster sits before it.
 fn caret(text: &str, width: usize, cursor: usize) -> (usize, usize) {
-    let (mut row, mut used) = (0, 0);
-    for (at, c) in text.chars().enumerate() {
-        let size = c.width().unwrap_or(0);
+    let (mut row, mut used, mut at) = (0, 0, 0);
+    for cluster in text.graphemes(true) {
+        let size = cluster.width();
         if used + size > width && used > 0 {
             row += 1;
             used = 0;
         }
-        if at == cursor {
+        let len = cluster.chars().count();
+        if cursor < at + len {
             return (row, used);
         }
         used += size;
+        at += len;
     }
     if used >= width && used > 0 {
         (row + 1, 0)
@@ -619,6 +624,16 @@ mod tests {
         assert_eq!(caret(&"a".repeat(18), 18, 18), (1, 0), "a full row");
         assert_eq!(caret("ab", 18, 1), (0, 1));
         assert_eq!(caret("", 18, 0), (0, 0));
+    }
+
+    #[test]
+    fn a_joined_emoji_takes_the_cells_ratatui_draws_it_in() {
+        let scientist = "\u{1F469}\u{200D}\u{1F52C}";
+        let text = format!("{scientist}x");
+        assert_eq!(caret(&text, 18, 3), (0, 2), "before x");
+        assert_eq!(caret(&text, 18, 4), (0, 3), "at the end");
+        assert_eq!(caret(&text, 18, 1), (0, 0), "inside the emoji");
+        assert_eq!(wrap(&format!("ab{scientist}"), 3), vec!["ab", scientist]);
     }
 
     #[test]
