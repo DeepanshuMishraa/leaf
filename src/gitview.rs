@@ -142,6 +142,8 @@ enum Task {
     /// Git wanted a password or passphrase. Run it again in the terminal.
     Terminal(Box<Plan>),
     Blame(Box<Blame>),
+    /// What a custom command printed.
+    Output(String, String),
 }
 
 struct Message {
@@ -267,6 +269,22 @@ struct Workspace {
     tree: bool,
     /// A commit to select when the next page arrives.
     want: Option<String>,
+    /// The other end of a range of commits selected with `v`.
+    anchor: Option<usize>,
+    /// Commits copied with `C`, oldest first, with their subjects.
+    copied: Vec<(String, String)>,
+    /// A commit, branch or tag marked with `=`: its name and commit.
+    compare: Option<(String, String)>,
+    /// History of a branch other than HEAD.
+    rev: Option<String>,
+    commands: Vec<config::GitCommand>,
+}
+
+/// A row in the action list: a built-in action or a `[[git.commands]]` one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    Action(A),
+    Custom(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -319,6 +337,11 @@ impl Workspace {
             path: None,
             tree: false,
             want: None,
+            anchor: None,
+            copied: Vec::new(),
+            compare: None,
+            rev: None,
+            commands: options.git.commands.clone(),
         }
     }
 
@@ -359,6 +382,8 @@ impl Workspace {
             path: self.path.clone().filter(|_| self.tab == Tab::History),
             tree: self.tree,
             want: self.want.clone(),
+            rev: self.rev.clone().filter(|_| self.tab == Tab::History),
+            compare: self.compare.as_ref().map(|(_, oid)| oid.clone()),
         }
     }
 
@@ -495,6 +520,13 @@ impl Workspace {
                 Ok(Task::Done(text)) => self.toast(text),
                 Ok(Task::Terminal(plan)) => self.foreground = Some(Foreground::Operation(*plan)),
                 Ok(Task::Blame(blame)) => self.dialog = Some(Dialog::Blame(blame)),
+                Ok(Task::Output(title, text)) => {
+                    if text.trim().is_empty() {
+                        self.toast(format!("{} · done", label(&title)));
+                    } else {
+                        self.report(&title, &text);
+                    }
+                }
                 Ok(Task::Committed(done, kind)) => {
                     match kind {
                         Kind::Commit => self.session.commit.clear(),
@@ -561,6 +593,7 @@ impl Workspace {
                             &item,
                             request.round.as_deref(),
                             request.side,
+                            request.compare.as_deref(),
                         )
                         .map(Box::new),
                     ))
@@ -623,7 +656,9 @@ impl Workspace {
     fn switch(&mut self, tab: Tab) {
         if tab != Tab::History {
             self.path = None;
+            self.rev = None;
         }
+        self.anchor = None;
         self.tab = tab;
         self.index = 0;
         self.offset = 0;
@@ -656,8 +691,20 @@ impl Workspace {
 
     fn inspect(&mut self) -> Result<()> {
         match self.current().cloned() {
-            Some(Item::Tree(tree)) => {
-                let other = tree.open(&self.repo)?;
+            Some(item @ (Item::Tree(_) | Item::Submodule { .. })) => {
+                let other = match item {
+                    Item::Tree(tree) => tree.open(&self.repo)?,
+                    Item::Submodule {
+                        path, state: '-', ..
+                    } => {
+                        return fail(format!(
+                            "{} isn't checked out yet. Press u to check it out.",
+                            path_label(&path)
+                        ));
+                    }
+                    Item::Submodule { path, .. } => Checkout::open(&self.repo.root.join(path))?,
+                    _ => unreachable!(),
+                };
                 if other.root != self.repo.root {
                     let session = self.parked.remove(&other.root).unwrap_or_default();
                     self.parked.insert(
@@ -1110,10 +1157,19 @@ impl Workspace {
             Escape => {
                 if self.focus == Focus::Patch && self.pane.selecting() {
                     self.pane.select();
+                } else if self.anchor.is_some() {
+                    self.anchor = None;
+                } else if self.compare.is_some() {
+                    self.compare = None;
+                    self.refresh(false);
                 } else if self.focus == Focus::Patch {
                     self.focus = Focus::List;
-                } else if self.path.is_some() && self.tab == Tab::History {
+                } else if !self.copied.is_empty() {
+                    self.copied.clear();
+                    self.toast("forgot the copied commits");
+                } else if (self.path.is_some() || self.rev.is_some()) && self.tab == Tab::History {
                     self.path = None;
+                    self.rev = None;
                     self.switch(Tab::History);
                 } else if self.tab != Tab::Changes {
                     self.switch(Tab::Changes);
@@ -1168,6 +1224,16 @@ impl Workspace {
             PanLeft | PanRight => self.pane.pan(action == PanRight),
             Layout => self.pane.layout(),
             Wrap => self.pane.wrap(),
+            Select
+                if self.focus == Focus::List
+                    && matches!(self.current(), Some(Item::Commit { .. }))
+                    && self.tab == Tab::History =>
+            {
+                self.anchor = match self.anchor {
+                    Some(_) => None,
+                    None => Some(self.index),
+                };
+            }
             Select if self.body.stats.is_some() => {
                 self.focus = Focus::Patch;
                 self.pane.select();
@@ -1366,13 +1432,82 @@ impl Workspace {
                 );
                 self.confirm(Confirm::Resolve(live), text);
             }
+            Squash | FixupCommit | DropCommit if self.range().len() > 1 => {
+                let oids = self.range().join(" ");
+                self.anchor = None;
+                self.plan(action, &oids)?
+            }
+            Pick if self.range().len() > 1 => {
+                let mut oids = self.range();
+                oids.reverse();
+                self.anchor = None;
+                self.plan(action, &oids.join(" "))?
+            }
+            CopyCommits => {
+                let mut copied: Vec<(String, String)> = self
+                    .range_items()
+                    .into_iter()
+                    .filter_map(|item| match item {
+                        Item::Commit { oid, subject, .. } => Some((oid.clone(), subject.clone())),
+                        _ => None,
+                    })
+                    .collect();
+                if copied.is_empty() {
+                    return fail("Select a commit in History first.");
+                }
+                copied.reverse();
+                let n = copied.len();
+                self.copied = copied;
+                self.anchor = None;
+                self.toast(format!(
+                    "copied {n} {} · switch branch, then {} pastes",
+                    if n == 1 { "commit" } else { "commits" },
+                    self.keys.first(PasteCommits)
+                ));
+            }
+            PasteCommits => {
+                let oids: Vec<&str> = self.copied.iter().map(|(oid, _)| oid.as_str()).collect();
+                let input = oids.join(" ");
+                self.plan(action, &input)?;
+                self.copied.clear();
+            }
+            Compare => {
+                let item = self.current().ok_or_else(|| {
+                    Failed::Message("Select a commit, branch or tag first.".into())
+                })?;
+                let (Some(oid), false) = (item.oid(), matches!(item, Item::Stash { .. })) else {
+                    return fail("Select a commit, branch or tag to compare.");
+                };
+                if self.compare.as_ref().is_some_and(|(_, o)| o == oid) {
+                    self.compare = None;
+                } else {
+                    let name = match item {
+                        Item::Commit { oid, .. } => crate::git::short(oid).to_owned(),
+                        other => other.name(),
+                    };
+                    self.compare = Some((name, oid.to_owned()));
+                    self.toast("select another commit, branch or tag to compare");
+                }
+                self.refresh(false);
+            }
+            BranchLog => {
+                let Some(Item::Branch { name, remote, .. }) = self.current() else {
+                    return fail("Select a branch first.");
+                };
+                let kind = if *remote { "remotes" } else { "heads" };
+                self.rev = Some(format!("refs/{kind}/{name}"));
+                self.path = None;
+                self.limit = HISTORY_BATCH;
+                self.switch(Tab::History);
+            }
+            Uncommit => self.uncommit()?,
             Undo | Redo | UndoCommit | Switch | Apply | Pop | Drop | Fetch | Pull | PullRebase
             | Push | ForcePush | Merge | Pick | Revert | Rebase | Interactive | Continue
             | Abort | Checkout | Squash | FixupCommit | DropCommit | MoveUp | MoveDown
             | EditCommit | ResetTo | ResetSoft | ResetHard | DeleteBranch | ForceDelete
-            | Upstream | DeleteTag | PushTag | RemoveRemote | StashStaged | StashFile => {
-                self.plan(action, "")?
-            }
+            | Upstream | DeleteTag | PushTag | RemoveRemote | StashStaged | StashFile
+            | AmendInto | BisectBad | BisectGood | BisectSkip | BisectReset | RemoveTree
+            | UpdateSubmodule => self.plan(action, "")?,
         }
         Ok(())
     }
@@ -1380,28 +1515,170 @@ impl Workspace {
     /// Whether an action applies to the selection. Several actions share a
     /// key, and the key runs the first one in the table that fits.
     fn fits(&self, action: A) -> bool {
+        self.context(action).unwrap_or(true)
+    }
+
+    /// `Some` for an action tied to one kind of selection, saying whether
+    /// it fits the current one; `None` for an action that works anywhere.
+    fn context(&self, action: A) -> Option<bool> {
         use A::*;
         let item = self.current();
         let commit = matches!(item, Some(Item::Commit { .. }));
-        match action {
+        // Rewriting needs the commit on the current branch, as History shows it.
+        let own = commit && self.tab == Tab::History && self.path.is_none() && self.rev.is_none();
+        Some(match action {
             Checkout | BranchFrom | Tag | CopySha | ResetTo | ResetSoft | ResetHard => {
                 (commit && matches!(self.tab, Tab::History | Tab::Reflog))
                     || matches!(item, Some(Item::Tag { .. }))
             }
-            Reword | Squash | FixupCommit | DropCommit | MoveUp | MoveDown | EditCommit => {
-                commit && self.tab == Tab::History && self.path.is_none()
-            }
-            Switch | DeleteBranch | ForceDelete | RenameBranch | Upstream => {
+            Reword | Squash | FixupCommit | DropCommit | MoveUp | MoveDown | EditCommit
+            | AmendInto | BisectBad | BisectGood | BisectSkip => own,
+            Uncommit => own && self.focus == Focus::Patch,
+            CopyCommits => commit && matches!(self.tab, Tab::History | Tab::Reflog),
+            PasteCommits => !self.copied.is_empty() && self.tab == Tab::History,
+            Compare => item.is_some_and(|i| i.oid().is_some() && !matches!(i, Item::Stash { .. })),
+            Switch | DeleteBranch | ForceDelete | RenameBranch | Upstream | BranchLog => {
                 matches!(item, Some(Item::Branch { .. }))
             }
             DeleteTag | PushTag => matches!(item, Some(Item::Tag { .. })),
             RemoveRemote => matches!(item, Some(Item::Remote { .. })),
+            RemoveTree => matches!(item, Some(Item::Tree(_))),
+            UpdateSubmodule => matches!(item, Some(Item::Submodule { .. })),
             Apply | Pop | Drop => matches!(item, Some(Item::Stash { .. })),
             Ours | Theirs | Both => {
                 matches!(item, Some(Item::File(change)) if change.side == Side::Conflict)
             }
-            _ => true,
+            BisectReset => self.repo.dir.join("BISECT_LOG").exists(),
+            Continue | Abort => self
+                .status
+                .as_ref()
+                .is_some_and(|s| s.basis.operation.is_some()),
+            _ => return None,
+        })
+    }
+
+    /// The commits in the `v` range, or the selected one, newest first.
+    fn range_items(&self) -> Vec<&Item> {
+        let Some(anchor) = self.anchor else {
+            return self.current().into_iter().collect();
+        };
+        let (low, high) = (anchor.min(self.index), anchor.max(self.index));
+        self.items
+            .get(low..=high.min(self.items.len().saturating_sub(1)))
+            .unwrap_or_default()
+            .iter()
+            .collect()
+    }
+
+    fn range(&self) -> Vec<String> {
+        self.range_items()
+            .into_iter()
+            .filter_map(|item| match item {
+                Item::Commit { oid, .. } => Some(oid.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Takes the hunk or lines under the cursor out of the selected commit
+    /// and stages them, so they can go into another commit with `A`.
+    fn uncommit(&mut self) -> Result<()> {
+        let (oid, _) = self.selected_commit()?;
+        if self.focus != Focus::Patch {
+            return fail(
+                "Open the commit's patch with enter, then move onto a hunk or select lines with v.",
+            );
         }
+        let diff = self.pane.diff();
+        let file = self
+            .pane
+            .file()
+            .ok_or_else(|| Failed::Message("Move onto a change in the patch.".into()))?;
+        let text = diff
+            .file_patch(file)
+            .ok_or(Failed::Format("commit patch"))?
+            .to_owned();
+        let unit = if self.pane.selecting() {
+            // Rows count from the top of the whole patch; the file's own
+            // patch starts at its header.
+            let single = Diff::parse(text.clone());
+            let shift =
+                diff.files()[file].header_row - single.files().first().map_or(0, |f| f.header_row);
+            Unit::Lines(
+                self.pane
+                    .selected_rows()
+                    .into_iter()
+                    .filter(|&row| diff.file_index(row) == Some(file))
+                    .map(|row| row - shift)
+                    .collect(),
+            )
+        } else if let Some((hunk, _)) = self.pane.hunk() {
+            Unit::Hunk(hunk)
+        } else {
+            return fail("Move onto a hunk, or select lines with v.");
+        };
+        let patch = crate::gitpatch::partial(&text, &unit, true)?;
+        let basis = self.status()?.basis.clone();
+        if self.pane.selecting() {
+            self.pane.select();
+        }
+        self.focus = Focus::List;
+        self.begin("moving lines", move |repo| {
+            Ok(Task::Done(gitops::uncommit(&repo, &basis, &oid, &patch)?))
+        });
+        Ok(())
+    }
+
+    /// Runs a `[[git.commands]]` entry with the selection filled in.
+    fn custom(&mut self, index: usize) -> Result<()> {
+        let Some(command) = self.commands.get(index).cloned() else {
+            return Ok(());
+        };
+        let quote = |text: &str| format!("'{}'", text.replace('\'', r"'\''"));
+        let item = self.current();
+        let oid = item.and_then(Item::oid).unwrap_or_default().to_owned();
+        let path = item
+            .and_then(Item::path)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let branch = match item {
+            Some(Item::Branch { name, .. }) => name.clone(),
+            _ => self
+                .status
+                .as_ref()
+                .and_then(|s| s.basis.branch.clone())
+                .unwrap_or_default(),
+        };
+        let script = command
+            .run
+            .replace("{oid}", &quote(&oid))
+            .replace("{path}", &quote(&path))
+            .replace("{branch}", &quote(&branch))
+            .replace("{root}", &quote(&self.repo.root.to_string_lossy()));
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg(&script).current_dir(&self.repo.root);
+        if command.terminal {
+            self.foreground = Some(Foreground::Run(cmd));
+            return Ok(());
+        }
+        let name = command.name.clone();
+        self.begin(format!("running {}", label(&name)), move |_| {
+            let out = cmd
+                .stdin(std::process::Stdio::null())
+                .output()
+                .map_err(|e| {
+                    Failed::Message(format!(
+                        "Couldn't run {name} ({e}). Check `run` under [[git.commands]]."
+                    ))
+                })?;
+            let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+            text.push_str(&String::from_utf8_lossy(&out.stderr));
+            if !out.status.success() {
+                text = format!("{name} stopped ({}).\n\n{text}", out.status);
+            }
+            Ok(Task::Output(name, text))
+        });
+        Ok(())
     }
 
     fn selected_commit(&self) -> Result<(String, String)> {
@@ -1491,21 +1768,52 @@ impl Workspace {
         Ok(())
     }
 
-    fn menu(&self, search: &Search) -> Vec<A> {
+    /// The action list: what fits the selection first, then your own
+    /// commands, then the rest. Actions for another kind of selection show
+    /// only when searched for. Each row says whether it fits.
+    fn menu(&self, search: &Search) -> Vec<(Entry, bool)> {
         let query = search.query.to_lowercase();
-        A::TABLE
+        let wanted = |text: String| {
+            let text = text.to_lowercase();
+            query.split_whitespace().all(|word| text.contains(word))
+        };
+        let mut specific = Vec::new();
+        let mut general = Vec::new();
+        let mut elsewhere = Vec::new();
+        for (name, action, _) in A::TABLE {
+            if !wanted(format!(
+                "{name} {} {}",
+                action.description(),
+                self.keys.label(*action)
+            )) {
+                continue;
+            }
+            match self.context(*action) {
+                Some(true) => specific.push((Entry::Action(*action), true)),
+                None => general.push((Entry::Action(*action), true)),
+                Some(false) if !query.is_empty() => elsewhere.push((Entry::Action(*action), false)),
+                Some(false) => {}
+            }
+        }
+        let custom = self
+            .commands
             .iter()
-            .filter(|(name, action, _)| {
-                let row = format!(
-                    "{name} {} {}",
-                    action.description(),
-                    self.keys.label(*action)
-                )
-                .to_lowercase();
-                query.split_whitespace().all(|word| row.contains(word))
-            })
-            .map(|(_, action, _)| *action)
+            .enumerate()
+            .filter(|(_, c)| wanted(format!("{} {}", c.name, c.key.as_deref().unwrap_or(""))))
+            .map(|(i, _)| (Entry::Custom(i), true));
+        specific
+            .into_iter()
+            .chain(custom)
+            .chain(general)
+            .chain(elsewhere)
             .collect()
+    }
+
+    fn run_entry(&mut self, entry: Entry) -> Result<()> {
+        match entry {
+            Entry::Action(action) => self.action(action),
+            Entry::Custom(index) => self.custom(index),
+        }
     }
 
     fn find(&self, search: &Search) -> Vec<usize> {
@@ -1534,8 +1842,8 @@ impl Workspace {
             popover::Edit::Quit => return Ok(()),
             popover::Edit::Choose | popover::Edit::Complete => {
                 if menu {
-                    if let Some(&action) = self.menu(&search).get(search.selected) {
-                        return self.action(action);
+                    if let Some(&(entry, _)) = self.menu(&search).get(search.selected) {
+                        return self.run_entry(entry);
                     }
                 } else if let Some(&index) = self.find(&search).get(search.selected) {
                     self.select(index);
@@ -1694,6 +2002,14 @@ impl Workspace {
                 }
             },
             None => {
+                if pressed
+                    && let Some(index) = self
+                        .commands
+                        .iter()
+                        .position(|c| c.chord().is_some_and(|chord| chord.matches(&key)))
+                {
+                    return self.custom(index);
+                }
                 if let Some(action) = self
                     .keys
                     .actions(&key)
@@ -2029,6 +2345,34 @@ mod tests {
             &app.dialog,
             Some(Dialog::Prompt(Input::Git(A::Reword), input)) if input.text() == "Base"
         ));
+    }
+
+    #[test]
+    fn a_range_of_commits_drops_together_and_the_menu_offers_commit_actions_first() {
+        let f = Fixture::new();
+        f.base("a\n");
+        for name in ["one", "two"] {
+            f.file(name, "x\n");
+            f.git(&["add", name]);
+            f.git(&["commit", "-qm", name]);
+        }
+        let mut app = workspace(&f);
+        app.switch(Tab::History);
+        load(&mut app);
+        let menu = app.menu(&Search::default());
+        assert!(matches!(
+            menu.first(),
+            Some((Entry::Action(A::Checkout), true))
+        ));
+        press(&mut app, KeyCode::Char('v'));
+        press(&mut app, KeyCode::Char('j'));
+        assert!(screen(&mut app, 110, 30).contains("2 selected"));
+        press(&mut app, KeyCode::Char('d'));
+        let Some(Dialog::Confirm(Confirm::Git(plan), ..)) = &app.dialog else {
+            panic!("expected a confirmation");
+        };
+        assert!(plan.effect.contains("Remove 2 commits"), "{}", plan.effect);
+        assert!(app.anchor.is_none());
     }
 
     #[test]

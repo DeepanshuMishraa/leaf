@@ -10,7 +10,8 @@ use crate::keymap::{Action, actions};
 
 actions! {
     pub enum GitAction in "git", "Git workspace (leaf git)" {
-        // A selected commit in history or the reflog.
+        // A selected commit in history or the reflog. `v` in the list
+        // selects a range, which squash, fixup, drop and copy act on.
         Checkout = "checkout_commit" ["space"] "check out the selected commit, detached",
         Reword = "reword" ["r"] "change the selected commit's message",
         Squash = "squash" ["s"] "squash the selected commit into the one before it",
@@ -25,16 +26,29 @@ actions! {
         BranchFrom = "branch_from" ["n"] "create and switch to a branch at the selected commit",
         Tag = "tag" ["T"] "tag the selected commit",
         CopySha = "copy_sha" ["y"] "copy the selected commit's ID",
+        AmendInto = "amend_into" ["A"] "put the staged changes into the selected commit",
+        Uncommit = "uncommit" ["u"] "move the hunk or lines under the cursor out of this commit, into the staged changes",
+        CopyCommits = "copy_commits" ["C"] "copy the selected commits, to paste on another branch",
+        PasteCommits = "paste_commits" ["V"] "cherry-pick the copied commits onto the current branch",
+        Compare = "compare" ["="] "mark this commit, branch or tag, then select another to see what changed between them",
+        BisectBad = "bisect_bad" [] "bisect: the selected commit has the bug, starting a bisect if needed",
+        BisectGood = "bisect_good" [] "bisect: the selected commit doesn't have the bug",
+        BisectSkip = "bisect_skip" [] "bisect: the selected commit can't be tested",
+        BisectReset = "bisect_reset" [] "stop bisecting and return to where you started",
         // A selected branch, tag or remote.
         Switch = "switch" ["space"] "switch to the selected branch",
         DeleteBranch = "delete_branch" ["d"] "delete the selected branch",
         ForceDelete = "force_delete_branch" ["D"] "delete the selected branch even if it isn't merged",
         RenameBranch = "rename_branch" ["r"] "rename the selected branch",
         Upstream = "upstream" ["u"] "track the selected remote branch, or its namesake on the remote",
+        BranchLog = "branch_log" ["L"] "show the selected branch's commits, to copy or compare them",
         DeleteTag = "delete_tag" ["d"] "delete the selected tag",
         PushTag = "push_tag" ["P"] "push the selected tag",
         RemoveRemote = "remove_remote" ["d"] "remove the selected remote",
         AddRemote = "add_remote" [] "add a remote",
+        // A selected worktree or submodule.
+        RemoveTree = "remove_worktree" ["d"] "remove the selected worktree; its branch stays",
+        UpdateSubmodule = "update_submodule" ["u"] "check out the commit the selected submodule should be at",
         // A selected stash.
         Apply = "apply_stash" ["space"] "apply the selected stash",
         Pop = "pop_stash" ["p"] "apply the selected stash and delete it",
@@ -79,7 +93,7 @@ actions! {
         Layout = "layout" ["i"] "split or inline diff",
         Wrap = "wrap" ["W"] "wrap long lines",
         Tree = "tree" ["`"] "show changed files as a folder tree or a flat list",
-        Select = "select" ["V", "v"] "select patch lines",
+        Select = "select" ["v", "V"] "select a range of commits in the list, or lines in the patch",
         Edit = "edit" ["e"] "edit the working file at this line",
         Viewed = "viewed" ["w"] "mark this version viewed",
         Stage = "stage" ["space", "s"] "stage or unstage a file, folder, hunk or selected lines",

@@ -190,6 +190,7 @@ fn section_name(item: &Item) -> &'static str {
         Item::Commit { .. } => "history",
         Item::Tag { .. } => "tags",
         Item::Remote { .. } => "remotes",
+        Item::Submodule { .. } => "submodules",
         Item::Branch { remote: true, .. } => "remote",
         Item::Branch { .. } => "local",
         Item::Tree(_) => "worktrees",
@@ -307,6 +308,93 @@ impl Workspace {
         f.render_widget(Line::from(line), row(area, area.height.saturating_sub(1)));
     }
 
+    /// One line for a mode that changes what keys do: an operation in
+    /// progress, a bisect, a range, copied commits, a comparison or another
+    /// branch's history. Each names the way out.
+    fn banner(&self) -> Vec<Span<'static>> {
+        let k = |action| self.keys.first(action);
+        let mut parts: Vec<(String, Color)> = Vec::new();
+        if let Some(op) = self.status.as_ref().and_then(|s| s.basis.operation) {
+            parts.push((
+                format!(
+                    "{} stopped · resolve, stage, then {} continue or abort",
+                    op.name(),
+                    k(A::Actions)
+                ),
+                WARN,
+            ));
+        }
+        if self.repo.dir.join("BISECT_LOG").exists() {
+            parts.push((
+                format!(
+                    "bisecting · select a commit, {} bisect good or bad",
+                    k(A::Actions)
+                ),
+                WARN,
+            ));
+        }
+        if let Some(anchor) = self.anchor {
+            let n = anchor.abs_diff(self.index) + 1;
+            parts.push((
+                format!(
+                    "{n} selected · {} squash · {} fixup · {} drop · {} copy",
+                    k(A::Squash),
+                    k(A::FixupCommit),
+                    k(A::DropCommit),
+                    k(A::CopyCommits)
+                ),
+                ACCENT,
+            ));
+        }
+        if !self.copied.is_empty() {
+            let n = self.copied.len();
+            parts.push((
+                format!(
+                    "{n} copied · {} pastes onto the current branch in History",
+                    k(A::PasteCommits)
+                ),
+                ACCENT,
+            ));
+        }
+        if let Some((name, _)) = &self.compare {
+            parts.push((
+                format!(
+                    "comparing against {} · select another to see the difference",
+                    label(name)
+                ),
+                ACCENT,
+            ));
+        }
+        if let Some(rev) = &self.rev
+            && self.tab == Tab::History
+        {
+            let name = rev
+                .strip_prefix("refs/heads/")
+                .or_else(|| rev.strip_prefix("refs/remotes/"))
+                .unwrap_or(rev);
+            parts.push((
+                format!("{} · {} copies commits", label(name), k(A::CopyCommits)),
+                ACCENT,
+            ));
+        }
+        if parts.is_empty() {
+            return Vec::new();
+        }
+        let escapes = self.anchor.is_some()
+            || !self.copied.is_empty()
+            || self.compare.is_some()
+            || (self.rev.is_some() && self.tab == Tab::History);
+        let mut spans = vec![Span::raw(" ")];
+        for (text, color) in parts {
+            spans.push(Span::styled("● ", fg(color)));
+            spans.push(Span::styled(format!("{text}   "), fg(DIM)));
+        }
+        if escapes {
+            spans.push(Span::styled(format!("{} ends", k(A::Escape)), fg(DIM)));
+        }
+        spans
+    }
+
     fn draw_header(&mut self, f: &mut Frame, area: Rect) {
         let repo = self
             .repo
@@ -332,11 +420,8 @@ impl Workspace {
             } else if status.basis.branch.is_some() {
                 left.push(Span::styled(" not pushed", fg(DIM)));
             }
-            if let Some(op) = status.basis.operation {
-                left.push(Span::styled(
-                    format!("  {} in progress", op.name()),
-                    strong(WARN),
-                ));
+            if status.basis.operation.is_some() {
+                left.push(Span::styled("  stopped", strong(WARN)));
             }
         }
         f.render_widget(Line::from(left.clone()), row(area, 0));
@@ -424,6 +509,11 @@ impl Workspace {
                 );
                 top = 2;
             }
+        }
+        let banner = self.banner();
+        if !banner.is_empty() {
+            f.render_widget(Line::from(banner), row(area, top));
+            top += 1;
         }
         if area.height >= 18 {
             top += 1;
@@ -595,8 +685,17 @@ impl Workspace {
                 (true, false) => bold(),
                 _ => Style::default(),
             };
+            let in_range = self.anchor.is_some_and(|anchor| {
+                (anchor.min(self.index)..=anchor.max(self.index)).contains(&index)
+            });
             let mut spans = vec![Span::styled(
-                if selected { " ▸ " } else { "   " },
+                if selected {
+                    " ▸ "
+                } else if in_range {
+                    " ┃ "
+                } else {
+                    "   "
+                },
                 fg(ACCENT),
             )];
             let mut marks = String::new();
@@ -640,6 +739,20 @@ impl Workspace {
                 Item::Tag { name, subject, .. } => {
                     spans.push(Span::styled(name.clone(), name_style));
                     spans.push(Span::styled(format!("  {subject}"), fg(DIM)));
+                }
+                Item::Submodule { path, oid, state } => {
+                    let (mark, color) = match state {
+                        '-' => ("○ ", DIM),
+                        '+' => ("◐ ", WARN),
+                        'U' => ("! ", REMOVED),
+                        _ => ("● ", ADDED),
+                    };
+                    spans.push(Span::styled(mark, fg(color)));
+                    spans.push(Span::styled(path_label(path), name_style));
+                    spans.push(Span::styled(
+                        format!("  {}", crate::git::short(oid)),
+                        fg(DIM),
+                    ));
                 }
                 Item::Remote { name, url } => {
                     spans.push(Span::styled(name.clone(), name_style));
@@ -888,7 +1001,14 @@ impl Workspace {
                     pairs.push((k(A::Send), "send review"));
                 }
             }
-            Some(Item::Tree(_)) => pairs.push((k(A::Open), "open")),
+            Some(Item::Tree(_)) => {
+                pairs.push((k(A::Open), "open"));
+                pairs.push((k(A::RemoveTree), "remove"));
+            }
+            Some(Item::Submodule { .. }) => {
+                pairs.push((k(A::Open), "open"));
+                pairs.push((k(A::UpdateSubmodule), "update"));
+            }
             Some(Item::Revision(_) | Item::Left(_)) => pairs.push((k(A::Open), "go to change")),
             Some(Item::Group(_)) => pairs.push((k(A::Stage), "stage proposal")),
             Some(Item::Branch { remote, .. }) => {
@@ -898,6 +1018,7 @@ impl Workspace {
                     pairs.push((k(A::RenameBranch), "rename"));
                 }
                 pairs.push((k(A::Upstream), "track"));
+                pairs.push((k(A::BranchLog), "commits"));
                 pairs.push((k(A::Actions), "merge · rebase"));
             }
             Some(Item::Tag { .. }) => {
@@ -914,18 +1035,36 @@ impl Workspace {
                 pairs.push((k(A::Pop), "pop"));
                 pairs.push((k(A::Drop), "drop"));
             }
-            Some(Item::Commit { .. }) if self.tab == Tab::History && self.path.is_none() => {
-                pairs.push((k(A::Open), "diff"));
-                pairs.push((k(A::Reword), "reword"));
+            Some(Item::Commit { .. }) if self.anchor.is_some() => {
                 pairs.push((k(A::Squash), "squash"));
                 pairs.push((k(A::FixupCommit), "fixup"));
                 pairs.push((k(A::DropCommit), "drop"));
-                pairs.push((k(A::Undo), "undo"));
+                pairs.push((k(A::CopyCommits), "copy"));
+                pairs.push((k(A::Escape), "cancel"));
+            }
+            Some(Item::Commit { .. }) if in_patch && self.fits(A::Uncommit) => {
+                pairs.push((k(A::Uncommit), "move out of commit"));
+                pairs.push((k(A::Select), "select lines"));
+                pairs.push((k(A::Escape), "back"));
+            }
+            Some(Item::Commit { .. }) if self.fits(A::Reword) => {
+                pairs.push((k(A::Open), "diff"));
+                pairs.push((k(A::Reword), "reword"));
+                pairs.push((k(A::Squash), "squash"));
+                pairs.push((k(A::DropCommit), "drop"));
+                pairs.push((k(A::Select), "range"));
+                if self
+                    .status
+                    .as_ref()
+                    .is_some_and(|s| s.staged().next().is_some())
+                {
+                    pairs.push((k(A::AmendInto), "amend staged into it"));
+                }
             }
             Some(Item::Commit { .. }) => {
                 pairs.push((k(A::Open), "diff"));
                 pairs.push((k(A::Checkout), "check out"));
-                pairs.push((k(A::ResetTo), "reset here"));
+                pairs.push((k(A::CopyCommits), "copy"));
                 pairs.push((k(A::BranchFrom), "branch"));
             }
             None => {
@@ -1199,7 +1338,7 @@ impl Workspace {
         let prompt = if search.query.is_empty() {
             Span::styled(
                 if menu {
-                    "type to find an action or a key"
+                    "what fits the selection comes first · type to find any action"
                 } else {
                     "type to filter"
                 },
@@ -1224,19 +1363,26 @@ impl Workspace {
                 .enumerate()
                 .skip(first)
                 .take(room)
-                .map(|(n, action)| {
+                .map(|(n, (entry, fits))| {
                     let chosen = n == search.selected;
+                    let (key, text) = match entry {
+                        Entry::Action(action) => {
+                            (self.keys.label(action), action.description().to_owned())
+                        }
+                        Entry::Custom(i) => (
+                            self.commands[i].key.clone().unwrap_or_default(),
+                            format!("{}  ·  yours", self.commands[i].name),
+                        ),
+                    };
+                    let style = match (chosen, fits) {
+                        (true, _) => strong(ACCENT),
+                        (false, true) => Style::default(),
+                        (false, false) => fg(DIM),
+                    };
                     Line::from(vec![
                         Span::styled(if chosen { "▸ " } else { "  " }, fg(ACCENT)),
-                        Span::styled(format!("{:11}", self.keys.label(action)), fg(ACCENT)),
-                        Span::styled(
-                            action.description().to_owned(),
-                            if chosen {
-                                strong(ACCENT)
-                            } else {
-                                Style::default()
-                            },
-                        ),
+                        Span::styled(format!("{key:11}"), fg(if fits { ACCENT } else { DIM })),
+                        Span::styled(text, style),
                     ])
                 })
                 .collect()
