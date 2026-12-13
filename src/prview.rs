@@ -2104,6 +2104,10 @@ impl App {
                     }
                     KeyCode::Left => *cursor = cursor.saturating_sub(1),
                     KeyCode::Right => *cursor = (*cursor + 1).min(text.len()),
+                    KeyCode::Up => *cursor = crate::textbox::above(text, *cursor),
+                    KeyCode::Down => *cursor = crate::textbox::below(text, *cursor),
+                    KeyCode::Home => *cursor = crate::textbox::line_start(text, *cursor),
+                    KeyCode::End => *cursor = crate::textbox::line_end(text, *cursor),
                     KeyCode::Char('u') if ctrl => {
                         text.drain(..*cursor);
                         *cursor = 0;
@@ -5376,6 +5380,36 @@ mod tests {
         let page = app.page.as_ref().unwrap();
         assert!(matches!(page.mode, Mode::Normal));
         assert_eq!(page.toast.as_deref(), Some(crate::forgejo::READ_ONLY));
+    }
+
+    #[test]
+    fn the_comment_box_moves_by_line_with_the_arrows_home_and_end() {
+        let mut app = app_with_page(detail(State::Open));
+        app.page.as_mut().unwrap().mode = Mode::Compose {
+            text: "abcd\nef".chars().collect(),
+            cursor: 7,
+            reply: None,
+            refused: None,
+        };
+        let backend = ratatui::backend::CrosstermBackend::new(io::stdout());
+        let options = ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Fixed(Rect::new(0, 0, 90, 30)),
+        };
+        let mut terminal = ratatui::Terminal::with_options(backend, options).unwrap();
+        let mut press = |code| {
+            app.page_key(KeyEvent::from(code), &mut terminal).unwrap();
+        };
+        press(KeyCode::Up);
+        press(KeyCode::Char('X'));
+        press(KeyCode::Home);
+        press(KeyCode::Char('Y'));
+        press(KeyCode::End);
+        press(KeyCode::Down);
+        press(KeyCode::Char('Z'));
+        let Mode::Compose { text, .. } = &app.page.as_ref().unwrap().mode else {
+            panic!("expected the composer");
+        };
+        assert_eq!(text.iter().collect::<String>(), "YabXcd\nefZ");
     }
 
     #[test]

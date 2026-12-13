@@ -612,31 +612,12 @@ fn spread(mut left: Vec<Span<'static>>, right: Vec<Span<'static>>, cols: u16) ->
 
 /// The comment box's text, with the cursor drawn as a reversed cell.
 fn box_lines(text: &TextBox, width: usize) -> Vec<Line<'static>> {
-    let (wrapped, cursor_line) = text.wrap(width);
-    let first = (cursor_line + 1).saturating_sub(BOX_LINES);
-    let chars = text.chars();
-    wrapped
-        .iter()
-        .enumerate()
-        .skip(first)
-        .take(BOX_LINES)
-        .map(|(_, &(start, end))| {
-            let mut spans = vec![Span::styled(" ▎ ", Style::new().fg(ACCENT))];
-            for (at, ch) in chars[start..end].iter().enumerate() {
-                let style = if start + at == text.cursor() {
-                    Style::new().add_modifier(Modifier::REVERSED)
-                } else {
-                    Style::new()
-                };
-                spans.push(Span::styled(ch.to_string(), style));
-            }
-            if text.cursor() == end {
-                spans.push(Span::styled(
-                    " ",
-                    Style::new().add_modifier(Modifier::REVERSED),
-                ));
-            }
-            Line::from(spans)
+    text.lines(width, BOX_LINES)
+        .into_iter()
+        .map(|mut line| {
+            line.spans
+                .insert(0, Span::styled(" ▎ ", Style::new().fg(ACCENT)));
+            line
         })
         .collect()
 }

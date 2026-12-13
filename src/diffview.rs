@@ -45,6 +45,7 @@ use crate::render::DIM;
 use crate::review::{Outcome, Verdict};
 use crate::scheme;
 use crate::syntax;
+use crate::textbox::{self, TextBox};
 use crate::theme::{self, Theme};
 use crate::usage;
 
@@ -1103,7 +1104,7 @@ enum NoteTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct NoteEditor {
     target: NoteTarget,
-    text: String,
+    text: TextBox,
 }
 
 impl App {
@@ -1924,6 +1925,14 @@ impl Composer {
                 self.right();
                 Edit::None
             }
+            KeyCode::Up => {
+                self.cursor = textbox::above(&self.text, self.cursor);
+                Edit::None
+            }
+            KeyCode::Down => {
+                self.cursor = textbox::below(&self.text, self.cursor);
+                Edit::None
+            }
             KeyCode::Home => {
                 self.home();
                 Edit::None
@@ -2447,9 +2456,7 @@ impl App {
             return;
         }
         if let Some(editor) = &mut self.note_editor {
-            for ch in text.chars().filter(|ch| *ch != '\r') {
-                editor.text.push(ch);
-            }
+            editor.text.insert(text);
             return;
         }
         if let Some(composer) = &mut self.composer {
@@ -5296,14 +5303,14 @@ impl App {
         let text = self.notes.files.get(&path).cloned().unwrap_or_default();
         self.note_editor = Some(NoteEditor {
             target: NoteTarget::File(path),
-            text,
+            text: TextBox::with(&text),
         });
     }
 
     fn edit_global_note(&mut self) {
         self.note_editor = Some(NoteEditor {
             target: NoteTarget::Global,
-            text: self.notes.global.clone().unwrap_or_default(),
+            text: TextBox::with(&self.notes.global.clone().unwrap_or_default()),
         });
     }
 
@@ -5311,23 +5318,27 @@ impl App {
         let Some(editor) = self.note_editor.as_mut() else {
             return;
         };
-        let alt = key.modifiers.contains(KeyModifiers::ALT);
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        match key.code {
-            KeyCode::Esc => {
+        let ctrl_enter =
+            key.code == KeyCode::Enter && key.modifiers.contains(KeyModifiers::CONTROL);
+        let edit = if ctrl_enter {
+            textbox::Edit::Save
+        } else {
+            editor.text.key(&key)
+        };
+        match edit {
+            textbox::Edit::Typed => {}
+            textbox::Edit::Cancel => {
                 self.note_editor = None;
                 self.toast("Note discarded");
             }
-            KeyCode::Enter if alt || key.modifiers.contains(KeyModifiers::SHIFT) => {
-                editor.text.push('\n')
-            }
-            KeyCode::Enter => {
+            textbox::Edit::Save => {
                 let Some(editor) = self.note_editor.take() else {
                     return;
                 };
+                let text = editor.text.text();
                 let message = match &editor.target {
                     NoteTarget::Global => {
-                        self.notes.set_global(&editor.text);
+                        self.notes.set_global(&text);
                         if self.notes.global.is_some() {
                             "Global note saved"
                         } else {
@@ -5335,7 +5346,7 @@ impl App {
                         }
                     }
                     NoteTarget::File(path) => {
-                        self.notes.set_file(path, &editor.text);
+                        self.notes.set_file(path, &text);
                         if self.notes.files.contains_key(path) {
                             "File note saved"
                         } else {
@@ -5346,14 +5357,6 @@ impl App {
                 self.persist_notes();
                 self.toast(message);
             }
-            KeyCode::Backspace if alt || ctrl => crate::comment::delete_word(&mut editor.text),
-            KeyCode::Char('w') if ctrl => crate::comment::delete_word(&mut editor.text),
-            KeyCode::Backspace => {
-                editor.text.pop();
-            }
-            KeyCode::Char('u') if ctrl => editor.text.clear(),
-            KeyCode::Char(c) if !ctrl => editor.text.push(c),
-            _ => {}
         }
     }
 
@@ -5578,10 +5581,10 @@ impl App {
             NoteTarget::Global => " Global note on the whole change ".to_owned(),
             NoteTarget::File(path) => format!(" Note on {path} "),
         };
-        let inner_width = area.width.saturating_sub(4).max(1) as usize;
-        let text = format!("{}▏", editor.text);
-        let lines = wrap_text(&text, inner_width);
-        let height = (lines.len() as u16 + 2)
+        // One cell short of the inside, so a cursor at the end of a full line fits.
+        let inner_width = area.width.saturating_sub(3).max(1) as usize;
+        let rows = editor.text.wrap(inner_width).0.len();
+        let height = (rows as u16 + 2)
             .clamp(3, (area.height / 2 + 1).max(3))
             .min(area.height);
         let rect = Rect {
@@ -5596,9 +5599,10 @@ impl App {
             .title(Line::from(title).style(Style::default().fg(ACCENT)));
         let inner = block.inner(rect);
         f.render_widget(block, rect);
-        let skip = lines.len().saturating_sub(inner.height as usize);
-        let shown: Vec<Line> = lines.into_iter().skip(skip).map(Line::from).collect();
-        f.render_widget(Paragraph::new(shown), inner);
+        f.render_widget(
+            Paragraph::new(editor.text.lines(inner_width, inner.height as usize)),
+            inner,
+        );
     }
 
     fn draw_verdict(&self, f: &mut Frame, area: Rect) {
@@ -6739,6 +6743,27 @@ diff --git a/a.rs b/a.rs
     }
 
     #[test]
+    fn the_comment_box_moves_between_lines_with_up_and_down() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('C'));
+        type_text(&mut app, "abcd");
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
+        type_text(&mut app, "ef");
+        press(&mut app, KeyCode::Up);
+        type_text(&mut app, "X");
+        assert_eq!(
+            app.composer.as_ref().map(Composer::text).as_deref(),
+            Some("abXcd\nef")
+        );
+        press(&mut app, KeyCode::Down);
+        type_text(&mut app, "Y");
+        assert_eq!(
+            app.composer.as_ref().map(Composer::text).as_deref(),
+            Some("abXcd\nefY")
+        );
+    }
+
+    #[test]
     fn jumping_to_a_range_scrolls_the_whole_block_into_view() {
         let mut app = App::new(loaded(&big_patch(400)), Options::default());
         app.view = Rect::new(0, 1, 120, 10);
@@ -7727,9 +7752,66 @@ diff --git a/x b/x
         press(&mut app, KeyCode::Char('C'));
         app.paste("one\r\ntwo");
         assert_eq!(
-            app.note_editor.as_ref().map(|e| e.text.as_str()),
+            app.note_editor.as_ref().map(|e| e.text.text()).as_deref(),
             Some("one\ntwo")
         );
+    }
+
+    #[test]
+    fn the_note_editor_edits_at_the_cursor() {
+        let mut app = reviewing(TWO_FILES);
+        press(&mut app, KeyCode::Char('C'));
+        type_text(&mut app, "ac");
+        press(&mut app, KeyCode::Left);
+        type_text(&mut app, "b");
+        press(&mut app, KeyCode::End);
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
+        type_text(&mut app, "def");
+        press(&mut app, KeyCode::Up);
+        app.paste("X");
+        assert_eq!(
+            app.note_editor.as_ref().map(|e| e.text.text()).as_deref(),
+            Some("abcX\ndef")
+        );
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Home);
+        press(&mut app, KeyCode::Delete);
+        press(&mut app, KeyCode::Backspace);
+        assert_eq!(
+            app.note_editor.as_ref().map(|e| e.text.text()).as_deref(),
+            Some("abcXef")
+        );
+    }
+
+    #[test]
+    fn ctrl_enter_saves_a_note() {
+        let mut app = reviewing(TWO_FILES);
+        press(&mut app, KeyCode::Char('C'));
+        type_text(&mut app, "hi");
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL));
+        assert!(app.note_editor.is_none());
+        assert_eq!(app.notes.global.as_deref(), Some("hi"));
+    }
+
+    #[test]
+    fn the_note_editor_draws_its_cursor_where_it_is() {
+        let mut app = reviewing(TWO_FILES);
+        press(&mut app, KeyCode::Char('C'));
+        type_text(&mut app, "abc");
+        press(&mut app, KeyCode::Left);
+        let mut terminal = Terminal::new(TestBackend::new(30, 10)).expect("test terminal");
+        terminal
+            .draw(|f| app.draw_note_editor(f, f.area()))
+            .expect("draws");
+        let reversed: Vec<&str> = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .filter(|cell| cell.modifier.contains(Modifier::REVERSED))
+            .map(|cell| cell.symbol())
+            .collect();
+        assert_eq!(reversed, ["c"]);
     }
 
     #[test]
@@ -7744,7 +7826,7 @@ diff --git a/x b/x
             state: KeyEventState::NONE,
         });
         assert_eq!(
-            app.note_editor.as_ref().map(|e| e.text.as_str()),
+            app.note_editor.as_ref().map(|e| e.text.text()).as_deref(),
             Some("foo\u{3000}")
         );
     }
@@ -7756,7 +7838,7 @@ diff --git a/x b/x
         app.paste("keep this word");
         app.key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
         assert_eq!(
-            app.note_editor.as_ref().map(|e| e.text.as_str()),
+            app.note_editor.as_ref().map(|e| e.text.text()).as_deref(),
             Some("keep this ")
         );
     }

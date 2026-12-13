@@ -52,6 +52,7 @@ use crate::readertext::{self, Paint};
 use crate::remote::{self, Command};
 use crate::render::{self, DIM, Laid};
 use crate::stroke::{self, Cells, Corner, FRAME_PAD, Point, Stroke, Trace};
+use crate::textbox::TextBox;
 use crate::translate;
 use crate::usage;
 
@@ -410,7 +411,7 @@ enum Dialog {
     },
     /// A question about `passage`, the selection copied when the box opened.
     Ask {
-        typed: String,
+        typed: TextBox,
         passage: String,
         context: String,
         persist: bool,
@@ -3111,10 +3112,11 @@ impl App {
         Self::panel(f, area, self.tints(), "Find", lines, width)
     }
 
-    fn draw_ask(&self, f: &mut Frame, area: Rect, typed: &str, passage: &str) -> Rect {
+    fn draw_ask(&self, f: &mut Frame, area: Rect, typed: &TextBox, passage: &str) -> Rect {
         let hint = "enter ask · alt+enter line · esc cancel";
         let preview: String = passage.chars().take(42).collect();
         let widest = typed
+            .text()
             .split('\n')
             .map(|line| line.width())
             .max()
@@ -3124,12 +3126,16 @@ impl App {
             .max(preview.chars().count() as u16 + 2)
             .max(widest.min(64) as u16 + 1)
             .min(area.width.saturating_sub(8));
-        let mut question = wrap_question(typed, width.saturating_sub(1) as usize);
+        // The caret takes a cell of its own, which `width` already holds: it is one more than the widest line.
+        let question = wrap_question(&typed.with_caret('▏'), width as usize);
         // The preview, the hint, two blank rows and the panel's own 4 rows take 8 rows.
-        // When the question is taller than the rest, its last lines show, with the cursor.
+        // When the question is taller than the rest, the lines up to the cursor's show.
         let rows = (area.height.saturating_sub(8) as usize).max(1);
-        question.drain(..question.len().saturating_sub(rows));
-        let last = question.pop().unwrap_or_default();
+        let caret = question
+            .iter()
+            .position(|line| line.contains('▏'))
+            .unwrap_or(question.len().saturating_sub(1));
+        let first = (caret + 1).saturating_sub(rows);
         let bold = Style::default().add_modifier(Modifier::BOLD);
         let mut lines = vec![
             Line::from(Span::styled(
@@ -3141,9 +3147,10 @@ impl App {
         lines.extend(
             question
                 .into_iter()
+                .skip(first)
+                .take(rows)
                 .map(|line| Line::from(Span::styled(line, bold))),
         );
-        lines.push(Line::from(vec![Span::styled(last, bold), Span::raw("▏")]));
         lines.push(Line::default());
         lines.push(Line::from(Span::styled(hint, Style::default().fg(DIM))).centered());
         Self::panel(f, area, self.tints(), "Ask", lines, width)
@@ -4256,7 +4263,7 @@ impl App {
             return;
         }
         self.dialog = Dialog::Ask {
-            typed: String::new(),
+            typed: TextBox::default(),
             context: self.selection_context(&passage),
             persist: self.translation == translate::Mode::Original,
             passage,
@@ -4267,31 +4274,28 @@ impl App {
     fn ask_key(
         &mut self,
         key: &KeyEvent,
-        mut typed: String,
+        mut typed: TextBox,
         passage: String,
         context: String,
         persist: bool,
     ) {
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
         match key.code {
             KeyCode::Esc => {
                 self.dialog = Dialog::None;
                 agent::report_status("idle", "Reading");
                 return;
             }
-            KeyCode::Enter if key.modifiers.contains(KeyModifiers::ALT) => typed.push('\n'),
-            KeyCode::Enter if typed.trim().is_empty() => {
+            KeyCode::Enter if !alt && typed.text().trim().is_empty() => {
                 self.notice = Some("type a question".into());
             }
-            KeyCode::Enter => {
+            KeyCode::Enter if !alt => {
                 self.dialog = Dialog::None;
-                return self.send_question(&passage, &context, &typed, persist);
+                return self.send_question(&passage, &context, &typed.text(), persist);
             }
-            KeyCode::Backspace => {
-                typed.pop();
+            _ => {
+                typed.key(key);
             }
-            KeyCode::Char(c) if !ctrl => typed.push(c),
-            _ => {}
         }
         self.dialog = Dialog::Ask {
             typed,
@@ -10467,7 +10471,7 @@ mod tests {
     /// Opens the Ask dialog on a passage and types `question`; `\n` is alt+enter.
     fn ask(screen: &mut Screen, question: &str) -> String {
         screen.app.dialog = Dialog::Ask {
-            typed: String::new(),
+            typed: TextBox::default(),
             passage: "Body text.".into(),
             context: String::new(),
             persist: false,
@@ -10498,6 +10502,14 @@ mod tests {
     }
 
     #[test]
+    fn a_one_line_question_wider_than_the_hint_stays_on_one_line() {
+        let mut screen = Screen::new(book(&["Body text."]), 100, 20, ViewerOptions::default());
+        let question = "aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj";
+        let shown = ask(&mut screen, question);
+        assert!(shown.contains(&format!("{question}▏")), "{shown}");
+    }
+
+    #[test]
     fn alt_enter_in_the_ask_dialog_starts_a_new_line() {
         let mut screen = Screen::new(book(&["Body text."]), 60, 20, ViewerOptions::default());
         let shown = ask(&mut screen, "first line\nsecond line");
@@ -10505,6 +10517,34 @@ mod tests {
         let second = shown.lines().position(|l| l.contains("second line▏"));
         assert!(first.is_some() && second.is_some(), "{shown}");
         assert_eq!(second, first.map(|row| row + 1), "{shown}");
+    }
+
+    #[test]
+    fn the_ask_dialog_edits_at_the_cursor_and_draws_the_cursor_there() {
+        let mut screen = Screen::new(book(&["Body text."]), 60, 20, ViewerOptions::default());
+        ask(&mut screen, "ac");
+        let tap = |screen: &mut Screen, code, modifiers| {
+            screen.key(KeyEvent {
+                code,
+                modifiers,
+                kind: KeyEventKind::Press,
+                state: KeyEventState::NONE,
+            });
+        };
+        tap(&mut screen, KeyCode::Left, KeyModifiers::NONE);
+        tap(&mut screen, KeyCode::Char('b'), KeyModifiers::NONE);
+        tap(&mut screen, KeyCode::End, KeyModifiers::NONE);
+        tap(&mut screen, KeyCode::Enter, KeyModifiers::ALT);
+        tap(&mut screen, KeyCode::Char('d'), KeyModifiers::NONE);
+        tap(&mut screen, KeyCode::Char('e'), KeyModifiers::NONE);
+        tap(&mut screen, KeyCode::Up, KeyModifiers::NONE);
+        tap(&mut screen, KeyCode::Delete, KeyModifiers::NONE);
+        let shown = screen.draw();
+        assert!(shown.contains("ab▏"), "{shown}");
+        let Dialog::Ask { typed, .. } = &screen.app.dialog else {
+            panic!("expected the Ask dialog");
+        };
+        assert_eq!(typed.text(), "ab\nde");
     }
 
     #[test]

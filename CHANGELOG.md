@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- ←, →, ↑, ↓, `home`, `end`, `ctrl+a` and `ctrl+e` move the cursor in the note boxes of `leaf plan` and `leaf diff`, the reader's Ask box and the whiteboard's text and `@` boxes. Typing, `backspace`, `delete` and paste work at the cursor, not only at the end. In the comment boxes of `leaf diff`, `leaf review` and `leaf pr`, ↑ and ↓ move between lines, and `leaf pr` also takes `home` and `end`. In the note boxes of `leaf plan` and `leaf diff` and on the whiteboard, ↑ and ↓ follow the wrapped rows on screen; the other boxes move by line. Past the first or last row they go to the start or end (#174).
+
 ## 0.21.2
 
 - Press `e` in a local `leaf diff` or `leaf review` to edit the current line. In Rex, Herdr and tmux, the editor opens in a pane on the right and the diff updates as you save. Elsewhere, quit the editor to return to Leaf. Rebind `edit` under `[keys.diff]` (#171).
