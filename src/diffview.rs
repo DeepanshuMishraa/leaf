@@ -1778,6 +1778,11 @@ impl PatchView {
     pub fn selecting(&self) -> bool {
         self.0.visual
     }
+    /// The theme's selection and cursor tints, so a list beside the patch
+    /// highlights its rows in the same colors.
+    pub fn tints(&self) -> (Color, Color) {
+        (self.0.palette.focus, self.0.palette.cursor)
+    }
     pub fn wrap(&mut self) {
         self.0.toggle_wrap();
     }

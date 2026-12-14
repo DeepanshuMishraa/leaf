@@ -93,6 +93,7 @@ actions! {
         Layout = "layout" ["i"] "split or inline diff",
         Wrap = "wrap" ["W"] "wrap long lines",
         Tree = "tree" ["`"] "show changed files as a folder tree or a flat list",
+        Sidebar = "sidebar" ["\\"] "show or hide the sidebar",
         Select = "select" ["v", "V"] "select a range of commits in the list, or lines in the patch",
         Edit = "edit" ["e"] "edit the working file at this line",
         Viewed = "viewed" ["w"] "mark this version viewed",
@@ -138,7 +139,144 @@ actions! {
     }
 }
 
+/// Headings for the action list, in the order it shows them.
+pub const GROUPS: [&str; 6] = [
+    "Files",
+    "Commits",
+    "Branches and remotes",
+    "Review",
+    "View",
+    "Moving around",
+];
+
 impl GitAction {
+    /// Where this action sits in the action list: the index of its heading
+    /// in `GROUPS`, then its place under it, the common ones first.
+    pub fn group(self) -> (usize, usize) {
+        use GitAction::*;
+        const ORDER: [&[GitAction]; 5] = [
+            &[
+                Stage,
+                StageAll,
+                Discard,
+                Edit,
+                Blame,
+                FileLog,
+                Ignore,
+                Tree,
+                Viewed,
+                Ours,
+                Theirs,
+                Both,
+                ConflictSide,
+                Resolve,
+            ],
+            &[
+                Commit,
+                Amend,
+                Undo,
+                Redo,
+                UndoCommit,
+                Stash,
+                StashStaged,
+                StashFile,
+                Checkout,
+                Reword,
+                Squash,
+                FixupCommit,
+                DropCommit,
+                MoveUp,
+                MoveDown,
+                EditCommit,
+                AmendInto,
+                Uncommit,
+                CopyCommits,
+                PasteCommits,
+                BranchFrom,
+                Tag,
+                CopySha,
+                Compare,
+                ResetTo,
+                ResetSoft,
+                ResetHard,
+                Pick,
+                Revert,
+                Fixup,
+                Interactive,
+                BisectBad,
+                BisectGood,
+                BisectSkip,
+                BisectReset,
+                Apply,
+                Pop,
+                Drop,
+            ],
+            &[
+                Push,
+                Pull,
+                Fetch,
+                ForcePush,
+                PullRebase,
+                NewBranch,
+                Switch,
+                Merge,
+                Rebase,
+                RenameBranch,
+                DeleteBranch,
+                ForceDelete,
+                Upstream,
+                BranchLog,
+                PullRequests,
+                PushTag,
+                DeleteTag,
+                AddRemote,
+                RemoveRemote,
+                NewTree,
+                RemoveTree,
+                UpdateSubmodule,
+                Continue,
+                Abort,
+            ],
+            &[
+                Comment,
+                Comments,
+                Ask,
+                Send,
+                Suggest,
+                Checkpoint,
+                Since,
+                Copy,
+                ClearComments,
+            ],
+            &[
+                Changes,
+                History,
+                Branches,
+                Trees,
+                Stashes,
+                Groups,
+                Reflog,
+                Search,
+                Open,
+                Sidebar,
+                ToggleFocus,
+                Select,
+                Layout,
+                Wrap,
+                Refresh,
+            ],
+        ];
+        ORDER
+            .iter()
+            .enumerate()
+            .find_map(|(group, list)| {
+                list.iter()
+                    .position(|action| *action == self)
+                    .map(|place| (group, place))
+            })
+            .unwrap_or((GROUPS.len() - 1, 0))
+    }
+
     pub fn description(self) -> &'static str {
         Self::TABLE
             .iter()

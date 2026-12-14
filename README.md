@@ -230,7 +230,9 @@ terminal = true
 
 Run `leaf git` in a Git checkout or `leaf git path/to/worktree`. In Rex, choose **Leaf: Git Workspace**. Run `leaf git status` for a text list.
 
-The list shows working edits under **changes** and **untracked**, and what the next commit holds under **staged**. A file can appear in both. The patch for the selected file sits beside the list. The bottom of the list shows your commit draft, or what `c` would commit. The keys follow lazygit where the verbs match.
+The workspace is laid out like a desktop Git client. A toolbar names the repository and branch, with **Fetch**, **Pull** and **Push** buttons. A sidebar lists Changes, History, Branches, Worktrees and Stashes with their counts; click one or press `1` to `5`. The open list sits beside the patch, and the footer shows the keys for what is selected, with `?` for every action. It uses the terminal's own colors and background, and commits show their author's initial in a color of its own.
+
+Changes lists working edits under **unstaged** and **untracked**, and what the next commit holds under **staged**. A file can appear in both. The card at the bottom shows your commit draft and a button for what `c` would commit. The keys follow lazygit where the verbs match.
 
 | Key | Action |
 | --- | --- |
@@ -251,6 +253,7 @@ The list shows working edits under **changes** and **untracked**, and what the n
 | `1` to `7` | Changes, history, branches, worktrees, stashes, proposed commits and the reflog |
 | `o` | Open `leaf pr` for the selected checkout |
 | `/`, `:`, `?` | Find an item, list actions, see keys. The list starts with what fits the selection. |
+| `\` | Hide or show the sidebar. Rebind it as `sidebar` under `[keys.git]`. |
 
 A key acts on what is selected, so some keys mean more in other lists:
 

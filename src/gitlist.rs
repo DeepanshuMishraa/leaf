@@ -762,6 +762,32 @@ impl Detail {
     }
 }
 
+/// How many rows a panel that isn't open can preview.
+pub const GLANCE: usize = 24;
+
+/// The first few items of the panels that aren't open, so the workspace
+/// shows every list at once, as lazygit does. Changes come from the status
+/// the workspace already has, and the open tab loads its own page.
+pub fn glance(repo: &Checkout, basis: &Basis) -> Result<Vec<(Tab, Vec<Item>)>> {
+    let mut local = branches(repo)?;
+    local.retain(|item| matches!(item, Item::Branch { remote: false, .. }));
+    // The branch you are on reads first.
+    local.sort_by_key(
+        |item| !matches!(item, Item::Branch { name, .. } if basis.branch.as_ref() == Some(name)),
+    );
+    let mut stashes = stashes(repo)?;
+    stashes.truncate(GLANCE);
+    let mut trees = worktrees(repo)?;
+    trees.truncate(GLANCE);
+    local.truncate(GLANCE);
+    Ok(vec![
+        (Tab::History, history(repo, basis, GLANCE, None, None)?),
+        (Tab::Branches, local),
+        (Tab::Trees, trees),
+        (Tab::Stashes, stashes),
+    ])
+}
+
 #[derive(Clone)]
 pub struct Request {
     pub tab: Tab,
@@ -937,6 +963,27 @@ mod tests {
             }
         }
         assert!(f.repo.status().unwrap().changes.is_empty());
+    }
+
+    #[test]
+    fn a_glance_lists_the_current_branch_first_and_leaves_out_remotes() {
+        let f = Fixture::new();
+        f.base("one\n");
+        f.git(&["branch", "aaa"]);
+        f.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        f.file("file", "two\n");
+        f.git(&["stash", "push", "-m", "WIP"]);
+        let status = f.repo.status().unwrap();
+        let glance = glance(&f.repo, &status.basis).unwrap();
+        let of = |tab| &glance.iter().find(|(t, _)| *t == tab).unwrap().1;
+        let branches = of(Tab::Branches);
+        assert_eq!(branches.len(), 2);
+        assert!(
+            matches!(&branches[0], Item::Branch { name, .. } if status.basis.branch.as_ref() == Some(name))
+        );
+        assert_eq!(of(Tab::History).len(), 1);
+        assert_eq!(of(Tab::Stashes).len(), 1);
+        assert_eq!(of(Tab::Trees).len(), 1);
     }
 
     #[test]

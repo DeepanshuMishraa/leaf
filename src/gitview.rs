@@ -55,6 +55,8 @@ enum Update {
 }
 
 type Receiver<T> = mpsc::Receiver<Result<T>>;
+/// The first items of each section, for the sidebar's counts.
+type Glance = Vec<(Tab, Vec<Item>)>;
 
 /// Copies text to the clipboard through the terminal (OSC 52).
 fn clipboard(text: &str) -> Result<()> {
@@ -212,6 +214,8 @@ struct Hit {
     scroll_end: usize,
     items: Vec<(u16, usize)>,
     tabs: Vec<(Rect, Tab)>,
+    /// Toolbar buttons and the commit button, with the action each runs.
+    buttons: Vec<(Rect, A)>,
     list: Rect,
     patch: Rect,
 }
@@ -267,6 +271,8 @@ struct Workspace {
     path: Option<PathBuf>,
     /// Changes as a folder tree.
     tree: bool,
+    /// Whether wide windows show the sidebar of sections.
+    sidebar: bool,
     /// A commit to select when the next page arrives.
     want: Option<String>,
     /// The other end of a range of commits selected with `v`.
@@ -278,6 +284,9 @@ struct Workspace {
     /// History of a branch other than HEAD.
     rev: Option<String>,
     commands: Vec<config::GitCommand>,
+    /// What the panels that aren't open show.
+    glance: Vec<(Tab, Vec<Item>)>,
+    glancing: Option<(PathBuf, Receiver<Glance>)>,
 }
 
 /// A row in the action list: a built-in action or a `[[git.commands]]` one.
@@ -336,12 +345,15 @@ impl Workspace {
             placements: Vec::new(),
             path: None,
             tree: false,
+            sidebar: true,
             want: None,
             anchor: None,
             copied: Vec::new(),
             compare: None,
             rev: None,
             commands: options.git.commands.clone(),
+            glance: Vec::new(),
+            glancing: None,
         }
     }
 
@@ -397,6 +409,15 @@ impl Workspace {
     }
 
     fn show(&mut self, page: Page) {
+        let moved = self.status.as_deref() != Some(&page.status);
+        if (moved || self.glance.is_empty()) && self.glancing.is_none() {
+            let repo = self.repo.clone();
+            let basis = page.status.basis.clone();
+            self.glancing = Some((
+                self.repo.root.clone(),
+                worker(move || gitlist::glance(&repo, &basis)),
+            ));
+        }
         self.status = Some(Arc::new(page.status));
         self.revisions = page.revisions.map_err(|e| e.to_string());
         self.items = page.items;
@@ -542,6 +563,18 @@ impl Workspace {
                 }
             }
             redraw = true;
+        }
+        if let Some((root, rx)) = &self.glancing
+            && let Some(done) = poll(rx)
+        {
+            if *root == self.repo.root {
+                // A panel that can't be read stays as it was.
+                if let Ok(glance) = done {
+                    self.glance = glance;
+                }
+                redraw = true;
+            }
+            self.glancing = None;
         }
         if self.task.is_some() || self.dialog.is_some() || self.foreground.is_some() {
             return redraw;
@@ -1383,6 +1416,7 @@ impl Workspace {
                 self.tree = !self.tree;
                 self.refresh(false);
             }
+            Sidebar => self.sidebar = !self.sidebar,
             Ignore => self.ignore()?,
             FileLog => {
                 let path = self.current().and_then(Item::path).ok_or_else(|| {
@@ -1781,6 +1815,10 @@ impl Workspace {
         let mut general = Vec::new();
         let mut elsewhere = Vec::new();
         for (name, action, _) in A::TABLE {
+            // The list itself is what these open.
+            if matches!(action, A::Help | A::Actions) {
+                continue;
+            }
             if !wanted(format!(
                 "{name} {} {}",
                 action.description(),
@@ -1801,6 +1839,10 @@ impl Workspace {
             .enumerate()
             .filter(|(_, c)| wanted(format!("{} {}", c.name, c.key.as_deref().unwrap_or(""))))
             .map(|(i, _)| (Entry::Custom(i), true));
+        general.sort_by_key(|(entry, _)| match entry {
+            Entry::Action(action) => action.group(),
+            Entry::Custom(_) => (0, 0),
+        });
         specific
             .into_iter()
             .chain(custom)
@@ -2078,6 +2120,12 @@ impl Workspace {
             MouseEventKind::Down(MouseButton::Left) => {
                 if let Some((_, tab)) = self.hit.tabs.iter().find(|(r, _)| r.contains(point)) {
                     self.switch(*tab);
+                } else if let Some(&(_, action)) =
+                    self.hit.buttons.iter().find(|(r, _)| r.contains(point))
+                {
+                    if let Err(error) = self.action(action) {
+                        self.error(error);
+                    }
                 } else if list {
                     if let Some(&(_, index)) = self.hit.items.iter().find(|(y, _)| *y == mouse.row)
                     {
@@ -2322,6 +2370,23 @@ mod tests {
     }
 
     #[test]
+    fn the_sidebar_key_hides_and_shows_the_sections() {
+        let f = Fixture::new();
+        f.base("old\n");
+        f.file("file", "edited\n");
+        let mut app = workspace(&f);
+        assert!(screen(&mut app, 140, 30).contains("WORKSPACE"));
+        press(&mut app, KeyCode::Char('\\'));
+        let hidden = screen(&mut app, 140, 30);
+        assert!(
+            !hidden.contains("WORKSPACE") && hidden.contains("edited"),
+            "{hidden}"
+        );
+        press(&mut app, KeyCode::Char('\\'));
+        assert!(screen(&mut app, 140, 30).contains("WORKSPACE"));
+    }
+
+    #[test]
     fn a_shared_key_runs_the_action_that_fits_the_selection() {
         let f = Fixture::new();
         f.base("old\n");
@@ -2366,7 +2431,7 @@ mod tests {
         ));
         press(&mut app, KeyCode::Char('v'));
         press(&mut app, KeyCode::Char('j'));
-        assert!(screen(&mut app, 110, 30).contains("2 selected"));
+        assert!(screen(&mut app, 110, 30).contains("2 commits selected"));
         press(&mut app, KeyCode::Char('d'));
         let Some(Dialog::Confirm(Confirm::Git(plan), ..)) = &app.dialog else {
             panic!("expected a confirmation");
@@ -2459,24 +2524,24 @@ mod tests {
         let wide = screen(&mut app, 112, 25);
         let standard = screen(&mut app, 80, 24);
         assert!(
-            standard.contains("changes 1")
+            standard.contains("UNSTAGED  1")
                 && standard.contains("edited")
-                && standard.contains("? keys"),
+                && standard.contains("All actions"),
             "{standard}"
         );
         assert!(
-            wide.contains("changes 1") && wide.contains("staged 1") && wide.contains("edited"),
+            wide.contains("UNSTAGED  1") && wide.contains("STAGED  1") && wide.contains("edited"),
             "{wide}"
         );
         let narrow = screen(&mut app, 48, 17);
         assert!(
-            narrow.contains("staged 1") && !narrow.contains("edited"),
+            narrow.contains("STAGED  1") && !narrow.contains("edited"),
             "{narrow}"
         );
         press(&mut app, KeyCode::Tab);
         let narrow = screen(&mut app, 48, 17);
         assert!(
-            narrow.contains("edited") && narrow.contains("stage hunk"),
+            narrow.contains("edited") && narrow.contains("Stage hunk"),
             "{narrow}"
         );
         press(&mut app, KeyCode::Char('V'));
@@ -2504,8 +2569,8 @@ mod tests {
         app.paste("Keep retry bounded".into());
         let rendered = screen(&mut app, 105, 22);
         assert!(
-            rendered.contains("staged 1")
-                && rendered.contains("left out 1")
+            rendered.contains("STAGED  1")
+                && rendered.contains("LEFT OUT  1")
                 && rendered.contains("Keep retry bounded"),
             "{rendered}"
         );
