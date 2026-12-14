@@ -75,6 +75,38 @@ fn invalid_config_is_reported_before_document_loading() {
 }
 
 #[test]
+fn config_check_accepts_hex_board_colors_and_points_to_bad_ones() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("config/leaf/config.toml");
+    let check = |settings: &str| {
+        fs::write(&path, format!("[board]\n{settings}\n")).unwrap();
+        fixture.leaf().args(["config", "check"]).output().unwrap()
+    };
+    for valid in [
+        "",
+        "background = '#fff'",
+        "foreground = '#1E1e1e'",
+        "background = '#fff8e7'\nforeground = '#26345b'",
+    ] {
+        assert!(check(valid).status.success(), "{valid}");
+    }
+    for invalid in [
+        "background = '#fffzz0'",
+        "background = '#+1aabb'",
+        "foreground = '123456'",
+        "foreground = '#abcd'",
+        "foreground = '#12345678'",
+        "foreground = 42",
+        "backgrond = '#fff'",
+    ] {
+        let output = check(invalid);
+        assert!(!output.status.success(), "accepted {invalid}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains(invalid), "{error}");
+    }
+}
+
+#[test]
 fn home_config_is_used_when_xdg_is_unset_or_empty() {
     let fixture = Fixture::new();
     let path = fixture.0.join("home/.config/leaf/config.toml");
