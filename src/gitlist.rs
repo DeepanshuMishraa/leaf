@@ -605,9 +605,7 @@ impl Detail {
             Item::Revision(path) => {
                 let round = round.ok_or(Failed::Stale("The review"))?;
                 let notes = round
-                    .notes
-                    .iter()
-                    .filter(|note| note.target.path() == path.to_string_lossy())
+                    .notes_for(path)
                     .map(|note| label(&note.body))
                     .collect::<Vec<_>>();
                 let info = if notes.is_empty() {
@@ -981,6 +979,27 @@ mod tests {
         assert_eq!(of(Tab::History).len(), 1);
         assert_eq!(of(Tab::Stashes).len(), 1);
         assert_eq!(of(Tab::Trees).len(), 1);
+    }
+
+    #[test]
+    fn a_glance_counts_every_branch_and_stash_but_reads_only_the_first_commits() {
+        let f = Fixture::new();
+        f.base("0\n");
+        for n in 1..=30 {
+            f.file("file", &format!("{n}\n"));
+            f.git(&["commit", "-qam", &n.to_string()]);
+            f.git(&["branch", &format!("b{n}")]);
+        }
+        for n in 0..26 {
+            f.file("file", &format!("stash {n}\n"));
+            f.git(&["stash", "push", "-q"]);
+        }
+        let status = f.repo.status().unwrap();
+        let glance = glance(&f.repo, &status.basis).unwrap();
+        let of = |tab| glance.iter().find(|(t, _)| *t == tab).unwrap().1.len();
+        assert_eq!(of(Tab::Branches), 31);
+        assert_eq!(of(Tab::Stashes), 26);
+        assert_eq!(of(Tab::History), GLANCE);
     }
 
     #[test]

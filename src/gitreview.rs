@@ -184,6 +184,9 @@ pub struct Round {
     pub basis: Basis,
     pub notes: Vec<CodeNote>,
     files: BTreeMap<PathBuf, Version>,
+    /// Renames at review time, old path to new, so a note on a removed line
+    /// stays with the file it moved to.
+    moved: BTreeMap<PathBuf, PathBuf>,
 }
 
 fn paths(status: &Status) -> BTreeSet<PathBuf> {
@@ -216,10 +219,25 @@ impl Round {
             files.insert(path, version);
         }
         repo.check(&status.basis)?;
+        let moved = status
+            .changes
+            .iter()
+            .filter_map(|c| Some((c.from.clone()?, c.path.clone())))
+            .collect();
         Ok(Self {
             basis: status.basis.clone(),
             notes,
             files,
+            moved,
+        })
+    }
+
+    /// The notes about `path`, including those anchored to its name before
+    /// a rename.
+    pub fn notes_for<'a>(&'a self, path: &'a Path) -> impl Iterator<Item = &'a CodeNote> {
+        self.notes.iter().filter(move |note| {
+            let anchor = Path::new(note.target.path());
+            anchor == path || self.moved.get(anchor).is_some_and(|to| to == path)
         })
     }
 
@@ -280,6 +298,32 @@ impl Round {
 mod tests {
     use super::*;
     use crate::git::tests::Fixture;
+
+    #[test]
+    fn notes_on_a_renamed_file_follow_it_to_its_new_name() {
+        let f = Fixture::new();
+        f.base("text\n");
+        f.git(&["mv", "file", "renamed"]);
+        let note = |path: &str| CodeNote {
+            target: crate::review::CodeTarget::File { path: path.into() },
+            body: path.into(),
+        };
+        let round = Round::capture(
+            &f.repo,
+            &f.repo.status().unwrap(),
+            vec![note("file"), note("other")],
+        )
+        .unwrap();
+        let bodies = |path: &str| {
+            round
+                .notes_for(Path::new(path))
+                .map(|n| n.body.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(bodies("renamed"), ["file"]);
+        assert_eq!(bodies("other"), ["other"]);
+        assert!(bodies("elsewhere").is_empty());
+    }
 
     #[test]
     fn stage_does_not_count_as_a_revision_and_a_full_revert_does() {

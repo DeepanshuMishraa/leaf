@@ -66,6 +66,13 @@ fn clipboard(text: &str) -> Result<()> {
         .map_err(|e| Failed::Message(format!("Couldn't copy to the terminal clipboard ({e}).")))
 }
 
+/// Whether a review target's path is this change's file. A removed line
+/// in a rename names the old path.
+fn names(change: &Change, path: &str) -> bool {
+    let is = |p: &std::path::Path| p.to_str() == Some(path);
+    is(&change.path) || change.from.as_deref().is_some_and(is)
+}
+
 fn worker<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Receiver<T> {
     let (tx, rx) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
@@ -937,9 +944,7 @@ impl Workspace {
                 )
             })?
         };
-        // A removed line in a rename names the old path.
-        let from = live.change.from.as_deref().and_then(|from| from.to_str());
-        if target.path() != path && Some(target.path()) != from {
+        if !names(&live.change, target.path()) {
             return fail("The review location is ambiguous. Select the file in the list.");
         }
         let previous = self
@@ -1563,7 +1568,11 @@ impl Workspace {
         // Rewriting needs the commit on the current branch, as History shows it.
         let own = commit && self.tab == Tab::History && self.path.is_none() && self.rev.is_none();
         Some(match action {
-            Checkout | BranchFrom | Tag | CopySha | ResetTo | ResetSoft | ResetHard => {
+            CopySha => {
+                (commit && matches!(self.tab, Tab::History | Tab::Reflog))
+                    || matches!(item, Some(Item::Tag { .. } | Item::Branch { .. }))
+            }
+            Checkout | BranchFrom | Tag | ResetTo | ResetSoft | ResetHard => {
                 (commit && matches!(self.tab, Tab::History | Tab::Reflog))
                     || matches!(item, Some(Item::Tag { .. }))
             }
@@ -2374,6 +2383,59 @@ mod tests {
 
     fn press(app: &mut Workspace, key: KeyCode) {
         app.key(KeyEvent::new(key, KeyModifiers::NONE)).unwrap();
+    }
+
+    #[test]
+    fn a_comment_on_a_rename_may_name_the_old_path_but_not_another_file() {
+        let change = Change {
+            side: Side::Index,
+            path: "new.rs".into(),
+            from: Some("old.rs".into()),
+            code: 'R',
+            submodule: false,
+        };
+        assert!(names(&change, "new.rs"));
+        assert!(names(&change, "old.rs"));
+        assert!(!names(&change, "other.rs"));
+    }
+
+    #[test]
+    fn an_action_for_another_selection_stays_in_the_list_instead_of_running() {
+        let f = Fixture::new();
+        f.base("old\n");
+        f.file("file", "edited\n");
+        let mut app = workspace(&f);
+        let search = Search {
+            query: TextBox::with("reword"),
+            selected: 0,
+        };
+        assert!(matches!(
+            app.menu(&search).first(),
+            Some((Entry::Action(A::Reword), false))
+        ));
+        app.dialog = Some(Dialog::Menu(search));
+        press(&mut app, KeyCode::Enter);
+        assert!(
+            matches!(app.dialog, Some(Dialog::Menu(_))),
+            "{:?}",
+            app.notice
+        );
+        assert!(app.notice.is_some());
+    }
+
+    #[test]
+    fn enter_commits_from_the_patch_review_too() {
+        let f = Fixture::new();
+        f.base("before\n");
+        f.file("file", "after\n");
+        f.git(&["add", "file"]);
+        let mut app = workspace(&f);
+        press(&mut app, KeyCode::Char('c'));
+        app.paste("Change the file".into());
+        press(&mut app, KeyCode::Tab);
+        assert!(matches!(&app.dialog, Some(Dialog::Commit(c)) if !c.editing));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.dialog.is_none() && app.task.is_some());
     }
 
     #[test]
