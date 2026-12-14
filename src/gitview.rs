@@ -937,7 +937,9 @@ impl Workspace {
                 )
             })?
         };
-        if target.path() != path {
+        // A removed line in a rename names the old path.
+        let from = live.change.from.as_deref().and_then(|from| from.to_str());
+        if target.path() != path && Some(target.path()) != from {
             return fail("The review location is ambiguous. Select the file in the list.");
         }
         let previous = self
@@ -1884,8 +1886,13 @@ impl Workspace {
             popover::Edit::Quit => return Ok(()),
             popover::Edit::Choose | popover::Edit::Complete => {
                 if menu {
-                    if let Some(&(entry, _)) = self.menu(&search).get(search.selected) {
-                        return self.run_entry(entry);
+                    match self.menu(&search).get(search.selected) {
+                        Some(&(entry, true)) => return self.run_entry(entry),
+                        // Listed so a search finds it, but it needs another selection.
+                        Some((_, false)) => {
+                            self.toast("that action needs a different selection");
+                        }
+                        None => {}
                     }
                 } else if let Some(&index) = self.find(&search).get(search.selected) {
                     self.select(index);
@@ -1914,7 +1921,7 @@ impl Workspace {
         // Enter commits. A bound chord with ctrl does too, but a printable
         // key never does: `c` must still type a c.
         let commit = key.kind == KeyEventKind::Press
-            && ((key.code == KeyCode::Enter && key.modifiers.is_empty() && composer.editing)
+            && ((key.code == KeyCode::Enter && key.modifiers.is_empty())
                 || (key.modifiers.contains(KeyModifiers::CONTROL)
                     && self.keys.actions_while_typing(&key).contains(&A::Commit)));
         if commit {
@@ -2367,6 +2374,23 @@ mod tests {
 
     fn press(app: &mut Workspace, key: KeyCode) {
         app.key(KeyEvent::new(key, KeyModifiers::NONE)).unwrap();
+    }
+
+    #[test]
+    fn narrow_section_tabs_never_overlap_and_keep_the_open_one() {
+        let f = Fixture::new();
+        f.base("old\n");
+        let mut app = workspace(&f);
+        app.switch(Tab::Trees);
+        load(&mut app);
+        screen(&mut app, 48, 20);
+        let tabs = &app.hit.tabs;
+        assert!(tabs.iter().any(|(_, tab)| *tab == Tab::Trees));
+        for (n, (a, _)) in tabs.iter().enumerate() {
+            for (b, _) in &tabs[n + 1..] {
+                assert!(a.intersection(*b).is_empty(), "{a:?} overlaps {b:?}");
+            }
+        }
     }
 
     #[test]

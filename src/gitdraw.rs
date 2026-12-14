@@ -682,22 +682,30 @@ impl Workspace {
 
     /// The sections as a row of tabs, for windows too narrow for a sidebar.
     fn segments(&mut self, f: &mut Frame, area: Rect) {
-        let mut x = area.x + 1;
-        for tab in self.sections() {
-            let mut text = format!("  {} {}", tab_icon(tab), tab_title(tab));
-            if let Some(n) = self.count(tab) {
-                text.push_str(&format!(" {n}"));
-            }
-            text.push_str("  ");
-            let w = text.width() as u16;
-            if x + w > area.right() {
-                if tab == self.tab {
-                    // The open section must show; it takes the last slot.
-                    x = area.right().saturating_sub(w);
-                } else {
-                    continue;
+        let mut tabs: Vec<(Tab, String)> = self
+            .sections()
+            .into_iter()
+            .map(|tab| {
+                let mut text = format!("  {} {}", tab_icon(tab), tab_title(tab));
+                if let Some(n) = self.count(tab) {
+                    text.push_str(&format!(" {n}"));
                 }
-            }
+                text.push_str("  ");
+                (tab, text)
+            })
+            .collect();
+        // Drop sections from the end until the row fits; the open one stays.
+        let size =
+            |tabs: &[(Tab, String)]| -> usize { tabs.iter().map(|(_, t)| t.width() + 1).sum() };
+        while size(&tabs) + 1 > area.width as usize {
+            let Some(drop) = tabs.iter().rposition(|(tab, _)| *tab != self.tab) else {
+                break;
+            };
+            tabs.remove(drop);
+        }
+        let mut x = area.x + 1;
+        for (tab, text) in tabs {
+            let w = (text.width() as u16).min(area.right().saturating_sub(x));
             let rect = Rect::new(x, area.y, w, 1);
             let open = tab == self.tab;
             paint(f, rect, text, if open { strong(ACCENT) } else { fg(DIM) });

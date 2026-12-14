@@ -762,12 +762,12 @@ impl Detail {
     }
 }
 
-/// How many rows a panel that isn't open can preview.
-pub const GLANCE: usize = 24;
+/// How many commits the sidebar reads ahead of opening History.
+const GLANCE: usize = 24;
 
-/// The first few items of the panels that aren't open, so the workspace
-/// shows every list at once, as lazygit does. Changes come from the status
-/// the workspace already has, and the open tab loads its own page.
+/// The sections that aren't open, so the sidebar can count them: every
+/// local branch, worktree and stash, and the first commits. Changes come
+/// from the status the workspace already has.
 pub fn glance(repo: &Checkout, basis: &Basis) -> Result<Vec<(Tab, Vec<Item>)>> {
     let mut local = branches(repo)?;
     local.retain(|item| matches!(item, Item::Branch { remote: false, .. }));
@@ -775,11 +775,8 @@ pub fn glance(repo: &Checkout, basis: &Basis) -> Result<Vec<(Tab, Vec<Item>)>> {
     local.sort_by_key(
         |item| !matches!(item, Item::Branch { name, .. } if basis.branch.as_ref() == Some(name)),
     );
-    let mut stashes = stashes(repo)?;
-    stashes.truncate(GLANCE);
-    let mut trees = worktrees(repo)?;
-    trees.truncate(GLANCE);
-    local.truncate(GLANCE);
+    let stashes = stashes(repo)?;
+    let trees = worktrees(repo)?;
     Ok(vec![
         (Tab::History, history(repo, basis, GLANCE, None, None)?),
         (Tab::Branches, local),
