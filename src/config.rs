@@ -10,6 +10,7 @@ use crate::dbkeys::{DbAction, DbInputAction};
 use crate::diffkeys::{CommentsAction, ConfirmAction, DiffAction, OverviewAction, VerdictAction};
 use crate::diffview::Layout;
 use crate::keymap::{self, Keymap};
+use crate::mono::Rgb;
 use crate::outline::{self, OutlineAction};
 use crate::plankeys::{PlanAction, PlanNotesAction, PlanQuitAction};
 use crate::planview::Jump;
@@ -56,6 +57,7 @@ pub struct Config {
     pub diff: DiffConfig,
     pub outline: OutlineConfig,
     pub plan: PlanConfig,
+    pub board: BoardConfig,
     #[serde(deserialize_with = "keys_with_layout")]
     pub keys: KeysConfig,
     pub simulator: SimulatorConfig,
@@ -213,6 +215,28 @@ pub struct PlanConfig {
     /// Rows kept below the cursor as it moves down, like Vim's `scrolloff`
     /// but only at the bottom edge. At most half the screen is used.
     pub scrolloff: usize,
+}
+
+#[derive(Debug, Default, Clone, Copy, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BoardConfig {
+    #[serde(deserialize_with = "board_color")]
+    pub background: Option<Rgb>,
+    #[serde(deserialize_with = "board_color")]
+    pub foreground: Option<Rgb>,
+}
+
+fn board_color<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Rgb>, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    if let Some(digits) = text.strip_prefix('#')
+        && matches!(digits.len(), 3 | 6)
+        && digits.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Ok(crate::boardsvg::parse_color(&text));
+    }
+    Err(serde::de::Error::custom(
+        "Use a hex color such as #fff or #1e1e1e.",
+    ))
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]

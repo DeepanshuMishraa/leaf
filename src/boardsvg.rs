@@ -13,7 +13,7 @@ use crate::mono::Rgb;
 /// The colors the board is drawn in.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Paint {
-    /// The terminal's text color: what Excalidraw's black ink becomes.
+    /// What Excalidraw's black ink becomes on this canvas.
     pub ink: Rgb,
     pub paper: Rgb,
     /// Selection, handles and the caret.
@@ -51,14 +51,13 @@ fn luminance([r, g, b]: Rgb) -> f64 {
     (0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b)) / 255.0
 }
 
-/// Whether a color is near enough black to be drawn in the terminal's own
-/// text color.
+/// Whether a color is near enough black to take the canvas ink.
 pub fn is_ink(css: &str) -> bool {
     parse_color(css).is_some_and(|rgb| luminance(rgb) < 0.2)
 }
 
 /// A board color as shown on `paint`'s paper. Near-black ink takes the
-/// terminal's text color; on a dark paper every other color has its
+/// canvas ink; on a dark paper every other color has its
 /// lightness turned over, keeping its hue, the way Excalidraw's dark mode
 /// does. `None` for "transparent".
 pub fn shade(css: &str, paint: Paint) -> Option<Rgb> {

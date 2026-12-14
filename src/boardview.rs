@@ -40,6 +40,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::boardkeys::BoardAction;
 use crate::boardsvg::{self, Overlay, Paint};
+use crate::config::BoardConfig;
 use crate::doc::{LIVE_TICK, Watch};
 use crate::hue::Hue;
 use crate::keymap::Keymap;
@@ -463,7 +464,8 @@ struct App {
     clipboard: Vec<Element>,
     /// Text to put on the system clipboard after the next draw.
     copy: Option<String>,
-    paint: Paint,
+    terminal: Paint,
+    colors: BoardConfig,
     pixels: Option<Pixels>,
     /// Braille dots even where pictures could be shown.
     dots: bool,
@@ -480,6 +482,21 @@ struct App {
 
 fn hex([r, g, b]: Rgb) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+fn contrasting_ink(paper: Rgb) -> Rgb {
+    let [r, g, b] = paper.map(|channel| {
+        let c = f64::from(channel) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let black = (luminance + 0.05) / 0.05;
+    let white = 1.05 / (luminance + 0.05);
+    if black > white { [0; 3] } else { [255; 3] }
 }
 
 /// Excalidraw's pale fill for each of leaf's hues.
@@ -567,7 +584,8 @@ impl App {
             pointer: None,
             clipboard: Vec::new(),
             copy: None,
-            paint,
+            terminal: paint,
+            colors: BoardConfig::default(),
             pixels,
             dots: false,
             scroll: Scroll::Pan,
@@ -2120,14 +2138,16 @@ impl App {
             at += width;
             spans.push(Span::styled(label, style));
         }
+        let swatch_color =
+            |css: &str| boardsvg::shade(css, self.terminal).map_or(Color::Reset, Color::from);
         let (ink, ink_color) = match self.color {
-            Some(hue) => (hue.name(), self.screen_color(&hex(hue.ink()))),
+            Some(hue) => (hue.name(), swatch_color(&hex(hue.ink()))),
             None => ("ink", Color::Reset),
         };
         let (bg, bg_color) = match self.fill_style {
             Some(_) => (
                 self.fill_hue.map_or("gray", Hue::name),
-                self.screen_color(pale(self.fill_hue)),
+                swatch_color(pale(self.fill_hue)),
             ),
             None => ("none", Color::Reset),
         };
@@ -2175,15 +2195,15 @@ impl App {
         f.render_widget(Paragraph::new(Line::from(spans)), area);
     }
 
-    /// A board color as a terminal color: near-black ink is the terminal's
-    /// own text color.
-    fn screen_color(&self, css: &str) -> Color {
-        if boardsvg::is_ink(css) {
-            return Color::Reset;
-        }
-        match boardsvg::shade(css, self.paint) {
-            Some([r, g, b]) => Color::Rgb(r, g, b),
-            None => Color::Reset,
+    fn canvas_paint(&self) -> Paint {
+        Paint {
+            ink: self
+                .colors
+                .foreground
+                .or_else(|| self.colors.background.map(contrasting_ink))
+                .unwrap_or(self.terminal.ink),
+            paper: self.colors.background.unwrap_or(self.terminal.paper),
+            accent: self.terminal.accent,
         }
     }
 
@@ -2258,7 +2278,7 @@ impl App {
             marquee,
             caret,
         };
-        let svg = boardsvg::svg(&self.board, window, size, self.paint, &overlay);
+        let svg = boardsvg::svg(&self.board, window, size, self.canvas_paint(), &overlay);
         let Some(pixels) = &mut self.pixels else {
             return;
         };
@@ -2323,22 +2343,27 @@ impl App {
             _ => None,
         };
         let (selection, handles, knob) = self.overlay_parts();
-        let accent = Color::Rgb(
-            self.paint.accent[0],
-            self.paint.accent[1],
-            self.paint.accent[2],
-        );
+        let palette = self.canvas_paint();
+        let accent = Color::from(palette.accent);
+        let terminal_ink = self.colors.foreground.is_none() && self.colors.background.is_none();
+        let screen_color = |css: &str| {
+            if terminal_ink && boardsvg::is_ink(css) {
+                return Color::Reset;
+            }
+            boardsvg::shade(css, palette).map_or(Color::Reset, Color::from)
+        };
         let colors: Vec<Color> = self
             .board
             .elements
             .iter()
-            .map(|e| self.screen_color(&e.color))
+            .map(|e| screen_color(&e.color))
             .collect();
         let preview_color = match &self.gesture {
-            Gesture::Drawing { element, .. } => self.screen_color(&element.color),
+            Gesture::Drawing { element, .. } => screen_color(&element.color),
             _ => Color::Reset,
         };
         let canvas = Canvas::default()
+            .background_color(self.colors.background.map_or(Color::Reset, Color::from))
             .marker(Marker::Braille)
             .x_bounds([window.x0, window.x1])
             .y_bounds([-window.y1, -window.y0])
@@ -2398,15 +2423,19 @@ impl App {
             });
         f.render_widget(canvas, area);
         let buf = f.buffer_mut();
-        self.fill_cells(buf, area);
-        self.picture_cells(buf, area);
+        self.fill_cells(buf, area, palette);
+        self.picture_cells(buf, area, palette.paper);
         for (element, color) in self.board.elements.iter().zip(&colors) {
             if Some(&element.id) == editing.as_ref() {
                 continue;
             }
-            let style = Style::new().fg(*color);
             for (at, text) in labels(element, view) {
-                write(buf, area, view, at, Line::styled(text, style));
+                let label = if terminal_ink {
+                    Line::raw(text)
+                } else {
+                    Line::from(Span::styled(text, Style::new().fg(*color)))
+                };
+                write(buf, area, view, at, label);
             }
         }
         if let Mode::Typing(typing) = &self.mode {
@@ -2426,7 +2455,7 @@ impl App {
                 None => self.typing_at(typing),
             };
             let (caret_line, caret_column) = typing.text.position();
-            let ink = Style::new().fg(self.screen_color(&typing.color));
+            let ink = Style::new().fg(screen_color(&typing.color));
             for (i, line) in lines.iter().enumerate() {
                 let at = Pt::new(start.x, start.y + i as f64 * view.row());
                 let spans = if i == caret_line {
@@ -2447,13 +2476,13 @@ impl App {
     }
 
     /// Tints the cells inside filled shapes.
-    fn fill_cells(&self, buf: &mut Buffer, area: Rect) {
+    fn fill_cells(&self, buf: &mut Buffer, area: Rect, paint: Paint) {
         let view = self.view;
         for element in &self.board.elements {
             let Some(fill) = &element.fill else {
                 continue;
             };
-            let Some(color) = boardsvg::shade(&fill.color, self.paint) else {
+            let Some(color) = boardsvg::shade(&fill.color, paint) else {
                 continue;
             };
             let amount = match fill.style {
@@ -2461,7 +2490,7 @@ impl App {
                 FillStyle::CrossHatch => 0.55,
                 FillStyle::Solid => 0.85,
             };
-            let [r, g, b] = crate::theme::mix(self.paint.paper, color, amount);
+            let [r, g, b] = crate::theme::mix(paint.paper, color, amount);
             let b_ = element.bounds();
             for (column, row) in cells_over(view, area, b_) {
                 let p = view.point(area, column, row);
@@ -2475,7 +2504,7 @@ impl App {
     }
 
     /// Paints pictures into the cells they cover, two pixels to a cell.
-    fn picture_cells(&mut self, buf: &mut Buffer, area: Rect) {
+    fn picture_cells(&mut self, buf: &mut Buffer, area: Rect, paper: Rgb) {
         let view = self.view;
         for element in &self.board.elements {
             let Shape::Image { file, .. } = &element.shape else {
@@ -2504,8 +2533,7 @@ impl App {
                     let px =
                         picture.get_pixel(u.min(picture.width() - 1), v.min(picture.height() - 1));
                     let alpha = f32::from(px[3]) / 255.0;
-                    let [r, g, b] =
-                        crate::theme::mix(self.paint.paper, [px[0], px[1], px[2]], alpha);
+                    let [r, g, b] = crate::theme::mix(paper, [px[0], px[1], px[2]], alpha);
                     Some(Color::Rgb(r, g, b))
                 };
                 let (Some(top), Some(bottom)) = (sample(0.25), sample(0.75)) else {
@@ -2528,11 +2556,7 @@ impl App {
             return;
         }
         let dim = Style::new().add_modifier(Modifier::DIM);
-        let accent = Color::Rgb(
-            self.paint.accent[0],
-            self.paint.accent[1],
-            self.paint.accent[2],
-        );
+        let accent = Color::from(self.terminal.accent);
         let line = match &self.mode {
             Mode::Asking(draft) => {
                 let text = draft.text();
@@ -3045,6 +3069,7 @@ pub(crate) fn run(
     path: PathBuf,
     snapshot: (Board, BoardVersion),
     keys: Keymap<BoardAction>,
+    colors: BoardConfig,
 ) -> io::Result<()> {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -3088,6 +3113,7 @@ pub(crate) fn run(
     });
     let mut app = App::new(path, snapshot, paint, pixels, send);
     app.keys = keys;
+    app.colors = colors;
     let result = setup.and_then(|()| event_loop(&mut app, &mut terminal));
     if let Some(Pixels {
         kitty: Some(kitty), ..
@@ -3229,6 +3255,93 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn a_background_picks_contrasting_ink_unless_the_board_names_its_own() {
+        let (mut app, _) = app(&temp("contrast"));
+        assert_eq!(app.canvas_paint(), PAINT);
+        for (background, ink) in [
+            ("#fff", [0; 3]),
+            ("#122230", [255; 3]),
+            ("#F00", [0; 3]),
+            ("#00F", [255; 3]),
+        ] {
+            app.colors = toml::from_str(&format!("background = '{background}'")).unwrap();
+            assert_eq!(app.canvas_paint().ink, ink, "{background}");
+        }
+        app.colors.foreground = Some([1, 2, 3]);
+        let paint = app.canvas_paint();
+        assert_eq!(paint.ink, [1, 2, 3]);
+        assert_eq!(paint.paper, [0, 0, 255]);
+        app.colors.background = None;
+        assert_eq!(app.canvas_paint().paper, PAINT.paper);
+    }
+
+    #[test]
+    fn canvas_colors_reach_pictures_and_dots_but_not_the_bars_or_export() {
+        let path = temp("canvas-colors");
+        std::fs::write(
+            &path,
+            r##"{"type":"excalidraw","elements":[
+            {"id":"ink","type":"text","x":20,"y":20,"text":"X"},
+            {"id":"box","type":"rectangle","x":80,"y":20,"width":80,"height":80},
+            {"id":"red","type":"text","x":200,"y":20,"text":"Y","strokeColor":"#e03131"}
+        ]}"##,
+        )
+        .unwrap();
+        let (mut app, _) = app(&path);
+        app.color = Some(Hue::Blue);
+        app.fill_style = Some(FillStyle::Solid);
+        let export = boardsvg::export(&app.board, 1.0);
+        let mut terminal = Terminal::new(TestBackend::new(110, 30)).unwrap();
+        let mut render = |app: &mut App| {
+            terminal.draw(|f| app.draw(f)).unwrap();
+            terminal.backend().buffer().clone()
+        };
+        let original = render(&mut app);
+        let label = |buf: &Buffer, text: &str| {
+            buf.content()
+                .iter()
+                .find(|c| c.symbol() == text)
+                .unwrap()
+                .fg
+        };
+        assert_eq!(label(&original, "X"), Color::Reset);
+        assert_eq!(label(&original, "Y"), Color::Reset);
+        assert_eq!(original[(0, 1)].bg, Color::Reset);
+        app.colors = toml::from_str("foreground = '#26345b'").unwrap();
+        let ink_only = render(&mut app);
+        let ink = Color::Rgb(38, 52, 91);
+        assert_eq!(label(&ink_only, "X"), ink);
+        assert_eq!(ink_only[(0, 1)].bg, Color::Reset);
+        app.colors.background = Some([255, 248, 231]);
+        let dots = render(&mut app);
+        let paper = Color::Rgb(255, 248, 231);
+        assert_eq!(dots[(0, 1)].bg, paper);
+        assert_eq!(label(&dots, "X"), ink);
+        assert_eq!(label(&dots, "Y"), Color::Rgb(224, 49, 49));
+        assert!(dots.content().iter().any(|c| {
+            c.fg == ink
+                && c.bg == paper
+                && c.symbol()
+                    .starts_with(|ch| ('\u{2801}'..='\u{28ff}').contains(&ch))
+        }));
+        for row in [0, 29] {
+            for x in 0..110 {
+                assert_eq!(dots[(x, row)], original[(x, row)]);
+            }
+        }
+        app.colors.foreground = None;
+        assert_eq!(label(&render(&mut app), "X"), Color::Rgb(0, 0, 0));
+        app.colors.foreground = Some([38, 52, 91]);
+        app.pixels = Some(placeholder_pixels());
+        draw(&mut app);
+        let (svg, _, _) = app.pixels.as_ref().unwrap().shown.as_ref().unwrap();
+        assert!(svg.contains("fill=\"#fff8e7\""));
+        assert!(svg.contains("stroke=\"#26345b\""));
+        assert!(svg.contains("fill=\"#e03131\""));
+        assert_eq!(boardsvg::export(&app.board, 1.0), export);
     }
 
     fn mouse_with(
