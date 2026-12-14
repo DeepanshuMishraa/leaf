@@ -71,6 +71,7 @@ const SETTLE: Duration = Duration::from_millis(150);
 /// Where selection, handles and the caret are drawn when the terminal
 /// doesn't say its own accent.
 const ACCENT: Rgb = [80, 160, 255];
+const MIN_ACCENT_CONTRAST: f64 = 3.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tool {
@@ -484,8 +485,8 @@ fn hex([r, g, b]: Rgb) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
-fn contrasting_ink(paper: Rgb) -> Rgb {
-    let [r, g, b] = paper.map(|channel| {
+fn relative_luminance(color: Rgb) -> f64 {
+    let [r, g, b] = color.map(|channel| {
         let c = f64::from(channel) / 255.0;
         if c <= 0.04045 {
             c / 12.92
@@ -493,10 +494,7 @@ fn contrasting_ink(paper: Rgb) -> Rgb {
             ((c + 0.055) / 1.055).powf(2.4)
         }
     });
-    let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    let black = (luminance + 0.05) / 0.05;
-    let white = 1.05 / (luminance + 0.05);
-    if black > white { [0; 3] } else { [255; 3] }
+    0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
 /// Excalidraw's pale fill for each of leaf's hues.
@@ -2196,15 +2194,21 @@ impl App {
     }
 
     fn canvas_paint(&self) -> Paint {
-        Paint {
-            ink: self
-                .colors
-                .foreground
-                .or_else(|| self.colors.background.map(contrasting_ink))
-                .unwrap_or(self.terminal.ink),
-            paper: self.colors.background.unwrap_or(self.terminal.paper),
-            accent: self.terminal.accent,
+        let mut paint = self.terminal;
+        if let Some(paper) = self.colors.background {
+            paint.paper = paper;
+            let background = relative_luminance(paper) + 0.05;
+            let black = background / 0.05;
+            let white = 1.05 / background;
+            let contrasting = if black > white { [0; 3] } else { [255; 3] };
+            paint.ink = contrasting;
+            let accent = relative_luminance(paint.accent) + 0.05;
+            if background.max(accent) / background.min(accent) < MIN_ACCENT_CONTRAST {
+                paint.accent = contrasting;
+            }
         }
+        paint.ink = self.colors.foreground.unwrap_or(paint.ink);
+        paint
     }
 
     fn overlay_parts(&self) -> (Vec<[Pt; 4]>, Vec<Pt>, Option<Pt>) {
@@ -3276,6 +3280,47 @@ mod tests {
         assert_eq!(paint.paper, [0, 0, 255]);
         app.colors.background = None;
         assert_eq!(app.canvas_paint().paper, PAINT.paper);
+    }
+
+    #[test]
+    fn canvas_indicators_stay_visible_when_the_paper_matches_the_terminal_accent() {
+        let (mut app, _) = app(&temp("canvas-accent"));
+        app.colors.background = Some(ACCENT);
+        app.colors.foreground = Some([25, 40, 70]);
+        app.board.elements.push(Element::new(
+            Shape::Rectangle { w: 200.0, h: 100.0 },
+            Pt::new(100.0, 100.0),
+            INK,
+        ));
+        app.select_all();
+        let mut terminal = Terminal::new(TestBackend::new(110, 30)).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+        let dots = terminal.backend().buffer();
+        assert!(dots.content().iter().any(|c| c.fg == Color::Rgb(0, 0, 0)
+            && c.bg == Color::from(ACCENT)
+            && c.symbol() != " "));
+        app.pixels = Some(placeholder_pixels());
+        draw(&mut app);
+        let (svg, _, _) = app.pixels.as_ref().unwrap().shown.as_ref().unwrap();
+        assert!(svg.contains("fill=\"#50a0ff\" stroke=\"#000000\""));
+        press(&mut app, KeyCode::Enter);
+        draw(&mut app);
+        let (svg, _, _) = app.pixels.as_ref().unwrap().shown.as_ref().unwrap();
+        assert!(
+            svg.split("<line ")
+                .nth(1)
+                .unwrap()
+                .contains("stroke=\"#000000\"")
+        );
+        assert_eq!(app.terminal.accent, ACCENT);
+        app.colors.background = Some([78, 160, 254]);
+        assert_eq!(app.canvas_paint().accent, [0; 3]);
+        app.colors.background = Some([12, 12, 12]);
+        assert_eq!(app.canvas_paint().accent, ACCENT);
+        app.terminal.accent = [10, 10, 10];
+        assert_eq!(app.canvas_paint().accent, [255; 3]);
+        app.colors.background = None;
+        assert_eq!(app.canvas_paint().accent, app.terminal.accent);
     }
 
     #[test]
