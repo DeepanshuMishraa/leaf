@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- In `leaf design`, the canvas title, labels and comment box no longer show an extra space after each double-width character (#176).
 - ←, →, ↑, ↓, `home`, `end`, `ctrl+a` and `ctrl+e` move the cursor in the note boxes of `leaf plan` and `leaf diff`, the reader's Ask box and the whiteboard's text and `@` boxes. Typing, `backspace`, `delete` and paste work at the cursor, not only at the end. In the comment boxes of `leaf diff`, `leaf review` and `leaf pr`, ↑ and ↓ move between lines, and `leaf pr` also takes `home` and `end`. In the note boxes of `leaf plan` and `leaf diff` and on the whiteboard, ↑ and ↓ follow the wrapped rows on screen; the other boxes move by line. Past the first or last row they go to the start or end (#174).
 - ←, →, `home`, `end`, `ctrl+a` and `ctrl+e` move the cursor in one-line fields too: the find bars of `leaf diff`, the reader and `leaf db`, the filters of the outline and the `leaf diff` file picker, the search fields of the voice, font, agent and home pickers, and the prompts of spreadsheets and `leaf db`. Typing, `backspace`, `delete` and paste work at the cursor. In the file picker, `home` and `end` still pick the first and last file, so use `ctrl+a` and `ctrl+e`. In the pull request list, ← and → still switch tabs (#174).
 - In text boxes and one-line fields, `alt` or `ctrl` with ← and → (or `alt+b` and `alt+f`) move by a word, `cmd` with ← and → go to the start or end of the line, and `cmd` with ↑ and ↓ or `ctrl` with `home` and `end` go to the start or end of the text (#174).

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use ratatui::backend::{Backend, CrosstermBackend};
-use ratatui::buffer::Buffer;
+use ratatui::buffer::{Buffer, CellWidth};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -395,7 +395,13 @@ impl Chrome {
         };
         let buffer = &buffer;
         let cells = drawn.iter().flat_map(|&y| {
-            (0..cols).filter_map(move |x| buffer.cell((x, y)).map(|cell| (x, y, cell)))
+            let mut x = 0;
+            std::iter::from_fn(move || {
+                let cell = buffer.cell((x, y))?;
+                let at = (x, y, cell);
+                x = x.saturating_add(cell.cell_width().max(1));
+                Some(at)
+            })
         });
         let mut backend = CrosstermBackend::new(&mut *out);
         backend.draw(cells)?;
@@ -885,6 +891,24 @@ mod tests {
         assert!(text.contains("93%"));
         assert!(text.contains(" to send · S"));
         assert!(!chrome.due());
+    }
+
+    #[test]
+    fn wide_characters_keep_their_spacing_in_the_title_label_and_pasted_comment() {
+        let mut chrome = Chrome::new(None);
+        ui(
+            &mut chrome,
+            json!({"title": "中文 标题", "compose": {"id": 1, "on": "On カード"}}),
+        );
+        assert!(chrome.paste("ABC中文あカ한ＡｶABC"));
+        let mut out = Vec::new();
+        chrome.draw(&mut out, 80, 20).expect("draws");
+        let output = String::from_utf8(out).unwrap();
+        let ansi = regex::Regex::new(r"\x1b\[[0-9;]*[mH]").unwrap();
+        let text = ansi.replace_all(&output, "");
+        assert!(text.contains("中文 标题"), "{text}");
+        assert!(text.contains("On カード"), "{text}");
+        assert!(text.contains("ABC中文あカ한ＡｶABC"), "{text}");
     }
 
     #[test]
