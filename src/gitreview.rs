@@ -12,7 +12,7 @@ use similar::TextDiff;
 
 use crate::diff::{self, Diff};
 use crate::git::{Basis, Checkout, Failed, Result, Status, fail, path_label};
-use crate::review::{CodeNote, Notes, Review, Verdict};
+use crate::review::{CodeNote, CodeTarget, Notes, Review, Verdict};
 
 const MAX_ROUND: usize = 32 * 1024 * 1024;
 const MAX_PATHS: usize = 2048;
@@ -232,12 +232,17 @@ impl Round {
         })
     }
 
-    /// The notes about `path`, including those anchored to its name before
-    /// a rename.
+    /// The notes about `path`, including notes on removed lines that name
+    /// it by its name before a rename. A file note on the old name belongs
+    /// to whatever file now has that name, so it stays there.
     pub fn notes_for<'a>(&'a self, path: &'a Path) -> impl Iterator<Item = &'a CodeNote> {
         self.notes.iter().filter(move |note| {
             let anchor = Path::new(note.target.path());
-            anchor == path || self.moved.get(anchor).is_some_and(|to| to == path)
+            let removed = matches!(
+                &note.target,
+                CodeTarget::Lines { anchor, .. } if anchor.side == crate::comment::Side::Old
+            );
+            anchor == path || (removed && self.moved.get(anchor).is_some_and(|to| to == path))
         })
     }
 
@@ -305,13 +310,26 @@ mod tests {
         f.base("text\n");
         f.git(&["mv", "file", "renamed"]);
         let note = |path: &str| CodeNote {
-            target: crate::review::CodeTarget::File { path: path.into() },
+            target: CodeTarget::File { path: path.into() },
             body: path.into(),
         };
+        let removed = CodeNote {
+            target: CodeTarget::Lines {
+                anchor: crate::comment::Anchor {
+                    file: "file".into(),
+                    side: crate::comment::Side::Old,
+                    start_line: 1,
+                    end_line: 1,
+                },
+                hunk: String::new(),
+            },
+            body: "removed".into(),
+        };
+        // A file note on the old name is about a new file there, not the rename.
         let round = Round::capture(
             &f.repo,
             &f.repo.status().unwrap(),
-            vec![note("file"), note("other")],
+            vec![removed, note("file"), note("other")],
         )
         .unwrap();
         let bodies = |path: &str| {
@@ -320,7 +338,8 @@ mod tests {
                 .map(|n| n.body.clone())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(bodies("renamed"), ["file"]);
+        assert_eq!(bodies("renamed"), ["removed"]);
+        assert_eq!(bodies("file"), ["removed", "file"]);
         assert_eq!(bodies("other"), ["other"]);
         assert!(bodies("elsewhere").is_empty());
     }
