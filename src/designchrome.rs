@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use ratatui::backend::{Backend, CrosstermBackend};
-use ratatui::buffer::Buffer;
+use ratatui::buffer::{Buffer, CellWidth};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -304,7 +304,7 @@ impl Chrome {
     /// Rows above the status row that the panel covers, which the picture
     /// leaves free.
     pub fn covers(&self, cols: u16, rows: u16) -> u16 {
-        let lines = self.panel(cols);
+        let lines = self.panel(cols, rows);
         u16::try_from(lines.len())
             .unwrap_or(u16::MAX)
             .min(self.most_panel_rows(rows))
@@ -322,7 +322,7 @@ impl Chrome {
             return false;
         }
         let hidden = self
-            .panel(cols)
+            .panel(cols, rows)
             .len()
             .saturating_sub(usize::from(self.covers(cols, rows)));
         if hidden == 0 {
@@ -356,7 +356,7 @@ impl Chrome {
             .render(Rect::new(0, 0, cols, 1), &mut buffer);
         self.status_row(cols)
             .render(Rect::new(0, rows - 1, cols, 1), &mut buffer);
-        let panel = self.panel(cols);
+        let panel = self.panel(cols, rows);
         let height = self.covers(cols, rows);
         let top = rows - BOTTOM - height;
         self.size = (cols, rows);
@@ -395,7 +395,13 @@ impl Chrome {
         };
         let buffer = &buffer;
         let cells = drawn.iter().flat_map(|&y| {
-            (0..cols).filter_map(move |x| buffer.cell((x, y)).map(|cell| (x, y, cell)))
+            let mut x = 0;
+            std::iter::from_fn(move || {
+                let cell = buffer.cell((x, y))?;
+                let at = (x, y, cell);
+                x = x.saturating_add(cell.cell_width().max(1));
+                Some(at)
+            })
         });
         let mut backend = CrosstermBackend::new(&mut *out);
         backend.draw(cells)?;
@@ -449,11 +455,15 @@ impl Chrome {
             ),
             None if self.typing() => {
                 let existing = self.ui.compose.as_ref().is_some_and(|c| c.existing);
-                hint(if existing {
-                    "enter save · alt+enter new line · esc cancel · save it empty to delete"
+                let delete = if existing {
+                    " · save it empty to delete"
                 } else {
-                    "enter save · alt+enter new line · esc cancel"
-                })
+                    ""
+                };
+                hint(&format!(
+                    "enter save · {} new line · esc cancel{delete}",
+                    crate::keyboard::newline()
+                ))
             }
             None if self.ui.help => hint("any key closes"),
             None if self.ui.card.is_some() => hint("c comment · i css · y copy · esc up"),
@@ -465,7 +475,7 @@ impl Chrome {
 
     /// The panel's lines, top to bottom: a message, then the comment box,
     /// the keys or the selected layer.
-    fn panel(&self, cols: u16) -> Vec<Line<'static>> {
+    fn panel(&self, cols: u16, rows: u16) -> Vec<Line<'static>> {
         let width = usize::from(cols);
         let mut lines = Vec::new();
         if let Some((toast, _)) = &self.toast {
@@ -483,7 +493,12 @@ impl Chrome {
                 format!(" {}", fit(&compose.on, width.saturating_sub(2))),
                 Style::new().fg(DIM),
             )));
-            lines.extend(box_lines(text, width.saturating_sub(4)));
+            // The box gets the rows the panel has left, so none of its
+            // lines, the cursor's included, is cut off the top.
+            let room = usize::from(self.most_panel_rows(rows))
+                .saturating_sub(lines.len())
+                .clamp(1, BOX_LINES);
+            lines.extend(box_lines(text, width.saturating_sub(4), room));
         } else if self.ui.help {
             for (keys, what) in HELP {
                 lines.push(Line::from(vec![
@@ -611,32 +626,13 @@ fn spread(mut left: Vec<Span<'static>>, right: Vec<Span<'static>>, cols: u16) ->
 }
 
 /// The comment box's text, with the cursor drawn as a reversed cell.
-fn box_lines(text: &TextBox, width: usize) -> Vec<Line<'static>> {
-    let (wrapped, cursor_line) = text.wrap(width);
-    let first = (cursor_line + 1).saturating_sub(BOX_LINES);
-    let chars = text.chars();
-    wrapped
-        .iter()
-        .enumerate()
-        .skip(first)
-        .take(BOX_LINES)
-        .map(|(_, &(start, end))| {
-            let mut spans = vec![Span::styled(" ▎ ", Style::new().fg(ACCENT))];
-            for (at, ch) in chars[start..end].iter().enumerate() {
-                let style = if start + at == text.cursor() {
-                    Style::new().add_modifier(Modifier::REVERSED)
-                } else {
-                    Style::new()
-                };
-                spans.push(Span::styled(ch.to_string(), style));
-            }
-            if text.cursor() == end {
-                spans.push(Span::styled(
-                    " ",
-                    Style::new().add_modifier(Modifier::REVERSED),
-                ));
-            }
-            Line::from(spans)
+fn box_lines(text: &TextBox, width: usize, rows: usize) -> Vec<Line<'static>> {
+    text.lines(width, rows)
+        .into_iter()
+        .map(|mut line| {
+            line.spans
+                .insert(0, Span::styled(" ▎ ", Style::new().fg(ACCENT)));
+            line
         })
         .collect()
 }
@@ -776,6 +772,27 @@ mod tests {
     }
 
     #[test]
+    fn a_tall_comment_fits_a_short_pane_with_the_cursor_on_screen_at_both_ends() {
+        let mut chrome = Chrome::new(None);
+        ui(
+            &mut chrome,
+            json!({"compose": {"id": 3, "on": "On Bio", "text": "1\n2\n3\n4\n5\n6"}}),
+        );
+        let cursor_shown = |chrome: &Chrome| {
+            let panel = chrome.panel(80, 12);
+            assert!(panel.len() <= usize::from(chrome.most_panel_rows(12)));
+            panel.iter().any(|line| {
+                line.spans
+                    .iter()
+                    .any(|span| span.style.add_modifier.contains(Modifier::REVERSED))
+            })
+        };
+        assert!(cursor_shown(&chrome), "at the end");
+        chrome.key(&KeyEvent::new(KeyCode::Home, KeyModifiers::CONTROL));
+        assert!(cursor_shown(&chrome), "at the start");
+    }
+
+    #[test]
     fn esc_closes_the_comment_box_and_tells_the_page() {
         let mut chrome = Chrome::new(None);
         ui(
@@ -874,6 +891,24 @@ mod tests {
         assert!(text.contains("93%"));
         assert!(text.contains(" to send · S"));
         assert!(!chrome.due());
+    }
+
+    #[test]
+    fn wide_characters_keep_their_spacing_in_the_title_label_and_pasted_comment() {
+        let mut chrome = Chrome::new(None);
+        ui(
+            &mut chrome,
+            json!({"title": "中文 标题", "compose": {"id": 1, "on": "On カード"}}),
+        );
+        assert!(chrome.paste("ABC中文あカ한ＡｶABC"));
+        let mut out = Vec::new();
+        chrome.draw(&mut out, 80, 20).expect("draws");
+        let output = String::from_utf8(out).unwrap();
+        let ansi = regex::Regex::new(r"\x1b\[[0-9;]*[mH]").unwrap();
+        let text = ansi.replace_all(&output, "");
+        assert!(text.contains("中文 标题"), "{text}");
+        assert!(text.contains("On カード"), "{text}");
+        assert!(text.contains("ABC中文あカ한ＡｶABC"), "{text}");
     }
 
     #[test]

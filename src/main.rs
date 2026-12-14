@@ -61,6 +61,7 @@ mod hook;
 mod host;
 mod html;
 mod hue;
+mod keyboard;
 mod keymap;
 mod kitty;
 mod linediff;
@@ -562,8 +563,8 @@ fn board_command(path: &Path) -> ExitCode {
         eprintln!("leaf: the board needs a terminal to draw in. Run leaf board in one.");
         return ExitCode::from(2);
     }
-    let keys = match config::load() {
-        Ok(config) => config.keys.board,
+    let config = match config::load() {
+        Ok(config) => config,
         Err(error) => {
             eprintln!("leaf: {error}");
             return ExitCode::FAILURE;
@@ -576,7 +577,7 @@ fn board_command(path: &Path) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match boardview::run(path.to_owned(), snapshot, keys) {
+    match boardview::run(path.to_owned(), snapshot, config.keys.board, config.board) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!(

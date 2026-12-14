@@ -179,6 +179,10 @@ placement = "floating"   # where `leaf rex links` opens a cmd-clicked Markdown p
 jump = "top"   # where ], [ and other block jumps in leaf plan leave the block: "top" of the screen, or "nearest" (default), scrolling the least
 scrolloff = 3   # rows kept below the cursor as it moves down in leaf plan, at most half the screen, default 0
 
+[board]
+background = "#fff8e7"
+foreground = "#26345b"
+
 # Rebind keys. Each line names an action and one key or a list of them.
 # Actions you leave out keep their keys; an empty list unbinds one.
 [keys.reader]
@@ -203,6 +207,8 @@ commit = "ctrl+k"
 "фывапролджэ" = "asdfghjkl;'"
 "ячсмитьбю" = "zxcvbnm,."
 ```
+
+`leaf board` uses the terminal's colors by default. Under `[board]`, set `background` or `foreground` to a hex color (`#RGB` or `#RRGGBB`). With only `background`, leaf picks black or white ink for contrast. With only `foreground`, it keeps the terminal background. The ink replaces near-black strokes and text. Other colors keep their hue and adjust to dark backgrounds. These settings apply to pictures and Braille dots, not the toolbar, status bar, saved board or exports.
 
 `leaf config keys` prints each view's configurable actions and default keys, ready to copy. Text fields keep the characters you type unless you bind them directly to a shortcut.
 
@@ -360,7 +366,7 @@ leaf design hero.leaf         # open the canvas (macOS)
 
 Your agent writes designs as `.leaf` files: plain HTML and CSS, with design tokens in `<style data-leaf-tokens>` and each screen in a `<leaf-artboard id="…" width="…">`. Artboards with the same `group` sit in one row, so several takes line up side by side. `leaf design` opens them on a canvas pane, beside the agent when the agent runs it. The canvas reloads when the file changes.
 
-Scroll to zoom at the pointer, drag to pan, `+` and `-` to zoom, `0` to fit everything and `]` to step through artboards. Click a layer to inspect its size, spacing, colors and the tokens behind them; `i` shows its CSS rules. `esc` selects the parent, `enter` the first child and `tab` the next sibling. `c` opens a comment box on the selected layer: `enter` saves, `alt+enter` starts a new line and `esc` cancels. `S` sends every new comment to the agent in one message, with each layer's selector, HTML and styles. `?` lists every key.
+Scroll to zoom at the pointer, drag to pan, `+` and `-` to zoom, `0` to fit everything and `]` to step through artboards. Click a layer to inspect its size, spacing, colors and the tokens behind them; `i` shows its CSS rules. `esc` selects the parent, `enter` the first child and `tab` the next sibling. `c` opens a comment box on the selected layer: `enter` saves, `shift+enter` or `alt+enter` starts a new line and `esc` cancels. `S` sends every new comment to the agent in one message, with each layer's selector, HTML and styles. `?` lists every key.
 
 The title, zoom, layer details, comment box and messages are terminal text, in your terminal's font and theme. The canvas is see-through: the terminal's own background shows behind the artboards.
 

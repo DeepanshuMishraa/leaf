@@ -23,6 +23,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::{
@@ -32,6 +33,7 @@ use crate::{
     popover::{self, Edit},
     render::DIM,
     scheme::{Colors, Scheme},
+    textbox::TextBox,
 };
 
 const MAX_HEADERS: u64 = 8192;
@@ -330,7 +332,7 @@ fn question_panel(selection: Selection, browser_pane: &str) -> io::Result<()> {
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" "),
-        typed: String::new(),
+        typed: TextBox::default(),
         failed: None,
     };
     let mut elements = vec![selection.text];
@@ -364,14 +366,17 @@ fn question_panel(selection: Selection, browser_pane: &str) -> io::Result<()> {
                 continue;
             }
             match event::read()? {
-                Event::Paste(text) => panel
-                    .typed
-                    .extend(text.chars().map(|c| if c.is_control() { ' ' } else { c })),
+                Event::Paste(text) => panel.typed.insert(
+                    &text
+                        .chars()
+                        .map(|c| if c.is_control() { ' ' } else { c })
+                        .collect::<String>(),
+                ),
                 Event::Key(key) if key.kind != KeyEventKind::Release => {
                     match popover::edit(key.code, key.modifiers, &mut panel.typed, &mut 0, 0) {
                         Edit::Quit => return Ok(()),
                         Edit::Choose => {
-                            ask.question = panel.typed.clone();
+                            ask.question = panel.typed.text();
                             let prompt = ask.prompt();
                             match agent::deliver_rex(&prompt, Some(browser_pane)) {
                                 Ok(found) => {
@@ -418,7 +423,7 @@ struct Panel {
     agent: String,
     /// The element's text on one line.
     element: String,
-    typed: String,
+    typed: TextBox,
     /// Why the last send failed, shown in place of the keys.
     failed: Option<String>,
 }
@@ -507,12 +512,13 @@ impl Panel {
         let footer_y = bottom.saturating_sub(footer.len() as u16);
         let room = usize::from(footer_y.saturating_sub(gap).saturating_sub(y)).max(1);
         let field = width - PROMPT.width();
-        let mut rows = wrap(&self.typed, field);
+        let mut rows = wrap(&self.typed.text(), field);
         // A full last row puts the cursor at the start of the next one.
         if rows.last().is_some_and(|row| row.width() == field) {
             rows.push(String::new());
         }
-        let first = rows.len().saturating_sub(room);
+        let (cursor_at, cursor_col) = caret(&self.typed.text(), field, self.typed.cursor());
+        let first = (cursor_at + 1).saturating_sub(room);
         let mut lines: Vec<Line> = Vec::new();
         for (index, row) in rows.iter().enumerate().skip(first) {
             let lead = if index == 0 {
@@ -527,8 +533,8 @@ impl Panel {
         {
             line.push_span(Span::styled("Ask about this element", dim));
         }
-        let cursor_row = (rows.len() - first - 1) as u16;
-        let cursor_col = rows.last().map_or(0, |row| row.width()) + PROMPT.width();
+        let cursor_row = (cursor_at - first) as u16;
+        let cursor_col = cursor_col + PROMPT.width();
         frame.render_widget(
             Paragraph::new(lines),
             Rect::new(inner.x, y, inner.width, room as u16),
@@ -542,23 +548,50 @@ impl Panel {
     }
 }
 
-/// `text` in rows of at most `width` columns, broken at any character, as a
-/// text field wraps. Always at least one row.
+/// `text` in rows of at most `width` columns, broken between any two
+/// grapheme clusters, as a text field wraps. Always at least one row.
 fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut rows = vec![String::new()];
     let mut used = 0;
-    for c in text.chars() {
-        let size = c.width().unwrap_or(0);
+    for cluster in text.graphemes(true) {
+        // Measured whole, as ratatui draws it: a joined emoji takes two cells.
+        let size = cluster.width();
         if used + size > width && used > 0 {
             rows.push(String::new());
             used = 0;
         }
         if let Some(row) = rows.last_mut() {
-            row.push(c);
+            row.push_str(cluster);
         }
         used += size;
     }
     rows
+}
+
+/// The row and column of the caret before character `cursor` in
+/// `wrap(text, width)`. Before a cluster that doesn't fit on its row the
+/// caret starts the next row, and after a full last row it starts a new one.
+/// A cursor inside a cluster sits before it.
+fn caret(text: &str, width: usize, cursor: usize) -> (usize, usize) {
+    let (mut row, mut used, mut at) = (0, 0, 0);
+    for cluster in text.graphemes(true) {
+        let size = cluster.width();
+        if used + size > width && used > 0 {
+            row += 1;
+            used = 0;
+        }
+        let len = cluster.chars().count();
+        if cursor < at + len {
+            return (row, used);
+        }
+        used += size;
+        at += len;
+    }
+    if used >= width && used > 0 {
+        (row + 1, 0)
+    } else {
+        (row, used)
+    }
 }
 
 /// The start of `text` that fits in `width` columns.
@@ -581,6 +614,26 @@ mod tests {
         assert_eq!(wrap("", 4), vec![""]);
         assert_eq!(wrap("abcdefghij", 4), vec!["abcd", "efgh", "ij"]);
         assert_eq!(wrap("界界界", 4), vec!["界界", "界"]);
+    }
+
+    #[test]
+    fn the_caret_follows_the_wrap_of_the_whole_text() {
+        let text = format!("{}界", "a".repeat(17));
+        assert_eq!(caret(&text, 18, 17), (1, 0), "界 starts the next row");
+        assert_eq!(caret(&"a".repeat(18), 18, 17), (0, 17), "a fits");
+        assert_eq!(caret(&"a".repeat(18), 18, 18), (1, 0), "a full row");
+        assert_eq!(caret("ab", 18, 1), (0, 1));
+        assert_eq!(caret("", 18, 0), (0, 0));
+    }
+
+    #[test]
+    fn a_joined_emoji_takes_the_cells_ratatui_draws_it_in() {
+        let scientist = "\u{1F469}\u{200D}\u{1F52C}";
+        let text = format!("{scientist}x");
+        assert_eq!(caret(&text, 18, 3), (0, 2), "before x");
+        assert_eq!(caret(&text, 18, 4), (0, 3), "at the end");
+        assert_eq!(caret(&text, 18, 1), (0, 0), "inside the emoji");
+        assert_eq!(wrap(&format!("ab{scientist}"), 3), vec!["ab", scientist]);
     }
 
     #[test]
@@ -635,6 +688,19 @@ mod tests {
         assert_eq!(rows[4], "  › make this button f");
         assert_eq!(rows[5], "    ull width please");
         assert_eq!(cursor, (20, 5));
+    }
+
+    #[test]
+    fn the_cursor_sits_where_the_arrows_left_it() {
+        let mut moved = panel("make this big");
+        for _ in 0..4 {
+            moved.typed.left();
+        }
+        let (rows, cursor) = rendered(&moved, 40, 9);
+        assert_eq!(rows[4], "  › make this big");
+        assert_eq!(cursor, (4 + 9, 4));
+        moved.typed.home();
+        assert_eq!(rendered(&moved, 40, 9).1, (4, 4));
     }
 
     #[test]

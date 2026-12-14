@@ -145,7 +145,7 @@ fn editor(f: &mut Frame, area: Rect, input: &TextBox, active: bool, placeholder:
     if area.is_empty() {
         return;
     }
-    if input.chars().is_empty() {
+    if input.is_empty() {
         paint(f, row(area, 0), placeholder, fg(DIM));
         if active {
             f.set_cursor_position((area.x, area.y));
@@ -153,6 +153,7 @@ fn editor(f: &mut Frame, area: Rect, input: &TextBox, active: bool, placeholder:
         return;
     }
     let (lines, current) = input.wrap(usize::from(area.width.saturating_sub(1)));
+    let chars: Vec<char> = input.text().chars().collect();
     let skip = (current + 1).saturating_sub(area.height as usize);
     for (n, &(start, end)) in lines
         .iter()
@@ -160,7 +161,7 @@ fn editor(f: &mut Frame, area: Rect, input: &TextBox, active: bool, placeholder:
         .skip(skip)
         .take(area.height as usize)
     {
-        let line: String = input.chars()[start..end]
+        let line: String = chars[start..end]
             .iter()
             .map(|c| if c.is_control() { ' ' } else { *c })
             .collect();
@@ -168,9 +169,7 @@ fn editor(f: &mut Frame, area: Rect, input: &TextBox, active: bool, placeholder:
         let style = if n == 0 { bold() } else { Style::default() };
         paint(f, row(area, (n - skip) as u16), line, style);
         if n == current && active {
-            let before: String = input.chars()[start..input.cursor().min(end)]
-                .iter()
-                .collect();
+            let before: String = chars[start..input.cursor().min(end)].iter().collect();
             let x = before.width().min(area.width.saturating_sub(1) as usize);
             f.set_cursor_position((area.x + x as u16, area.y + (n - skip) as u16));
         }
@@ -646,12 +645,13 @@ impl Workspace {
             };
             if let Some((text, color)) = note {
                 let inner = area.width.saturating_sub(6).max(1);
+                let chars: Vec<char> = text.chars().collect();
                 let lines: Vec<String> = TextBox::with(&text)
                     .wrap(inner.into())
                     .0
                     .iter()
                     .take(6)
-                    .map(|&(a, b)| TextBox::with(&text).chars()[a..b].iter().collect())
+                    .map(|&(a, b)| chars[a..b].iter().collect())
                     .collect();
                 let height = lines.len() as u16 + 3;
                 if area.bottom() > y + height + 1 {
@@ -1754,6 +1754,7 @@ impl Workspace {
         let wrap = f.area().width.saturating_sub(2).min(76).saturating_sub(6);
         let body = text.lines().map(label).collect::<Vec<_>>().join("\n");
         let content = TextBox::with(&body);
+        let chars: Vec<char> = body.chars().filter(|ch| *ch != '\r').collect();
         let (rows, _) = content.wrap(wrap.into());
         let area = panel(f, title, 76, (rows.len().min(20) as u16 + 4).max(6));
         let height = area.height.saturating_sub(2);
@@ -1762,7 +1763,7 @@ impl Workspace {
             .iter()
             .skip(start.min(self.hit.scroll_end))
             .take(height.into())
-            .map(|&(from, to)| Line::from(content.chars()[from..to].iter().collect::<String>()))
+            .map(|&(from, to)| Line::from(chars[from..to].iter().collect::<String>()))
             .collect::<Vec<_>>();
         f.render_widget(Paragraph::new(lines), Rect { height, ..area });
         let pairs: Vec<(String, &str)> = if confirm {
@@ -1794,7 +1795,7 @@ impl Workspace {
                 fg(DIM),
             )
         } else {
-            Span::raw(label(&search.query))
+            Span::raw(label(&search.query.text()))
         };
         f.render_widget(
             Line::from(vec![

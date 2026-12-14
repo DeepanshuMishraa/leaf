@@ -15,6 +15,7 @@ use crate::home;
 use crate::look::Look;
 use crate::news::News;
 use crate::popover::{self, Edit};
+use crate::textbox::TextBox;
 
 const READABLE: [&str; 2] = ["pdf", "epub"];
 /// Most recent documents listed.
@@ -126,7 +127,7 @@ pub fn children(dir: &Path, filter: &str) -> Vec<Entry> {
 
 struct Picker {
     start: String,
-    typed: String,
+    typed: TextBox,
     selected: usize,
     recent: Vec<(String, usize)>,
 }
@@ -134,18 +135,15 @@ struct Picker {
 impl Picker {
     /// Recent documents while the field is as it started, then what's in the folder.
     fn entries(&self) -> Vec<(String, Vec<Entry>)> {
-        if is_link(&self.typed) {
-            return vec![(
-                String::new(),
-                vec![Entry::Link(self.typed.trim().to_owned())],
-            )];
+        let field = self.typed.text();
+        if is_link(&field) {
+            return vec![(String::new(), vec![Entry::Link(field.trim().to_owned())])];
         }
-        let (dir, filter) = split(&self.typed);
+        let (dir, filter) = split(&field);
         let mut out = Vec::new();
         // Recent documents while the field is in the folder it started in,
         // narrowed by what's typed after it.
-        if let Some(typed) = self
-            .typed
+        if let Some(typed) = field
             .strip_prefix(&self.start)
             .filter(|typed| !typed.contains('/'))
         {
@@ -177,7 +175,7 @@ impl Picker {
     fn choose(&mut self, entry: Option<Entry>) -> Option<String> {
         match entry {
             Some(Entry::Folder(path)) => {
-                self.typed = format!("{}/", path.display());
+                self.typed = format!("{}/", path.display()).as_str().into();
                 self.selected = 0;
                 None
             }
@@ -185,7 +183,7 @@ impl Picker {
             Some(Entry::Recent { target, .. }) => Some(target),
             Some(Entry::Link(url)) => Some(url),
             None => {
-                let path = expand(self.typed.trim());
+                let path = expand(self.typed.text().trim());
                 path.is_file().then(|| path.display().to_string())
             }
         }
@@ -200,7 +198,7 @@ pub fn pick(
 ) -> io::Result<Option<String>> {
     let start = format!("{}/", root.display().to_string().trim_end_matches('/'));
     let mut picker = Picker {
-        typed: start.clone(),
+        typed: start.as_str().into(),
         start,
         selected: 0,
         recent,
@@ -317,7 +315,7 @@ mod tests {
         let dir = tree("enter");
         let start = format!("{}/", dir.display());
         let mut picker = Picker {
-            typed: start.clone(),
+            typed: start.as_str().into(),
             start,
             selected: 0,
             recent: vec![
@@ -333,7 +331,10 @@ mod tests {
             "a recent file that's gone is left out"
         );
         assert_eq!(picker.choose(Some(Entry::Folder(dir.join("books")))), None);
-        assert_eq!(picker.typed, format!("{}/", dir.join("books").display()));
+        assert_eq!(
+            picker.typed.text(),
+            format!("{}/", dir.join("books").display())
+        );
         assert_eq!(
             picker.entries().len(),
             1,

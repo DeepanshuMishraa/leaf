@@ -11,6 +11,7 @@ use parley::FontContext;
 use crate::palette::Item;
 use crate::popover::{self, Edit, Row, Section};
 use crate::progress::{self, Store};
+use crate::textbox::TextBox;
 
 const TERMINAL: &str = "terminal";
 const TERMINAL_LABEL: &str = "Use terminal font";
@@ -149,14 +150,14 @@ fn matching<'a>(items: &'a [Item], typed: &str) -> Vec<&'a Item> {
 /// open readers can show it before it's chosen.
 fn pick(items: &[Item], mut highlighted: impl FnMut(&Item)) -> io::Result<Option<&Item>> {
     let mut terminal = ratatui::init();
-    let mut typed = String::new();
+    let mut typed = TextBox::default();
     let mut selected = items
         .iter()
         .position(|item| !item.detail.is_empty())
         .unwrap_or(0);
     let mut shown = items.get(selected).map(|item| item.id.as_str());
     let result = (|| loop {
-        let matches = matching(items, &typed);
+        let matches = matching(items, &typed.text());
         selected = selected.min(matches.len().saturating_sub(1));
         let section = Section {
             title: String::new(),
@@ -202,7 +203,7 @@ fn pick(items: &[Item], mut highlighted: impl FnMut(&Item)) -> io::Result<Option
             _ => {}
         }
         // The filter changed with the key, so match again before reading the highlight.
-        let matches = matching(items, &typed);
+        let matches = matching(items, &typed.text());
         let now = matches.get(selected.min(matches.len().saturating_sub(1)));
         if let Some(item) = now
             && shown != Some(item.id.as_str())

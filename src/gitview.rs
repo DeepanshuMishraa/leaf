@@ -182,7 +182,7 @@ struct Composer {
 
 #[derive(Default)]
 struct Search {
-    query: String,
+    query: TextBox,
     selected: usize,
 }
 
@@ -1806,7 +1806,7 @@ impl Workspace {
     /// commands, then the rest. Actions for another kind of selection show
     /// only when searched for. Each row says whether it fits.
     fn menu(&self, search: &Search) -> Vec<(Entry, bool)> {
-        let query = search.query.to_lowercase();
+        let query = search.query.text().to_lowercase();
         let wanted = |text: String| {
             let text = text.to_lowercase();
             query.split_whitespace().all(|word| text.contains(word))
@@ -1859,7 +1859,7 @@ impl Workspace {
     }
 
     fn find(&self, search: &Search) -> Vec<usize> {
-        let query = search.query.to_lowercase();
+        let query = search.query.text().to_lowercase();
         self.items
             .iter()
             .enumerate()
@@ -2088,7 +2088,7 @@ impl Workspace {
             Some(Dialog::Commit(c)) if c.editing => c.input.insert(&clean),
             Some(Dialog::Prompt(_, editor)) => editor.insert(&clean),
             Some(Dialog::Find(search) | Dialog::Menu(search)) => {
-                search.query.push_str(clean.trim());
+                search.query.insert(clean.trim());
                 search.selected = 0;
             }
             _ => {}

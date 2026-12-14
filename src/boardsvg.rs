@@ -13,7 +13,7 @@ use crate::mono::Rgb;
 /// The colors the board is drawn in.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Paint {
-    /// The terminal's text color: what Excalidraw's black ink becomes.
+    /// What Excalidraw's black ink becomes on this canvas.
     pub ink: Rgb,
     pub paper: Rgb,
     /// Selection, handles and the caret.
@@ -51,14 +51,13 @@ fn luminance([r, g, b]: Rgb) -> f64 {
     (0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b)) / 255.0
 }
 
-/// Whether a color is near enough black to be drawn in the terminal's own
-/// text color.
+/// Whether a color is near enough black to take the canvas ink.
 pub fn is_ink(css: &str) -> bool {
     parse_color(css).is_some_and(|rgb| luminance(rgb) < 0.2)
 }
 
 /// A board color as shown on `paint`'s paper. Near-black ink takes the
-/// terminal's text color; on a dark paper every other color has its
+/// canvas ink; on a dark paper every other color has its
 /// lightness turned over, keeping its hue, the way Excalidraw's dark mode
 /// does. `None` for "transparent".
 pub fn shade(css: &str, paint: Paint) -> Option<Rgb> {
@@ -255,8 +254,17 @@ pub struct Overlay<'a> {
     pub handles: Vec<Pt>,
     pub turn: Option<Pt>,
     pub marquee: Option<Frame>,
-    /// Text being written: where, what, its size and color.
-    pub caret: Option<(Pt, &'a str, f64, &'a str)>,
+    pub caret: Option<Caret<'a>>,
+}
+
+/// Text being written.
+pub struct Caret<'a> {
+    pub at: Pt,
+    pub text: &'a str,
+    /// The cursor's line and its column in that line, in characters.
+    pub cursor: (usize, usize),
+    pub size: f64,
+    pub color: &'a str,
 }
 
 fn element(out: &mut String, board: &Board, e: &Element, paint: Paint, patterns: &mut Patterns) {
@@ -527,17 +535,26 @@ pub fn svg(
             m.height()
         );
     }
-    if let Some((at, text, size, color)) = overlay.caret {
+    if let Some(Caret {
+        at,
+        text,
+        cursor: (row, column),
+        size,
+        color,
+    }) = overlay.caret
+    {
         let color = shade(color, paint).map_or_else(|| hex(paint.ink), hex);
         text_lines(&mut body, text, at, size, &color, 1, "start", "");
-        let lines: Vec<&str> = text.split('\n').collect();
-        let row = lines.len().saturating_sub(1) as f64;
-        // The caret goes after the last line, placed by the same measure text is.
-        let x = at.x
-            + lines
-                .last()
-                .map_or(0.0, |l| crate::board::line_width(l, size, 1));
-        let y = at.y + row * size * LEADING;
+        // The caret goes where the cursor is, placed by the same measure text is.
+        let before: String = text
+            .split('\n')
+            .nth(row)
+            .unwrap_or_default()
+            .chars()
+            .take(column)
+            .collect();
+        let x = at.x + crate::board::line_width(&before, size, 1);
+        let y = at.y + row as f64 * size * LEADING;
         let _ = write!(
             body,
             r#"<line x1="{x:.2}" y1="{:.2}" x2="{x:.2}" y2="{:.2}" stroke="{accent}" stroke-width="{:.3}"/>"#,

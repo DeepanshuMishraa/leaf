@@ -612,16 +612,45 @@ impl Browser {
                             self.grid.submit(prompt);
                         }
                     }
-                    Some(Input::Backspace) => {
+                    Some(
+                        action @ (Input::Backspace
+                        | Input::Delete
+                        | Input::Left
+                        | Input::Right
+                        | Input::Home
+                        | Input::End),
+                    ) => {
                         if let Some(prompt) = &mut self.grid.prompt {
-                            prompt.text().pop();
+                            let text = prompt.text();
+                            // `left` and `right` reach these held with `ctrl`,
+                            // `alt` or `cmd` too, which move by a word or to
+                            // an end instead.
+                            let held =
+                                KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER;
+                            if matches!(key.code, KeyCode::Left | KeyCode::Right)
+                                && key.modifiers.intersects(held)
+                            {
+                                text.line_key(&key);
+                                return;
+                            }
+                            match action {
+                                Input::Backspace => text.backspace(),
+                                Input::Delete => text.delete(),
+                                Input::Left => text.left(),
+                                Input::Right => text.right(),
+                                Input::Home => text.jump_start(),
+                                _ => text.jump_end(),
+                            }
                         }
                     }
                     None => {
-                        if let Some(c) = typed(key)
-                            && let Some(prompt) = &mut self.grid.prompt
-                        {
-                            prompt.text().push(c);
+                        if let Some(prompt) = &mut self.grid.prompt {
+                            if let Some(c) = typed(key) {
+                                prompt.text().insert(c.encode_utf8(&mut [0; 4]));
+                            } else if key.modifiers.contains(KeyModifiers::CONTROL) {
+                                // `ctrl+a`, `ctrl+e`, `ctrl+u` and `ctrl+w`.
+                                prompt.text().line_key(&key);
+                            }
                         }
                     }
                     _ => {}
@@ -971,7 +1000,10 @@ impl Browser {
 
     fn draw_footer(&mut self, footer: Rect, buf: &mut Buffer) {
         let (status, alert) = if let Some(prompt) = &mut self.grid.prompt {
-            (format!("Find  {}▏", prompt.text()), false)
+            let (before, after) = prompt
+                .text()
+                .shown(usize::from(footer.width).saturating_sub(10));
+            (format!("Find  {before}▏{after}"), false)
         } else if self.pending.is_some() {
             ("Reading…".into(), false)
         } else if let Some(notice) = &self.notice {
@@ -1327,6 +1359,63 @@ mod tests {
     }
 
     #[test]
+    fn the_find_prompt_edits_at_the_cursor() {
+        let mut app = browser();
+        let tap = |app: &mut Browser, code: KeyCode, modifiers: KeyModifiers| {
+            app.key(KeyEvent::new(code, modifiers));
+        };
+        let none = KeyModifiers::NONE;
+        app.key(KeyEvent::from(KeyCode::Char('/')));
+        for c in "sles".chars() {
+            app.key(KeyEvent::from(KeyCode::Char(c)));
+        }
+        tap(&mut app, KeyCode::Left, none);
+        tap(&mut app, KeyCode::Left, none);
+        app.key(KeyEvent::from(KeyCode::Char('a')));
+        let text = |app: &mut Browser| app.grid.prompt.as_mut().unwrap().text().with_caret('|');
+        assert_eq!(text(&mut app), "sla|es");
+        tap(&mut app, KeyCode::Home, none);
+        tap(&mut app, KeyCode::Delete, none);
+        assert_eq!(text(&mut app), "|laes");
+        tap(&mut app, KeyCode::End, none);
+        tap(&mut app, KeyCode::Right, none);
+        tap(&mut app, KeyCode::Backspace, none);
+        assert_eq!(text(&mut app), "lae|");
+        tap(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
+        tap(&mut app, KeyCode::Char('e'), KeyModifiers::CONTROL);
+        tap(&mut app, KeyCode::Char('w'), KeyModifiers::CONTROL);
+        assert_eq!(text(&mut app), "|");
+        for c in "xy".chars() {
+            app.key(KeyEvent::from(KeyCode::Char(c)));
+        }
+        tap(&mut app, KeyCode::Left, none);
+        tap(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
+        assert_eq!(text(&mut app), "|y");
+    }
+
+    #[test]
+    fn ctrl_and_alt_arrows_in_the_find_prompt_move_by_word() {
+        let mut app = browser();
+        app.key(KeyEvent::from(KeyCode::Char('/')));
+        for c in "one two".chars() {
+            app.key(KeyEvent::from(KeyCode::Char(c)));
+        }
+        let text = |app: &mut Browser| app.grid.prompt.as_mut().unwrap().text().with_caret('|');
+        app.key(KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL));
+        assert_eq!(text(&mut app), "one |two");
+        app.key(KeyEvent::new(KeyCode::Left, KeyModifiers::ALT));
+        assert_eq!(text(&mut app), "|one two");
+        app.key(KeyEvent::new(KeyCode::Right, KeyModifiers::CONTROL));
+        assert_eq!(text(&mut app), "one| two");
+        app.key(KeyEvent::from(KeyCode::Left));
+        assert_eq!(
+            text(&mut app),
+            "on|e two",
+            "a plain arrow moves one character"
+        );
+    }
+
+    #[test]
     fn layout_aliases_leave_database_text_as_typed() {
         let mut app = browser();
         let config: crate::config::Config = toml::from_str(
@@ -1342,9 +1431,9 @@ mod tests {
         app.key(KeyEvent::from(KeyCode::Char('/')));
         app.key(capital);
         app.key(aliased_back);
-        assert_eq!(app.grid.prompt.as_mut().unwrap().text(), "Жф");
+        assert_eq!(app.grid.prompt.as_mut().unwrap().text().text(), "Жф");
         app.key(direct_backspace);
-        assert_eq!(app.grid.prompt.as_mut().unwrap().text(), "Ж");
+        assert_eq!(app.grid.prompt.as_mut().unwrap().text().text(), "Ж");
         app.key(KeyEvent::from(KeyCode::Char('x')));
         assert!(app.grid.prompt.is_none());
 

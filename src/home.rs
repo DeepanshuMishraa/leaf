@@ -18,6 +18,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::picker::{self, Entry};
 use crate::render::DIM;
+use crate::textbox::TextBox;
 use crate::usage::{self, Date};
 
 /// Widest the home column gets.
@@ -31,7 +32,7 @@ pub struct View<'a> {
     pub name: &'a str,
     /// Seconds used, by day key.
     pub usage: &'a HashMap<String, u64>,
-    pub typed: &'a str,
+    pub typed: &'a TextBox,
     /// Where the picker started, so recent paths read short.
     pub here: &'a Path,
     pub entries: &'a [(String, Vec<Entry>)],
@@ -81,17 +82,30 @@ pub fn draw(f: &mut Frame, view: &View) {
     y += 3;
 
     // The field: what's typed in bold after its folder, else a hint.
-    let (folder, filter) = field_parts(view.typed, view.here);
-    let spans = if filter.is_empty() && folder.is_empty() {
+    let (folder, filter) = field_parts(&view.typed.text(), view.here);
+    let (before, after) = view.typed.shown(usize::MAX);
+    // The folder hides only while the cursor is after it.
+    let spans = if filter.is_empty() && folder.is_empty() && after.is_empty() {
         vec![
             Span::styled("▏", bold),
             Span::styled("Search, or type a path or link", dim),
         ]
-    } else {
+    } else if after.chars().count() <= filter.chars().count() {
+        let kept = filter.chars().count() - after.chars().count();
         vec![
             Span::styled(folder, dim),
-            Span::styled(filter, bold),
+            Span::styled(filter.chars().take(kept).collect::<String>(), bold),
             Span::styled("▏", bold),
+            Span::styled(after, bold),
+        ]
+    } else {
+        // The cursor is in the folder, which then shows whole so it sits where it is.
+        let in_folder = after.chars().count() - filter.chars().count();
+        vec![
+            Span::styled(before, dim),
+            Span::styled("▏", bold),
+            Span::styled(after.chars().take(in_folder).collect::<String>(), dim),
+            Span::styled(filter, bold),
         ]
     };
     f.render_widget(Paragraph::new(Line::from(spans)), Rect { y, ..text });
@@ -336,6 +350,38 @@ mod tests {
             describe(&recent("https://example.com/essay"), here).0,
             "example.com/essay"
         );
+    }
+
+    #[test]
+    fn the_folder_shows_when_the_cursor_moves_into_it() {
+        let here = Path::new("/home/a/docs");
+        let mut typed = TextBox::with("/home/a/docs/");
+        let usage = HashMap::new();
+        let field = |typed: &TextBox| {
+            let view = View {
+                name: "",
+                usage: &usage,
+                typed,
+                here,
+                entries: &[],
+                selected: 0,
+            };
+            let backend = ratatui::backend::TestBackend::new(80, 24);
+            let mut terminal = ratatui::Terminal::new(backend).expect("a test terminal");
+            terminal.draw(|f| draw(f, &view)).expect("drawn");
+            let buffer = terminal.backend().buffer().clone();
+            (0..buffer.area.height)
+                .map(|y| {
+                    (0..buffer.area.width)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .find(|row| row.contains('▏'))
+                .expect("the field has a caret")
+        };
+        assert!(field(&typed).contains("▏Search"), "at the end");
+        typed.jump_start();
+        assert!(field(&typed).contains("▏/home/a/docs/"), "at the start");
     }
 
     #[test]

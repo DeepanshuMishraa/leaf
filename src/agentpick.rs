@@ -7,6 +7,7 @@ use crossterm::event::{self, Event, KeyEventKind};
 
 use crate::agent::Installed;
 use crate::popover::{self, Edit, Row, Section};
+use crate::textbox::TextBox;
 
 /// What a row of the list sets.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,7 +67,7 @@ fn listing(
 
 /// Shows the installed agents until one is picked, or `None` when closed.
 pub fn pick(installed: &[Installed], current: Option<&str>) -> io::Result<Option<Pick>> {
-    let mut typed = String::new();
+    let mut typed = TextBox::default();
     // Starts on the agent picked now.
     let mut selected = current
         .and_then(|name| installed.iter().position(|a| a.name == name))
@@ -74,7 +75,7 @@ pub fn pick(installed: &[Installed], current: Option<&str>) -> io::Result<Option
     let mut terminal = ratatui::init();
     let _ = crossterm::execute!(io::stdout(), crossterm::terminal::SetTitle("Agent"));
     let result = (|| loop {
-        let (sections, picks) = listing(installed, &typed, current);
+        let (sections, picks) = listing(installed, &typed.text(), current);
         selected = selected.min(picks.len().saturating_sub(1));
         terminal.draw(|f| {
             popover::draw(
