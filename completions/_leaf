@@ -25,6 +25,7 @@ _leaf() {
     'open:Read a PDF, markdown file, HTML page or web page'
     'play:Play a song from a link or found by name'
     'diff:Review a diff'
+    'git:Review, stage and commit changes in a Git worktree'
     'pr:Pull requests and issues that concern you'
     'plan:Review a plan block by block and send a verdict'
     'review:Review changes file by file and send a verdict'
@@ -73,6 +74,14 @@ _leaf() {
       ;;
     diff)
       _leaf_diff
+      ;;
+    git)
+      case $words[2] in
+        status) _arguments '--json[include proposal hunk IDs in JSON]' ;;
+        handoff) _arguments '--reply-to=[agent pane ID]:pane:' '--checks=[reported checks]:report:' '--message=[suggested commit message]:message:' '2:task:' ;;
+        propose) _message 'read a JSON proposal from stdin' ;;
+        *) _alternative 'actions:Git action:(status handoff propose)' 'directories:worktree:_files -/' ;;
+      esac
       ;;
     plan)
       _arguments \

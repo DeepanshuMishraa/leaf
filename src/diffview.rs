@@ -737,6 +737,16 @@ impl Split {
     }
 }
 
+/// Patch order for partial staging. A paired replacement belongs before
+/// the next unchanged old line, even though Git prints all removals first.
+pub(crate) fn paired_rows(diff: &Diff) -> Vec<usize> {
+    let split = Split::new(diff, Layout::Split, &HashSet::new());
+    let mut order: Vec<_> = split.lines.iter().flat_map(|line| line.rows()).collect();
+    // Unchanged rows appear on both sides.
+    order.dedup();
+    order
+}
+
 /// One entry per matching row, even for a common search in a long line.
 struct MatchRow {
     row: usize,
@@ -1687,6 +1697,213 @@ impl App {
 }
 
 // PART2
+
+/// The Git workspace owns the terminal, navigation and write permissions.
+/// Reuse the reviewer's split layout, scrolling and selection without
+/// starting another event loop or treating a static patch as a live file.
+pub(crate) struct PatchView(Box<App>);
+
+impl PatchView {
+    pub fn new(options: crate::config::DiffConfig) -> Self {
+        let loaded = Loaded {
+            diff: Diff::parse(String::new()),
+            title: "leaf git".into(),
+            label: String::new(),
+            key: String::new(),
+            branch: None,
+            request: Request {
+                origin: diff::Origin::Working,
+                repo: None,
+                paths: Vec::new(),
+            },
+            github: None,
+        };
+        let options = Options {
+            layout: options.layout.unwrap_or(Layout::Inline),
+            wrap: options.wrap,
+            auto_refresh: false,
+            ..Options::default()
+        };
+        Self(Box::new(App::new(loaded, options)))
+    }
+
+    pub fn show(&mut self, diff: Diff, root: &Path, retain: bool) {
+        let app = &mut self.0;
+        if retain && app.loaded.diff.same_content(&diff) {
+            return;
+        }
+        let cursor = if retain { app.cursor } else { 0 };
+        app.loaded.request.repo = Some(diff::Repo {
+            root: root.to_owned(),
+            kind: diff::RepoKind::Git,
+        });
+        app.loaded.diff = diff;
+        app.selection = None;
+        app.visual = false;
+        app.focus = None;
+        app.highlight.clear();
+        app.content_widths = None;
+        app.wrapped = None;
+        app.split = Split::new(&app.loaded.diff, app.layout, &HashSet::new());
+        app.cursor = app.split.snap(cursor);
+        if !retain {
+            app.scroll = 0;
+            app.left = 0;
+        }
+    }
+
+    pub fn draw(&mut self, f: &mut Frame, area: Rect) {
+        if area.is_empty() {
+            return;
+        }
+        let app = &mut self.0;
+        app.new_highlights = HIGHLIGHT_BUDGET;
+        app.prepare_rows(area);
+        app.draw_rows(f, area);
+    }
+
+    pub fn move_line(&mut self, forward: bool) {
+        self.0.move_cursor(forward);
+    }
+    pub fn page(&mut self, forward: bool, half: bool) {
+        self.0.page(forward, half);
+    }
+    pub fn edge(&mut self, end: bool) {
+        self.0.go_edge(end);
+    }
+    pub fn pan(&mut self, right: bool) {
+        self.0.scroll_sideways(right);
+    }
+    pub fn select(&mut self) {
+        self.0.toggle_selection();
+    }
+    pub fn selecting(&self) -> bool {
+        self.0.visual
+    }
+    /// The theme's selection and cursor tints, so a list beside the patch
+    /// highlights its rows in the same colors.
+    pub fn tints(&self) -> (Color, Color) {
+        (self.0.palette.focus, self.0.palette.cursor)
+    }
+    pub fn wrap(&mut self) {
+        self.0.toggle_wrap();
+    }
+    pub fn layout(&mut self) {
+        self.0.layout = self.0.layout.toggled();
+        self.0.rebuild_split();
+    }
+
+    pub fn diff(&self) -> &Diff {
+        &self.0.loaded.diff
+    }
+
+    /// The file under the cursor, as an index into the diff's files.
+    pub fn file(&self) -> Option<usize> {
+        let diff = &self.0.loaded.diff;
+        diff.file_index(self.0.current_row()?)
+    }
+
+    pub fn hunk(&self) -> Option<(usize, usize)> {
+        let diff = &self.0.loaded.diff;
+        let row = diff.rows().get(self.0.current_row()?)?;
+        let count = diff.file(row.file as usize)?.hunks.len();
+        let index = row.hunk as usize;
+        (index < count).then_some((index, count))
+    }
+
+    pub fn selected_rows(&self) -> std::collections::BTreeSet<usize> {
+        let (start, end) = self.0.range();
+        self.0
+            .split
+            .lines()
+            .get(start..=end)
+            .unwrap_or_default()
+            .iter()
+            .flat_map(|line| line.rows())
+            .filter(|i| self.0.loaded.diff.rows()[*i].kind.is_content())
+            .collect()
+    }
+
+    pub fn target(&self) -> Option<crate::review::CodeTarget> {
+        let (first, last) = self.0.range();
+        let (start, end) = self.0.split.comment_rows(first, last)?;
+        let diff = &self.0.loaded.diff;
+        let (from, to, anchor) = diff.comment_range(start, end)?;
+        Some(crate::review::CodeTarget::Lines {
+            anchor,
+            hunk: diff.neighborhood(from, to, 8),
+        })
+    }
+
+    pub fn edit(&self) -> Result<diffedit::Target, diffedit::EditFailed> {
+        diffedit::Target::at(&self.0.loaded, self.0.current_row())
+    }
+
+    pub fn location(&self) -> Option<(u32, String)> {
+        let diff = &self.0.loaded.diff;
+        let at = self.0.current_row()?;
+        let row = diff.rows().get(at)?;
+        let hunk = diff.file(row.file as usize)?.hunks.get(row.hunk as usize)?;
+        // A comparison and the live diff have different old sides. Locate
+        // the nearest added line on the one side they do have in common.
+        let added = (hunk.first..hunk.end)
+            .filter(|&i| diff.rows()[i].kind == RowKind::Added)
+            .min_by_key(|&i| i.abs_diff(at));
+        let i = added.or_else(|| {
+            (hunk.first..hunk.end)
+                .filter(|&i| diff.rows()[i].new > 0)
+                .min_by_key(|&i| i.abs_diff(at))
+        })?;
+        Some((diff.rows()[i].new, diff.content(i).to_owned()))
+    }
+
+    pub fn jump(&mut self, number: u32, content: &str) -> bool {
+        let app = &mut self.0;
+        let diff = &app.loaded.diff;
+        if let Some(row) = diff
+            .files()
+            .first()
+            .and_then(|file| diff.exact_row(file.path(), Side::New, number))
+            && diff.content(row) == content
+            && let Some(line) = app.split.line_for_row(row)
+        {
+            app.cursor = app.split.snap(line);
+            app.follow_cursor();
+            return true;
+        }
+        false
+    }
+
+    pub fn jump_hunk(&mut self, forward: bool) {
+        let app = &mut self.0;
+        let row = app.current_row().unwrap_or(0);
+        let headers = app
+            .loaded
+            .diff
+            .rows()
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.kind == RowKind::Hunk);
+        let target = if forward {
+            headers.map(|(i, _)| i + 1).find(|&i| i > row)
+        } else {
+            headers.map(|(i, _)| i + 1).take_while(|&i| i < row).last()
+        };
+        if let Some(line) = target.and_then(|i| app.split.line_for_row(i)) {
+            app.cursor = app.split.snap(line);
+            app.follow_cursor();
+        }
+    }
+
+    pub fn click(&mut self, y: u16) {
+        let app = &mut self.0;
+        let offset = y.saturating_sub(app.view.y) as usize;
+        let pinned = usize::from(app.pinned_header().is_some());
+        let screen = app.scroll + offset.saturating_sub(pinned);
+        app.cursor = app.snap(app.logical_line(screen));
+        app.follow_cursor();
+    }
+}
 
 /// Opens the reviewer on a loaded patch, and says how it was left.
 pub fn run(loaded: Loaded, options: Options) -> io::Result<Leave> {
@@ -3548,16 +3765,7 @@ impl App {
             area.width - beside,
             area.height.saturating_sub(1),
         );
-        self.view = body;
-        let reflowed = self.update_wrap();
-        if !self.wrap && self.left > 0 {
-            self.left = self.left.min(self.max_left());
-        }
-        match self.focus {
-            // A reflow can push a highlighted range's last line off screen.
-            Some((first, last)) if reflowed => self.follow_focus(first, last),
-            _ => self.follow_cursor(),
-        }
+        self.prepare_rows(body);
         // The cursor also moves without a key: by a reload.
         self.sync_outline();
         if let Some(selected) = self.overview {
@@ -3760,6 +3968,19 @@ impl App {
             Span::raw(" ".repeat(pad)),
             Span::styled(stats, Style::default().fg(DIM)),
         ])
+    }
+
+    fn prepare_rows(&mut self, body: Rect) {
+        self.view = body;
+        let reflowed = self.update_wrap();
+        if !self.wrap && self.left > 0 {
+            self.left = self.left.min(self.max_left());
+        }
+        match self.focus {
+            // A reflow can push a highlighted range's last line off screen.
+            Some((first, last)) if reflowed => self.follow_focus(first, last),
+            _ => self.follow_cursor(),
+        }
     }
 
     fn draw_rows(&mut self, f: &mut Frame, area: Rect) {

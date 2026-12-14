@@ -15,7 +15,7 @@ use crate::github;
 /// A patch larger than this is refused rather than held in memory.
 const MAX_PATCH_BYTES: usize = 96 * 1024 * 1024;
 /// An untracked file larger than this is named but not shown.
-const MAX_UNTRACKED_BYTES: u64 = 2 * 1024 * 1024;
+pub(crate) const MAX_UNTRACKED_BYTES: u64 = 2 * 1024 * 1024;
 /// Enough to tell text from binary.
 const SNIFF_BYTES: usize = 8192;
 
@@ -146,6 +146,17 @@ impl Diff {
         self.files.get(index)
     }
 
+    /// One file's part of the patch, from its `diff --git` line.
+    pub fn file_patch(&self, file: usize) -> Option<&str> {
+        let start = self.rows.get(self.files.get(file)?.header_row)?.start as usize;
+        let end = self
+            .files
+            .get(file + 1)
+            .and_then(|next| self.rows.get(next.header_row))
+            .map_or(self.patch.len(), |row| row.start as usize);
+        self.patch.get(start..end)
+    }
+
     pub fn file_index(&self, row: usize) -> Option<usize> {
         self.rows
             .get(row)
@@ -167,14 +178,17 @@ impl Diff {
 
     /// The row's text without its line ending.
     pub fn row_text(&self, row: usize) -> &str {
+        strip_eol(self.raw_row(row))
+    }
+
+    /// Exact bytes for patch identity and partial staging, including CRLF.
+    pub(crate) fn raw_row(&self, row: usize) -> &str {
         let Some(row) = self.rows.get(row) else {
             return "";
         };
-        let text = self
-            .patch
+        self.patch
             .get(row.start as usize..(row.start + row.len) as usize)
-            .unwrap_or("");
-        strip_eol(text)
+            .unwrap_or("")
     }
 
     /// A content row's text without its `+`, `-` or space marker.
@@ -1197,7 +1211,7 @@ impl Repo {
         Self::collect_child(child, command)
     }
 
-    fn collect_child(
+    pub(crate) fn collect_child(
         mut child: std::process::Child,
         command: String,
     ) -> Result<Vec<u8>, DiffFailed> {

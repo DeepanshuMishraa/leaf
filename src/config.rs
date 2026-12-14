@@ -9,6 +9,7 @@ use crate::browserkeys::BrowserAction;
 use crate::dbkeys::{DbAction, DbInputAction};
 use crate::diffkeys::{CommentsAction, ConfirmAction, DiffAction, OverviewAction, VerdictAction};
 use crate::diffview::Layout;
+use crate::gitkeys::GitAction;
 use crate::keymap::{self, Keymap};
 use crate::mono::Rgb;
 use crate::outline::{self, OutlineAction};
@@ -63,6 +64,7 @@ pub struct Config {
     pub simulator: SimulatorConfig,
     pub links: LinksConfig,
     pub agents: Vec<AgentConfig>,
+    pub git: GitConfig,
     /// What translates a page; left out, nothing does.
     pub translate: Option<crate::translate::Settings>,
 }
@@ -74,6 +76,54 @@ impl Config {
             .as_ref()
             .map(crate::translate::Settings::engine)
             .transpose()
+    }
+}
+
+/// `[git]`: settings for `leaf git`.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GitConfig {
+    /// Your own commands, listed under `:` and on their keys.
+    pub commands: Vec<GitCommand>,
+}
+
+/// A `[[git.commands]]` entry. `run` goes to `sh` in the worktree, with
+/// `{oid}`, `{branch}`, `{path}` and `{root}` replaced for the selection.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitCommand {
+    pub name: String,
+    pub run: String,
+    #[serde(default)]
+    pub key: Option<String>,
+    /// Hand it the terminal instead of showing what it prints.
+    #[serde(default)]
+    pub terminal: bool,
+}
+
+impl GitCommand {
+    pub fn chord(&self) -> Option<keymap::Chord> {
+        self.key
+            .as_deref()
+            .and_then(|k| keymap::Chord::parse(k).ok())
+    }
+}
+
+impl GitConfig {
+    fn check(&self) -> Result<(), String> {
+        for (index, command) in self.commands.iter().enumerate() {
+            let at = index + 1;
+            if command.name.trim().is_empty() || command.run.trim().is_empty() {
+                return Err(format!(
+                    "git.commands entry {at} needs a name and a command to run"
+                ));
+            }
+            if let Some(key) = &command.key {
+                keymap::Chord::parse(key)
+                    .map_err(|why| format!("git.commands \"{}\": {why}", command.name))?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -321,6 +371,7 @@ keys_config! {
     bookmarks: BookmarksAction,
     outline: OutlineAction,
     diff: DiffAction,
+    git: GitAction,
     diff_comments: CommentsAction,
     diff_overview: OverviewAction,
     confirm_post: ConfirmAction,
@@ -571,6 +622,7 @@ pub fn load() -> Result<Config, ConfigFailed> {
     }
     config.keys.check_overlaps().map_err(failed)?;
     check_agents(&config.agents).map_err(failed)?;
+    config.git.check().map_err(failed)?;
     Ok(config)
 }
 
@@ -604,6 +656,19 @@ impl KeysConfig {
 #[cfg(test)]
 mod tests {
     use super::{Config, simulator_enabled_in, table_name, with_simulator_enabled};
+
+    #[test]
+    fn git_commands_need_a_name_a_command_and_a_real_key() {
+        let good: Config =
+            toml::from_str("[[git.commands]]\nname = 'lint'\nrun = 'make lint'\nkey = 'ctrl+l'\n")
+                .unwrap();
+        assert!(good.git.check().is_ok());
+        assert!(good.git.commands[0].chord().is_some());
+        let bad: Config =
+            toml::from_str("[[git.commands]]\nname = 'lint'\nrun = 'make'\nkey = 'hyper+l'\n")
+                .unwrap();
+        assert!(bad.git.check().unwrap_err().contains("lint"));
+    }
 
     #[test]
     fn simulator_rejects_timeouts_beyond_scrcpy_range_and_protocol_overrides() {

@@ -547,6 +547,17 @@ exit "$status"
   }
 
   rex.action{
+    name = "leaf_git",
+    title = "Leaf: Git Workspace",
+    description = "Inspect worktrees and revisions, stage individual lines or hunks and preview the next commit.",
+    category = "Leaf",
+    keywords = "leaf git status diff stage commit branch worktree stash review push",
+    run = function(ctx)
+      place(ctx, "git", "git")
+    end,
+  }
+
+  rex.action{
     name = "leaf_diff",
     title = "Leaf: Review Diff",
     description = "Review the working tree, a revision, a patch, or a GitHub link in this pane."

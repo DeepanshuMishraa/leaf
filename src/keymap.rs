@@ -163,6 +163,11 @@ impl Chord {
         Chord::new(key.code, key.modifiers)
     }
 
+    /// Whether `key` is this chord, for bindings outside an action table.
+    pub fn matches(self, key: &KeyEvent) -> bool {
+        Chord::of(key) == self
+    }
+
     /// How the help screens show it: `^d`, `⌥enter`, `↓`, `space`.
     pub fn label(self) -> String {
         let mut label = String::new();

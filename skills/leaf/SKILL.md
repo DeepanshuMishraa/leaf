@@ -41,10 +41,15 @@ After opening a screen, end your turn or carry on with other work. Don't sleep, 
 | Pick from recent documents | `leaf` or `leaf open` with no file |
 | Hear a document read aloud | open it, then tell them to press `a` |
 | Sketch or diagram together | `leaf board [file.excalidraw]` |
+| Inspect worktrees, review changes and choose what to commit | `leaf git [path]` |
 | Look at changes | `leaf diff` (`--staged`, `--branch`, `--base <ref>`, `main...HEAD`, a path, a `.patch`, a GitHub PR/commit/compare or GitLab MR link) |
 | Review your changes and send a verdict | `leaf review …` (`leaf-review` skill) |
 | Approve or revise your plan | `leaf plan plan.md` (`leaf-plan` skill) |
 | Browse, merge or comment on PRs and issues | `leaf pr`, `leaf pr 12`, `leaf pr owner/repo#12`, or a PR link |
+
+For a Git handoff, run `leaf git handoff "Task title" --checks "what you ran" --message "feat(scope): Summary of the change"` in the target worktree when you finish. The message fills the person's empty commit draft, so write it as the commit should read. Add `--reply-to PANE` only when you know the agent pane ID. The checks are shown as reported. The person can open `leaf git`, press `4` to choose a worktree, `m` to comment, `S` to send feedback and `R` to compare the next revision in that session.
+
+When asked to propose commits, inspect `leaf git status --json` and `git diff`. Pipe `{"groups":[{"message":"Fix retry counting","hunks":["ID"]}]}` into `leaf git propose` with IDs from that status. Each ID may occur once. Leave unrelated work out. The person reviews the groups with `6` and explicitly chooses which to stage. A review or proposal grants no permission to stage, commit or push.
 
 Article or browser? Use `leaf open <url>` to *read* text and keep the place. Use `leaf browser` to *use* a page: clicking, signing in, running JavaScript, checking a local server, or pointing at UI to ask about it.
 
