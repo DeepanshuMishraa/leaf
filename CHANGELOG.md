@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `leaf git` is laid out like a desktop Git client: a toolbar with Fetch, Pull and Push buttons, a sidebar with every section and its count, file names before their folders, and commits with their age and ID. It uses the terminal's own colors. The footer shows the keys for the selection, and `?` lists every action under headings, the common ones first. Press `\` to hide or show the sidebar, or rebind it as `sidebar` under `[keys.git]`.
+- `leaf git` is laid out like a desktop Git client: a toolbar with Fetch, Pull and Push buttons, a sidebar with every section and its count, file names before their folders, and commits with their age and ID. It uses the terminal's own colors. The footer shows the keys for the selection, and `?` lists every action under headings, the common ones first. Press `\` to hide or show the sidebar, or rebind it as `sidebar` under `[keys.git]` (#178).
 - Open `leaf git` to stage files, hunks or lines with `space`, discard them with `d`, and commit with `c` and `enter`. The keys follow lazygit. Fetch, pull and push run in the background without leaving the screen. Browse history, branches, worktrees and stashes, resolve conflicts, and find Git actions with `:`.
 - `leaf git` rewrites history without an editor: reword, squash, fixup, drop, move and edit a commit from History, and undo or redo any change to HEAD with `z` and `ctrl+z`. Reset, check out, tag or branch from a commit, and copy its ID with `y`.
 - `leaf git` manages branches, tags and remotes in place: delete, rename, track an upstream, push a tag, and force push with `--force-with-lease` on `F`. Press `7` for the reflog.
