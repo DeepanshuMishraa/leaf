@@ -210,7 +210,7 @@ pub fn pick(
     // Asked once the terminal is raw.
     let mut look = Look::detect();
     let name = home::first_name();
-    let mut news = News::unseen();
+    let mut news = News::unseen(look.store.as_deref());
     let result = (|| loop {
         let entries = picker.entries();
         let rows: usize = entries.iter().map(|(_, list)| list.len()).sum();

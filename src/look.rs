@@ -2,6 +2,7 @@
 //! theme changes, and whether the dither UI is on, picked up when `leaf ui`
 //! or Rex's palette switches it in another process.
 
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::art::Ink;
@@ -13,7 +14,7 @@ pub struct Look {
     colors: Colors,
     ui: Ui,
     /// Where the UI setting is read again from; `None` keeps the one read first.
-    store: Option<Store>,
+    pub store: Option<Rc<Store>>,
     reader_font: Option<Option<String>>,
     reader_font_rev: u64,
     checked: Instant,
@@ -33,7 +34,7 @@ impl Look {
             scheme,
             colors,
             ui,
-            store,
+            store: store.map(Rc::new),
             reader_font: None,
             reader_font_rev: 0,
             checked: Instant::now(),
@@ -72,7 +73,7 @@ impl Look {
 
     #[cfg(test)]
     pub(crate) fn set_test_store(&mut self, store: Store) {
-        self.store = Some(store);
+        self.store = Some(Rc::new(store));
     }
 
     /// The dither's tints, or `None` when the classic UI is on.

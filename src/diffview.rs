@@ -1127,9 +1127,9 @@ impl App {
         let mut app = App {
             loaded,
             palette,
+            news: News::unseen(look.store.as_deref()),
+            clock: usage::Clock::recording(look.store.clone()),
             look,
-            news: News::unseen(),
-            clock: usage::Clock::start(),
             last_input: Instant::now(),
             polled: Instant::now(),
             auto_refresh: options.auto_refresh,

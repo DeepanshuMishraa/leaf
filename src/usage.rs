@@ -3,6 +3,7 @@
 //! at it. A gap between keys longer than `IDLE` counts as `IDLE`, so a
 //! reader left open overnight isn't a night of reading.
 
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::progress::Store;
@@ -126,17 +127,22 @@ fn noon_today() -> i64 {
 /// Counts time spent in a view, writing it to the store now and then and
 /// when it's dropped. A store that fails loses only the count.
 pub struct Clock {
-    store: Option<Store>,
+    store: Option<Rc<Store>>,
     last: Instant,
     counted: Duration,
     flushed: Instant,
 }
 
 impl Clock {
+    #[cfg(test)]
     pub fn start() -> Self {
+        Self::recording(None)
+    }
+
+    pub fn recording(store: Option<Rc<Store>>) -> Self {
         let now = Instant::now();
         Clock {
-            store: store(),
+            store,
             last: now,
             counted: Duration::ZERO,
             flushed: now,
@@ -174,16 +180,6 @@ impl Drop for Clock {
     }
 }
 
-#[cfg(not(test))]
-fn store() -> Option<Store> {
-    Store::open(&crate::progress::default_path()).ok()
-}
-
-#[cfg(test)]
-fn store() -> Option<Store> {
-    None
-}
-
 /// How long `seconds` is, briefly: `under a minute`, `12m`, `1h 12m`.
 pub fn brief(seconds: u64) -> String {
     let minutes = seconds / 60;
@@ -216,6 +212,19 @@ mod tests {
         assert_eq!(brief(12 * 60), "12m");
         assert_eq!(brief(3600), "1h");
         assert_eq!(brief(3600 + 12 * 60 + 5), "1h 12m");
+    }
+
+    #[test]
+    fn a_clock_flushes_to_the_open_settings_store_when_its_view_closes() {
+        let store = Rc::new(Store::open(std::path::Path::new(":memory:")).unwrap());
+        let mut clock = Clock::recording(Some(store.clone()));
+        clock.counted = Duration::from_secs(12);
+        drop(clock);
+        assert_eq!(store.usage_since("").unwrap()[0].1, 12);
+        store.save_seen_version("1").unwrap();
+        assert_eq!(store.load_seen_version().unwrap().as_deref(), Some("1"));
+        store.save_seen_version("2").unwrap();
+        assert_eq!(store.load_seen_version().unwrap().as_deref(), Some("2"));
     }
 
     #[test]
