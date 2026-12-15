@@ -200,12 +200,18 @@ impl Track {
             };
             let channels = audio.spec().channels().count().max(1);
             let rate = audio.spec().rate();
-            self.scratch.resize(audio.samples_interleaved(), 0.0);
-            audio.copy_to_slice_interleaved(&mut self.scratch);
             if rate > 0 {
                 self.info.rate = rate;
             }
-            let samples = stereo(&self.scratch, channels);
+            let samples = if channels == CHANNELS {
+                let mut samples = vec![0.0; audio.samples_interleaved()];
+                audio.copy_to_slice_interleaved(&mut samples);
+                samples
+            } else {
+                self.scratch.resize(audio.samples_interleaved(), 0.0);
+                audio.copy_to_slice_interleaved(&mut self.scratch);
+                stereo(&self.scratch, channels)
+            };
             self.next_frame = start + (samples.len() / CHANNELS) as u64;
             if samples.is_empty() {
                 continue;
@@ -248,8 +254,14 @@ impl Track {
 /// `samples` with `channels` interleaved, as interleaved stereo.
 fn stereo(samples: &[f32], channels: usize) -> Vec<f32> {
     match channels {
-        2 => samples.to_vec(),
-        1 => samples.iter().flat_map(|s| [*s, *s]).collect(),
+        1 => {
+            let mut frames = Vec::with_capacity(samples.len() * CHANNELS);
+            for &sample in samples {
+                frames.push(sample);
+                frames.push(sample);
+            }
+            frames
+        }
         _ => samples
             .chunks_exact(channels)
             .flat_map(|frame| [frame[0], frame[1]])
@@ -309,6 +321,15 @@ pub(crate) mod tests {
         assert!(is_audio(Path::new("a/b/talk.m4a")));
         assert!(!is_audio(Path::new("movie.mp4")));
         assert!(!is_audio(Path::new("notes.md")));
+    }
+
+    #[test]
+    fn mono_and_surround_frames_keep_their_stereo_order() {
+        assert_eq!(stereo(&[0.5, -0.25], 1), [0.5, 0.5, -0.25, -0.25]);
+        assert_eq!(
+            stereo(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 3),
+            [1.0, 2.0, 4.0, 5.0]
+        );
     }
 
     #[test]
