@@ -2487,6 +2487,10 @@ impl App {
                 .unwrap_or((false, None));
             if let Some(node) = node {
                 self.outline_go(node);
+                // The next queued event must not step from the stale selection.
+                if let Some(open) = self.outline.as_mut() {
+                    open.follows(Some(node));
+                }
             }
             if taken {
                 return;

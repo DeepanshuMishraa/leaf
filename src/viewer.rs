@@ -4014,7 +4014,7 @@ impl App {
         // Before the next draw: a jump earlier in this batch of keys must be seen by the next.
         self.sync_outline();
         let rows = match self.form() {
-            Some(OutlineForm::Window) => self.view_height + FOOTER_ROWS - 8,
+            Some(OutlineForm::Window) => (self.view_height + FOOTER_ROWS).saturating_sub(8),
             _ => self.view_height.saturating_sub(2),
         };
         let Some((taken, ask)) = self.outline.as_mut().map(|open| open.key(key, rows)) else {
@@ -5209,6 +5209,10 @@ impl App {
                 .unwrap_or((false, None));
             if let Some(node) = node {
                 self.outline_go(node);
+                // The next queued event must not step from the stale selection.
+                if let Some(open) = self.outline.as_mut() {
+                    open.follows(Some(node));
+                }
             }
             if taken {
                 return;
@@ -9224,6 +9228,26 @@ mod tests {
             s.press(KeyCode::Char(key));
             assert_eq!(s.app.tool, tool, "after {key}");
         }
+    }
+
+    #[test]
+    fn the_outline_window_keys_survive_a_short_screen() {
+        // A window pane over a 7-row terminal leaves no room for the panel's
+        // own rows; the half-screen step must not underflow computing `rows`.
+        let mut s = Screen::new(
+            book(&["# One", "words", "# Two", "more"]),
+            120,
+            7,
+            ViewerOptions::default(),
+        );
+        s.tap(KeyCode::Char('T'));
+        assert!(s.app.outline.is_some());
+        s.key(KeyEvent {
+            code: KeyCode::Char('d'),
+            modifiers: KeyModifiers::CONTROL,
+            kind: KeyEventKind::Press,
+            state: KeyEventState::NONE,
+        });
     }
 
     #[test]

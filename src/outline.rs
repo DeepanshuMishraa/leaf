@@ -567,19 +567,30 @@ impl OpenOutline {
         self.picked = None;
     }
 
-    /// The entry `delta` entries from `from` among the listed ones, clamped at the ends.
-    /// Nothing selected counts as just before the first.
+    /// The navigable entry `delta` entries from `from` among the listed ones, clamped at
+    /// the ends. Nothing selected counts as just before the first; a hidden `from` starts
+    /// from the ancestor shown for it. Entries with nowhere to go, the diff's directories,
+    /// are passed over in the same direction.
     fn walk(&self, from: Option<usize>, delta: isize) -> Option<usize> {
         let (visible, _) = self.tree.listed();
         if visible.is_empty() {
             return None;
         }
-        let start = from
+        let shown = self.tree.shown_in(&visible, from);
+        let start = shown
             .and_then(|from| visible.iter().position(|&at| at == from))
             .map(|at| at as isize)
             .unwrap_or(if delta < 0 { 0 } else { -1 });
-        let target = (start + delta).clamp(0, visible.len() as isize - 1);
-        visible.get(target as usize).copied()
+        let step = delta.signum();
+        let mut target = (start + delta).clamp(0, visible.len() as isize - 1);
+        while self.tree.nodes[visible[target as usize]].locator.is_none() {
+            let next = target + step;
+            if next < 0 || next as usize >= visible.len() {
+                return None;
+            }
+            target = next;
+        }
+        Some(visible[target as usize])
     }
 
     /// A mouse event inside the panel: `row` is the terminal row under the panel's top,
@@ -592,10 +603,36 @@ impl OpenOutline {
         row: u16,
         rows: u16,
     ) -> (bool, Option<usize>) {
+        // A release belongs to whatever the press began, even over the panel.
+        if matches!(kind, MouseEventKind::Up(_)) {
+            return (false, None);
+        }
         let rows = rows.max(1) as usize;
         let (visible, _) = self.tree.listed();
         if visible.is_empty() {
             return (true, None);
+        }
+        // A scroll steps the selection wherever it lands on the panel, not only
+        // over the entry rows.
+        let delta = match kind {
+            MouseEventKind::ScrollDown => 1,
+            MouseEventKind::ScrollUp => -1,
+            _ => 0,
+        };
+        if delta != 0 {
+            let from = if self.typing {
+                self.picked
+            } else {
+                self.followed
+            };
+            let at = self.walk(from, delta);
+            if self.typing {
+                self.picked = at;
+            }
+            return (true, at);
+        }
+        if !matches!(kind, MouseEventKind::Down(MouseButton::Left)) {
+            return (false, None);
         }
         let here = match self.picked {
             Some(picked) if self.typing => Some(picked),
@@ -608,12 +645,11 @@ impl OpenOutline {
             r if (r as usize) <= rows => first + r as usize - 1,
             _ => return (true, None),
         };
-        match kind {
-            MouseEventKind::Down(MouseButton::Left) => (true, visible.get(entry).copied()),
-            MouseEventKind::ScrollDown => (true, self.walk(self.followed, 1)),
-            MouseEventKind::ScrollUp => (true, self.walk(self.followed, -1)),
-            _ => (false, None),
+        let at = visible.get(entry).copied();
+        if self.typing {
+            self.picked = at;
         }
+        (true, at)
     }
 
     /// The panel over the outline: its head, the entries `rows` hold, the keys. `row`
@@ -925,6 +961,81 @@ mod tests {
         // A drag belongs to whatever the press began, not the panel.
         let (taken, ask) = open.panel_mouse(MouseEventKind::Drag(MouseButton::Left), 1, 6);
         assert_eq!((taken, ask), (false, None));
+    }
+
+    #[test]
+    fn a_release_passes_through_the_panel_and_a_scroll_steps_on_any_row() {
+        let mut open = OpenOutline::new(tree(&[(0, "Zero"), (0, "One")]));
+        let release = open.panel_mouse(MouseEventKind::Up(MouseButton::Left), 0, 6);
+        assert_eq!(release, (false, None));
+        // The head row takes a scroll too, not only the entry rows.
+        let (_, ask) = open.panel_mouse(MouseEventKind::ScrollDown, 0, 6);
+        assert_eq!(ask, Some(0));
+    }
+
+    #[test]
+    fn a_half_screen_step_starts_from_the_shown_ancestor_of_a_hidden_entry() {
+        let mut open = OpenOutline::new(tree(&[
+            (0, "Zero"),
+            (1, "One"),
+            (0, "Two"),
+            (0, "Three"),
+            (0, "Four"),
+            (0, "Five"),
+            (0, "Six"),
+            (0, "Seven"),
+            (0, "Eight"),
+        ]));
+        open.follows(Some(1));
+        // Folding the root hides One; paging starts from the root instead.
+        open.tree.fold_from(0, true);
+        assert_eq!(
+            open.key(&KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL), 6),
+            (true, Some(Ask::Go(Some(4))))
+        );
+    }
+
+    #[test]
+    fn a_scroll_passes_over_entries_with_nowhere_to_go() {
+        let dir = |label: &str| OutlineNode {
+            label: label.to_owned(),
+            depth: 0,
+            locator: None,
+            found_by: label.to_owned(),
+        };
+        let file = |label: &str, index: usize| OutlineNode {
+            label: label.to_owned(),
+            depth: 0,
+            locator: Some(Locator::Diff(index)),
+            found_by: label.to_owned(),
+        };
+        let mut open = OpenOutline::new(Outline::new(vec![
+            dir("src"),
+            file("a.rs", 0),
+            dir("docs"),
+            file("x.md", 1),
+        ]));
+        open.follows(Some(0));
+        let (_, ask) = open.panel_mouse(MouseEventKind::ScrollDown, 1, 6);
+        assert_eq!(ask, Some(1));
+        open.follows(ask);
+        // The docs directory has no destination; the scroll lands on its file.
+        let (_, ask) = open.panel_mouse(MouseEventKind::ScrollDown, 1, 6);
+        assert_eq!(ask, Some(3));
+    }
+
+    #[test]
+    fn a_click_while_a_filter_is_typed_moves_the_pick() {
+        let mut open = OpenOutline::new(tree(&[(0, "Alpha"), (0, "Beta"), (0, "Bravo")]));
+        open.key(&KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE), 6);
+        open.key(&KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE), 6);
+        assert_eq!(open.picked, Some(1));
+        // Two matches listed: Beta sits on row 1, Bravo on row 2, the keys line on row 3.
+        let (_, ask) = open.panel_mouse(MouseEventKind::Down(MouseButton::Left), 2, 6);
+        assert_eq!(ask, Some(2));
+        assert_eq!(open.picked, Some(2));
+        let (_, ask) = open.panel_mouse(MouseEventKind::Down(MouseButton::Left), 3, 6);
+        assert_eq!(ask, None);
     }
 
     fn labels(outline: &Outline, visible: &[usize]) -> Vec<String> {
