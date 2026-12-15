@@ -15,10 +15,15 @@ name = "leaf"
 path = "src/main.rs"
 
 [profile.release]
-opt-level = "s"
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
+
+[profile.release.package."*"]
+opt-level = "s"
+
+[profile.release.package.fdeflate]
+opt-level = 3
 
 [profile.release.package.image]
 opt-level = 3
