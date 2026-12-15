@@ -2135,6 +2135,7 @@ dependencies = [
  "rayon",
  "regex",
  "resvg",
+ "ring",
  "rodio",
  "roxmltree 0.21.1",
  "rusqlite",

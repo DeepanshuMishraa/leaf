@@ -1,0 +1,90 @@
+name: Extension catalog
+
+on:
+  pull_request:
+    paths: &catalog
+      - extensions/community/**
+      - extensions/builtin/mod.rs
+      - .github/extension-catalog.py
+      - .github/test-extension-catalog.py
+      - .github/workflows/extensions.yml
+  push:
+    branches: [main]
+    paths: *catalog
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: previous
+          ref: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: candidate
+          persist-credentials: false
+      - name: Check listings against the previous tree
+        shell: bash
+        run: |
+          validator=candidate/.github/extension-catalog.py
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            validator=previous/.github/extension-catalog.py
+            if [[ ! -f $validator && ! -e previous/extensions/community ]]; then
+              validator=candidate/.github/extension-catalog.py
+            fi
+          fi
+          python3 -I "$validator" --base previous --root candidate
+      - name: Test the publisher with temporary keys
+        run: python3 -IB candidate/.github/test-extension-catalog.py
+
+  publish:
+    needs: validate
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.ref == 'refs/heads/main' &&
+      github.repository == 'DeepanshuMishraa/leaf' && vars.LEAF_EXTENSION_PUBLIC_KEY != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: extension-catalog
+    concurrency: extension-catalog
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Sign the catalog
+        env:
+          LEAF_EXTENSION_PUBLIC_KEY: ${{ vars.LEAF_EXTENSION_PUBLIC_KEY }}
+          LEAF_EXTENSION_SIGNING_KEY: ${{ secrets.LEAF_EXTENSION_SIGNING_KEY }}
+        run: python3 -I .github/extension-catalog.py --sign "$RUNNER_TEMP/index.json"
+      - name: Update index.json on the extension-catalog branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo=repos/DeepanshuMishraa/leaf
+          if [[ $(gh api "$repo/git/ref/heads/main" --jq .object.sha) != "$GITHUB_SHA" ]]; then
+            echo "::error::main moved. Run Extension catalog again from main."
+            exit 1
+          fi
+          sha=$(gh api "$repo/git/trees/extension-catalog" --jq '.tree[] | select(.path == "index.json") | .sha')
+          if [[ -n $sha ]]; then
+            gh api "$repo/git/blobs/$sha" --jq .content | base64 -d |
+              jq -e --argjson next "$GITHUB_RUN_NUMBER" '
+                .payload | @base64d | fromjson | .revision |
+                if type == "number" and . < $next then true
+                else error("Refusing to overwrite an equal or newer catalog revision") end' >/dev/null
+          fi
+          jq -n --rawfile index "$RUNNER_TEMP/index.json" --arg sha "$sha" '
+            {branch:"extension-catalog", message:"Publish extension catalog", content:($index | @base64)}
+            + (if $sha == "" then {} else {sha:$sha} end)' |
+            gh api --method PUT "$repo/contents/index.json" --input - --silent

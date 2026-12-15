@@ -35,18 +35,13 @@ pub fn install() -> Result<String, String> {
         return Err(error);
     }
     let reloaded = spinner::step("Reloading Rex", |_| rex(&["config", "reload"])).is_ok();
-    #[cfg(not(windows))]
-    let (palette_key, mac_only) = (
-        "cmd+shift+p",
-        "  Leaf: Open Browser opens Terminal Browser in a pane beside you, with built-in WebKit on macOS if it isn't installed.\n  Leaf: Minimal Address Bar hides Leaf's WebKit address bar until the pointer is at the top of the page.\n  Leaf: Open Simulator… opens an installed iPhone simulator on a 3D iPhone beside you (needs Xcode).",
-    );
-    #[cfg(windows)]
-    let (palette_key, mac_only) = (
-        "ctrl+shift+p",
-        "  Leaf: Open Browser and Leaf: Open Simulator… work in a session on a Mac host, which draws them in the pane.",
-    );
+    let palette_key = if cfg!(windows) {
+        "ctrl+shift+p"
+    } else {
+        "cmd+shift+p"
+    };
     Ok(format!(
-        "Leaf is in Rex's command palette{}. Press {palette_key} and type Leaf.\n{mac_only}\n  Leaf: Open Document… browses for a file, like Go to Directory, and reads it beside you.\n  Leaf: Open Docs… reads documentation by name, topic or URL in a pane beside you.\n  Leaf: Open Whiteboard starts a new whiteboard in the pane's folder.\n  Leaf: Review Diff, Review Staged Changes and Review This Branch open the diff viewer.\n  Leaf: Pull Requests & Issues lists the pull requests and issues that concern you, newest first.\n  Leaf: Choose Agent… picks the installed agent that questions go to.\nWhile a document is open, the palette also offers Ask Agent About Selection, Read Aloud,\nChange Voice… and the other reading actions.\nIn a session on a remote host, leaf is installed there with cargo the first time.",
+        "Leaf is in Rex's command palette{}. Press {palette_key} and type Leaf.\nUse Leaf: Manage Extensions… to see what is installed and Leaf: Run Extension… to choose a community command. In remote sessions both use the host's installation.",
         if reloaded {
             ""
         } else {

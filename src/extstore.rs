@@ -1,0 +1,975 @@
+//! Installed packages and activation state. A single atomic record selects immutable executables.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+use std::sync::OnceLock;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tempfile::NamedTempFile;
+
+use crate::builtin::{self, Feature};
+use crate::extcatalog::{self, Catalog, MAX_PROGRAM, TARGET, digest, valid_digest};
+use crate::extmanifest::{Manifest, valid_id};
+use crate::upgrade::Version;
+
+const RELEASE: &str = env!("CARGO_PKG_VERSION");
+const PROGRAM: &str = if cfg!(windows) { "leaf.exe" } else { "leaf" };
+const MAX_NATIVE: u64 = 256 * 1024 * 1024;
+const MAX_STATE: u64 = 8 * 1024 * 1024;
+static LOCAL: OnceLock<Result<State, String>> = OnceLock::new();
+
+const RELEASE_KEY: &str = concat!(env!("CARGO_PKG_VERSION"), "/", env!("LEAF_TARGET"));
+
+pub fn local() -> Result<&'static State, String> {
+    LOCAL
+        .get_or_init(|| {
+            if !crate::progress::default_path().is_absolute() {
+                return Ok(State::default());
+            }
+            Store::here()?.load()
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Installed {
+    pub manifest: Manifest,
+    pub sha256: String,
+    pub source: Option<String>,
+}
+
+impl Installed {
+    pub fn check(&self) -> Result<(), String> {
+        self.manifest.check()?;
+        if builtin::reserved(&self.manifest.id)
+            || !valid_digest(&self.sha256)
+            || self
+                .source
+                .as_ref()
+                .is_some_and(|s| s.contains(char::is_control))
+        {
+            return Err("invalid installed extension metadata.".into());
+        }
+        Ok(())
+    }
+
+    pub fn allowed(&self, catalog: Option<&Catalog>) -> Result<(), String> {
+        let id = &self.manifest.id;
+        if let Some(source) = &self.source {
+            let listing = catalog.and_then(|c| c.find(id)).ok_or_else(|| {
+                format!("no verified record for {id}. Refresh with `leaf extension list`.")
+            })?;
+            if &listing.source != source || listing.manifest.author != self.manifest.author {
+                return Err(format!(
+                    "the publisher of {id} has changed. Check `leaf extension info {id}`."
+                ));
+            }
+            if listing.withdrawn.contains(&self.manifest.version) {
+                return Err(format!(
+                    "the publisher withdrew {id} {}. Run `leaf extension update {id}`.",
+                    self.manifest.version
+                ));
+            }
+            if Version::parse(&listing.manifest.version) < Version::parse(&self.manifest.version) {
+                return Err(format!(
+                    "the cached catalog predates {id} {}. Refresh with `leaf extension list`.",
+                    self.manifest.version
+                ));
+            }
+            if listing.manifest.version == self.manifest.version
+                && (listing.manifest != self.manifest || listing.artifact()?.sha256 != self.sha256)
+            {
+                return Err(format!(
+                    "the installed release of {id} doesn't match the signed catalog. Check `leaf extension info {id}`."
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn replaces(&self, old: &Self) -> Result<(), String> {
+        let id = &self.manifest.id;
+        if old.source != self.source || old.manifest.author != self.manifest.author {
+            return Err(format!(
+                "the publisher or source of {id} changed. Check `leaf extension info {id}` and remove the old copy before installing from a new source."
+            ));
+        }
+        if self.source.is_some() {
+            if Version::parse(&old.manifest.version) > Version::parse(&self.manifest.version) {
+                return Err(format!(
+                    "refusing an older release of {id}. Use `leaf extension rollback {id}`."
+                ));
+            }
+            if old.manifest.version == self.manifest.version
+                && (old.sha256 != self.sha256 || old.manifest != self.manifest)
+            {
+                return Err(format!(
+                    "the publisher changed {id} {}. Nothing changed.",
+                    old.manifest.version
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Native {
+    sha256: String,
+    stamp: Option<FileStamp>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct FileStamp {
+    device: u64,
+    inode: u64,
+    size: u64,
+    changed: (i64, i64),
+    modified: (i64, i64),
+}
+
+#[cfg(unix)]
+fn stamp(meta: &fs::Metadata) -> Option<FileStamp> {
+    use std::os::unix::fs::MetadataExt;
+    (meta.ctime_nsec() != 0 && meta.mtime_nsec() != 0).then(|| FileStamp {
+        device: meta.dev(),
+        inode: meta.ino(),
+        size: meta.len(),
+        changed: (meta.ctime(), meta.ctime_nsec()),
+        modified: (meta.mtime(), meta.mtime_nsec()),
+    })
+}
+
+#[cfg(not(unix))]
+fn stamp(_: &fs::Metadata) -> Option<FileStamp> {
+    None
+}
+
+#[derive(Default, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct State {
+    pub profile: Option<String>,
+    pub disabled: BTreeSet<String>,
+    pub removed: BTreeSet<String>,
+    pub packages: BTreeMap<String, Installed>,
+    pub previous: BTreeMap<String, Installed>,
+    added: BTreeSet<String>,
+    releases: BTreeMap<String, BTreeMap<String, Native>>,
+}
+
+impl State {
+    fn requested(&self, feature: Feature) -> bool {
+        !self.removed.contains(feature.id())
+            && (self.profile.as_deref() == Some("standard")
+                || (self.profile.as_deref() == Some("reader") && feature == Feature::Reader)
+                || self.added.contains(feature.id()))
+    }
+
+    pub fn installed(&self, feature: Feature) -> bool {
+        feature.linked()
+            || (self.requested(feature) && self.native(feature.provider().id()).is_some())
+    }
+
+    fn native(&self, provider: &str) -> Option<&Native> {
+        self.releases.get(RELEASE_KEY)?.get(provider)
+    }
+
+    pub fn enabled(&self, feature: Feature) -> bool {
+        feature.supported()
+            && self.installed(feature)
+            && !self.disabled.contains(feature.id())
+            && !self.removed.contains(feature.id())
+    }
+
+    pub fn profile(&self) -> &'static str {
+        if builtin::linked().is_some() {
+            return "linked";
+        }
+        match self.profile.as_deref() {
+            Some("reader") => "reader",
+            Some("standard") => "standard",
+            _ => "custom",
+        }
+    }
+
+    pub fn preset(&mut self, profile: &str) -> Result<(), String> {
+        for &f in builtin::ALL {
+            if self.requested(f) && self.native(f.provider().id()).is_some() {
+                self.added.insert(f.id().into());
+            }
+        }
+        self.change_profile(profile)
+    }
+
+    pub fn change_profile(&mut self, profile: &str) -> Result<(), String> {
+        if !matches!(profile, "standard" | "reader" | "custom") {
+            return Err("choose `leaf extension profile standard`, `reader` or `custom`.".into());
+        }
+        self.profile = Some(profile.into());
+        for &feature in builtin::ALL {
+            if profile == "standard" || (profile == "reader" && feature == Feature::Reader) {
+                self.disabled.remove(feature.id());
+            } else {
+                self.disabled.insert(feature.id().into());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn toggle(&mut self, id: &str, enabled: bool) -> Result<(), String> {
+        if let Some(feature) = builtin::find(id)
+            && !feature.supported()
+        {
+            return feature.require();
+        }
+        if enabled && builtin::find(id).is_some_and(Feature::linked) {
+            self.removed.remove(id);
+        }
+        if !self.packages.contains_key(id) && !builtin::find(id).is_some_and(|f| self.installed(f))
+        {
+            return Err(format!(
+                "`{id}` isn't installed. Run `leaf extension install {id}`."
+            ));
+        }
+        if enabled {
+            self.disabled.remove(id);
+        } else {
+            self.disabled.insert(id.into());
+        }
+        Ok(())
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        for (id, pkg) in self.packages.iter().chain(&self.previous) {
+            pkg.check()?;
+            if id != &pkg.manifest.id {
+                return Err("extension name does not match its manifest.".into());
+            }
+        }
+        if self
+            .releases
+            .values()
+            .flatten()
+            .any(|(id, record)| !valid_digest(&record.sha256) || !valid_id(id))
+            || self
+                .disabled
+                .iter()
+                .chain(&self.removed)
+                .chain(&self.added)
+                .any(|id| !valid_id(id))
+            || self
+                .profile
+                .as_deref()
+                .is_some_and(|p| !matches!(p, "standard" | "reader" | "custom"))
+        {
+            return Err("invalid extension installation record.".into());
+        }
+        Ok(())
+    }
+}
+
+pub struct Store {
+    pub root: PathBuf,
+    pub catalog_key: Option<String>,
+}
+
+pub fn read(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
+    let problem = |e: io::Error| format!("couldn't read {} ({e}).", path.display());
+    let info = path.symlink_metadata().map_err(problem)?;
+    if !info.is_file() || info.len() == 0 || info.len() > limit {
+        return Err(format!(
+            "{} must be a regular file between 1 and {limit} bytes.",
+            path.display()
+        ));
+    }
+    let mut data = Vec::with_capacity(info.len() as usize);
+    File::open(path)
+        .map_err(problem)?
+        .take(limit + 1)
+        .read_to_end(&mut data)
+        .map_err(problem)?;
+    if data.len() as u64 != info.len() {
+        return Err(format!(
+            "{} changed while reading. Try again.",
+            path.display()
+        ));
+    }
+    Ok(data)
+}
+
+pub fn write(path: &Path, data: &[u8]) -> Result<(), String> {
+    persist(path, data, false).map(drop)
+}
+
+fn persist(path: &Path, data: &[u8], executable: bool) -> Result<File, String> {
+    let folder = path.parent().ok_or("invalid extension directory.")?;
+    let fail = |e: io::Error| format!("couldn't save {} ({e}).", path.display());
+    fs::create_dir_all(folder).map_err(fail)?;
+    let mut temp = NamedTempFile::new_in(folder).map_err(fail)?;
+    temp.write_all(data).map_err(fail)?;
+    #[cfg(unix)]
+    if executable {
+        use std::os::unix::fs::PermissionsExt;
+        temp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o700))
+            .map_err(fail)?;
+    }
+    #[cfg(not(unix))]
+    let _ = executable;
+    temp.as_file().sync_all().map_err(fail)?;
+    temp.persist(path).map_err(|e| fail(e.error))
+}
+
+impl Store {
+    pub fn here() -> Result<Self, String> {
+        let root = crate::progress::default_path().with_file_name("extensions");
+        if !root.is_absolute() {
+            return Err(
+                "set HOME or XDG_DATA_HOME to an absolute path before managing extensions.".into(),
+            );
+        }
+        let store = Self {
+            root,
+            catalog_key: option_env!("LEAF_EXTENSION_PUBLIC_KEY").map(str::to_owned),
+        };
+        store.check_folder(&store.root)?;
+        Ok(store)
+    }
+
+    fn check_folder(&self, folder: &Path) -> Result<(), String> {
+        for dir in folder.ancestors() {
+            if !dir.starts_with(&self.root) {
+                break;
+            }
+            match dir.symlink_metadata() {
+                Ok(meta) if !meta.is_dir() => {
+                    return Err(format!(
+                        "{} isn't a regular extension directory. Restore it before managing extensions.",
+                        dir.display()
+                    ));
+                }
+                Err(e)
+                    if !matches!(
+                        e.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    return Err(format!("couldn't inspect {} ({e}).", dir.display()));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    pub fn lock(&self) -> Result<File, String> {
+        let fail = |e: io::Error| {
+            format!(
+                "couldn't lock {} ({e}). Nothing changed.",
+                self.root.display()
+            )
+        };
+        self.check_folder(&self.root)?;
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.recursive(true).create(&self.root).map_err(fail)?;
+        if self
+            .root
+            .join("lock")
+            .symlink_metadata()
+            .is_ok_and(|m| !m.is_file())
+        {
+            return Err("the extension lock must be a regular file.".into());
+        }
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .read(true)
+            .open(self.root.join("lock"))
+            .map_err(fail)?;
+        lock.lock().map_err(fail)?;
+        Ok(lock)
+    }
+
+    fn record(&self) -> PathBuf {
+        self.root.join("state.json")
+    }
+
+    pub fn load(&self) -> Result<State, String> {
+        let path = self.record();
+        match path.symlink_metadata() {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(State::default());
+            }
+            Err(e) => return Err(format!("couldn't inspect {} ({e}).", path.display())),
+            Ok(_) => {}
+        }
+        let state: State = serde_json::from_slice(&read(&path, MAX_STATE)?).map_err(|e| {
+            format!(
+                "couldn't read {} ({e}). Restore the last valid file.",
+                path.display()
+            )
+        })?;
+        state.validate()?;
+        Ok(state)
+    }
+
+    fn save(&self, state: &State) -> Result<(), String> {
+        state.validate()?;
+        let data = serde_json::to_vec(state).map_err(|e| e.to_string())?;
+        if data.len() as u64 > MAX_STATE {
+            return Err("the extension list exceeds the size limit. Nothing changed.".into());
+        }
+        write(&self.record(), &data)
+    }
+
+    pub fn edit<T>(
+        &self,
+        change: impl FnOnce(&mut State) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let _lock = self.lock()?;
+        let mut state = self.load()?;
+        let result = change(&mut state)?;
+        self.save(&state)?;
+        Ok(result)
+    }
+
+    fn native_path(&self, id: &str, hash: &str) -> PathBuf {
+        self.native_folder(id).join(hash).join(PROGRAM)
+    }
+
+    fn native_folder(&self, id: &str) -> PathBuf {
+        self.root
+            .join("builtin")
+            .join(RELEASE)
+            .join(TARGET)
+            .join(id)
+    }
+
+    fn remove_native(&self, dir: &Path, hash: &str) -> Result<(), String> {
+        let folder = dir.join(hash);
+        self.check_folder(&folder)?;
+        let program = folder.join(PROGRAM);
+        if let Err(e) = fs::remove_file(&program)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            return Err(format!("couldn't remove {} ({e}).", program.display()));
+        }
+        let _ = fs::remove_dir(&folder);
+        let _ = fs::remove_dir(dir);
+        Ok(())
+    }
+
+    fn verified_native(&self, id: &str, native: &Native) -> Result<PathBuf, String> {
+        let path = self.native_path(id, &native.sha256);
+        self.check_folder(&self.native_folder(id).join(&native.sha256))?;
+        let reinstall =
+            || format!("{id} is missing or has changed. Run `leaf extension install {id}`.");
+        let meta = path.symlink_metadata().map_err(|_| reinstall())?;
+        if !meta.is_file() || !(1..=MAX_NATIVE).contains(&meta.len()) {
+            return Err(reinstall());
+        }
+        if !executable(&meta) {
+            return Err(reinstall());
+        }
+        if native.stamp.is_some() && stamp(&meta) == native.stamp {
+            return Ok(path);
+        }
+        let mut digest = Sha256::new();
+        let mut file = File::open(&path)
+            .map_err(|_| reinstall())?
+            .take(MAX_NATIVE + 1);
+        let mut chunk = [0; 64 * 1024];
+        loop {
+            let n = file.read(&mut chunk).map_err(|_| reinstall())?;
+            if n == 0 {
+                break;
+            }
+            digest.update(&chunk[..n]);
+        }
+        if crate::upgrade::hex(&digest.finalize()) != native.sha256 {
+            return Err(reinstall());
+        }
+        Ok(path)
+    }
+
+    fn path(&self, package: &Installed) -> PathBuf {
+        self.root
+            .join("community")
+            .join(&package.manifest.id)
+            .join(&package.sha256)
+            .join(&package.manifest.executable)
+    }
+
+    pub fn verified(&self, package: &Installed) -> Result<PathBuf, String> {
+        package.check()?;
+        let path = self.path(package);
+        self.check_folder(path.parent().ok_or("invalid extension directory.")?)?;
+        let bytes = read(&path, MAX_PROGRAM)?;
+        if digest(&bytes) != package.sha256
+            || !path.symlink_metadata().is_ok_and(|m| executable(&m))
+        {
+            return Err(format!(
+                "{} has changed since installation. Reinstall it from a trusted source.",
+                package.manifest.id
+            ));
+        }
+        Ok(path)
+    }
+
+    pub fn install(&self, package: Installed, bytes: &[u8]) -> Result<(), String> {
+        package.check()?;
+        let id = package.manifest.id.clone();
+        if bytes.is_empty() || bytes.len() as u64 > MAX_PROGRAM || package.sha256 != digest(bytes) {
+            return Err(format!(
+                "the download for {id} did not match its checksum. Nothing changed."
+            ));
+        }
+        self.edit(|state| {
+            if package.source.is_some() {
+                package.allowed(Catalog::cached(self)?.as_ref())?;
+            }
+            if let Some(old) = state.packages.get(&id) {
+                package.replaces(old)?;
+                if old.sha256 != package.sha256 || old.manifest != package.manifest {
+                    state.previous.insert(id.clone(), old.clone());
+                }
+            } else {
+                state.disabled.remove(&id);
+            }
+            self.install_program(&self.path(&package), bytes)?;
+            state.packages.insert(id.clone(), package);
+            Ok(())
+        })?;
+        self.collect(&id)
+    }
+
+    fn collect(&self, id: &str) -> Result<(), String> {
+        let _lock = self.lock()?;
+        let state = self.load()?;
+        let folder = self.root.join("community").join(id);
+        self.check_folder(&folder)?;
+        if !folder.is_dir() {
+            return Ok(());
+        }
+        let keep = [state.packages.get(id), state.previous.get(id)];
+        for entry in fs::read_dir(&folder).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let name = entry.file_name();
+            if let Some(name) = name.to_str()
+                && valid_digest(name)
+                && !keep.iter().flatten().any(|p| p.sha256 == name)
+            {
+                fs::remove_dir_all(entry.path())
+                    .map_err(|e| format!("couldn't clean up old files for {id} ({e})."))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn remove(&self, id: &str) -> Result<(), String> {
+        if let Some(feature) = builtin::find(id) {
+            if feature.linked() {
+                return Err(format!(
+                    "{id} is linked into this portable build. Run `leaf extension disable {id}` or use the modular installer to remove its files."
+                ));
+            }
+            let _lock = self.lock()?;
+            let mut state = self.load()?;
+            if !state.installed(feature) {
+                return Err(format!("{id} isn't installed."));
+            }
+            state.removed.insert(id.into());
+            state.added.remove(id);
+            state.disabled.remove(id);
+            let provider = feature.provider();
+            let last = !builtin::ALL
+                .iter()
+                .any(|f| f.provider() == provider && state.installed(*f));
+            let mut obsolete = Vec::new();
+            if last {
+                for (key, packages) in &mut state.releases {
+                    if let Some((version, target)) = key.split_once('/')
+                        && target == TARGET
+                        && (version == RELEASE
+                            || Version::parse(version).is_some_and(|v| v.to_string() == version))
+                        && let Some(old) = packages.remove(provider.id())
+                    {
+                        let dir = self.root.join("builtin").join(key).join(provider.id());
+                        self.check_folder(&dir.join(&old.sha256))?;
+                        obsolete.push((dir, old.sha256));
+                    }
+                }
+            }
+            self.save(&state)?;
+            for (dir, hash) in obsolete {
+                self.remove_native(&dir, &hash)?;
+            }
+            return Ok(());
+        }
+        self.edit(|state| {
+            if state.packages.remove(id).is_none() {
+                return Err(format!("{id} isn't installed."));
+            }
+            state.previous.remove(id);
+            state.disabled.remove(id);
+            Ok(())
+        })?;
+        self.collect(id)
+    }
+
+    pub fn rollback(&self, id: &str) -> Result<(), String> {
+        self.edit(|state| {
+            let old = state
+                .previous
+                .remove(id)
+                .ok_or_else(|| format!("there's no previous version of {id}."))?;
+            if old.source.is_some() {
+                old.allowed(Catalog::cached(self)?.as_ref())?;
+            }
+            self.verified(&old)?;
+            if let Some(current) = state.packages.insert(id.to_owned(), old) {
+                state.previous.insert(id.to_owned(), current);
+            }
+            Ok(())
+        })
+    }
+
+    pub fn provision(&self, dir: &Path, profile: &str) -> Result<(), String> {
+        let host = std::env::current_exe()
+            .and_then(fs::canonicalize)
+            .map_err(|e| e.to_string())?;
+        if !dir.is_absolute()
+            || !dir.symlink_metadata().is_ok_and(|m| m.is_dir())
+            || dir.canonicalize().ok().as_ref() != Some(&host.with_file_name("extensions"))
+        {
+            return Err("provision only installs the extensions folder beside the staged host. Run the Leaf installer.".into());
+        }
+        self.provision_from(dir, profile, download_native)
+    }
+
+    fn provision_from(
+        &self,
+        dir: &Path,
+        profile: &str,
+        download: impl Fn(&str) -> Result<Vec<u8>, String>,
+    ) -> Result<(), String> {
+        let _lock = self.lock()?;
+        let mut state = self.load()?;
+        if state.profile.as_deref() != Some(profile) {
+            if state.profile.is_none() && profile == "standard" {
+                state.profile = Some(profile.into());
+            } else {
+                state.change_profile(profile)?;
+            }
+        }
+        let mut packages = BTreeMap::new();
+        let result = self.stage(dir, profile, &state, &mut packages, download);
+        if let Err(why) = result {
+            self.discard_unused(&packages, &state);
+            return Err(why);
+        }
+        let previous = state.releases.insert(RELEASE_KEY.into(), packages);
+        if let Err(why) = self.save(&state) {
+            let staged = state.releases.remove(RELEASE_KEY).unwrap_or_default();
+            if let Some(old) = previous {
+                state.releases.insert(RELEASE_KEY.into(), old);
+            }
+            self.discard_unused(&staged, &state);
+            return Err(why);
+        }
+        if let Some(old) = previous {
+            self.discard_unused(&old, &state);
+        }
+        Ok(())
+    }
+
+    fn discard_unused(&self, packages: &BTreeMap<String, Native>, state: &State) {
+        for (id, old) in packages {
+            if state.native(id).is_none_or(|p| p.sha256 != old.sha256)
+                && let Err(why) = self.remove_native(&self.native_folder(id), &old.sha256)
+            {
+                eprintln!("leaf: {why}");
+            }
+        }
+    }
+
+    fn stage(
+        &self,
+        dir: &Path,
+        profile: &str,
+        state: &State,
+        packages: &mut BTreeMap<String, Native>,
+        download: impl Fn(&str) -> Result<Vec<u8>, String>,
+    ) -> Result<(), String> {
+        for &f in builtin::ALL {
+            let id = f.id();
+            let bundled = profile == "standard" || (profile == "reader" && f == Feature::Reader);
+            if f.provider() != f
+                || !f.supported()
+                || !builtin::ALL
+                    .iter()
+                    .any(|&s| s.provider() == f && state.requested(s))
+            {
+                continue;
+            }
+            let path = dir.join(format!("{id}{}", std::env::consts::EXE_SUFFIX));
+            let data = if bundled {
+                read(&path, MAX_NATIVE)?
+            } else if let Some(native) = state.native(id)
+                && self.verified_native(id, native).is_ok()
+            {
+                packages.insert(id.to_owned(), native.clone());
+                continue;
+            } else {
+                download(id)?
+            };
+            packages.insert(id.into(), self.install_native(id, &data)?);
+        }
+        Ok(())
+    }
+
+    pub fn add_native(&self, feature: Feature) -> Result<(), String> {
+        let id = feature.id();
+        if !feature.supported() {
+            return feature.require();
+        }
+        if feature.linked() {
+            return Err(format!(
+                "{id} is already linked. Run `leaf extension enable {id}`."
+            ));
+        }
+        let provider = feature.provider().id();
+        self.edit(|state| {
+            if state
+                .native(provider)
+                .is_none_or(|native| self.verified_native(provider, native).is_err())
+            {
+                let data = download_native(provider)?;
+                state
+                    .releases
+                    .entry(RELEASE_KEY.into())
+                    .or_default()
+                    .insert(provider.into(), self.install_native(provider, &data)?);
+            }
+            state.added.insert(id.into());
+            state.removed.remove(id);
+            state.disabled.remove(id);
+            Ok(())
+        })
+    }
+
+    fn install_native(&self, id: &str, data: &[u8]) -> Result<Native, String> {
+        let sha256 = digest(data);
+        let file = self.install_program(&self.native_path(id, &sha256), data)?;
+        let stamp = file.metadata().ok().and_then(|m| stamp(&m));
+        Ok(Native { sha256, stamp })
+    }
+
+    fn install_program(&self, path: &Path, data: &[u8]) -> Result<File, String> {
+        self.check_folder(path.parent().ok_or("invalid extension directory.")?)?;
+        persist(path, data, true)
+    }
+}
+
+#[cfg(unix)]
+fn executable(meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o7777 == 0o700
+}
+
+#[cfg(not(unix))]
+fn executable(_: &fs::Metadata) -> bool {
+    true
+}
+
+fn download_native(provider: &str) -> Result<Vec<u8>, String> {
+    let url = format!(
+        "https://github.com/DeepanshuMishraa/leaf/releases/download/v{RELEASE}/leaf-extension-{provider}-{TARGET}{}",
+        std::env::consts::EXE_SUFFIX
+    );
+    let sum = extcatalog::fetch(&format!("{url}.sha256"), 1024)?;
+    let data = extcatalog::fetch(&url, MAX_NATIVE)?;
+    let hash = digest(&data);
+    if std::str::from_utf8(&sum)
+        .ok()
+        .and_then(|s| s.split_whitespace().next())
+        != Some(&hash)
+    {
+        return Err(format!(
+            "the download for {provider} failed verification. Nothing changed."
+        ));
+    }
+    Ok(data)
+}
+
+pub fn launch(feature: Feature, args: &[String]) -> Result<ExitCode, String> {
+    let store = Store::here()?;
+    let id = feature.provider().id();
+    let native = local()?
+        .native(id)
+        .ok_or_else(|| format!("run `leaf extension install {id}`."))?;
+    let path = store.verified_native(id, native)?;
+    let mut command = Command::new(path);
+    if feature == Feature::Models {
+        command.arg(
+            std::path::absolute(args.last().ok_or("name a 3D model file.")?)
+                .map_err(|e| e.to_string())?,
+        );
+    } else {
+        command.args(args);
+    }
+    command.env("LEAF_HOST", crate::executable().map_err(|e| e.to_string())?);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        Err(format!(
+            "couldn't start the {id} extension ({}).",
+            command.exec()
+        ))
+    }
+    #[cfg(not(unix))]
+    {
+        command
+            .status()
+            .map(|s| ExitCode::from(s.code().unwrap_or(1) as u8))
+            .map_err(|e| format!("couldn't start the {id} extension ({e})."))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store(home: &Path) -> Store {
+        Store {
+            root: home.join("extensions"),
+            catalog_key: None,
+        }
+    }
+
+    #[test]
+    fn an_upgrade_stages_only_the_requested_providers_and_keeps_the_old_host_working() {
+        let home = tempfile::tempdir().unwrap();
+        let store = store(home.path());
+        let bundle = home.path().join("package");
+        fs::create_dir(&bundle).unwrap();
+        let reader = bundle.join(format!("reader{}", std::env::consts::EXE_SUFFIX));
+        fs::write(reader, b"new reader").unwrap();
+        let old_key = format!("0.0.1/{TARGET}");
+        let old = Native {
+            sha256: digest(b"old board"),
+            stamp: None,
+        };
+        store
+            .edit(|s| {
+                s.change_profile("reader")?;
+                s.disabled.insert("reader".into());
+                s.added.extend(["board".into(), "git".into()]);
+                s.removed.insert("git".into());
+                s.releases.insert(
+                    old_key.clone(),
+                    BTreeMap::from([("board".into(), old.clone())]),
+                );
+                Ok(())
+            })
+            .unwrap();
+        let before = fs::read(store.record()).unwrap();
+        let fail = store.provision_from(&bundle, "reader", |id| {
+            assert_eq!(id, "board");
+            Err("interrupted".into())
+        });
+        assert_eq!(fail.unwrap_err(), "interrupted");
+        assert_eq!(fs::read(store.record()).unwrap(), before);
+        assert!(!store.native_folder("reader").exists());
+        store
+            .provision_from(&bundle, "reader", |id| {
+                assert_eq!(id, "board");
+                Ok(b"new board".to_vec())
+            })
+            .unwrap();
+        let state = store.load().unwrap();
+        assert_eq!(state.releases[&old_key]["board"].sha256, old.sha256);
+        assert_eq!(state.native("board").unwrap().sha256, digest(b"new board"));
+        assert_eq!(
+            state.native("reader").unwrap().sha256,
+            digest(b"new reader")
+        );
+        assert!(state.native("git").is_none());
+        assert!(state.disabled.contains("reader"));
+        assert!(state.removed.contains("git"));
+        store
+            .provision_from(&bundle, "reader", |_| {
+                panic!("the added provider is already installed")
+            })
+            .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn metadata_changes_force_native_verification_even_when_length_and_mtime_match() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let store = store(home.path());
+        let native = store.install_native("board", b"original").unwrap();
+        let path = store.verified_native("board", &native).unwrap();
+        let modified = path.metadata().unwrap().modified().unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(store.verified_native("board", &native).is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        store.verified_native("board", &native).unwrap();
+        let changed = path.with_file_name("other");
+        fs::write(&changed, b"replaced").unwrap();
+        fs::set_permissions(&changed, fs::Permissions::from_mode(0o700)).unwrap();
+        File::open(&changed)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        fs::rename(changed, &path).unwrap();
+        assert!(store.verified_native("board", &native).is_err());
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink("/bin/sh", &path).unwrap();
+        assert!(store.verified_native("board", &native).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_cannot_redirect_installation_or_cleanup_to_another_folder() {
+        use std::os::unix::fs::symlink;
+        let home = tempfile::tempdir().unwrap();
+        let store = store(home.path());
+        let outside = home.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::create_dir_all(&store.root).unwrap();
+        symlink(&outside, store.root.join("builtin")).unwrap();
+        assert!(store.install_native("board", b"hello").is_err());
+        assert!(
+            store
+                .remove_native(&store.native_folder("board"), &digest(b"hello"))
+                .is_err()
+        );
+        assert_eq!(outside.read_dir().unwrap().count(), 0);
+        let file = outside.join("personal.txt");
+        fs::write(&file, "not leaf's").unwrap();
+        symlink(&file, store.root.join("lock")).unwrap();
+        assert!(store.lock().is_err());
+        assert_eq!(fs::read_to_string(file).unwrap(), "not leaf's");
+    }
+}

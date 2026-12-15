@@ -1,0 +1,244 @@
+//! The first-party registry. Only these providers can claim commands and open files automatically.
+
+use std::path::Path;
+use std::sync::OnceLock;
+
+use crate::{Dispatcher, audio, database, docs, extstore, is_url, model, office, pg, picture};
+
+static LINKED: OnceLock<Option<Dispatcher>> = OnceLock::new();
+
+pub fn init(linked: Option<Dispatcher>) {
+    let _ = LINKED.set(linked);
+}
+
+pub fn linked() -> Option<Dispatcher> {
+    LINKED.get().copied().flatten()
+}
+
+macro_rules! registry {
+    ($($variant:ident: $id:literal, $description:literal, [$($command:literal),*];)*) => {
+        #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+        pub enum Feature { $($variant,)* }
+
+        pub const ALL: &[Feature] = &[$(Feature::$variant,)*];
+
+        impl Feature {
+            pub fn id(self) -> &'static str {
+                match self { $(Self::$variant => $id,)* }
+            }
+
+            pub fn description(self) -> &'static str {
+                match self { $(Self::$variant => $description,)* }
+            }
+
+            pub fn commands(self) -> &'static [&'static str] {
+                match self { $(Self::$variant => &[$($command),*],)* }
+            }
+        }
+    }
+}
+
+registry! {
+    Reader: "reader", "Read text, source, Markdown, HTML, reStructuredText, PDF and EPUB", ["font"];
+    Docs: "docs", "Look up manuals and search their topics", ["docs"];
+    Web: "web", "Read web articles and linked publications", [];
+    Pictures: "pictures", "Open pictures, zoom and browse their folder", [];
+    Aloud: "aloud", "Read aloud and choose a voice", ["voice", "voices"];
+    Translate: "translate", "Translate the current page", [];
+    Office: "office", "Read Word documents and PowerPoint slides", [];
+    Sheets: "sheets", "Browse spreadsheets and edit CSV and TSV files", [];
+    Sqlite: "sqlite", "Inspect SQLite databases and run read-only queries", [];
+    Postgres: "postgres", "Browse PostgreSQL databases and run read-only queries", [];
+    Audio: "audio", "Play local audio or search for music", ["play"];
+    Models: "models", "Open 3D models in a graphics terminal", [];
+    Board: "board", "Draw and export whiteboards", ["board", "whiteboard"];
+    Git: "git", "Stage, review and commit changes in a Git worktree", ["git"];
+    Diff: "diff", "Inspect patches and saved comments", ["diff", "comments"];
+    Pr: "pr", "Browse pull requests and issues", ["pr"];
+    Plan: "plan", "Review an agent's plan block by block", ["plan"];
+    Review: "review", "Send file-by-file feedback to an agent", ["review"];
+    Agents: "agents", "Set up agents, choose a pane and send questions", ["agents","agent","ask","hook","hooks","skills","skill"];
+    Sponsors: "sponsors", "Show the people who sponsor Leaf", ["sponsor","sponsors"];
+    Browser: "browser", "Open Terminal Browser or WebKit", ["browser"];
+    Design: "design", "Create, inspect and review design canvases", ["design"];
+    Sim: "sim", "Open and drive iOS and Android simulators", ["sim", "simulator"];
+}
+
+use Feature::*;
+
+pub fn find(id: &str) -> Option<Feature> {
+    ALL.iter().copied().find(|f| f.id() == id)
+}
+
+pub fn command(name: &str) -> Option<Feature> {
+    ALL.iter().copied().find(|f| f.commands().contains(&name))
+}
+
+pub fn reserved(id: &str) -> bool {
+    find(id).is_some()
+        || command(id).is_some()
+        || matches!(
+            id,
+            "config"
+                | "ui"
+                | "open"
+                | "help"
+                | "rex"
+                | "plugin"
+                | "extension"
+                | "version"
+                | "upgrade"
+                | "update"
+                | "core"
+                | "standard"
+                | "custom"
+        )
+}
+
+impl Feature {
+    pub fn opens_files(self) -> bool {
+        self.open_example().is_some()
+    }
+
+    pub fn open_example(self) -> Option<&'static str> {
+        Some(match self {
+            Reader => "book.pdf",
+            Web => "https://example.org/article",
+            Pictures => "picture.png",
+            Office => "report.docx",
+            Sheets => "workbook.xlsx",
+            Sqlite => "data.sqlite",
+            Postgres => "--database-url",
+            Models => "--model scene.glb",
+            Audio => "song.mp3",
+            _ => return None,
+        })
+    }
+
+    pub fn provider(self) -> Feature {
+        match self {
+            Docs | Web | Pictures | Aloud | Translate => Reader,
+            _ => self,
+        }
+    }
+
+    pub fn supported(self) -> bool {
+        match self {
+            Sim => cfg!(target_os = "macos"),
+            Models => cfg!(any(target_os = "macos", target_os = "linux")),
+            _ => true,
+        }
+    }
+
+    pub fn linked(self) -> bool {
+        (linked().is_some() || cfg!(test)) && (self != Models || cfg!(feature = "models"))
+    }
+
+    pub fn enabled(self) -> bool {
+        extstore::local().is_ok_and(|state| state.enabled(self))
+    }
+
+    pub fn require(self) -> Result<(), String> {
+        if !self.supported() {
+            return Err(match self {
+                Sim => "`leaf sim` runs on macOS only. Open a session on a Mac host and run `leaf sim open` there.",
+                _ => "3D models need Linux or macOS 13 or later.",
+            }.into());
+        }
+        let state = extstore::local()?;
+        if !state.installed(self) {
+            let name = if self == Models {
+                "the 3D model viewer"
+            } else {
+                self.id()
+            };
+            return Err(format!(
+                "{name} isn't installed. Run `leaf extension install {}`.",
+                self.id()
+            ));
+        }
+        if !state.enabled(self) {
+            return Err(format!(
+                "{} is disabled. Run `leaf extension enable {}`.",
+                self.id(),
+                self.id()
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub fn target(name: &str) -> Feature {
+    if pg::recognizes(name) {
+        return Postgres;
+    }
+    if docs::recent_url(name).is_some() {
+        return Docs;
+    }
+    if is_url(name) {
+        return Web;
+    }
+    let path = Path::new(name);
+    if database::recognizes(path) {
+        return Sqlite;
+    }
+    file(path)
+}
+
+pub fn file(path: &Path) -> Feature {
+    if database::has_extension(path) {
+        return Sqlite;
+    }
+    if model::recognizes(path) {
+        return Models;
+    }
+    if audio::is_audio(path) {
+        return Audio;
+    }
+    if picture::is_picture(path) {
+        return Pictures;
+    }
+    match office::Kind::of(path) {
+        Some(office::Kind::Sheets) => Sheets,
+        Some(_) => Office,
+        None => Reader,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_extension_and_command_has_one_owner() {
+        for &feature in ALL {
+            assert_eq!(find(feature.id()), Some(feature));
+            assert!(reserved(feature.id()));
+            for cmd in feature.commands() {
+                assert_eq!(command(cmd), Some(feature));
+                assert!(reserved(cmd));
+            }
+        }
+        assert!(!reserved("clock"));
+    }
+
+    #[test]
+    fn the_most_specific_handler_wins_without_running_a_plugin() {
+        for (name, feature) in [
+            ("clock", Reader),
+            ("test.pdf", Reader),
+            ("./x.Mp3", Audio),
+            ("postgresql://localhost/db.mp3", Postgres),
+            ("https://example.org/test.obj", Web),
+            ("docs:https://example.org", Docs),
+            ("x.obj", Models),
+            ("x.docx", Office),
+            ("x.XLSX", Sheets),
+            ("./image.png", Pictures),
+            ("data.sqlite", Sqlite),
+        ] {
+            assert_eq!(target(name), feature, "{name}");
+        }
+        assert_eq!(command("whiteboard"), Some(Board));
+    }
+}

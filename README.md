@@ -44,6 +44,51 @@ On Windows, build from source in a Visual Studio developer prompt with the C++ w
 
 `leaf upgrade` updates in place (Homebrew installs are left to `brew upgrade`). Shell completions are in `completions/` (fish: `leaf.fish`, zsh: `_leaf`, nushell: `leaf.nu`, PowerShell: `leaf.ps1`).
 
+## Extensions
+
+New installs from the shell and PowerShell scripts use **Standard**. It comes with every built-in extension for your platform. Keep using `leaf book.pdf`, `leaf diff`, `leaf board`, `leaf git`, `leaf play` and the other commands as before. External tools, accounts and simulator models still need their usual setup.
+
+For **Reader** (text, code, Markdown, HTML, reStructuredText, PDF and EPUB) or **Custom** (start with no viewers), choose a profile when you install:
+
+```sh
+curl -fsSL https://leaf.dipxsy.app | LEAF_PROFILE=reader sh
+curl -fsSL https://leaf.dipxsy.app | LEAF_PROFILE=custom sh
+```
+
+In PowerShell set `$env:LEAF_PROFILE = "reader"` or `"custom"` before running the installer. Unset it with `Remove-Item Env:LEAF_PROFILE` afterwards. Run the installer as the person who uses Leaf, not with `sudo`. The extensions live in that user's data folder.
+
+```sh
+leaf extension manage             # search by name, author or status
+leaf extension list --installed   # local only, including disabled extensions
+leaf extension info board         # what it does and how to open it
+leaf extension disable board
+leaf extension enable board
+leaf extension remove models      # remove the 3D viewer, not your files
+leaf extension install models     # get it for this version of Leaf
+```
+
+In the manager, type to filter, use the arrows to move, `enter` to see actions and `esc` to go back. `ctrl+r` refreshes the catalog. Disabling an extension hides its commands and blocks new launches. It doesn't close an open view. Upgrades keep disabled and removed extensions that way. Some features share a program. For example, `docs`, `web`, `pictures`, `aloud` and `translate` can each use the reader program without enabling the others. Removing the last of them and `reader` removes that program.
+
+`leaf extension profile` prints the install type. `leaf extension profile reader`, `standard` or `custom` applies that preset to the installed built-ins. It doesn't download missing tools or remove files. For a modular install it also selects the archive used by `leaf upgrade`. Use `leaf extension install <id>` for an individual addition.
+
+Cargo, Homebrew, Nix, the portable archive and upgrades from older releases keep a single **linked** binary. You can disable its built-ins, but not delete their code individually. To switch to separate programs, use the installer with `LEAF_PROFILE=standard` in a folder you own, outside your package manager. Standard uses more disk space than the linked build because the programs include some of the same libraries.
+
+### Community extensions
+
+`leaf extension list` checks the signed catalog. Use `--offline` to read its last verified copy or `--json` for scripts. `leaf extension info clock` shows the author, source, supported platforms, checksum and settings. `leaf extension install clock` asks before downloading the program. **Community programs run as you, not in a sandbox.** Check the source first. A signature and checksum verify the listing and download, not what the program does.
+
+You can try the example from this checkout without a catalog on macOS or Linux with Python 3.9+ and time zone data:
+
+```sh
+leaf extension check ./extensions/community/clock
+leaf extension install ./extensions/community/clock
+leaf extension run clock --timezone Asia/Kolkata
+```
+
+`leaf extension run` opens a picker. `q` closes the view. `leaf clock` still opens a file named `clock`. `leaf extension update clock` checks for a listed release. For a local install, install the folder again instead. `leaf extension rollback clock` switches to the previous verified copy; `leaf extension remove clock` removes both copies and keeps your settings.
+
+To contribute a command, see [Writing an extension](extensions/README.md). A pull request adds a folder under `extensions/community/`. Publication makes it discoverable, not preinstalled. A build without a catalog verification key still supports local folders and built-ins.
+
 ## Reading
 
 See the [terminal document reader guide](https://leaf.dipxsy.app/terminal-document-reader) for a walkthrough of opening PDFs, Markdown and arXiv papers.
@@ -156,6 +201,19 @@ up. Paragraphs with inline equations and original-layout pages keep their own
 layout.
 
 ### Configuration
+
+Run `leaf config path` to find the one file shared by all extensions. Settings don't install, enable or run anything. For example:
+
+```toml
+[extensions.clock]
+timezone = "Asia/Kolkata"
+format = "24h"
+show_seconds = true
+```
+
+`leaf extension info clock` shows defaults. `leaf config check` checks installed extensions, including disabled ones, without starting them. An invalid `extensions.clock.format` stops Clock, not the reader. A table for an extension that isn't installed gets a warning and stays in the file.
+
+The built-in sections below still work. You can also put their settings in `[extensions.reader]`, `[extensions.diff]`, `[extensions.git]`, `[extensions.plan]`, `[extensions.board]`, `[extensions.translate]` or `[extensions.sim]` (for `[simulator]`). Don't set the same key in both places. Keep `[keys.*]` and `[[agents]]` as they are. Older versions of Leaf don't know `[extensions.*]`. Update them before sharing this config.
 
 Optional, at `$XDG_CONFIG_HOME/leaf/config.toml` (default `~/.config/leaf/config.toml`):
 
@@ -433,6 +491,8 @@ leaf rex install
 
 Adds Leaf to Rex's command palette (`cmd+shift+p`, or `ctrl+shift+p` on Windows): open documents, look up documentation with **Leaf: Open Docs…**, review diffs, browse PRs, pick an agent and control reading aloud. Remote sessions work too. On Windows the plugin goes in `%AppData%\rex`, beside Rex's `init.lua`.
 
+**Leaf: Manage Extensions…** opens the manager in a pane. **Leaf: Run Extension…** lets you pick an enabled community command. In a remote session both use Leaf, the installed programs and the configuration on the host. Install Leaf there first. These two actions never install Leaf or transfer a program from your computer.
+
 **In a session on a remote host,** **Open Browser** and **Open Simulator…** run on the host and show in your pane, since the terminal draws them. The simulator's host must be a Mac. Run `leaf sim install` for 3D phone models or use flat mode. **Open Simulator…** there lists no devices in the palette: leaf asks in the pane, by number, when the host has more than one simulator. Run `leaf sim open` on the host to do the same by hand. A client that isn't a Mac still offers **Open Simulator…** for such sessions. On a Windows client, **Ask Agent About Selection** is `shift+ctrl+a`; `ask_key` in `setup` changes it.
 
 **Markdown links.** Leaf includes the Leaf Links helper app for macOS 13 or later. Leaf prepares it during install or update, or on first use after a Homebrew or Cargo install. Run `leaf rex links on` to make it the default Markdown app and open Markdown paths you `cmd`-click in Rex beside the focused pane in the current local session. The next successful preview replaces the previous one. macOS may ask for permission to let Leaf Links read the active Rex session. Files open in the previous Markdown app when Rex isn't in front or Leaf can't open a preview. `leaf rex links off` restores the previous default if Leaf Links is still the default. With `[links] placement = "floating"` in the configuration, the preview opens in a floating pane over the window and takes the focus. `q` closes it, and Rex's **Float Pane** (`alt+cmd+enter`) docks it into the layout.
@@ -518,7 +578,10 @@ Add `-- leaf palette state: idle` at the top of your Rex `init.lua` if you alrea
 ```sh
 cargo test
 cargo clippy
+cargo test --locked --features packages --test extensions
 ```
+
+See [Building and publishing extensions](extensions/README.md#building-leaf) for the separate programs, release checks and catalog signing setup.
 
 To compare two release binaries on Linux, run this from the repository root with Python 3:
 

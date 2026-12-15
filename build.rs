@@ -26,7 +26,7 @@ struct Helper {
     what: &'static str,
 }
 
-const HELPERS: [Helper; 5] = [
+const HELPERS: &[Helper] = &[
     Helper {
         name: "leaf-webkit-host",
         sources: &[
@@ -54,6 +54,7 @@ const HELPERS: [Helper; 5] = [
         library: true,
         what: "the iOS Simulator helper",
     },
+    #[cfg(feature = "models")]
     Helper {
         name: "leaf-model-host",
         sources: &[
@@ -80,6 +81,10 @@ const HELPERS: [Helper; 5] = [
 ];
 
 fn main() {
+    println!(
+        "cargo:rustc-env=LEAF_TARGET={}",
+        env::var("TARGET").expect("Cargo sets TARGET")
+    );
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
     // The lexers, the scripts and the native helpers don't depend on each
     // other, so they're built at once: one after another, the Swift helpers
@@ -128,7 +133,7 @@ fn pack_helper(out: &Path, name: &str) {
 }
 
 fn native_helpers(out: &Path) {
-    for helper in &HELPERS {
+    for helper in HELPERS {
         for source in helper.sources {
             println!("cargo:rerun-if-changed={source}");
         }

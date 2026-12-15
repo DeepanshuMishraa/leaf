@@ -34,6 +34,9 @@ pub enum Entry {
 }
 
 fn readable(path: &Path) -> bool {
+    if !crate::builtin::file(path).enabled() {
+        return false;
+    }
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| READABLE.iter().any(|r| e.eq_ignore_ascii_case(r)))
@@ -139,6 +142,9 @@ impl Picker {
     fn entries(&self) -> Vec<(String, Vec<Entry>)> {
         let field = self.typed.text();
         if is_link(&field) {
+            if !crate::builtin::target(field.trim()).enabled() {
+                return Vec::new();
+            }
             return vec![(String::new(), vec![Entry::Link(field.trim().to_owned())])];
         }
         let (dir, filter) = split(&field);
@@ -153,6 +159,7 @@ impl Picker {
                 .recent
                 .iter()
                 .filter(|(key, _)| is_link(key) || Path::new(key).is_file())
+                .filter(|(key, _)| crate::builtin::target(key).enabled())
                 .filter_map(|(target, percent)| {
                     let name = target.rsplit('/').next().unwrap_or(target);
                     let rank = score(name, typed)?;

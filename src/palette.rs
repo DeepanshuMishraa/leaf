@@ -65,6 +65,7 @@ pub fn documents(path: &str, recent: Option<&[(String, usize)]>) -> Result<Listi
         ));
     };
     if !dir.is_dir() {
+        crate::builtin::target(&shown_dir).require()?;
         return Ok(Listing::Document { target: shown_dir });
     }
     let mut items = Vec::new();
@@ -77,7 +78,9 @@ pub fn documents(path: &str, recent: Option<&[(String, usize)]>) -> Result<Listi
         // on Windows. The folder's rows don't, so a file would show twice.
         #[cfg(windows)]
         let target = &plain(target.into()).to_string_lossy().into_owned();
-        if !picker::is_link(target) && !Path::new(target).is_file() {
+        if (!picker::is_link(target) && !Path::new(target).is_file())
+            || !crate::builtin::target(target).enabled()
+        {
             continue;
         }
         listed.insert(target.clone());

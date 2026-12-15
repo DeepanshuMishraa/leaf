@@ -21,6 +21,36 @@ def "nu-complete leaf skills" [] {
   [leaf leaf-plan leaf-review]
 }
 
+def "nu-complete leaf extensions" [scope: string] {
+  try {
+    ^leaf extension list $scope --json | complete | get stdout | from json
+    | where id =~ '^[a-z0-9][-a-z0-9_.]*$'
+  } catch { [] }
+}
+
+def "nu-complete leaf installed" [] {
+  nu-complete leaf extensions '--installed' | get id
+}
+
+def "nu-complete leaf available" [] {
+  nu-complete leaf extensions '--offline' | get id
+}
+
+def "nu-complete leaf install" [] {
+  let ids = nu-complete leaf extensions '--offline' | where kind != builtin or status == available | get id
+  {completions: $ids, fallback: true}
+}
+
+def "nu-complete leaf run" [] {
+  nu-complete leaf extensions '--installed'
+  | where installed and enabled and kind == community
+  | get id
+}
+
+def "nu-complete leaf profiles" [] {
+  [standard reader custom]
+}
+
 def "nu-complete leaf voices" [] {
   [
     en-US-EmmaMultilingualNeural en-US-AriaNeural en-US-GuyNeural
@@ -28,11 +58,15 @@ def "nu-complete leaf voices" [] {
   ]
 }
 
-# Read PDFs, office files, markdown, HTML, pictures and web articles in the terminal
-export extern "leaf" [
-  ...documents: path         # Documents or links to open
-  --help(-h)                 # Show usage
-]
+# Nushell won't let leaf.nu declare an export with the same name as the module.
+module leaf-root {
+  # Read PDFs, office files, markdown, HTML, pictures and web articles in the terminal
+  export extern "leaf" [
+    ...documents: path       # Documents or links to open
+    --help(-h)               # Show usage
+  ]
+}
+export use leaf-root *
 
 # Read a PDF, office file, markdown file, HTML page, text file or web page
 export extern "leaf open" [
@@ -106,6 +140,61 @@ export extern "leaf agent setup" [
 # Print one skill for agents that take a file
 export extern "leaf agent skill" [
   name?: string@"nu-complete leaf skills"
+]
+
+# Manage built-in and community extensions
+export extern "leaf extension" []
+
+export extern "leaf extension manage" []
+
+export extern "leaf extension list" [
+  --installed                # Only installed extensions
+  --json                     # Machine-readable JSON
+  --offline                  # Use only local data
+]
+
+export extern "leaf extension info" [
+  id: string@"nu-complete leaf available"
+  --offline
+]
+
+export extern "leaf extension install" [
+  source: directory@"nu-complete leaf install" # Extension ID or local directory
+  --yes                      # Install without prompting
+]
+
+export extern "leaf extension run" [
+  id?: string@"nu-complete leaf run"
+  ...args: string
+]
+
+export extern "leaf extension disable" [
+  id: string@"nu-complete leaf installed"
+]
+
+export extern "leaf extension enable" [
+  id: string@"nu-complete leaf installed"
+]
+
+export extern "leaf extension remove" [
+  id: string@"nu-complete leaf installed"
+]
+
+export extern "leaf extension update" [
+  id: string@"nu-complete leaf installed"
+  --yes                      # Update without prompting
+]
+
+export extern "leaf extension rollback" [
+  id: string@"nu-complete leaf installed"
+]
+
+export extern "leaf extension profile" [
+  profile?: string@"nu-complete leaf profiles"
+]
+
+export extern "leaf extension check" [
+  directory: directory
 ]
 
 # Open Terminal Browser in this pane

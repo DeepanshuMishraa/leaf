@@ -1,7 +1,7 @@
 //! `leaf upgrade`: replaces this binary with the newest GitHub release.
 //!
-//! The release workflow (`.github/workflows/release.yml`) publishes one
-//! `leaf-<target>.tar.gz` per platform, each beside a `.sha256` file. Asset
+//! The release workflow publishes a portable archive and three profiles
+//! per platform, each beside a `.sha256` file. Asset
 //! names carry no version, and the newest version is read from where
 //! `releases/latest` redirects, so no GitHub API call (or its rate limit) is
 //! involved. The download is checked against its checksum and run once before
@@ -20,7 +20,7 @@ use crate::spinner;
 const REPO: &str = "DeepanshuMishraa/leaf";
 const USER_AGENT: &str = concat!("leaf/", env!("CARGO_PKG_VERSION"));
 /// A release archive larger than this is refused rather than held in memory.
-const MAX_ARCHIVE: u64 = 256 * 1024 * 1024;
+const MAX_ARCHIVE: u64 = 512 * 1024 * 1024;
 
 /// The release target this binary was built for, as the workflow names its archive.
 pub const TARGET: Option<&str> = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
@@ -116,6 +116,8 @@ pub enum UpgradeFailed {
         "Couldn't unpack the downloaded archive ({0}). Nothing was changed; run leaf upgrade again."
     )]
     Unpack(String),
+    #[error("Couldn't prepare the extensions ({0}). The current leaf is unchanged.")]
+    Extensions(String),
     #[error(
         "The downloaded leaf {version} didn't run here ({cause}), so it wasn't installed. The current leaf is unchanged."
     )]
@@ -194,8 +196,9 @@ pub fn run(check_only: bool) -> Result<Outcome, UpgradeFailed> {
     }
     // Found first, so an unwritable install fails before anything is downloaded.
     let exe = installed_path()?;
-    let base =
-        format!("https://github.com/{REPO}/releases/download/v{newest}/leaf-{target}.tar.gz");
+    let profile = profile()?;
+    let archive_name = archive_name(target, profile);
+    let base = format!("https://github.com/{REPO}/releases/download/v{newest}/{archive_name}");
     let archive = spinner::step(&format!("Downloading leaf {newest}"), |spinner| {
         download(&base, |got, total| {
             spinner.detail(match total {
@@ -223,7 +226,7 @@ pub fn run(check_only: bool) -> Result<Outcome, UpgradeFailed> {
         Ok(())
     })?;
     spinner::step(&format!("Installing to {}", exe.display()), |_| {
-        install(&archive, &exe, newest)
+        install_profile(&archive, &exe, newest, profile)
     })?;
     if !Command::new(&exe)
         .arg("version")
@@ -311,7 +314,7 @@ fn checksum_of(text: &str) -> Option<String> {
     (digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())).then_some(digest)
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -347,30 +350,59 @@ fn is_homebrew(exe: &Path) -> bool {
         .any(|pair| pair[0] == "Cellar" && pair[1] == "leaf")
 }
 
-/// Unpacks `archive`, runs the leaf in it, and renames it over `exe`.
-fn install(archive: &[u8], exe: &Path, version: Version) -> Result<(), UpgradeFailed> {
-    let work = std::env::temp_dir().join(format!("leaf-upgrade-{}", std::process::id()));
-    let result = unpack_and_swap(archive, exe, version, &work);
-    let _ = std::fs::remove_dir_all(&work);
-    result
+fn profile() -> Result<&'static str, UpgradeFailed> {
+    if crate::builtin::linked().is_some() {
+        return Ok("linked");
+    }
+    if std::env::var_os("SUDO_USER").is_some() {
+        return Err(UpgradeFailed::Extensions(
+            "run `leaf upgrade` as the owner of the extension directory, without sudo".into(),
+        ));
+    }
+    Ok(crate::extstore::local()
+        .map_err(UpgradeFailed::Extensions)?
+        .profile())
 }
 
-fn unpack_and_swap(
+fn archive_name(target: &str, profile: &str) -> String {
+    let prefix = match profile {
+        "standard" => "leaf-standard",
+        "reader" => "leaf-reader",
+        "custom" => "leaf-core",
+        _ => "leaf",
+    };
+    format!("{prefix}-{target}.tar.gz")
+}
+
+#[cfg(test)]
+fn install(archive: &[u8], exe: &Path, version: Version) -> Result<(), UpgradeFailed> {
+    install_profile(archive, exe, version, "linked")
+}
+
+fn install_profile(
     archive: &[u8],
     exe: &Path,
     version: Version,
-    work: &Path,
+    profile: &str,
 ) -> Result<(), UpgradeFailed> {
     let unpack = |e: std::io::Error| UpgradeFailed::Unpack(e.to_string());
-    let _ = std::fs::remove_dir_all(work);
-    std::fs::create_dir_all(work).map_err(unpack)?;
+    let dir = exe.parent().unwrap_or(Path::new("."));
+    let replace = |cause: String| UpgradeFailed::Replace {
+        path: exe.to_owned(),
+        cause,
+    };
+    let folder = tempfile::Builder::new()
+        .prefix(".leaf-upgrade-")
+        .tempdir_in(dir)
+        .map_err(|e| replace(e.to_string()))?;
+    let work = folder.path().canonicalize().map_err(unpack)?;
     let tarball = work.join("leaf.tar.gz");
     std::fs::write(&tarball, archive).map_err(unpack)?;
     let output = Command::new("tar")
         .arg("-xzf")
         .arg(&tarball)
         .arg("-C")
-        .arg(work)
+        .arg(&work)
         .stdin(Stdio::null())
         .output()
         .map_err(|e| UpgradeFailed::Unpack(format!("tar didn't run: {e}")))?;
@@ -379,27 +411,33 @@ fn unpack_and_swap(
             String::from_utf8_lossy(&output.stderr).trim().to_owned(),
         ));
     }
-    let unpacked = work.join("leaf");
-    if !unpacked.is_file() {
+    let staged = work.join("leaf");
+    if !staged.symlink_metadata().is_ok_and(|m| m.is_file()) {
         return Err(UpgradeFailed::Unpack(
             "the archive has no leaf binary".to_owned(),
         ));
     }
 
-    // Staged next to the binary, so the swap is a rename within one folder.
-    let dir = exe.parent().unwrap_or(Path::new("."));
-    let staged = dir.join(format!(".leaf-upgrade-{}", std::process::id()));
-    let replace = |cause: String| UpgradeFailed::Replace {
-        path: exe.to_owned(),
-        cause,
-    };
-    std::fs::copy(&unpacked, &staged).map_err(|e| replace(e.to_string()))?;
-    let swapped = prepare(&staged, version)
-        .and_then(|()| std::fs::rename(&staged, exe).map_err(|e| replace(e.to_string())));
-    if swapped.is_err() {
-        let _ = std::fs::remove_file(&staged);
+    prepare(&staged, version)?;
+    if profile != "linked" {
+        let extensions = work.join("extensions");
+        if profile == "custom" {
+            std::fs::create_dir(&extensions).map_err(unpack)?;
+        }
+        let output = Command::new(&staged)
+            .args(["extension", "provision"])
+            .arg(&extensions)
+            .arg(profile)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| UpgradeFailed::Extensions(e.to_string()))?;
+        if !output.status.success() {
+            return Err(UpgradeFailed::Extensions(
+                String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            ));
+        }
     }
-    swapped
+    std::fs::rename(&staged, exe).map_err(|e| replace(e.to_string()))
 }
 
 /// Makes the staged binary executable and runs it, so one that can't run
@@ -431,6 +469,51 @@ fn prepare(staged: &Path, version: Version) -> Result<(), UpgradeFailed> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upgrades_stay_on_the_installed_release_line() {
+        for (profile, file) in [
+            ("linked", "leaf-target.tar.gz"),
+            ("standard", "leaf-standard-target.tar.gz"),
+            ("reader", "leaf-reader-target.tar.gz"),
+            ("custom", "leaf-core-target.tar.gz"),
+        ] {
+            assert_eq!(archive_name("target", profile), file);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_provider_install_leaves_the_old_host_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old");
+        std::fs::write(&old, "old host").unwrap();
+        let src = dir.path().join("src");
+        std::fs::create_dir_all(src.join("extensions")).unwrap();
+        std::fs::write(src.join("leaf"),"#!/bin/sh\nif [ \"$1\" = version ]; then echo leaf 9.9.9; exit; fi\n[ \"$1 $2 $4\" = 'extension provision reader' ] && [ -f \"$3/reader\" ]\n").unwrap();
+        let archive = || {
+            let out = Command::new("tar")
+                .args(["-czf", "-", "-C"])
+                .arg(&src)
+                .args(["leaf", "extensions"])
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            out.stdout
+        };
+        let version = Version::parse("9.9.9").unwrap();
+        assert!(matches!(
+            install_profile(&archive(), &old, version, "reader"),
+            Err(UpgradeFailed::Extensions(_))
+        ));
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "old host");
+        std::fs::write(src.join("extensions/reader"), "reader").unwrap();
+        install_profile(&archive(), &old, version, "reader").unwrap();
+        assert_eq!(
+            std::fs::read(&old).unwrap(),
+            std::fs::read(src.join("leaf")).unwrap()
+        );
+    }
 
     #[test]
     fn versions_parse_and_order() {

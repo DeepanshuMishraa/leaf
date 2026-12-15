@@ -14,6 +14,7 @@ Register-ArgumentCompleter -Native -CommandName leaf -ScriptBlock {
         'plan'       = 'Review a plan block by block and send a verdict'
         'review'     = 'Review changes file by file and send a verdict'
         'agent'      = 'Set up agents, skills and plan review hooks'
+        'extension'  = 'Manage built-in and community extensions'
         'browser'    = 'Open Terminal Browser in this pane'
         'board'      = 'Draw on a whiteboard with the agent'
         'whiteboard' = 'Draw on a whiteboard with the agent'
@@ -86,7 +87,7 @@ Register-ArgumentCompleter -Native -CommandName leaf -ScriptBlock {
     $sub = if ($words.Count -gt 1) { $words[1] } else { $null }
     $prev = $words[-1]
     # The words after the subcommand, so `leaf agent setup` sees `setup`.
-    $rest = if ($words.Count -gt 2) { @($words[2..($words.Count - 1)]) } else { @() }
+    $rest = @($words | Select-Object -Skip 2)
 
     $result = { param($text, $tip) [System.Management.Automation.CompletionResult]::new($text, $text, 'ParameterValue', $tip) }
     $matching = { param($items) $items | Where-Object { $_ -like "$wordToComplete*" } }
@@ -94,6 +95,48 @@ Register-ArgumentCompleter -Native -CommandName leaf -ScriptBlock {
     if ($null -eq $sub) {
         foreach ($name in $commands.Keys) {
             if ($name -like "$wordToComplete*") { & $result $name $commands[$name] }
+        }
+        return
+    }
+
+    if ($sub -eq 'extension') {
+        if ($rest.Count -eq 0) {
+            & $matching @('list', 'info', 'install', 'run', 'disable', 'enable', 'remove', 'update', 'rollback', 'profile', 'check', 'manage') |
+                ForEach-Object { & $result $_ 'Extension command' }
+            return
+        }
+        $action = $rest[0]
+        if ($action -eq 'list' -or $wordToComplete -like '-*') {
+            $options = switch ($action) {
+                'list' { '--installed', '--json', '--offline' }
+                'info' { '--offline' }
+                { $_ -in 'install', 'update' } { '--yes' }
+            }
+            & $matching $options | ForEach-Object {
+                [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterName', "Extension $action")
+            }
+            return
+        }
+        if ($rest.Count -ne 1) { return }
+        if ($action -eq 'profile') {
+            & $matching @('standard', 'reader', 'custom') | ForEach-Object { & $result $_ 'Extension profile' }
+            return
+        }
+        if ($action -in 'install', 'check') {
+            [System.Management.Automation.CompletionCompleters]::CompleteFilename($wordToComplete) |
+                Where-Object { $_.ResultType -eq 'ProviderContainer' }
+        }
+        if ($action -notin 'info', 'install', 'run', 'disable', 'enable', 'remove', 'update', 'rollback') { return }
+        $scope = if ($action -in 'install', 'info') { '--offline' } else { '--installed' }
+        try {
+            $items = leaf extension list $scope --json 2>$null | ConvertFrom-Json -ErrorAction Stop
+        } catch { return }
+        foreach ($item in $items) {
+            if ($action -eq 'install' -and $item.kind -eq 'builtin' -and $item.status -ne 'available') { continue }
+            if ($action -eq 'run' -and ($item.kind -ne 'community' -or !$item.enabled -or !$item.installed)) { continue }
+            if ($item.id -cmatch '^[a-z0-9][-a-z0-9_.]*$' -and $item.id -like "$wordToComplete*") {
+                & $result $item.id 'Extension'
+            }
         }
         return
     }

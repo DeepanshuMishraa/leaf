@@ -272,12 +272,18 @@ pub fn state() -> String {
     } else {
         ""
     };
-    let simulator = if crate::config::load().is_ok_and(|config| config.simulator.enabled) {
+    let simulator = if crate::Feature::Sim.enabled()
+        && crate::config::load_for(crate::Feature::Sim).is_ok_and(|config| config.simulator.enabled)
+    {
         " simulator"
     } else {
         ""
     };
-    format!("{open} {}{bar}{simulator}", ui.as_str())
+    let extensions = crate::extension::palette_revision();
+    format!(
+        "{open} {}{bar}{simulator} extensions:{extensions}",
+        ui.as_str()
+    )
 }
 
 fn inside_rex() -> bool {

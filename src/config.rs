@@ -54,6 +54,7 @@ pub const DEFAULT_MAX_IMAGE_ROWS: u16 = 28;
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    pub extensions: std::collections::BTreeMap<String, toml::Value>,
     pub reader: ReaderConfig,
     pub diff: DiffConfig,
     pub outline: OutlineConfig,
@@ -507,19 +508,24 @@ pub fn enable_simulator() -> Result<PathBuf, (PathBuf, io::Error)> {
 
 /// Whether `text` parses as TOML with `simulator.enabled` true.
 fn simulator_enabled_in(text: &str) -> bool {
-    text.parse::<toml::Table>().is_ok_and(|table| {
-        table
-            .get("simulator")
-            .and_then(|simulator| simulator.get("enabled"))
-            .and_then(toml::Value::as_bool)
-            == Some(true)
-    })
+    parse(text, |id| id == "sim").is_ok_and(|config| config.simulator.enabled)
 }
 
 /// `text` with `enabled = true` in its `[simulator]` table: an `enabled`
 /// line there is replaced, else a top-level `simulator.enabled` line, else
 /// one is added to the table, else the table is appended.
 fn with_simulator_enabled(text: &str) -> String {
+    let section = if text.parse::<toml::Table>().ok().is_some_and(|root| {
+        root.get("extensions").and_then(|v| v.get("sim")).is_some()
+            && root
+                .get("simulator")
+                .and_then(|v| v.get("enabled"))
+                .is_none()
+    }) {
+        "extensions.sim"
+    } else {
+        "simulator"
+    };
     let lines: Vec<&str> = text.lines().collect();
     let header = |line: &str| line.trim().starts_with('[');
     // `simulator.enabled = …` before any table: a [simulator] table added
@@ -531,19 +537,19 @@ fn with_simulator_enabled(text: &str) -> String {
     let dotted = |line: &str| {
         line.split('=').next().is_some_and(|key| {
             let parts: Vec<&str> = key.split('.').map(|part| unquoted(part.trim())).collect();
-            parts == ["simulator", "enabled"]
+            parts.join(".") == format!("{section}.enabled")
         })
     };
     if let Some(index) = (0..top).find(|&index| dotted(lines[index])) {
         let mut out: Vec<String> = lines.iter().map(|line| (*line).to_owned()).collect();
-        out[index] = "simulator.enabled = true".into();
+        out[index] = format!("{section}.enabled = true");
         let mut joined = out.join("\n");
         joined.push('\n');
         return joined;
     }
     let Some(start) = lines
         .iter()
-        .position(|line| table_name(line).as_deref() == Some("simulator"))
+        .position(|line| table_name(line).as_deref() == Some(section))
     else {
         let mut out = text.to_owned();
         if !out.is_empty() && !out.ends_with('\n') {
@@ -552,7 +558,7 @@ fn with_simulator_enabled(text: &str) -> String {
         if !out.is_empty() {
             out.push('\n');
         }
-        out.push_str("[simulator]\nenabled = true\n");
+        out.push_str(&format!("[{section}]\nenabled = true\n"));
         return out;
     };
     let end = lines[start + 1..]
@@ -596,6 +602,19 @@ fn unquoted(name: &str) -> &str {
 }
 
 pub fn load() -> Result<Config, ConfigFailed> {
+    read(|_| false)
+}
+
+pub fn load_for(feature: crate::Feature) -> Result<Config, ConfigFailed> {
+    read(|id| {
+        id == feature.id()
+            || (feature == crate::Feature::Reader
+                && id == "translate"
+                && crate::Feature::Translate.enabled())
+    })
+}
+
+fn read(include: impl Fn(&str) -> bool) -> Result<Config, ConfigFailed> {
     let Some(path) = default_path() else {
         return Ok(Config::default());
     };
@@ -608,7 +627,7 @@ pub fn load() -> Result<Config, ConfigFailed> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Config::default()),
         Err(error) => return Err(failed(error.to_string())),
     };
-    let config: Config = toml::from_str(&text).map_err(|error| failed(error.to_string()))?;
+    let config = parse(&text, include).map_err(failed)?;
     config.reader.check().map_err(failed)?;
     config.simulator.check().map_err(failed)?;
     config.translate_engine().map_err(failed)?;
@@ -624,6 +643,80 @@ pub fn load() -> Result<Config, ConfigFailed> {
     check_agents(&config.agents).map_err(failed)?;
     config.git.check().map_err(failed)?;
     Ok(config)
+}
+
+fn native_table(id: &str) -> Option<&str> {
+    match id {
+        "sim" => Some("simulator"),
+        "reader" | "board" | "diff" | "plan" | "git" | "translate" => Some(id),
+        _ => None,
+    }
+}
+
+fn parse(text: &str, include: impl Fn(&str) -> bool) -> Result<Config, String> {
+    let config: Config = toml::from_str(text).map_err(|e| e.to_string())?;
+    if !config
+        .extensions
+        .keys()
+        .any(|id| include(id) && native_table(id).is_some())
+    {
+        return Ok(config);
+    }
+    let mut root = text.parse::<toml::Table>().map_err(|e| e.to_string())?;
+    for (id, value) in &config.extensions {
+        if !include(id) {
+            continue;
+        }
+        let Some(table) = native_table(id) else {
+            continue;
+        };
+        let settings = value
+            .as_table()
+            .ok_or_else(|| format!("extensions.{id} must be a table"))?;
+        let legacy = root
+            .entry(table)
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+            .as_table_mut()
+            .ok_or_else(|| format!("{table} must be a table"))?;
+        for (key, value) in settings {
+            if legacy.insert(key.clone(), value.clone()).is_some() {
+                return Err(format!(
+                    "both {table}.{key} and extensions.{id}.{key} are set. Keep one definition."
+                ));
+            }
+        }
+    }
+    root.try_into().map_err(|e: toml::de::Error| e.to_string())
+}
+
+pub fn check() -> Result<(), String> {
+    let state = crate::extstore::local()?;
+    let config = read(|id| crate::builtin::find(id).is_some_and(|f| state.installed(f)))
+        .map_err(|e| e.to_string())?;
+    for (id, value) in &config.extensions {
+        if !crate::extmanifest::valid_id(id) || !value.is_table() {
+            return Err(format!(
+                "use an extension table such as [extensions.clock], not `extensions.{}`.",
+                id.escape_debug()
+            ));
+        }
+        if let Some(package) = state.packages.get(id) {
+            package.manifest.resolve(Some(value))?;
+        } else if let Some(feature) = crate::builtin::find(id)
+            && state.installed(feature)
+        {
+            if native_table(id).is_none() && value.as_table().is_some_and(|t| !t.is_empty()) {
+                return Err(format!(
+                    "extensions.{id} has no settings. Run `leaf extension info {id}`."
+                ));
+            }
+        } else {
+            eprintln!(
+                "leaf: {id} isn't installed. Settings under [extensions.{id}] are kept but not in use."
+            );
+        }
+    }
+    Ok(())
 }
 
 impl KeysConfig {
@@ -656,6 +749,36 @@ impl KeysConfig {
 #[cfg(test)]
 mod tests {
     use super::{Config, simulator_enabled_in, table_name, with_simulator_enabled};
+
+    #[test]
+    fn extension_settings_use_the_original_types_and_do_not_replace_legacy_values() {
+        let text = "[reader]\nmax_width=83\n[extensions.reader]\nmax_image_rows=19\n[extensions.diff]\nwrap=true\n[extensions.clock]\nformat='12h'\n";
+        let config = super::parse(text, |_| true).unwrap();
+        assert_eq!(config.reader.max_width, 83);
+        assert_eq!(config.reader.max_image_rows, 19);
+        assert!(config.diff.wrap);
+        assert_eq!(config.extensions["clock"]["format"].as_str(), Some("12h"));
+        assert!(
+            super::parse(&text.replace("max_image_rows", "max_width"), |_| true)
+                .unwrap_err()
+                .contains("extensions.reader.max_width")
+        );
+        let bad = "[extensions.board]\nforeground=7";
+        assert!(super::parse(bad, |_| true).is_err());
+        assert!(super::parse(bad, |id| id == "reader").is_ok());
+    }
+
+    #[test]
+    fn simulator_setup_respects_its_extension_namespace() {
+        for before in [
+            "[extensions.sim]\nenabled = false\nflat = true\n",
+            "extensions.sim.enabled = false\n",
+        ] {
+            let after = with_simulator_enabled(before);
+            assert_eq!(after, before.replace("false", "true"));
+            assert!(simulator_enabled_in(&after));
+        }
+    }
 
     #[test]
     fn git_commands_need_a_name_a_command_and_a_real_key() {
