@@ -17,7 +17,7 @@ use crossterm::event::{
 use crossterm::execute;
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate, SetTitle, WindowSize};
 use dither_ratatui::dither_core::Field;
-use image::{DynamicImage, RgbaImage};
+use image::{DynamicImage, GenericImageView, RgbaImage};
 use ratatui::Frame;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Alignment, Rect, Size};
@@ -2618,8 +2618,7 @@ impl App {
                     let y0 = pixel_at(h, from, figure.rows);
                     let y1 = pixel_at(h, to, figure.rows).max(y0 + 1);
                     let slice =
-                        image::imageops::crop_imm(pixels.as_ref(), x0, y0, x1 - x0, y1 - y0)
-                            .to_image();
+                        image::imageops::crop_imm(pixels.as_ref(), x0, y0, x1 - x0, y1 - y0);
                     // Protocols never scale an image up, so it's sized to fill its cells first.
                     let (cell_width, cell_height) = self.image_cell();
                     let (box_w, box_h) = (
@@ -2648,11 +2647,11 @@ impl App {
                             ((slice.height() as f32 * scale) as u32).max(1),
                         )
                     };
-                    let slice = if fitted == slice.dimensions() {
-                        slice
+                    let slice = if fitted == (slice.width(), slice.height()) {
+                        slice.to_image()
                     } else {
                         image::imageops::resize(
-                            &slice,
+                            &*slice,
                             fitted.0,
                             fitted.1,
                             image::imageops::FilterType::Triangle,

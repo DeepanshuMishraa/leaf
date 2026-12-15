@@ -853,7 +853,7 @@ fn fetch(url: &str, presigned: Option<String>, video: bool, budget: &Arc<AtomicU
     match &slot {
         Slot::Video(pixels) => {
             let mut png = Vec::new();
-            if image::DynamicImage::ImageRgba8(pixels.clone())
+            if pixels
                 .write_to(&mut io::Cursor::new(&mut png), image::ImageFormat::Png)
                 .is_ok()
             {
@@ -1070,11 +1070,25 @@ fn animation(bytes: &[u8], budget: &Arc<AtomicUsize>) -> Option<Animation> {
 /// its own size.
 pub(crate) fn decode(bytes: &[u8]) -> Option<RgbaImage> {
     if let Some(image) = oriented(bytes) {
-        return Some(image.to_rgba8());
+        return Some(image.into_rgba8());
     }
     let tree = svg(bytes)?;
     let size = tree.size();
     draw_svg(&tree, size.width().min(MAX_SVG_SIDE).ceil() as u32)
+}
+
+pub(crate) fn fit_width(pixels: RgbaImage, width: u32) -> RgbaImage {
+    let width = width.max(1);
+    if pixels.width() <= width {
+        return pixels;
+    }
+    let height = (pixels.height() as u64 * width as u64 / pixels.width() as u64).max(1) as u32;
+    image::imageops::resize(
+        &pixels,
+        width,
+        height,
+        image::imageops::FilterType::Triangle,
+    )
 }
 
 /// An SVG's drawing, or `None` when `bytes` aren't one.
@@ -1100,16 +1114,12 @@ pub(crate) fn draw_svg(tree: &usvg::Tree, width: u32) -> Option<RgbaImage> {
         tiny_skia::Transform::from_scale(scale, scale),
         &mut pixmap.as_mut(),
     );
-    let pixels = pixmap.pixels().iter().flat_map(|p| {
-        let c = p.demultiply();
-        [c.red(), c.green(), c.blue(), c.alpha()]
-    });
-    RgbaImage::from_raw(pixmap.width(), pixmap.height(), pixels.collect())
+    RgbaImage::from_raw(pixmap.width(), pixmap.height(), pixmap.take_demultiplied())
 }
 
 /// A raster image turned upright: a photo's EXIF orientation is a separate
 /// step the decoder leaves to the caller.
-fn oriented(bytes: &[u8]) -> Option<image::DynamicImage> {
+pub(crate) fn oriented(bytes: &[u8]) -> Option<image::DynamicImage> {
     use image::ImageDecoder;
     let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
@@ -1151,7 +1161,7 @@ fn poster(url: &str) -> Option<RgbaImage> {
             .ok()?;
         image::load_from_memory(&output.stdout)
             .ok()
-            .map(|image| image.to_rgba8())
+            .map(image::DynamicImage::into_rgba8)
     })
 }
 

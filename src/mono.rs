@@ -18,13 +18,16 @@ fn luminance(p: &Rgba<u8>) -> f32 {
 /// images (photos) treat their light parts as ink. Contrast is stretched so
 /// faint scans still read.
 pub fn paint(image: &RgbaImage, ink: Rgb) -> RgbaImage {
-    let levels: Vec<f32> = image.pixels().map(luminance).collect();
-    let min = levels.iter().copied().fold(1.0_f32, f32::min);
-    let max = levels.iter().copied().fold(0.0_f32, f32::max);
+    let (mut min, mut max, mut sum) = (1.0_f32, 0.0_f32, 0.0_f32);
+    for level in image.pixels().map(luminance) {
+        min = min.min(level);
+        max = max.max(level);
+        sum += level;
+    }
     let range = max - min;
-    let ink_is_dark = levels.iter().sum::<f32>() / levels.len().max(1) as f32 > 0.5;
+    let ink_is_dark = sum / image.pixels().len().max(1) as f32 > 0.5;
     let mut out = RgbaImage::new(image.width(), image.height());
-    for (pixel, level) in out.pixels_mut().zip(levels) {
+    for (pixel, level) in out.pixels_mut().zip(image.pixels().map(luminance)) {
         // A flat image is all paper.
         let amount = if range == 0.0 {
             0.0
@@ -49,6 +52,17 @@ mod tests {
         let painted = paint(&image, [10, 20, 30]);
         assert_eq!(painted.get_pixel(0, 0).0, [10, 20, 30, 255]);
         assert_eq!(painted.get_pixel(1, 0).0[3], 0);
+    }
+
+    #[test]
+    fn light_lines_on_dark_paper_keep_their_contrast() {
+        let mut image = RgbaImage::from_pixel(5, 1, Rgba([10, 10, 10, 255]));
+        image.put_pixel(2, 0, Rgba([110, 110, 110, 255]));
+        image.put_pixel(3, 0, Rgba([210, 210, 210, 255]));
+        let painted = paint(&image, [10, 20, 30]);
+        assert_eq!(painted.get_pixel(0, 0).0[3], 0);
+        assert_eq!(painted.get_pixel(2, 0).0, [10, 20, 30, 116]);
+        assert_eq!(painted.get_pixel(3, 0).0, [10, 20, 30, 255]);
     }
 
     #[test]

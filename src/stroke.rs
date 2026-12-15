@@ -311,11 +311,7 @@ pub fn paint_frame(extent: Extent, clip: Cells, cell: (u16, u16)) -> Option<Rgba
             None,
         );
     }
-    let pixels = pixmap.pixels().iter().flat_map(|p| {
-        let c = p.demultiply();
-        [c.red(), c.green(), c.blue(), c.alpha()]
-    });
-    RgbaImage::from_raw(pixmap.width(), pixmap.height(), pixels.collect())
+    RgbaImage::from_raw(pixmap.width(), pixmap.height(), pixmap.take_demultiplied())
 }
 
 impl Stroke {
@@ -524,11 +520,7 @@ impl Stroke {
                 None,
             );
         }
-        let pixels = pixmap.pixels().iter().flat_map(|p| {
-            let c = p.demultiply();
-            [c.red(), c.green(), c.blue(), c.alpha()]
-        });
-        RgbaImage::from_raw(pixmap.width(), pixmap.height(), pixels.collect())
+        RgbaImage::from_raw(pixmap.width(), pixmap.height(), pixmap.take_demultiplied())
     }
 
     /// The points as stored: little-endian `f32` pairs.

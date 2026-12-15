@@ -242,11 +242,7 @@ impl Diagram {
             tiny_skia::Transform::from_scale(scale, scale),
             &mut pixmap.as_mut(),
         );
-        let pixels = pixmap.pixels().iter().flat_map(|p| {
-            let c = p.demultiply();
-            [c.red(), c.green(), c.blue(), c.alpha()]
-        });
-        RgbaImage::from_raw(pixmap.width(), pixmap.height(), pixels.collect())
+        RgbaImage::from_raw(pixmap.width(), pixmap.height(), pixmap.take_demultiplied())
     }
 }
 

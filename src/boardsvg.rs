@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use image::RgbaImage;
+use rayon::prelude::*;
 use resvg::{tiny_skia, usvg};
 
 use crate::board::{Board, Dash, Element, Fill, FillStyle, Frame, LEADING, Pt, Shape};
@@ -599,45 +600,24 @@ pub fn rasterize(svg: &str) -> Option<RgbaImage> {
     let tree = usvg::Tree::from_str(svg, &options).ok()?;
     let size = tree.size().to_int_size();
     let (width, height) = (size.width(), size.height());
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as u32;
-    let band = height.div_ceil(cores.clamp(1, 16)).max(1);
-    let tops: Vec<u32> = (0..height).step_by(band as usize).collect();
-    let bands: Vec<Option<Vec<u8>>> = std::thread::scope(|scope| {
-        let tree = &tree;
-        let painting: Vec<_> = tops
-            .iter()
-            .map(|&top| {
-                scope.spawn(move || {
-                    let rows = band.min(height - top);
-                    let mut pixmap = tiny_skia::Pixmap::new(width, rows)?;
-                    resvg::render(
-                        tree,
-                        tiny_skia::Transform::from_translate(0.0, -(top as f32)),
-                        &mut pixmap.as_mut(),
-                    );
-                    Some(
-                        pixmap
-                            .pixels()
-                            .iter()
-                            .flat_map(|p| {
-                                let c = p.demultiply();
-                                [c.red(), c.green(), c.blue(), c.alpha()]
-                            })
-                            .collect(),
-                    )
-                })
-            })
-            .collect();
-        painting
-            .into_iter()
-            .map(|band| band.join().ok().flatten())
-            .collect()
-    });
-    let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
-    for band in bands {
-        pixels.extend(band?);
-    }
-    RgbaImage::from_raw(width, height, pixels)
+    let mut pixels = tiny_skia::Pixmap::new(width, height)?;
+    let stride = width as usize * 4;
+    let band = (height as usize).div_ceil(rayon::current_num_threads().clamp(1, 16));
+    pixels
+        .data_mut()
+        .par_chunks_mut(stride * band)
+        .enumerate()
+        .try_for_each(|(i, bytes)| {
+            let rows = (bytes.len() / stride) as u32;
+            let mut pixmap = tiny_skia::PixmapMut::from_bytes(bytes, width, rows)?;
+            resvg::render(
+                &tree,
+                tiny_skia::Transform::from_translate(0.0, -((i * band) as f32)),
+                &mut pixmap,
+            );
+            Some(())
+        })?;
+    RgbaImage::from_raw(width, height, pixels.take_demultiplied())
 }
 
 #[cfg(test)]
@@ -703,6 +683,17 @@ mod tests {
         assert_eq!(&inside.0[..3], &[0xe0, 0x31, 0x31], "solid fill");
         let paper = pixels.get_pixel(97, 3);
         assert_eq!(&paper.0[..3], &[255, 255, 255]);
+    }
+
+    #[test]
+    fn the_last_band_keeps_its_pixels_and_transparency() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="18" height="101">
+            <rect y="98" width="18" height="3" fill="red" opacity="0.5"/>
+        </svg>"#;
+        let image = rasterize(svg).unwrap();
+        assert_eq!(image.dimensions(), (18, 101));
+        assert_eq!(image.get_pixel(0, 97).0, [0; 4]);
+        assert_eq!(image.get_pixel(17, 100).0, [255, 0, 0, 128]);
     }
 
     #[test]
