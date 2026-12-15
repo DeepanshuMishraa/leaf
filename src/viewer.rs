@@ -4013,7 +4013,11 @@ impl App {
     fn outline_key(&mut self, key: &KeyEvent) -> bool {
         // Before the next draw: a jump earlier in this batch of keys must be seen by the next.
         self.sync_outline();
-        let Some((taken, ask)) = self.outline.as_mut().map(|open| open.key(key)) else {
+        let rows = match self.form() {
+            Some(OutlineForm::Window) => self.view_height + FOOTER_ROWS - 8,
+            _ => self.view_height.saturating_sub(2),
+        };
+        let Some((taken, ask)) = self.outline.as_mut().map(|open| open.key(key, rows)) else {
             return false;
         };
         match ask {
@@ -5186,6 +5190,25 @@ impl App {
             let (taken, width) = open.edge_mouse(mouse.kind, mouse.column, beside);
             if let Some(width) = width {
                 self.outline_columns = width;
+            }
+            if taken {
+                return;
+            }
+        }
+        // A click or a scroll on the sidebar moves the outline; a release is let
+        // through, so a drag begun in the text still ends.
+        if self.form() == Some(OutlineForm::Sidebar)
+            && mouse.column < self.beside
+            && mouse.row < self.view_height
+        {
+            let rows = self.view_height.saturating_sub(2);
+            let (taken, node) = self
+                .outline
+                .as_mut()
+                .map(|open| open.panel_mouse(mouse.kind, mouse.row, rows))
+                .unwrap_or((false, None));
+            if let Some(node) = node {
+                self.outline_go(node);
             }
             if taken {
                 return;
