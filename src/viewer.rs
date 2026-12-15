@@ -138,6 +138,7 @@ struct PageLayout {
     laid: Rc<Laid>,
     text: translate::PageText,
     source_images: Option<HashSet<String>>,
+    matches: Option<(Query, PageMatches)>,
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -488,25 +489,35 @@ struct Search {
     seek: Seek,
 }
 
+type PageMatches = Rc<Vec<(usize, usize)>>;
+
 /// Finds visible text and reports matches in the original page offsets.
 fn page_matches(query: &Query, laid: &Laid) -> Vec<(usize, usize)> {
     if laid.hidden_link_urls.is_empty() {
         return query.matches(&laid.text);
     }
 
-    let mut offsets = Vec::with_capacity(laid.text.len());
+    let mut text = Vec::with_capacity(laid.text.len());
     let mut start = 0;
     for hidden in &laid.hidden_link_urls {
-        offsets.extend(start..hidden.start);
+        text.extend_from_slice(&laid.text[start..hidden.start]);
         start = hidden.end;
     }
-    offsets.extend(start..laid.text.len());
-    let text: Vec<_> = offsets.iter().map(|&offset| laid.text[offset]).collect();
-    query
-        .matches(&text)
-        .into_iter()
-        .map(|(start, end)| (offsets[start], offsets[end - 1] + 1))
-        .collect()
+    text.extend_from_slice(&laid.text[start..]);
+    let mut found = query.matches(&text);
+    let mut hidden = laid.hidden_link_urls.iter().peekable();
+    let mut skipped = 0;
+    let mut original = |offset| {
+        while let Some(range) = hidden.next_if(|r| r.start <= offset + skipped) {
+            skipped += range.len();
+        }
+        offset + skipped
+    };
+    for (start, end) in &mut found {
+        *start = original(*start);
+        *end = original(*end - 1) + 1;
+    }
+    found
 }
 
 /// A place in a page's text.
@@ -661,7 +672,12 @@ impl Marks<'_> {
         {
             style = style.bg(h.hue.marker()).fg(MARK_INK);
         }
-        if self.found.iter().any(|&(start, end)| overlaps(start, end)) {
+        let i = self.found.partition_point(|&(_, end)| end <= source.start);
+        if self
+            .found
+            .get(i)
+            .is_some_and(|&(start, _)| start < source.end)
+        {
             let here = self
                 .here
                 .is_some_and(|m| m.page == page && overlaps(m.start, m.end));
@@ -1328,6 +1344,7 @@ impl App {
             laid,
             text,
             source_images,
+            matches: None,
         }
     }
 
@@ -1967,12 +1984,13 @@ impl App {
         if let Some(found) = found
             && let Some(mut search) = self.search.take()
         {
-            let laid = self.laid(found.page);
+            let matches = self.matches_for(found.page, &search.query);
             let near = match_anchor.map_or(found.start, |anchor| {
                 anchor.resolve(&self.laid[&found.page])
             });
-            search.seek = page_matches(&search.query, &laid)
-                .into_iter()
+            search.seek = matches
+                .iter()
+                .copied()
                 .min_by_key(|&(start, _)| start.abs_diff(near))
                 .map_or(Seek::Missing, |(start, end)| {
                     Seek::Found(Match {
@@ -2202,7 +2220,7 @@ impl App {
             };
             let marks = Marks {
                 selection,
-                found: found.get(&page).map_or(&[], Vec::as_slice),
+                found: found.get(&page).map_or(&[], |hits| hits.as_slice()),
                 here: self.found_here(),
                 said: self.narrator.said(),
             };
@@ -2321,8 +2339,22 @@ impl App {
         }
     }
 
+    fn matches_for(&mut self, page: usize, query: &Query) -> PageMatches {
+        if let Some((previous, found)) = self.laid.get(&page).and_then(|p| p.matches.as_ref())
+            && previous == query
+        {
+            return found.clone();
+        }
+        let laid = self.laid(page);
+        let found = Rc::new(page_matches(query, &laid));
+        if let Some(layout) = self.laid.get_mut(&page) {
+            layout.matches = Some((query.clone(), found.clone()));
+        }
+        found
+    }
+
     /// Every match of the search on the pages on screen.
-    fn matches_on(&mut self, screen: &[Option<ScreenRow>]) -> HashMap<usize, Vec<(usize, usize)>> {
+    fn matches_on(&mut self, screen: &[Option<ScreenRow>]) -> HashMap<usize, PageMatches> {
         let Some(query) = self.search.as_ref().map(|s| s.query.clone()) else {
             return HashMap::new();
         };
@@ -2330,7 +2362,7 @@ impl App {
         for page in screen.iter().flatten().map(|s| s.page) {
             found
                 .entry(page)
-                .or_insert_with(|| page_matches(&query, &self.laid(page)));
+                .or_insert_with(|| self.matches_for(page, &query));
         }
         found
     }
@@ -2382,6 +2414,8 @@ impl App {
         let font_line = laid.font_rows.get(&(row - prefix));
         let drawn = font_line.is_some() && self.kitty.is_some();
         let buf = f.buffer_mut();
+        let highlights = self.shown_highlights();
+        let right = column.right().min(buf.area.right());
         for seg in &line.segs {
             if drawn
                 && font_line
@@ -2389,18 +2423,41 @@ impl App {
             {
                 continue;
             }
+            let mut marks = marks;
+            if let Some(offset) = seg.offset
+                && !marks.found.is_empty()
+            {
+                let first = marks.found.partition_point(|&(_, end)| end <= offset);
+                let found = &marks.found[first..];
+                let limit = offset + seg.text.len();
+                marks.found = &found[..found.partition_point(|&(start, _)| start < limit)];
+            }
+            let marked = marks.selection.is_some()
+                || !marks.found.is_empty()
+                || marks.said.is_some()
+                || !highlights.is_empty();
             let mut x = column.x + seg.x;
             for (i, c) in seg.text.chars().enumerate() {
-                if x < column.right() {
-                    let style = marks.style(
+                if x >= right {
+                    break;
+                }
+                let style = if marked {
+                    marks.style(
                         seg.style,
-                        self.shown_highlights(),
+                        highlights,
                         page,
                         seg.offset.map(|o| o + i..o + i + 1),
-                    );
-                    buf.set_string(x, y, c.to_string(), style);
+                    )
+                } else {
+                    seg.style
+                };
+                if matches!(c, ' '..='~') {
+                    buf[(x, y)].set_char(c).set_style(style);
+                    x += 1;
+                } else {
+                    buf.set_string(x, y, c.encode_utf8(&mut [0; 4]), style);
+                    x += char_width(c);
                 }
-                x += char_width(c);
             }
         }
     }
@@ -2409,7 +2466,7 @@ impl App {
         &mut self,
         screen: &[Option<ScreenRow>],
         selection: Option<(TextPos, TextPos)>,
-        found: &HashMap<usize, Vec<(usize, usize)>>,
+        found: &HashMap<usize, PageMatches>,
         cuts: &[Rect],
     ) {
         if self.kitty.is_none() || self.column.width == 0 {
@@ -2439,7 +2496,7 @@ impl App {
             }
             let marks = Marks {
                 selection,
-                found: found.get(&page).map_or(&[], Vec::as_slice),
+                found: found.get(&page).map_or(&[], |hits| hits.as_slice()),
                 here,
                 said,
             };
@@ -4288,22 +4345,32 @@ impl App {
                 break Seek::Missing;
             }
             let page = direction.page(from.page, step, pages);
-            let keep = |start: usize| match direction {
-                Direction::Forward if step == 0 => start >= from.offset,
-                Direction::Forward if step == pages => start < from.offset,
-                Direction::Backward if step == 0 => start < from.offset,
-                Direction::Backward if step == pages => start >= from.offset,
-                _ => true,
-            };
-            let mut ranges = page_matches(&search.query, &self.laid(page))
-                .into_iter()
-                .filter(|&(start, _)| keep(start));
-            let hit = match direction {
-                Direction::Forward => ranges.next(),
-                Direction::Backward => ranges.next_back(),
-            };
-            if let Some((start, end)) = hit {
-                break Seek::Found(Match { page, start, end });
+            let cached = self.laid.contains_key(&page);
+            if cached
+                || self.translation != translate::Mode::Original
+                || self.doc.source.may_contain(page, &search.query)
+            {
+                let found = self.matches_for(page, &search.query);
+                let ranges = if step == 0 || step == pages {
+                    let cut = found.partition_point(|&(start, _)| start < from.offset);
+                    if (direction == Direction::Forward) == (step == 0) {
+                        &found[cut..]
+                    } else {
+                        &found[..cut]
+                    }
+                } else {
+                    found.as_slice()
+                };
+                let hit = match direction {
+                    Direction::Forward => ranges.first(),
+                    Direction::Backward => ranges.last(),
+                };
+                if let Some(&(start, end)) = hit {
+                    break Seek::Found(Match { page, start, end });
+                }
+                if !cached {
+                    self.laid.remove(&page);
+                }
             }
             step += 1;
             if started.elapsed() >= budget {
@@ -4734,8 +4801,12 @@ impl App {
         if self.picked.take().is_some() {
         } else if self.tool != Tool::Select {
             self.tool = Tool::Select;
-        } else if self.selection.take().is_none() && self.search.take().is_none() {
-            if self.narrator.active() {
+        } else if self.selection.take().is_none() {
+            if self.search.take().is_some() {
+                for page in self.laid.values_mut() {
+                    page.matches = None;
+                }
+            } else if self.narrator.active() {
                 self.narrator.stop();
             } else if self.translation != translate::Mode::Original {
                 self.set_translation(translate::Mode::Original);
@@ -6102,7 +6173,8 @@ impl App {
         };
         let mut ranges = Vec::new();
         for page in start.page..=end.page {
-            let text = self.laid(page).text.clone();
+            let laid = self.laid(page);
+            let text = &laid.text;
             let from = if page == start.page { start.offset } else { 0 }.min(text.len());
             let to = if page == end.page {
                 end.offset
@@ -9662,6 +9734,55 @@ mod tests {
             s.press(KeyCode::Char(c));
         }
         s.press(KeyCode::Enter)
+    }
+
+    #[test]
+    fn search_reuses_matches_until_the_query_or_page_changes() {
+        let mut s = Screen::new(
+            book(&["Hello hello there"]),
+            100,
+            20,
+            ViewerOptions::default(),
+        );
+        let query = Query::new("hello").unwrap();
+        search(&mut s, "hello");
+        let first = s.app.matches_for(0, &query);
+        assert_eq!(*first, [(0, 5), (6, 11)]);
+        s.press(KeyCode::Char('n'));
+        assert!(Rc::ptr_eq(&first, &s.app.matches_for(0, &query)));
+        s.app.laid.clear();
+        s.draw();
+        assert!(!Rc::ptr_eq(&first, &s.app.matches_for(0, &query)));
+        search(&mut s, "there");
+        assert_eq!(s.app.found_here().unwrap().start, 12);
+        s.press(KeyCode::Esc);
+        assert!(s.app.laid[&0].matches.is_none());
+    }
+
+    #[test]
+    fn search_skips_absent_code_pages_but_finds_folded_text_and_tabs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.log");
+        let text = ("x".repeat(600) + "\r\n").repeat(2000) + "What’s\tNext\n";
+        std::fs::write(&path, text).unwrap();
+        let doc = crate::text::open(&path).unwrap();
+        let mut s = Screen::new(doc, 120, 30, ViewerOptions::default());
+        search(&mut s, "what's next");
+        s.app.advance_search(Duration::from_secs(1));
+        let hit = s.app.found_here().unwrap();
+        assert_eq!((hit.page, hit.start, hit.end), (2, 0, 14));
+        assert!(!s.app.laid.contains_key(&1));
+    }
+
+    #[test]
+    fn hidden_urls_only_extend_matches_that_cross_them() {
+        let mut laid = Laid::default();
+        laid.text = "a123b45a67b".chars().collect();
+        laid.hidden_link_urls = vec![1..4, 5..7, 8..10];
+        let find = |word| page_matches(&Query::new(word).unwrap(), &laid);
+        assert_eq!(find("a"), [(0, 1), (7, 8)]);
+        assert_eq!(find("b"), [(4, 5), (10, 11)]);
+        assert_eq!(find("ab"), [(0, 5), (7, 11)]);
     }
 
     #[test]
