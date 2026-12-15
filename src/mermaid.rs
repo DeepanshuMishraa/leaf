@@ -4,11 +4,13 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::ops::Range;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, LazyLock, mpsc};
 use std::time::Duration;
 
 use image::RgbaImage;
+use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 use regex::Regex;
 use resvg::{tiny_skia, usvg};
 
@@ -22,7 +24,7 @@ const RUNTIMES: &[&str] = &["bun", "node"];
 /// Longest the runtime may take over a document's diagrams; Pele sets no time limit of its own.
 const DEADLINE: Duration = Duration::from_secs(10);
 /// Diagrams are drawn sharp at up to this many times the size Pele laid them out at.
-const MAX_SCALE: u32 = 4;
+pub const MAX_SCALE: u32 = 4;
 /// Families tried for Pele's `sans-serif`, the first one installed wins.
 const SANS: &[&str] = &[
     "Helvetica",
@@ -73,6 +75,30 @@ pub(crate) fn svg_options() -> usvg::Options<'static> {
         select(font, fonts)
     });
     options
+}
+
+/// Each fenced ```mermaid block in `markdown`: its byte range, fences
+/// included, and the diagram's source.
+pub fn blocks(markdown: &str) -> Vec<(Range<usize>, String)> {
+    let mut found = Vec::new();
+    let mut open: Option<(Range<usize>, String)> = None;
+    for (event, range) in Parser::new_ext(markdown, crate::render::MARKDOWN).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))
+                if info.split_whitespace().next() == Some("mermaid") =>
+            {
+                open = Some((range, String::new()))
+            }
+            Event::Text(text) => {
+                if let Some((_, source)) = &mut open {
+                    source.push_str(&text);
+                }
+            }
+            Event::End(TagEnd::CodeBlock) => found.extend(open.take()),
+            _ => {}
+        }
+    }
+    found
 }
 
 #[derive(Clone)]
@@ -239,12 +265,16 @@ impl Diagram {
         })
     }
 
+    /// The diagram's SVG in `ink` on `paper`, readable by anything that draws SVG.
+    pub fn themed_svg(&self, ink: Rgb, paper: Rgb) -> String {
+        resolve_vars(&self.svg, &palette(ink, paper))
+    }
+
     /// The diagram in `ink` on a transparent `paper`, at most `width` pixels wide.
     pub fn rasterize(&self, width: u32, ink: Rgb, paper: Rgb) -> Option<RgbaImage> {
         let width = width.min(self.size.0 * MAX_SCALE);
         let options = svg_options();
-        let tree =
-            usvg::Tree::from_str(&resolve_vars(&self.svg, &palette(ink, paper)), &options).ok()?;
+        let tree = usvg::Tree::from_str(&self.themed_svg(ink, paper), &options).ok()?;
         let scale = width.max(1) as f32 / tree.size().width();
         let height = (tree.size().height() * scale).ceil() as u32;
         let mut pixmap = tiny_skia::Pixmap::new(width.max(1), height.max(1))?;

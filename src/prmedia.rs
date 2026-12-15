@@ -501,9 +501,15 @@ impl Gallery {
         Gallery::new(kitty, (font.width.max(1), font.height.max(1)))
     }
 
-    #[cfg(test)]
+    /// A gallery that draws nothing, for a terminal not asked yet.
     pub fn plain() -> Self {
         Gallery::new(false, (8, 16))
+    }
+
+    /// A gallery that draws, as a terminal with Kitty graphics has it.
+    #[cfg(test)]
+    pub fn drawing() -> Self {
+        Gallery::new(true, (8, 16))
     }
 
     /// Whether images are drawn; without Kitty graphics they're placeholders.
@@ -513,6 +519,26 @@ impl Gallery {
 
     pub fn cell(&self) -> (u16, u16) {
         self.cell
+    }
+
+    /// Takes the cell size from the window's pixel size, which follows the
+    /// pane: the size asked for at startup can be a placeholder a split
+    /// answers before its window lays it out. `true` when the size changed,
+    /// so figures are laid out and drawn again.
+    pub fn observe(&mut self, window: &crossterm::terminal::WindowSize) -> bool {
+        let cell = window
+            .width
+            .checked_div(window.columns)
+            .zip(window.height.checked_div(window.rows))
+            .filter(|(width, height)| *width > 0 && *height > 0);
+        match cell {
+            Some(cell) if cell != self.cell => {
+                self.cell = cell;
+                true
+            }
+            // A terminal that reports no pixel size keeps the size it answered.
+            Some(_) | None => false,
+        }
     }
 
     pub fn learn(&mut self, prepared: &Prepared) {
@@ -588,6 +614,20 @@ impl Gallery {
             .get(id.as_str())
             .filter(|(_, at)| at.elapsed() < SIGNED_LINKS_LAST)
             .map(|(link, _)| link.clone())
+    }
+
+    /// Takes pixels drawn here rather than fetched, such as a diagram, to show
+    /// as `href`. Whatever was shown as `href` before is dropped.
+    pub fn hold(&mut self, href: &str, pixels: RgbaImage) {
+        let Some(kitty) = &mut self.kitty else { return };
+        self.uploads.retain(|key, image| {
+            let stale = key.href == href;
+            if stale {
+                kitty.free(*image);
+            }
+            !stale
+        });
+        self.slots.insert(href.to_owned(), Slot::Image(pixels));
     }
 
     /// Starts fetching a figure the first time it's asked for.

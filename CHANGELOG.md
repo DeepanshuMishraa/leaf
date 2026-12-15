@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `leaf plan` draws Mermaid diagrams, as the reader does, when `bun` or `node` is installed and the terminal shows Kitty graphics. A diagram takes the pane's width, up to the most it can be drawn sharp at, and runs as tall as that makes it. Its colors follow the theme. Text around it still takes line comments, and `B` comments on the block. `m` shows every diagram's source again, to comment on its lines, and `o` opens the block's diagram in the reader to zoom (`q` comes back) (#184).
+
 ## 0.21.3
 
 - Leaf ships a smaller binary and opens code without compiling its syntax highlighter. Large logs and source files load a page at a time instead of staying in memory. If a file changes during a search, Find retries after it reloads (#181).

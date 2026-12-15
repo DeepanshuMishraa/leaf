@@ -92,6 +92,7 @@ mod picker;
 mod picture;
 mod place;
 mod planblocks;
+mod plandiagrams;
 mod plankeys;
 mod planview;
 mod player;
