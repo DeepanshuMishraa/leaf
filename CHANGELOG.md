@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.21.3
 
 - Leaf ships a smaller binary and opens code without compiling its syntax highlighter. Large logs and source files load a page at a time instead of staying in memory. If a file changes during a search, Find retries after it reloads (#181).
 - Search results stay ready as you scroll. `leaf diff` pairs changed lines once. On macOS and Linux it skips unchanged patch files on refresh. Undo in CSV and TSV files keeps the changed cells, rows or columns instead of copying the sheet (#181).
