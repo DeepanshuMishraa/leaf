@@ -14,7 +14,15 @@ pub const WATCH_TICK: Duration = Duration::from_millis(250);
 pub const LIVE_TICK: Duration = Duration::from_millis(30);
 const RETRY: Duration = Duration::from_secs(5);
 
-type Stamp = (SystemTime, u64);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    modified: SystemTime,
+    len: u64,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+    #[cfg(windows)]
+    created: Option<SystemTime>,
+}
 
 pub struct Watch {
     path: PathBuf,
@@ -33,9 +41,19 @@ pub struct Watch {
     format: Option<crate::format::Format>,
 }
 
-fn stamp(path: &Path) -> Option<Stamp> {
+pub(crate) fn stamp(path: &Path) -> Option<Stamp> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+
     let meta = std::fs::metadata(path).ok()?;
-    Some((meta.modified().ok()?, meta.len()))
+    Some(Stamp {
+        modified: meta.modified().ok()?,
+        len: meta.len(),
+        #[cfg(unix)]
+        identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+        #[cfg(windows)]
+        created: meta.created().ok(),
+    })
 }
 
 impl Watch {

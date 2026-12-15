@@ -110,6 +110,7 @@ impl File {
 /// one `Row` per line, and the path strings.
 pub struct Diff {
     patch: String,
+    patch_stamp: Option<crate::doc::Stamp>,
     rows: Vec<Row>,
     files: Vec<File>,
     max_line: u32,
@@ -120,6 +121,7 @@ impl Diff {
         let (rows, files, max_line) = Builder::new(&patch).parse();
         Diff {
             patch,
+            patch_stamp: None,
             rows,
             files,
             max_line: max_line.max(1),
@@ -653,6 +655,10 @@ impl<'a> Builder<'a> {
     }
 }
 
+fn patch_text(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
 fn strip_eol(text: &str) -> &str {
     let text = text.strip_suffix('\n').unwrap_or(text);
     text.strip_suffix('\r').unwrap_or(text)
@@ -1134,8 +1140,7 @@ impl Repo {
                     cause: e.to_string(),
                 },
             })?;
-        Self::collect_child(child, command)
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        Self::collect_child(child, command).map(patch_text)
     }
 
     fn diff(&self, base: &[&str], paths: &[String]) -> Result<String, DiffFailed> {
@@ -1185,8 +1190,7 @@ impl Repo {
     }
 
     fn git_text(&self, args: &[&str]) -> Result<String, DiffFailed> {
-        self.git_bytes(args)
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        self.git_bytes(args).map(patch_text)
     }
 
     fn git_bytes(&self, args: &[&str]) -> Result<Vec<u8>, DiffFailed> {
@@ -1455,6 +1459,7 @@ impl Request {
                 Ok(self.github(fetched.patch, fetched.resource))
             }
             Origin::Patch { path } => {
+                let stamp = crate::doc::stamp(path);
                 let bytes = std::fs::read(path).map_err(|e| DiffFailed::Read {
                     path: path.clone(),
                     cause: e.to_string(),
@@ -1464,8 +1469,10 @@ impl Request {
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_else(|| path.display().to_string());
+                let mut diff = Diff::parse(patch_text(bytes));
+                diff.patch_stamp = stamp;
                 Ok(Loaded {
-                    diff: Diff::parse(String::from_utf8_lossy(&bytes).into_owned()),
+                    diff,
                     title: format!("leaf diff · {label}"),
                     key: format!("diff:patch:{}", canonical.display()),
                     label,
@@ -1528,6 +1535,13 @@ pub struct Loaded {
     pub request: Request,
     pub github: Option<github::Resource>,
     pub branch: Option<String>,
+}
+
+impl Loaded {
+    pub fn patch_unchanged(&self) -> bool {
+        matches!(&self.request.origin, Origin::Patch { path }
+            if self.diff.patch_stamp.is_some() && self.diff.patch_stamp == crate::doc::stamp(path))
+    }
 }
 
 #[cfg(test)]

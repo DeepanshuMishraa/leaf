@@ -1329,6 +1329,10 @@ impl App {
             && self.can_refresh()
             && self.polled.elapsed() >= self.loaded.request.refresh_interval()
         {
+            if !self.stale && self.loaded.patch_unchanged() {
+                self.polled = Instant::now();
+                return;
+            }
             self.start_load(self.loaded.request.clone(), None);
         }
     }
@@ -6280,6 +6284,55 @@ diff --git a/a.rs b/a.rs
         assert!(!app.quit_armed);
         press(&mut app, KeyCode::Char('q'));
         assert!(!app.quit, "the first q after another key only asks");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn replacing_a_patch_with_the_same_size_and_modification_time_still_refreshes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.patch");
+        std::fs::write(&path, PATCH).unwrap();
+        let modified = path.metadata().unwrap().modified().unwrap();
+        let request = Request {
+            origin: Origin::Patch { path: path.clone() },
+            repo: None,
+            paths: Vec::new(),
+        };
+        let loaded = request.load().unwrap();
+        assert!(loaded.patch_unchanged());
+        let other = dir.path().join("replacement");
+        let changed = PATCH.replace("let b = 3;", "let b = 4;");
+        assert_ne!(changed, PATCH);
+        std::fs::write(&other, changed).unwrap();
+        std::fs::File::open(&other)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        std::fs::rename(other, path).unwrap();
+        assert!(!loaded.patch_unchanged());
+    }
+
+    #[test]
+    fn an_unchanged_patch_skips_automatic_loads_but_not_manual_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.patch");
+        std::fs::write(&path, PATCH).unwrap();
+        let request = Request {
+            origin: Origin::Patch { path },
+            repo: None,
+            paths: Vec::new(),
+        };
+        let mut app = App::new(request.load().unwrap(), Options::default());
+        app.polled -= Duration::from_secs(2);
+        app.poll();
+        assert!(app.job.is_none());
+        assert!(app.wait_duration().is_some_and(|wait| !wait.is_zero()));
+        app.reload();
+        let Some(Job::Load { rx, background, .. }) = app.job.take() else {
+            panic!("a manual reload should read even an unchanged patch");
+        };
+        assert!(!background);
+        assert!(rx.recv_timeout(Duration::from_secs(2)).unwrap().is_ok());
     }
 
     #[test]
