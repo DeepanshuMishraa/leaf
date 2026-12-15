@@ -80,31 +80,35 @@ const HELPERS: [Helper; 5] = [
 ];
 
 fn main() {
-    let options = wasm2rs::TranspileOptions::default()
-        .with_entry_exports(Some(vec!["highlight".into()]))
-        .with_named_exports(true)
-        .with_named_imports(true)
-        .with_reentrant_imports(true)
-        .with_call_depth_limit(Some(128));
-    wasm2rs::build::transpile_to_out_dir_with_options(
-        "vendor/highlights/highlights.wasm",
-        "highlights.rs",
-        &options,
-    )
-    .expect("compile the bundled Highlights lexers");
-
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
-    for (name, source) in [
-        ("pele.js.gz", "vendor/pele/pele.global.js"),
-        ("react-grab.js.gz", "vendor/react-grab/react-grab.js"),
-    ] {
-        println!("cargo:rerun-if-changed={source}");
-        pack(Path::new(source), &out.join(name)).expect("pack a bundled script");
-    }
-    native_helpers(&out);
-    for name in HELPERS.iter().map(|h| h.name).chain([DUO_HINGE]) {
-        pack(&out.join(name), &out.join(format!("{name}.gz"))).expect("pack a native helper");
-    }
+    // The lexers, the scripts and the native helpers don't depend on each
+    // other, so they're built at once: one after another, the Swift helpers
+    // alone keep a release build waiting for minutes on macOS.
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let options = wasm2rs::TranspileOptions::default()
+                .with_entry_exports(Some(vec!["highlight".into()]))
+                .with_named_exports(true)
+                .with_named_imports(true)
+                .with_reentrant_imports(true)
+                .with_call_depth_limit(Some(128));
+            wasm2rs::build::transpile_to_out_dir_with_options(
+                "vendor/highlights/highlights.wasm",
+                "highlights.rs",
+                &options,
+            )
+            .expect("compile the bundled Highlights lexers");
+        });
+        for (name, source) in [
+            ("pele.js.gz", "vendor/pele/pele.global.js"),
+            ("react-grab.js.gz", "vendor/react-grab/react-grab.js"),
+        ] {
+            println!("cargo:rerun-if-changed={source}");
+            let target = out.join(name);
+            scope.spawn(move || pack(Path::new(source), &target).expect("pack a bundled script"));
+        }
+        native_helpers(&out);
+    });
 }
 
 fn pack(source: &Path, target: &Path) -> std::io::Result<()> {
@@ -118,6 +122,11 @@ fn pack(source: &Path, target: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Compresses the helper `name` in `out` for embedding, as `name.gz`.
+fn pack_helper(out: &Path, name: &str) {
+    pack(&out.join(name), &out.join(format!("{name}.gz"))).expect("pack a native helper");
+}
+
 fn native_helpers(out: &Path) {
     for helper in &HELPERS {
         for source in helper.sources {
@@ -129,29 +138,53 @@ fn native_helpers(out: &Path) {
     let target = env::var("TARGET").expect("Cargo sets TARGET");
 
     let Some(arch) = target.strip_suffix("-apple-darwin") else {
-        for helper in &HELPERS {
-            fs::write(out.join(helper.name), []).expect("write an empty helper");
+        for name in HELPERS.iter().map(|h| h.name).chain([DUO_HINGE]) {
+            fs::write(out.join(name), []).expect("write an empty helper");
+            pack_helper(out, name);
         }
-        fs::write(out.join(DUO_HINGE), []).expect("write an empty helper");
         return;
     };
     let arch = if arch == "aarch64" { "arm64" } else { arch };
-    let hinge = out.join(DUO_HINGE);
-    let mut any_failed = false;
-    if !compile_duo_hinge(arch, &hinge) {
-        fs::write(&hinge, []).expect("write an empty helper");
-        any_failed = true;
-    }
     // The helpers use macOS 13 API, whatever Leaf itself targets.
     let triple = format!("{arch}-apple-macos13.0");
-    for helper in &HELPERS {
-        let output = out.join(helper.name);
-        if compile(&triple, helper, &output) {
-            continue;
+    // Each helper is its own compiler run, so they all run at once.
+    let any_failed = std::thread::scope(|scope| {
+        let hinge = scope.spawn(|| {
+            let output = out.join(DUO_HINGE);
+            let built = compile_duo_hinge(arch, &output);
+            if !built {
+                fs::write(&output, []).expect("write an empty helper");
+            }
+            pack_helper(out, DUO_HINGE);
+            built
+        });
+        let helpers: Vec<_> = HELPERS
+            .iter()
+            .map(|helper| {
+                let triple = &triple;
+                scope.spawn(move || {
+                    let output = out.join(helper.name);
+                    let built = compile(triple, helper, &output);
+                    if !built {
+                        fs::write(&output, []).expect("write an empty helper");
+                    }
+                    pack_helper(out, helper.name);
+                    built
+                })
+            })
+            .collect();
+        // A panic (a helper that must build and didn't) carries on to the build.
+        let join = |handle: std::thread::ScopedJoinHandle<'_, bool>| {
+            handle
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        };
+        let mut built = join(hinge);
+        for handle in helpers {
+            built &= join(handle);
         }
-        any_failed = true;
-        fs::write(&output, []).expect("write an empty helper");
-    }
+        !built
+    });
     if any_failed {
         // Without a helper, try again once a toolchain appears: Cargo reruns
         // this script while a watched path is missing or has changed.
