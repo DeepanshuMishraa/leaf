@@ -376,23 +376,28 @@ impl Builder {
     fn text(&mut self, text: &str) {
         self.inline_start.get_or_insert(self.event_start);
         let style = self.style();
-        let link = self.links.last().cloned();
+        let link = self.links.last();
         match self.inlines.last_mut() {
             Some(run)
                 if run.style == style
-                    && run.link == link
+                    && run.link.as_ref() == link
                     && run.link_suffix == LinkSuffix::None
                     && run.math.is_none() =>
             {
                 run.text.push_str(text);
             }
-            _ => self.inlines.push(Run {
-                text: text.to_owned(),
-                style,
-                link,
-                link_suffix: LinkSuffix::None,
-                math: None,
-            }),
+            _ => {
+                if self.inlines.is_empty() {
+                    self.inlines.reserve_exact(1);
+                }
+                self.inlines.push(Run {
+                    text: text.to_owned(),
+                    style,
+                    link: link.cloned(),
+                    link_suffix: LinkSuffix::None,
+                    math: None,
+                });
+            }
         }
     }
 
@@ -693,11 +698,13 @@ fn parse_with_offsets(
                     }
                 }
                 TagEnd::CodeBlock => {
-                    if let Some((lang, first_line, code)) = b.code.take() {
-                        let text = code
-                            .strip_suffix('\n')
-                            .unwrap_or(&code)
-                            .replace('\t', "    ");
+                    if let Some((lang, first_line, mut text)) = b.code.take() {
+                        if text.ends_with('\n') {
+                            text.pop();
+                        }
+                        if text.contains('\t') {
+                            text = text.replace('\t', "    ");
+                        }
                         b.emit(Node::Code {
                             lang,
                             text,
@@ -1012,7 +1019,22 @@ struct InlineMath<'a> {
     rows: u16,
 }
 
-impl Cell<'_> {
+trait Wrappable {
+    fn cols(&self, width: u16) -> u16;
+    fn is(&self, ch: char) -> bool;
+}
+
+impl Wrappable for char {
+    fn cols(&self, _: u16) -> u16 {
+        char_width(*self)
+    }
+
+    fn is(&self, ch: char) -> bool {
+        *self == ch
+    }
+}
+
+impl Wrappable for Cell<'_> {
     fn cols(&self, width: u16) -> u16 {
         match self {
             Self::Text(c, ..) => char_width(*c),
@@ -1040,6 +1062,7 @@ impl Ctx<'_> {
     /// Adds readable text to the page text; returns where it starts.
     fn record(&mut self, text: &str) -> usize {
         let start = self.laid.text.len();
+        self.laid.text.reserve(text.chars().count() + 1);
         self.laid.text.extend(text.chars());
         self.laid.text.push('\n');
         start
@@ -1113,6 +1136,36 @@ impl Ctx<'_> {
 
     /// Lays out `runs` in rows `width` wide from column `x`.
     fn flow_runs(&mut self, runs: &[Run], x: u16, width: u16, align: Align, wrap: Wrap) {
+        if let [run] = runs
+            && self.family.is_none()
+            && run.math.is_none()
+            && run.link.is_none()
+            && run.link_suffix == LinkSuffix::None
+        {
+            let start = self.record(&run.text);
+            let text = &self.laid.text[start..self.laid.text.len() - 1];
+            for range in wrap_ranges(text, width, wrap) {
+                let offset = start + range.start;
+                let line = &text[range];
+                let x = match align {
+                    Align::Left => x,
+                    Align::Center => x + width.saturating_sub(cells_width(line, width)) / 2,
+                };
+                self.laid.rows.push(if line.is_empty() {
+                    Row::default()
+                } else {
+                    Row {
+                        segs: vec![Seg {
+                            x,
+                            text: line.iter().collect(),
+                            style: run.style,
+                            offset: Some(offset),
+                        }],
+                    }
+                });
+            }
+            return;
+        }
         let has_math = runs.iter().any(|run| run.math.is_some());
         let cells = self.cells(runs);
         self.flow(&cells, x, width, align, wrap, !has_math);
@@ -1468,88 +1521,69 @@ impl Ctx<'_> {
         }
     }
 
-    fn code(&mut self, code: &str, lang: Option<&str>, x: u16, width: u16) {
-        // Code as set, beside a heavy dim rule. Long lines wrap rather than vanish.
+    /// Whole files get line numbers, fenced blocks a rule. Wrap the recorded
+    /// text directly: a single line of minified code can be several megabytes.
+    fn code(&mut self, code: &str, lang: Option<&str>, first: Option<usize>, x: u16, width: u16) {
+        let numbers = first.and_then(|first| {
+            let last = first.checked_add(memchr::memchr_iter(b'\n', code.as_bytes()).count())?;
+            let digits = last.to_string().len() as u16;
+            (digits + 3 < width).then_some((first, digits))
+        });
+        let gutter = numbers.map_or(2, |(_, digits)| digits + 3);
+        let room = width.saturating_sub(gutter).max(1);
         let first_row = self.laid.rows.len();
         let start = self.record(code);
+        let text = &self.laid.text[start..self.laid.text.len() - 1];
         let kinds = syntax::kinds(code, lang);
-        let mut line_start = 0usize;
-        for line in code.split('\n') {
-            let cells: Vec<Cell<'_>> = line
-                .chars()
-                .enumerate()
-                .map(|(i, c)| {
-                    let index = line_start + i;
-                    let kind = kinds.get(index).copied().unwrap_or(syntax::Kind::Plain);
-                    Cell::Text(c, code_style(kind), Some(start + index))
-                })
-                .collect();
-            line_start += cells.len() + 1;
-            let wrapped: Vec<&[Cell]> = if cells.is_empty() {
-                vec![&[]]
-            } else {
-                wrap_cells(&cells, width.saturating_sub(2).max(1), Wrap::Char)
-            };
-            for part in wrapped {
-                let mut row_segs = vec![Seg {
-                    x,
-                    text: "┃".into(),
-                    style: Style::default().fg(DIM),
-                    offset: None,
-                }];
-                row_segs.extend(segs(part, x + 2));
-                self.laid.rows.push(Row { segs: row_segs });
-            }
-        }
-        self.grid_rows(first_row);
-    }
-
-    /// A whole file's code: dim line numbers in a gutter, then the code, with
-    /// no rule. A wrapped line leaves the gutter blank on its later rows.
-    /// Numbers that don't fit, in the type or in the width, fall back to
-    /// unnumbered code.
-    fn numbered_code(&mut self, code: &str, lang: Option<&str>, first: usize, x: u16, width: u16) {
-        let Some(last) = first.checked_add(code.split('\n').count().saturating_sub(1)) else {
-            return self.code(code, lang, x, width);
-        };
-        let digits = last.to_string().len() as u16;
-        let gutter = digits + 3;
-        if gutter >= width {
-            return self.code(code, lang, x, width);
-        }
-        let first_row = self.laid.rows.len();
-        let start = self.record(code);
-        let kinds = syntax::kinds(code, lang);
-        let mut line_start = 0usize;
-        for (n, line) in code.split('\n').enumerate() {
-            let cells: Vec<Cell<'_>> = line
-                .chars()
-                .enumerate()
-                .map(|(i, c)| {
-                    let index = line_start + i;
-                    let kind = kinds.get(index).copied().unwrap_or(syntax::Kind::Plain);
-                    Cell::Text(c, code_style(kind), Some(start + index))
-                })
-                .collect();
-            line_start += cells.len() + 1;
-            let wrapped: Vec<&[Cell]> = if cells.is_empty() {
-                vec![&[]]
-            } else {
-                wrap_cells(&cells, width.saturating_sub(gutter).max(1), Wrap::Char)
-            };
-            for (row, part) in wrapped.into_iter().enumerate() {
-                let mut row_segs = Vec::new();
-                if row == 0 {
-                    row_segs.push(Seg {
+        let mut offset = 0;
+        for (n, line) in text.split(|&c| c == '\n').enumerate() {
+            for (row, range) in wrap_ranges(line, room, Wrap::Char).into_iter().enumerate() {
+                let part = &line[range];
+                let label = match numbers {
+                    Some((first, digits)) if row == 0 => {
+                        Some(format!("{:>w$}", first + n, w = digits as usize))
+                    }
+                    Some(_) => None,
+                    None => Some("┃".into()),
+                };
+                let mut segs = Vec::with_capacity(
+                    usize::from(label.is_some()) + usize::from(!part.is_empty()),
+                );
+                if let Some(label) = label {
+                    segs.push(Seg {
                         x,
-                        text: format!("{:>w$}", first + n, w = digits as usize),
+                        text: label,
                         style: Style::default().fg(DIM),
                         offset: None,
                     });
                 }
-                row_segs.extend(segs(part, x + gutter));
-                self.laid.rows.push(Row { segs: row_segs });
+                let mut col = x + gutter;
+                let mut rest = part;
+                while !rest.is_empty() {
+                    let style =
+                        |i| code_style(kinds.get(i).copied().unwrap_or(syntax::Kind::Plain));
+                    let current = style(offset);
+                    let len = if kinds.is_empty() {
+                        rest.len()
+                    } else {
+                        (1..rest.len())
+                            .find(|&i| style(offset + i) != current)
+                            .unwrap_or(rest.len())
+                    };
+                    let (run, tail) = rest.split_at(len);
+                    segs.push(Seg {
+                        x: col,
+                        text: run.iter().collect(),
+                        style: current,
+                        offset: Some(start + offset),
+                    });
+                    col += cells_width(run, room);
+                    offset += len;
+                    rest = tail;
+                }
+                self.laid.rows.push(Row { segs });
             }
+            offset += 1;
         }
         self.grid_rows(first_row);
     }
@@ -1814,22 +1848,18 @@ impl Ctx<'_> {
             Node::Code {
                 lang,
                 text,
-                first_line: None,
+                first_line,
             } => {
-                let math_fence = lang.as_deref().is_some_and(|lang| {
-                    ["math", "tex", "latex", "katex"]
-                        .iter()
-                        .any(|alias| lang.eq_ignore_ascii_case(alias))
-                });
+                let math_fence = first_line.is_none()
+                    && lang.as_deref().is_some_and(|lang| {
+                        ["math", "tex", "latex", "katex"]
+                            .iter()
+                            .any(|alias| lang.eq_ignore_ascii_case(alias))
+                    });
                 if !math_fence || !self.display_math(&math::href(text, true), text, x, width) {
-                    self.code(text, lang.as_deref(), x, width);
+                    self.code(text, lang.as_deref(), *first_line, x, width);
                 }
             }
-            Node::Code {
-                lang,
-                text,
-                first_line: Some(first),
-            } => self.numbered_code(text, lang.as_deref(), *first, x, width),
             Node::List {
                 start,
                 items,
@@ -1924,7 +1954,7 @@ fn char_width(c: char) -> u16 {
     }
 }
 
-fn cells_width(cells: &[Cell<'_>], width: u16) -> u16 {
+fn cells_width(cells: &[impl Wrappable], width: u16) -> u16 {
     cells
         .iter()
         .fold(0u16, |total, cell| total.saturating_add(cell.cols(width)))
@@ -1956,8 +1986,16 @@ fn line_width(cells: &[Cell<'_>]) -> u16 {
 /// Each line is a run of consecutive cells (a break only ever drops the
 /// spaces at its own edge), so lines borrow from `cells` rather than copy them.
 fn wrap_cells<'a, 'b>(cells: &'b [Cell<'a>], width: u16, wrap: Wrap) -> Vec<&'b [Cell<'a>]> {
+    wrap_ranges(cells, width, wrap)
+        .into_iter()
+        .map(|range| &cells[range])
+        .collect()
+}
+
+fn wrap_ranges(cells: &[impl Wrappable], width: u16, wrap: Wrap) -> Vec<Range<usize>> {
     let width = width.max(1);
     let mut lines = Vec::new();
+    let mut base = 0;
     for hard in cells.split(|c| c.is('\n')) {
         // The line in progress is `hard[start..end]`, `used` columns wide.
         let mut start = 0;
@@ -1968,7 +2006,7 @@ fn wrap_cells<'a, 'b>(cells: &'b [Cell<'a>], width: u16, wrap: Wrap) -> Vec<&'b 
                 for (i, cell) in hard.iter().enumerate() {
                     let w = cell.cols(width);
                     if w > width.saturating_sub(used) && end > start {
-                        lines.push(&hard[start..end]);
+                        lines.push(base + start..base + end);
                         start = i;
                         used = 0;
                     }
@@ -1995,7 +2033,7 @@ fn wrap_cells<'a, 'b>(cells: &'b [Cell<'a>], width: u16, wrap: Wrap) -> Vec<&'b 
                         && u32::from(used) + u32::from(space_w) + u32::from(word_w)
                             > u32::from(width)
                     {
-                        lines.push(&hard[start..end]);
+                        lines.push(base + start..base + end);
                         start = word_start;
                         end = word_start;
                         used = 0;
@@ -2008,10 +2046,11 @@ fn wrap_cells<'a, 'b>(cells: &'b [Cell<'a>], width: u16, wrap: Wrap) -> Vec<&'b 
                         end = word_start;
                     }
                     if word_w > width {
-                        for j in word_start..i {
-                            let w = hard[j].cols(width);
+                        for (offset, cell) in word.iter().enumerate() {
+                            let j = word_start + offset;
+                            let w = cell.cols(width);
                             if w > width.saturating_sub(used) && end > start {
-                                lines.push(&hard[start..end]);
+                                lines.push(base + start..base + end);
                                 start = j;
                                 used = 0;
                             }
@@ -2025,7 +2064,8 @@ fn wrap_cells<'a, 'b>(cells: &'b [Cell<'a>], width: u16, wrap: Wrap) -> Vec<&'b 
                 }
             }
         }
-        lines.push(&hard[start..end]);
+        lines.push(base + start..base + end);
+        base += hard.len() + 1;
     }
     lines
 }
@@ -2415,6 +2455,52 @@ mod tests {
             draw("```line=1\nabcdefghij\n```", 9),
             vec!["1   abcde", "    fghij", ""]
         );
+    }
+
+    #[test]
+    fn plain_paragraphs_keep_source_positions_across_dropped_spaces_and_hard_breaks() {
+        let laid = layout("café   tea  \n水 and more", 5, (8, 16), &no_images);
+        let source = laid.text.iter().collect::<String>();
+        assert_eq!(source, "café   tea\n水 and more\n");
+        let segments: Vec<_> = laid
+            .rows
+            .iter()
+            .flat_map(|row| &row.segs)
+            .map(|s| (s.text.as_str(), s.offset))
+            .collect();
+        assert_eq!(
+            segments,
+            [
+                ("café", Some(0)),
+                ("tea", Some(7)),
+                ("水", Some(11)),
+                ("and", Some(13)),
+                ("more", Some(17))
+            ]
+        );
+    }
+
+    #[test]
+    fn wrapped_code_keeps_character_offsets_after_wide_glyphs_and_blank_lines() {
+        let code = "let 名 = \"🌱\";\n\nfn f() {}";
+        let md = format!("```rs line=43\n{code}\n```");
+        let laid = layout(&md, 11, (8, 16), &no_images);
+        assert_eq!(laid.text.iter().collect::<String>(), format!("{code}\n"));
+        let mut offsets = Vec::new();
+        for seg in laid.rows.iter().flat_map(|row| &row.segs) {
+            if let Some(offset) = seg.offset {
+                for (i, ch) in seg.text.chars().enumerate() {
+                    assert_eq!(laid.text[offset + i], ch);
+                    offsets.push(offset + i);
+                }
+            }
+        }
+        let drawn: Vec<_> = code
+            .chars()
+            .enumerate()
+            .filter_map(|(i, c)| (c != '\n').then_some(i))
+            .collect();
+        assert_eq!(offsets, drawn);
     }
 
     #[test]
