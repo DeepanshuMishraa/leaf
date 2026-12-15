@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Run `leaf docs neovim` from any folder to read the official help, `leaf docs neovim keymaps` to open a topic, or `leaf docs <url>` for a direct link. In Rex, **Leaf: Open Docs…** asks for the same name, topic or URL. Pick a manual when names overlap. `F` searches topics, `f` finds text on the page, and `@` sends the selection and source link to your agent (#180).
 - `leaf git` is laid out like a desktop Git client: a toolbar with Fetch, Pull and Push buttons, a sidebar with every section and its count, file names before their folders, and commits with their age and ID. It uses the terminal's own colors. The footer shows the keys for the selection, and `?` lists every action under headings, the common ones first. Press `\` to hide or show the sidebar, or rebind it as `sidebar` under `[keys.git]` (#178).
 - Open `leaf git` to stage files, hunks or lines with `space`, discard them with `d`, and commit with `c` and `enter`. The keys follow lazygit. Fetch, pull and push run in the background without leaving the screen. Browse history, branches, worktrees and stashes, resolve conflicts, and find Git actions with `:`.
 - `leaf git` rewrites history without an editor: reword, squash, fixup, drop, move and edit a commit from History, and undo or redo any change to HEAD with `z` and `ctrl+z`. Reset, check out, tag or branch from a commit, and copy its ID with `y`.

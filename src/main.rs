@@ -34,6 +34,8 @@ mod diffkeys;
 mod diffreview;
 mod diffview;
 mod doc;
+mod docindex;
+mod docs;
 mod drawing;
 mod edge;
 mod find;
@@ -166,6 +168,7 @@ macro_rules! usage {
         concat!("Usage: leaf [open] [file.pdf | file.epub | file.md | file.html | office file | picture | audio | 3D model | url]   (nothing named: pick one)
        leaf [open] --type <md | rst | html | txt | language> <file>   read a file in a format its name doesn't show
        leaf open --model <file>   open a local file as a 3D model on macOS or Linux
+       leaf docs [--here] <name | url> [topic ...]   read documentation, F searches topics
        leaf diff [options] [path | revision | pull request or merge request url]
        leaf git [path]          stage, review and commit changes in a Git worktree
        leaf pr [number | owner/repo#number | url]   browse your queue or the current repository; a link opens a pull request or issue
@@ -359,7 +362,7 @@ fn resume(
             }
         }
     };
-    let key = if is_url(target) {
+    let key = if is_url(target) || docs::recent_url(target).is_some() {
         target.to_owned()
     } else {
         std::fs::canonicalize(target)
@@ -616,6 +619,7 @@ fn main() -> ExitCode {
             path,
             Some(format::Format::Markdown),
             Some(signal.join("ready")),
+            None,
         );
         let _ = std::fs::create_dir(signal.join("finished"));
         return result;
@@ -682,6 +686,7 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        "docs" => docs::command(rest),
         "browser" => browser::run(rest),
         "font" => readerfont::command(rest),
         #[cfg(target_os = "macos")]
@@ -1173,13 +1178,24 @@ fn typed_open_command(args: &[String]) -> ExitCode {
 /// Reads `first`, in `format` when `--type` named one. Documents reached
 /// from it (links, neighbouring pictures) go by their own extensions.
 fn open(first: &str, format: Option<format::Format>) -> ExitCode {
-    open_with_ready(first, format, None)
+    if format.is_none()
+        && let Some(url) = docs::recent_url(first)
+    {
+        return docs::command(&["--here".into(), url.into()]);
+    }
+    open_with_ready(first, format, None, None)
+}
+
+fn open_docs(page: docs::Page) -> ExitCode {
+    let url = page.guide.url.to_string();
+    open_with_ready(&url, None, None, Some(page))
 }
 
 fn open_with_ready(
     first: &str,
     format: Option<format::Format>,
     mut ready: Option<PathBuf>,
+    docs: Option<docs::Page>,
 ) -> ExitCode {
     let mut format = format;
     let config = match config::load() {
@@ -1205,7 +1221,11 @@ fn open_with_ready(
     std::thread::spawn(syntax::warm);
     let mut target = first.to_owned();
     let mut path_override: Option<PathBuf> = None;
-    let mut pending = None;
+    let mut guide = None;
+    let mut pending = docs.map(|page| {
+        guide = Some(page.guide);
+        (page.doc, None, None)
+    });
     let mut history = viewer::ReaderHistory::default();
     let mut seen = std::collections::HashSet::new();
     // Moving along a folder of pictures opens the reader again on each one, so
@@ -1292,8 +1312,9 @@ fn open_with_ready(
         };
         let failure = Rc::new(RefCell::new(None));
         seen.insert(source_path.clone());
+        let docs_key = guide.as_ref().map(docs::Guide::key);
         let mut options = resume(
-            &target,
+            docs_key.as_deref().unwrap_or(&target),
             doc.page_count,
             &failure,
             config.translate_engine().ok().flatten(),
@@ -1308,6 +1329,7 @@ fn open_with_ready(
         options.watch = watch;
         options.start_viewport = viewport;
         options.start_notice = notice;
+        options.docs = guide.take();
         if let Some(ready) = ready.take() {
             options.on_first_draw = Some(Box::new(move || std::fs::create_dir(ready)));
         }
@@ -1317,6 +1339,11 @@ fn open_with_ready(
         }
         match result {
             Ok(None) => return ExitCode::SUCCESS,
+            Ok(Some(viewer::Go::Docs { page, viewport })) => {
+                target = page.guide.url.to_string();
+                guide = Some(page.guide);
+                pending = Some((page.doc, viewport, None));
+            }
             Ok(Some(viewer::Go::Neighbour { path, step })) => {
                 match picture::neighbour(&path, step) {
                     Some(next) => {

@@ -2,11 +2,11 @@
 
 use std::path::Path;
 use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 use htmd::HtmlToMarkdown;
 use htmd::options::{BulletListMarker, Options};
 use regex::Regex;
-use ureq::ResponseExt;
 use url::Url;
 
 use crate::doc::Doc;
@@ -187,64 +187,141 @@ pub fn from_html(html: &str, url: &str) -> Result<(String, String), ArticleFaile
     Ok((title, markdown))
 }
 
-pub fn open(link: &str) -> Result<Doc, ArticleFailed> {
-    let url = raw_markdown_url(&paper_url(link));
-    let response = ureq::get(&url)
-        .header("user-agent", "Mozilla/5.0 (leaf reader)")
-        .call()
-        .map_err(|e| match e {
-            ureq::Error::StatusCode(status) => ArticleFailed::Http {
-                url: url.clone(),
-                status,
-            },
-            other => ArticleFailed::Fetch {
-                url: url.clone(),
-                cause: other.to_string(),
-            },
-        })?;
-    let final_url = response.get_uri().to_string();
-    let content_type = response
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_owned);
-    let download = |e: ureq::Error| ArticleFailed::Download {
-        url: url.clone(),
-        cause: e.to_string(),
-    };
-    let mut body = response.into_body();
-    // Paper links often serve a PDF from a URL without ".pdf"; trust the content type.
-    if is_pdf(content_type.as_deref(), &final_url) {
-        let bytes = body
-            .with_config()
-            .limit(MAX_DOWNLOAD_BYTES)
-            .read_to_vec()
-            .map_err(download)?;
-        return Ok(pdf::from_bytes(&bytes, &url, &link_title(&final_url))?);
-    }
-    if is_markdown(content_type.as_deref(), &final_url) {
-        let bytes = body
-            .with_config()
-            .limit(MAX_DOWNLOAD_BYTES)
-            .read_to_vec()
-            .map_err(download)?;
-        let base = Url::parse(&final_url).map_err(|e| ArticleFailed::Fetch {
-            url: final_url.clone(),
+pub(crate) enum Content {
+    Pdf(Vec<u8>),
+    Markdown(String),
+    Html(String),
+}
+
+pub(crate) struct Download {
+    pub url: Url,
+    pub content: Content,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Purpose {
+    Article,
+    Docs,
+}
+
+pub(crate) fn is_web_url(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+
+fn request(link: &str, purpose: Purpose) -> Result<(Url, ureq::Body), ArticleFailed> {
+    let mut url =
+        Url::parse(&raw_markdown_url(&paper_url(link))).map_err(|e| ArticleFailed::Fetch {
+            url: link.to_owned(),
             cause: e.to_string(),
         })?;
-        return Ok(markdown::from_url(
-            link_title(&final_url),
-            &String::from_utf8_lossy(&bytes),
-            &base,
-        ));
+    url.set_fragment(link.split_once('#').map(|(_, tag)| tag));
+    let agent = ureq::Agent::new_with_defaults();
+    let start = Instant::now();
+    for _ in 0..=agent.config().max_redirects() {
+        let timeout = (purpose == Purpose::Docs)
+            .then(|| Duration::from_secs(30).saturating_sub(start.elapsed()));
+        let response = agent
+            .get(&url[..url::Position::AfterQuery])
+            .config()
+            .max_redirects(0)
+            .timeout_global(timeout)
+            .build()
+            .header("user-agent", "Mozilla/5.0 (leaf reader)")
+            .call()
+            .map_err(|e| match e {
+                ureq::Error::StatusCode(status) => ArticleFailed::Http {
+                    url: url.to_string(),
+                    status,
+                },
+                other => ArticleFailed::Fetch {
+                    url: url.to_string(),
+                    cause: other.to_string(),
+                },
+            })?;
+        if !response.status().is_redirection() || response.status().as_u16() == 304 {
+            return Ok((url, response.into_body()));
+        }
+        let mut next = response
+            .headers()
+            .get("location")
+            .and_then(|header| header.to_str().ok())
+            .and_then(|location| url.join(location).ok())
+            .filter(is_web_url)
+            .ok_or_else(|| ArticleFailed::Fetch {
+                url: url.to_string(),
+                cause: "invalid redirect target".into(),
+            })?;
+        if next.fragment().is_none() {
+            next.set_fragment(url.fragment());
+        }
+        url = next;
     }
-    let html = body
-        .with_config()
-        .limit(MAX_DOWNLOAD_BYTES)
-        .read_to_string()
-        .map_err(download)?;
-    let (title, markdown) = from_html(&html, &final_url)?;
-    Ok(Doc::whole(title, markdown))
+    Err(ArticleFailed::Fetch {
+        url: link.to_owned(),
+        cause: "too many redirects".into(),
+    })
+}
+
+pub(crate) fn fetch(link: &str, purpose: Purpose) -> Result<Download, ArticleFailed> {
+    let (base, mut body) = request(link, purpose)?;
+    let final_url = base.as_str();
+    let content_type = body.mime_type().map(str::to_owned);
+    let download = |e: ureq::Error| ArticleFailed::Download {
+        url: final_url.to_owned(),
+        cause: e.to_string(),
+    };
+    let text_limit = match purpose {
+        Purpose::Article => MAX_DOWNLOAD_BYTES,
+        Purpose::Docs => 16 * 1024 * 1024,
+    };
+    // Paper links often serve a PDF from a URL without ".pdf"; trust the content type.
+    let content = if is_pdf(content_type.as_deref(), final_url) {
+        Content::Pdf(
+            body.with_config()
+                .limit(MAX_DOWNLOAD_BYTES)
+                .read_to_vec()
+                .map_err(download)?,
+        )
+    } else if is_markdown(content_type.as_deref(), final_url)
+        || (purpose == Purpose::Docs
+            && media_type(content_type.as_deref()).as_deref() == Some("text/plain"))
+    {
+        let bytes = body
+            .with_config()
+            .limit(text_limit)
+            .read_to_vec()
+            .map_err(download)?;
+        Content::Markdown(String::from_utf8_lossy(&bytes).into_owned())
+    } else {
+        Content::Html(
+            body.with_config()
+                .limit(text_limit)
+                .read_to_string()
+                .map_err(download)?,
+        )
+    };
+    Ok(Download { url: base, content })
+}
+
+impl Download {
+    pub fn into_doc(self) -> Result<Doc, ArticleFailed> {
+        let url = self.url.as_str();
+        match self.content {
+            Content::Pdf(bytes) => Ok(pdf::from_bytes(&bytes, url, &link_title(url))?),
+            Content::Markdown(text) => Ok(markdown::from_url(link_title(url), &text, &self.url)),
+            Content::Html(html) => {
+                let (title, markdown) = from_html(&html, url)?;
+                Ok(Doc::whole(title, markdown))
+            }
+        }
+    }
+}
+
+pub fn open(link: &str) -> Result<Doc, ArticleFailed> {
+    fetch(link, Purpose::Article)?.into_doc()
 }
 
 /// Downloads a remote image for a figure. `None` when it can't be fetched or decoded;

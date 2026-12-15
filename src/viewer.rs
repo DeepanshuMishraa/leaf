@@ -35,6 +35,8 @@ use crate::art;
 use crate::article;
 use crate::config::KeysConfig;
 use crate::doc::{Doc, ImageRef, WATCH_TICK, Watch};
+use crate::docindex::{HeadingSlugs, Target};
+use crate::docs::{self, Guide, Jump};
 use crate::edge;
 use crate::find::Query;
 use crate::follow::{self, Follow};
@@ -377,12 +379,14 @@ struct ReadingLocation {
 pub(crate) struct ReaderHistory {
     back: VecDeque<ReadingLocation>,
     forward: VecDeque<ReadingLocation>,
+    docs_back: VecDeque<(url::Url, Viewport)>,
+    docs_forward: VecDeque<(url::Url, Viewport)>,
 }
 
 impl ReaderHistory {
     const LIMIT: usize = 100;
 
-    fn push(stack: &mut VecDeque<ReadingLocation>, location: ReadingLocation) {
+    fn push<T: PartialEq>(stack: &mut VecDeque<T>, location: T) {
         if stack.back() == Some(&location) {
             return;
         }
@@ -409,6 +413,11 @@ enum Dialog {
     Find {
         typed: TextBox,
     },
+    Topics {
+        typed: TextBox,
+        selected: usize,
+        submitted: bool,
+    },
     /// A question about `passage`, the selection copied when the box opened.
     Ask {
         typed: TextBox,
@@ -434,6 +443,11 @@ enum Dialog {
 enum Direction {
     Forward,
     Backward,
+}
+
+struct PendingDocs {
+    fetched: mpsc::Receiver<Result<docs::Fetched, docs::DocsFailed>>,
+    direction: Option<Direction>,
 }
 
 impl Direction {
@@ -745,6 +759,7 @@ pub struct ViewerOptions {
     pub speech: Backend,
     /// Path or URL this document was opened from, when leaf knows it.
     pub source: Option<String>,
+    pub docs: Option<Guide>,
     /// Original filesystem path, which may differ from the progress key.
     pub picture_path: Option<PathBuf>,
     pub watch: Option<Watch>,
@@ -783,6 +798,7 @@ impl Default for ViewerOptions {
             on_translate_noted: Box::new(|| {}),
             speech: Backend::Edge,
             source: None,
+            docs: None,
             picture_path: None,
             watch: None,
         }
@@ -792,6 +808,7 @@ impl Default for ViewerOptions {
 pub struct App {
     doc: Doc,
     options: ViewerOptions,
+    link_urls: render::LinkUrls,
     picker: Picker,
     reader_font: Option<String>,
     font_notice: Option<String>,
@@ -890,6 +907,7 @@ pub struct App {
     reported_scroll: Option<Scroll>,
     copy: Option<String>,
     search: Option<Search>,
+    pending_docs: Option<PendingDocs>,
     narrator: Narrator,
     /// Whether the screen keeps the word being read aloud in view. Scrolling
     /// away lets it go; it picks up again once the word is back on screen.
@@ -1012,6 +1030,13 @@ impl App {
             outline_columns: options.outline_width,
             beside: 0,
             doc,
+            link_urls: if options.docs.is_some() {
+                render::LinkUrls::LabelsOnly
+            } else if options.hide_link_urls {
+                render::LinkUrls::Hide
+            } else {
+                render::LinkUrls::Show
+            },
             options,
             picker,
             reader_font: None,
@@ -1054,6 +1079,7 @@ impl App {
             reported_scroll: None,
             copy: None,
             search: None,
+            pending_docs: None,
             watch,
             folder,
             go: None,
@@ -1267,11 +1293,6 @@ impl App {
         text: translate::PageText,
         source_images: Option<HashSet<String>>,
     ) -> PageLayout {
-        let link_urls = if self.options.hide_link_urls {
-            render::LinkUrls::Hide
-        } else {
-            render::LinkUrls::Show
-        };
         let family = if self.image_controls() {
             None
         } else {
@@ -1299,7 +1320,7 @@ impl App {
             cell,
             &sizes,
             self.markdown_colors(),
-            link_urls,
+            self.link_urls,
             family,
             self.options.max_image_rows,
         ));
@@ -1499,6 +1520,26 @@ impl App {
         if let Some(status) = &self.translation_status {
             footer = format!("{status} · {footer}");
         }
+        if self.pending_docs.is_some() {
+            return format!("Opening documentation… · {escape} cancel");
+        }
+        if let Some(guide) = &self.options.docs
+            && self.notice.is_none()
+            && self.search.is_none()
+            && self.tool == Tool::Select
+        {
+            let host = guide.url.host_str().unwrap_or_default();
+            footer = format!("{footer} · {host}");
+            for (action, label) in [
+                (ReaderAction::FindDocs, "topics"),
+                (ReaderAction::Ask, "ask"),
+            ] {
+                let key = keys.reader.first(action);
+                if !key.is_empty() {
+                    footer.push_str(&format!(" · {key} {label}"));
+                }
+            }
+        }
         if let Some(notice) = &self.notice {
             format!("{footer} · {notice}")
         } else {
@@ -1613,6 +1654,13 @@ impl App {
 
     fn reading_location(&mut self) -> Option<ReadingLocation> {
         let path = std::path::absolute(self.options.picture_path.as_deref()?).ok()?;
+        Some(ReadingLocation {
+            path,
+            viewport: self.viewport(),
+        })
+    }
+
+    fn viewport(&mut self) -> Viewport {
         let (laid, offset) = self.source_viewport();
         let top = offset.saturating_sub(self.prefix(self.current));
         let anchor = Self::first_text_anchor(&laid, top).map(|(_, offset)| {
@@ -1623,27 +1671,24 @@ impl App {
                 page_hash: self.current_page_hash(),
             }
         });
-        Some(ReadingLocation {
-            path,
-            viewport: Viewport {
-                page: self.current,
-                offset,
-                anchor,
-                width: self.width,
-                mode: self.mode,
-                look: self.shown_as,
-                font: self
-                    .reader_font
-                    .clone()
-                    .map(|family| (family, self.font_cell)),
-                image: self.image_controls().then(|| ImageViewport {
-                    zoom: self.image_zoom,
-                    terminal_zoom: self.terminal_zoom,
-                    pan: self.image_pan,
-                    position: self.picture_position(),
-                }),
-            },
-        })
+        Viewport {
+            page: self.current,
+            offset,
+            anchor,
+            width: self.width,
+            mode: self.mode,
+            look: self.shown_as,
+            font: self
+                .reader_font
+                .clone()
+                .map(|family| (family, self.font_cell)),
+            image: self.image_controls().then(|| ImageViewport {
+                zoom: self.image_zoom,
+                terminal_zoom: self.terminal_zoom,
+                pan: self.image_pan,
+                position: self.picture_position(),
+            }),
+        }
     }
 
     fn current_page_hash(&self) -> u64 {
@@ -1846,6 +1891,8 @@ impl App {
     fn loading(&self) -> bool {
         self.remote.values().any(|r| matches!(r, Remote::Loading))
             || self.translator.as_ref().is_some_and(|t| t.busy())
+            || self.pending_docs.is_some()
+            || self.options.docs.as_ref().is_some_and(Guide::loading)
     }
 
     /// Images and translations can arrive on the same tick. Capture the
@@ -2100,8 +2147,15 @@ impl App {
             .picture_position
             .take()
             .filter(|p| p.offset == self.offset);
+        let jump = self
+            .options
+            .docs
+            .as_mut()
+            .and_then(|guide| guide.jump.take());
         if let Some(viewport) = self.options.start_viewport.take() {
             self.restore_viewport(viewport);
+        } else if let Some(jump) = jump {
+            self.jump_to_topic(jump);
         } else if let Some(position) = picture {
             self.restore_picture_position(position);
         } else if let Some(anchor) = anchor {
@@ -2191,6 +2245,9 @@ impl App {
                 Some(self.draw_goto(f, area, &digits, page_count))
             }
             Dialog::Find { typed } => Some(self.draw_find(f, area, &typed)),
+            Dialog::Topics {
+                typed, selected, ..
+            } => self.draw_topics(f, area, &typed, selected),
             Dialog::Ask { typed, passage, .. } => Some(self.draw_ask(f, area, &typed, &passage)),
             Dialog::Bookmarks { selected } => Some(self.draw_bookmarks(f, area, selected)),
             Dialog::Voices { typed, selected } => Some(self.draw_voices(f, area, &typed, selected)),
@@ -2903,10 +2960,20 @@ impl App {
                 "narrow or widen the outline beside the text (or drag its edge)",
             ));
         }
+        if self.options.docs.is_some() {
+            rows.push((keys(&[A::FindDocs]), "search documentation topics"));
+        }
         rows.extend([
             (keys(&[A::Bookmark]), "bookmark this spot, or remove it"),
             (keys(&[A::Bookmarks]), "bookmarks"),
-            (keys(&[A::Find]), "find text"),
+            (
+                if self.options.docs.is_some() {
+                    self.options.keys.reader.first(A::Find)
+                } else {
+                    keys(&[A::Find])
+                },
+                "find text",
+            ),
             (
                 keys(&[A::NextMatch, A::PreviousMatch]),
                 "next / previous match",
@@ -3115,12 +3182,88 @@ impl App {
         Self::panel(f, area, self.tints(), "Find", lines, width)
     }
 
+    fn draw_topics(
+        &self,
+        f: &mut Frame,
+        area: Rect,
+        typed: &TextBox,
+        selected: usize,
+    ) -> Option<Rect> {
+        let guide = self.options.docs.as_ref()?;
+        let width = area.width.saturating_sub(8).min(68);
+        let (before, after) = typed.shown(usize::from(width.saturating_sub(1)));
+        let dim = Style::default().fg(DIM);
+        let bold = Style::default().add_modifier(Modifier::BOLD);
+        let mut lines = vec![
+            Line::from(vec![
+                Span::styled(before, bold),
+                Span::raw("▏"),
+                Span::styled(after, bold),
+                Span::styled(
+                    if typed.is_empty() {
+                        "Search topics…"
+                    } else {
+                        ""
+                    },
+                    dim,
+                ),
+            ]),
+            Line::default(),
+        ];
+        let matches = guide.index.search(&typed.text());
+        let room = usize::from(area.height.saturating_sub(9))
+            .clamp(1, 8)
+            .min(matches.len().max(1));
+        let first = (selected + 1).saturating_sub(room);
+        for (index, entry) in matches.iter().enumerate().skip(first).take(room) {
+            let (mark, style) = if selected == index {
+                ("› ", bold)
+            } else {
+                ("  ", Style::default())
+            };
+            let room = usize::from(width).saturating_sub(entry.label.width() + 4);
+            lines.push(Line::from(vec![
+                Span::styled(format!("{mark}{}", entry.label), style),
+                Span::styled(format!("  {}", entry.target.short_detail(room)), dim),
+            ]));
+        }
+        let hint = if guide.loading() {
+            "Loading topics…"
+        } else if matches.is_empty() {
+            "No topic · enter find on page · esc close"
+        } else if guide.limited() {
+            "Page links only · enter open · esc close"
+        } else {
+            "↑/↓ pick · enter open · esc close"
+        };
+        lines.resize(3 + room, Line::default());
+        lines.push(Line::from(Span::styled(hint, dim)).centered());
+        Some(Self::panel(
+            f,
+            area,
+            self.tints(),
+            "Documentation",
+            lines,
+            width,
+        ))
+    }
+
     fn draw_ask(&self, f: &mut Frame, area: Rect, typed: &TextBox, passage: &str) -> Rect {
         let hint = format!(
             "enter ask · {} line · esc cancel",
             crate::keyboard::newline()
         );
-        let preview: String = passage.chars().take(42).collect();
+        let source = self
+            .options
+            .docs
+            .as_ref()
+            .filter(|_| area.height >= 10)
+            .map(|g| g.url.as_str());
+        let preview: String = if source.is_some() {
+            Self::short_bookmark_label(passage.chars())
+        } else {
+            passage.chars().take(42).collect()
+        };
         let widest = typed
             .text()
             .split('\n')
@@ -3130,6 +3273,7 @@ impl App {
         // `panel` adds 8 cells around the text, so the question wraps inside the rest.
         let width = (hint.chars().count() as u16)
             .max(preview.chars().count() as u16 + 2)
+            .max(source.map_or(0, |url| url.width().min(68) as u16))
             .max(widest.min(64) as u16 + 1)
             .min(area.width.saturating_sub(8));
         // The caret takes a cell of its own, which `width` already holds: it is one more than the widest line.
@@ -3137,16 +3281,17 @@ impl App {
             wrap_question_at(&typed.with_caret('▏'), width as usize, typed.cursor());
         // The preview, the hint, two blank rows and the panel's own 4 rows take 8 rows.
         // When the question is taller than the rest, the lines up to the cursor's show.
-        let rows = (area.height.saturating_sub(8) as usize).max(1);
+        let rows = (area.height.saturating_sub(8 + u16::from(source.is_some())) as usize).max(1);
         let first = (caret + 1).saturating_sub(rows);
         let bold = Style::default().add_modifier(Modifier::BOLD);
-        let mut lines = vec![
-            Line::from(Span::styled(
-                format!("“{preview}”"),
-                Style::default().fg(DIM),
-            )),
-            Line::default(),
-        ];
+        let mut lines = vec![Line::from(Span::styled(
+            format!("“{preview}”"),
+            Style::default().fg(DIM),
+        ))];
+        if let Some(url) = source {
+            lines.push(Line::from(Span::styled(url, Style::default().fg(DIM))));
+        }
+        lines.push(Line::default());
         lines.extend(
             question
                 .into_iter()
@@ -4354,7 +4499,11 @@ impl App {
         }
         agent::prompt(
             &self.doc.title,
-            self.options.source.as_deref(),
+            self.options
+                .docs
+                .as_ref()
+                .map(|guide| guide.url.as_str())
+                .or(self.options.source.as_deref()),
             &excerpts,
             "",
         )
@@ -4391,6 +4540,93 @@ impl App {
         }
     }
 
+    fn topics_key(&mut self, key: KeyEvent, mut typed: TextBox, mut selected: usize) {
+        use crate::popover::{self, Edit};
+        let Some(guide) = &self.options.docs else {
+            return;
+        };
+        let matches = guide.index.search(&typed.text());
+        match popover::edit(
+            key.code,
+            key.modifiers,
+            &mut typed,
+            &mut selected,
+            matches.len(),
+        ) {
+            Edit::Quit => self.dialog = Dialog::None,
+            Edit::Choose => {
+                if let Some(entry) = matches.get(selected) {
+                    let target = entry.target.clone();
+                    self.dialog = Dialog::None;
+                    self.request_docs(target, None);
+                } else if guide.loading() {
+                    self.dialog = Dialog::Topics {
+                        typed,
+                        selected,
+                        submitted: true,
+                    };
+                } else {
+                    self.find_key(&key, typed);
+                }
+            }
+            _ => {
+                self.dialog = Dialog::Topics {
+                    typed,
+                    selected,
+                    submitted: false,
+                }
+            }
+        }
+    }
+
+    fn jump_to_topic(&mut self, jump: Jump) {
+        match jump {
+            Jump::Markdown(byte) => {
+                let laid = self.laid(0);
+                if let Some((_, index)) = laid
+                    .markdown_headings
+                    .iter()
+                    .find(|(span, _)| span.contains(&byte))
+                {
+                    self.show_heading(*index);
+                } else if let Some(&(offset, _)) = laid
+                    .markdown_blocks
+                    .iter()
+                    .min_by_key(|(_, start)| start.abs_diff(byte))
+                {
+                    self.scroll_to_anchor(offset);
+                }
+            }
+            Jump::Heading(tag) => {
+                if let Some(number) = tag
+                    .strip_prefix("page=")
+                    .and_then(|n| n.parse::<usize>().ok())
+                    && self.doc.page_count.is_some()
+                {
+                    self.go_to_page(number.saturating_sub(1).min(self.last()), false);
+                    return;
+                }
+                let wanted = HeadingSlugs::slug(&tag);
+                let mut slugs = HeadingSlugs::default();
+                if let Some(heading) = self
+                    .laid(self.current)
+                    .headings
+                    .iter()
+                    .find(|h| slugs.next(&h.title) == wanted)
+                {
+                    self.show_heading(heading.index);
+                } else {
+                    self.notice = Some(format!("section {tag} not found"));
+                }
+            }
+            Jump::Text(text) => {
+                if let Some(query) = Query::new(&text) {
+                    self.seek(query, Direction::Forward, TextPos { page: 0, offset: 0 });
+                }
+            }
+        }
+    }
+
     fn key(&mut self, key: KeyEvent, history: &mut ReaderHistory) {
         let place = (self.current, self.offset);
         self.act(key, history);
@@ -4415,9 +4651,21 @@ impl App {
         if News::key(&mut self.news, key) {
             return;
         }
+        if self.pending_docs.is_some() {
+            let keys = self.options.keys.reader.actions(&key);
+            if keys.contains(&ReaderAction::Escape) {
+                self.pending_docs = None;
+            } else if keys.contains(&ReaderAction::Quit) {
+                self.quit = true;
+            }
+            return;
+        }
         match self.dialog.clone() {
             Dialog::Goto { digits, page_count } => return self.goto_key(&key, digits, page_count),
             Dialog::Find { typed } => return self.find_key(&key, typed),
+            Dialog::Topics {
+                typed, selected, ..
+            } => return self.topics_key(key, typed, selected),
             Dialog::Ask {
                 typed,
                 passage,
@@ -4535,6 +4783,16 @@ impl App {
                 });
                 self.dialog = Dialog::Bookmarks { selected };
             }
+            ReaderAction::FindDocs if self.options.docs.is_some() => {
+                if let Some(guide) = &mut self.options.docs {
+                    guide.search();
+                }
+                self.dialog = Dialog::Topics {
+                    typed: TextBox::default(),
+                    selected: 0,
+                    submitted: false,
+                };
+            }
             ReaderAction::Find => {
                 self.dialog = Dialog::Find {
                     typed: TextBox::default(),
@@ -4620,6 +4878,7 @@ impl App {
                 None => return false,
             },
             ReaderAction::Bookmark
+            | ReaderAction::FindDocs
             | ReaderAction::NextMatch
             | ReaderAction::Ask
             | ReaderAction::ReadAloud
@@ -5055,8 +5314,84 @@ impl App {
             .clone()
     }
 
+    fn request_docs(&mut self, target: Target, direction: Option<Direction>) {
+        self.pending_docs = Some(PendingDocs {
+            fetched: docs::Fetched::request(target),
+            direction,
+        });
+    }
+
+    fn receive_docs(&mut self, history: &mut ReaderHistory) -> bool {
+        let Some(guide) = &mut self.options.docs else {
+            return false;
+        };
+        let updated = guide.receive();
+        let Some(request) = &self.pending_docs else {
+            if updated
+                && let Dialog::Topics {
+                    ref typed,
+                    selected,
+                    submitted: true,
+                } = self.dialog
+            {
+                self.topics_key(KeyCode::Enter.into(), typed.clone(), selected);
+            }
+            return updated;
+        };
+        let direction = request.direction;
+        let result = match request.fetched.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return updated,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.pending_docs = None;
+                self.notice = Some("couldn't load the page, try again".into());
+                return true;
+            }
+        };
+        self.pending_docs = None;
+        let url = guide.url.clone();
+        let doc = match result.and_then(|page| page.open(guide)) {
+            Ok(doc) => doc,
+            Err(error) => {
+                self.notice = Some(error.to_string());
+                return true;
+            }
+        };
+        let origin = (url, self.viewport());
+        let viewport = match direction {
+            None => {
+                ReaderHistory::push(&mut history.docs_back, origin);
+                history.docs_forward.clear();
+                None
+            }
+            Some(Direction::Backward) => {
+                ReaderHistory::push(&mut history.docs_forward, origin);
+                history.docs_back.pop_back().map(|(_, view)| view)
+            }
+            Some(Direction::Forward) => {
+                ReaderHistory::push(&mut history.docs_back, origin);
+                history.docs_forward.pop_back().map(|(_, view)| view)
+            }
+        };
+        if let Some(guide) = self.options.docs.take() {
+            self.go = Some(Go::Docs {
+                page: Box::new(docs::Page { doc, guide }),
+                viewport,
+            });
+            self.quit = true;
+        }
+        true
+    }
+
     /// Opens a web link in the browser or loads a local link in the reader.
     fn follow_link(&mut self, link: &render::Link, history: &mut ReaderHistory) {
+        if let Some(guide) = &self.options.docs
+            && let render::Link::Url(href) = link
+            && let Some(url) = guide.link(href)
+        {
+            self.request_docs(Target::Web(url), None);
+            return;
+        }
         let doc = self
             .options
             .picture_path
@@ -5090,6 +5425,16 @@ impl App {
     }
 
     fn revisit(&mut self, history: &mut ReaderHistory, direction: Direction) {
+        if self.options.docs.is_some() {
+            let stack = match direction {
+                Direction::Backward => &history.docs_back,
+                Direction::Forward => &history.docs_forward,
+            };
+            if let Some((url, _)) = stack.back() {
+                self.request_docs(Target::Web(url.clone()), Some(direction));
+            }
+            return;
+        }
         let (from, to) = match direction {
             Direction::Backward => (&mut history.back, &mut history.forward),
             Direction::Forward => (&mut history.forward, &mut history.back),
@@ -5178,7 +5523,7 @@ impl App {
     }
 
     fn mouse(&mut self, mouse: MouseEvent, history: &mut ReaderHistory) {
-        if News::mouse(&mut self.news, mouse) || self.overlaying() {
+        if News::mouse(&mut self.news, mouse) || self.overlaying() || self.pending_docs.is_some() {
             return;
         }
         let beside = self.beside;
@@ -5787,6 +6132,9 @@ impl App {
         let mut quiet = false;
         loop {
             let reloaded = self.reload();
+            if self.receive_docs(history) {
+                quiet = false;
+            }
             if self.receive_layout_updates() || reloaded {
                 quiet = false;
             }
@@ -6027,6 +6375,10 @@ fn row_spans(row: std::ops::Range<u16>, y: u16, cuts: &[Rect]) -> Vec<std::ops::
 
 /// What the reader asks `main` to open next.
 pub(crate) enum Go {
+    Docs {
+        page: Box<docs::Page>,
+        viewport: Option<Viewport>,
+    },
     /// The next or previous picture in the same folder as `path`, the picture
     /// that was open: `step` is 1 for the next, -1 for the previous.
     Neighbour { path: PathBuf, step: i32 },
@@ -9391,6 +9743,262 @@ mod tests {
         let mut s = Screen::new(book(&["Alpha text"]), 120, 30, ViewerOptions::default());
         let frame = s.press(KeyCode::Char('@'));
         assert!(frame.contains("select some text, then ask"), "{frame}");
+    }
+
+    fn docs_screen(page: docs::Page) -> Screen {
+        Screen::new(
+            page.doc,
+            84,
+            14,
+            ViewerOptions {
+                docs: Some(page.guide),
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn protocol_relative_and_foreign_base_links_open_in_the_browser() {
+        let mut s = docs_screen(docs::fixture(
+            "https://example.org/guide/",
+            article::Content::Html(
+                r#"<base href="https://cdn.example.org/v2/"><main>
+                <p><a href="//other.example/help">Help</a> or <a href="next.html">Next</a></p>
+                </main>"#
+                    .into(),
+            ),
+        ));
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let log = opened.clone();
+        s.app.open_url = Box::new(move |url| {
+            log.borrow_mut().push(url.to_owned());
+            Ok(())
+        });
+        click_text(&mut s, "Help");
+        click_text(&mut s, "Next");
+        assert_eq!(
+            *opened.borrow(),
+            [
+                "https://other.example/help",
+                "https://cdn.example.org/v2/next.html"
+            ]
+        );
+        assert!(s.app.pending_docs.is_none());
+    }
+
+    #[test]
+    fn docs_jump_to_a_large_heading_even_when_it_has_no_selectable_text() {
+        let html = format!(
+            "<main><p>Before</p><h1 id='hi'>Hi</h1>{}</main>",
+            "<p>After</p>".repeat(25)
+        );
+        let mut s = docs_screen(docs::fixture(
+            "https://example.org/#hi",
+            article::Content::Html(html),
+        ));
+        let laid = s.app.laid(0);
+        assert_eq!(laid.big_headings.len(), 1);
+        assert_eq!(s.app.offset, s.app.prefix(0) + laid.headings[0].row);
+    }
+
+    #[test]
+    fn docs_jump_to_the_exact_markdown_heading_including_repeated_titles() {
+        let text = format!(
+            "## foo-bar\n\nFirst\n\n## foo_bar\n\nSecond\n\n## Setup\n\nThird\n\n## Setup\n\nFourth\n\n{}",
+            "Later\n\n".repeat(20)
+        );
+        for (tag, expected) in [("foo_bar", "Second"), ("setup-1", "Fourth")] {
+            let mut s = docs_screen(docs::fixture(
+                &format!("https://example.org/guide.md#{tag}"),
+                article::Content::Markdown(text.clone()),
+            ));
+            let frame = s.draw();
+            assert_eq!(
+                frame
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .nth(1),
+                Some(expected),
+                "{frame}"
+            );
+        }
+    }
+
+    #[test]
+    fn indexed_multiline_and_image_headings_jump_to_the_rendered_rows() {
+        let text = format!(
+            "Set\nup\n---\n\nOne\n\n# ![Logo](x) Setup\n\nTwo\n\n## Setup\n\nThree\n\n{}",
+            "Later\n\n".repeat(24)
+        );
+        let page = |url: &str| docs::fixture(url, article::Content::Markdown(text.clone()));
+        let index = page("https://example.org/manual.md").guide.index;
+        for (i, name, occurrence, tag) in [
+            (0, "Set up", 0, "set-up"),
+            (1, "Setup", 0, "setup"),
+            (2, "Setup", 1, "setup-1"),
+        ] {
+            let entries = index.choices(name);
+            let url = entries[occurrence].target.resolve().unwrap();
+            assert_eq!(url.fragment(), Some(tag));
+            let mut s = docs_screen(page(url.as_str()));
+            let laid = s.app.laid(0);
+            assert_eq!(laid.headings[i].title, name);
+            assert_eq!(s.app.offset, s.app.prefix(0) + laid.headings[i].row);
+        }
+    }
+
+    #[test]
+    fn a_docs_reflow_after_handing_off_the_guide_keeps_the_old_text_offsets() {
+        let mut s = docs_screen(docs::fixture(
+            "https://example.org/guide",
+            article::Content::Markdown(format!(
+                "Read [this](other.html).\n\n{}",
+                "More text.\n\n".repeat(30)
+            )),
+        ));
+        s.press(KeyCode::PageDown);
+        let before = s.app.laid(0);
+        let anchor = s.app.top_anchor();
+        let _guide = s.app.options.docs.take();
+        s.app
+            .fetched_tx
+            .send(("image".into(), Some(RgbaImage::new(1, 1))))
+            .unwrap();
+        assert!(s.app.receive_layout_updates());
+        s.draw();
+        assert_eq!(s.app.laid(0).text, before.text);
+        assert_eq!(s.app.top_anchor(), anchor);
+    }
+
+    #[test]
+    fn a_docs_question_quotes_visible_text_and_the_requested_section_link() {
+        let url = "https://neovim.io/doc/user/lua-guide/#lua-guide-mappings";
+        let html = format!(
+            r##"<main>{}<h2>Mappings<span class="help-heading-tags"><span id="lua-guide-mappings">tag</span></span></h2>
+            <p>Use <a href="../lua/#vim.keymap.set()">vim.keymap.set()</a> here.</p>{}</main>"##,
+            "<p>Before the section.</p>".repeat(25),
+            "<p>Later.</p>".repeat(20)
+        );
+        let page = docs::fixture(url, article::Content::Html(html));
+        let mut s = Screen::new(
+            page.doc,
+            88,
+            18,
+            ViewerOptions {
+                docs: Some(page.guide),
+                start_anchor: Some(1),
+                ..Default::default()
+            },
+        );
+        assert!(s.draw().trim_start().starts_with("Mappings"));
+        let (x, y) = s.find("Use vim.keymap.set() here.");
+        let end = x + "Use vim.keymap.set()".len() as u16;
+        s.mouse(MouseEventKind::Down(MouseButton::Left), x, y);
+        s.mouse(MouseEventKind::Drag(MouseButton::Left), end, y);
+        s.mouse(MouseEventKind::Up(MouseButton::Left), end, y);
+        let sent = Rc::new(RefCell::new(String::new()));
+        let captured = sent.clone();
+        s.app.ask = Some(Box::new(move |text| {
+            *captured.borrow_mut() = text.into();
+            Ok(Agent {
+                pane: "test".into(),
+                command: "agent".into(),
+            })
+        }));
+        let preview = s.press(KeyCode::Char('@'));
+        assert!(
+            preview.contains(url) && preview.contains("Use vim.keymap.set()"),
+            "{preview}"
+        );
+        let question = "Why would I use vim.keymap.set here?";
+        for ch in question.chars() {
+            s.tap(KeyCode::Char(ch));
+        }
+        s.press(KeyCode::Enter);
+        let prompt = sent.borrow();
+        assert!(
+            prompt.contains(url) && prompt.trim_end().ends_with(question),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("Selected:\n```\nUse vim.keymap.set()\n```"),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("../lua/"));
+    }
+
+    #[test]
+    fn capital_f_searches_doc_topics_but_keeps_finding_page_text_elsewhere() {
+        let html = "<nav><a href='/api'>API reference</a></nav><main><p>Local text.</p></main>";
+        let page = docs::fixture(
+            "https://example.org/docs",
+            article::Content::Html(html.into()),
+        );
+        let mut s = Screen::new(
+            page.doc,
+            88,
+            22,
+            ViewerOptions {
+                docs: Some(page.guide),
+                ..Default::default()
+            },
+        );
+        assert!(!s.draw().contains("API reference"));
+        s.press(KeyCode::Char('F'));
+        assert!(s.press(KeyCode::Char('a')).contains("API reference"));
+        s.press(KeyCode::Esc);
+        assert!(!s.app.quit);
+        assert!(matches!(s.app.dialog, Dialog::None));
+        assert!(s.press(KeyCode::Char('f')).contains("Find"));
+        s.press(KeyCode::Esc);
+        s.press(KeyCode::Char('F'));
+        for ch in "Local text".chars() {
+            s.tap(KeyCode::Char(ch));
+        }
+        assert!(s.press(KeyCode::Enter).contains("\"Local text\" n/N"));
+        let mut normal = Screen::new(book(&["Hello"]), 80, 20, ViewerOptions::default());
+        assert!(normal.press(KeyCode::Char('F')).contains("Find"));
+    }
+
+    #[test]
+    fn a_failed_topic_load_leaves_the_manual_and_both_directions_of_history_alone() {
+        let page = docs::fixture(
+            "https://example.org/help",
+            article::Content::Markdown("Still here.".into()),
+        );
+        let mut s = Screen::new(
+            page.doc,
+            90,
+            14,
+            ViewerOptions {
+                docs: Some(page.guide),
+                ..Default::default()
+            },
+        );
+        let next = url::Url::parse("https://example.org/missing").unwrap();
+        s.history
+            .docs_forward
+            .push_back((next.clone(), s.app.viewport()));
+        let (tx, fetched) = mpsc::channel();
+        s.app.pending_docs = Some(PendingDocs {
+            fetched,
+            direction: Some(Direction::Forward),
+        });
+        tx.send(Err(article::ArticleFailed::Http {
+            url: next.to_string(),
+            status: 404,
+        }
+        .into()))
+            .unwrap();
+        assert!(s.app.receive_docs(&mut s.history));
+        let frame = s.draw();
+        assert!(
+            frame.contains("Still here.") && frame.contains("404"),
+            "{frame}"
+        );
+        assert!(s.history.docs_back.is_empty() && s.history.docs_forward.len() == 1);
+        assert!(!s.app.quit);
     }
 
     #[test]

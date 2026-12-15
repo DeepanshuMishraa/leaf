@@ -23,6 +23,7 @@ _leaf() {
   local -a commands
   commands=(
     'open:Read a PDF, markdown file, HTML page or web page'
+    'docs:Read documentation by name, topic or URL'
     'play:Play a song from a link or found by name'
     'diff:Review a diff'
     'git:Review, stage and commit changes in a Git worktree'
@@ -63,6 +64,9 @@ _leaf() {
       ;;
     play)
       _arguments '*:link, words or audio file:_files'
+      ;;
+    docs)
+      _arguments '--here[read in this pane]' '1:project or URL:' '*:topic:'
       ;;
     open)
       # Any text file opens too, so every file is offered.
