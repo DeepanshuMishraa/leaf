@@ -602,7 +602,8 @@ pub fn rasterize(svg: &str) -> Option<RgbaImage> {
     let (width, height) = (size.width(), size.height());
     let mut pixels = tiny_skia::Pixmap::new(width, height)?;
     let stride = width as usize * 4;
-    let band = (height as usize).div_ceil(rayon::current_num_threads().clamp(1, 16));
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    let band = (height as usize).div_ceil(cores.clamp(1, 16));
     pixels
         .data_mut()
         .par_chunks_mut(stride * band)
@@ -694,6 +695,22 @@ mod tests {
         assert_eq!(image.dimensions(), (18, 101));
         assert_eq!(image.get_pixel(0, 97).0, [0; 4]);
         assert_eq!(image.get_pixel(17, 100).0, [255, 0, 0, 128]);
+    }
+
+    #[test]
+    fn changing_the_worker_pool_does_not_move_antialiased_edges() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="211" height="237">
+            <ellipse cx="113.4" cy="107.8" rx="98.2" ry="91.3" stroke="red" fill="blue"/>
+            <path d="M 1 15 Q 75.8 220.3 203 231" stroke="green" fill="none"/>
+        </svg>"#;
+        let paint = |threads| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| rasterize(svg).unwrap())
+        };
+        assert!(paint(1) == paint(3));
     }
 
     #[test]
