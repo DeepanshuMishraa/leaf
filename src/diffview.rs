@@ -6294,6 +6294,35 @@ diff --git a/a.rs b/a.rs
     }
 
     #[test]
+    fn an_unstamped_patch_picks_up_in_place_edits_even_with_the_original_mtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.patch");
+        std::fs::write(&path, PATCH).unwrap();
+        let modified = path.metadata().unwrap().modified().unwrap();
+        let mut initial = loaded(PATCH);
+        initial.request.origin = Origin::Patch { path: path.clone() };
+        let mut app = App::new(initial, Options::default());
+        let changed = PATCH.replace("let b = 3;", "let b = 4;");
+        assert_ne!(changed, PATCH);
+        assert_eq!(changed.len(), PATCH.len());
+        std::fs::write(&path, &changed).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        app.polled -= Duration::from_secs(2);
+        app.poll();
+        let Some(Job::Load { rx, background, .. }) = app.job.take() else {
+            panic!("an unstamped patch should be read on the next poll");
+        };
+        assert!(background);
+        let new = rx.recv_timeout(Duration::from_secs(2)).unwrap().unwrap();
+        assert!(new.diff.same_content(&Diff::parse(changed)));
+    }
+
+    #[test]
     fn an_unchanged_patch_skips_automatic_loads_but_not_manual_reload() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.patch");
@@ -6306,7 +6335,15 @@ diff --git a/a.rs b/a.rs
         let mut app = App::new(request.load().unwrap(), Options::default());
         app.polled -= Duration::from_secs(2);
         app.poll();
-        assert!(app.job.is_none());
+        if cfg!(unix) {
+            assert!(app.job.is_none());
+        } else {
+            let Some(Job::Load { rx, background, .. }) = app.job.take() else {
+                panic!("patches need polling without a reliable change time");
+            };
+            assert!(background);
+            assert!(rx.recv_timeout(Duration::from_secs(2)).unwrap().is_ok());
+        }
         assert!(app.wait_duration().is_some_and(|wait| !wait.is_zero()));
         app.reload();
         let Some(Job::Load { rx, background, .. }) = app.job.take() else {

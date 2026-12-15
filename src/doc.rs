@@ -24,6 +24,22 @@ pub(crate) struct Stamp {
     created: Option<SystemTime>,
 }
 
+impl Stamp {
+    pub(crate) fn from_metadata(meta: &std::fs::Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+
+        Some(Self {
+            modified: meta.modified().ok()?,
+            len: meta.len(),
+            #[cfg(unix)]
+            identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+            #[cfg(windows)]
+            created: meta.created().ok(),
+        })
+    }
+}
+
 pub struct Watch {
     path: PathBuf,
     loaded: Option<Stamp>,
@@ -42,18 +58,7 @@ pub struct Watch {
 }
 
 pub(crate) fn stamp(path: &Path) -> Option<Stamp> {
-    #[cfg(unix)]
-    use std::os::unix::fs::MetadataExt;
-
-    let meta = std::fs::metadata(path).ok()?;
-    Some(Stamp {
-        modified: meta.modified().ok()?,
-        len: meta.len(),
-        #[cfg(unix)]
-        identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
-        #[cfg(windows)]
-        created: meta.created().ok(),
-    })
+    Stamp::from_metadata(&std::fs::metadata(path).ok()?)
 }
 
 impl Watch {

@@ -117,6 +117,26 @@ pub struct Diff {
 }
 
 impl Diff {
+    fn read_patch(path: &Path, file: std::fs::File) -> std::io::Result<Self> {
+        let stamp = || {
+            if !cfg!(unix) {
+                return None;
+            }
+            let meta = file.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            crate::doc::Stamp::from_metadata(&meta)
+        };
+        let before = stamp();
+        let mut bytes = Vec::new();
+        (&file).read_to_end(&mut bytes)?;
+        let mut diff = Self::parse(patch_text(bytes));
+        diff.patch_stamp =
+            before.filter(|&at| stamp() == Some(at) && crate::doc::stamp(path) == Some(at));
+        Ok(diff)
+    }
+
     pub fn parse(patch: String) -> Self {
         let (rows, files, max_line) = Builder::new(&patch).parse();
         Diff {
@@ -1459,18 +1479,17 @@ impl Request {
                 Ok(self.github(fetched.patch, fetched.resource))
             }
             Origin::Patch { path } => {
-                let stamp = crate::doc::stamp(path);
-                let bytes = std::fs::read(path).map_err(|e| DiffFailed::Read {
-                    path: path.clone(),
-                    cause: e.to_string(),
-                })?;
+                let diff = std::fs::File::open(path)
+                    .and_then(|file| Diff::read_patch(path, file))
+                    .map_err(|e| DiffFailed::Read {
+                        path: path.clone(),
+                        cause: e.to_string(),
+                    })?;
                 let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
                 let label = path
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_else(|| path.display().to_string());
-                let mut diff = Diff::parse(patch_text(bytes));
-                diff.patch_stamp = stamp;
                 Ok(Loaded {
                     diff,
                     title: format!("leaf diff · {label}"),
@@ -1547,6 +1566,28 @@ impl Loaded {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn a_patch_read_through_a_retargeted_symlink_cannot_suppress_the_next_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.patch");
+        let b = dir.path().join("b.patch");
+        let path = dir.path().join("current.patch");
+        std::fs::write(&a, "+aaa\n").unwrap();
+        std::fs::write(&b, "+bbb\n").unwrap();
+        std::os::unix::fs::symlink(&a, &path).unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&b, &path).unwrap();
+        let first = Diff::read_patch(&path, file).unwrap();
+        assert_eq!(first.patch, "+aaa\n");
+        assert_eq!(first.patch_stamp, None);
+        let next = Diff::read_patch(&path, std::fs::File::open(&path).unwrap()).unwrap();
+        assert_eq!(next.patch, "+bbb\n");
+        assert!(next.patch_stamp.is_some());
+        assert_eq!(next.patch_stamp, crate::doc::stamp(&b));
+    }
 
     struct TempRepo(Repo);
 
