@@ -2471,6 +2471,31 @@ impl App {
                 return;
             }
         }
+        // A click or a scroll on the sidebar moves the outline.
+        if self.form() == Some(OutlineForm::Sidebar)
+            && mouse.column < self.view.x
+            && mouse.row >= self.view.y
+            && mouse.row < self.view.y + self.view.height
+        {
+            let rows = self.view.height.saturating_sub(2);
+            let (taken, node) = self
+                .outline
+                .as_mut()
+                .map(|open| {
+                    open.panel_mouse(mouse.kind, mouse.row.saturating_sub(self.view.y), rows)
+                })
+                .unwrap_or((false, None));
+            if let Some(node) = node {
+                self.outline_go(node);
+                // The next queued event must not step from the stale selection.
+                if let Some(open) = self.outline.as_mut() {
+                    open.follows(Some(node));
+                }
+            }
+            if taken {
+                return;
+            }
+        }
         match self.form() {
             // A release is let through, so a drag begun in the diff still ends.
             Some(OutlineForm::Sidebar)
@@ -5230,6 +5255,7 @@ impl App {
             .as_ref()
             .and_then(|open| open.tree.nodes[node].locator);
         if let Some(outline::Locator::Diff(index)) = locator {
+            self.overview = None;
             self.open_file(index);
             // The file starts at the top of the diff, its name and first hunk above the cursor.
             self.scroll = self.heading_start(self.cursor).min(self.max_scroll());
@@ -5239,7 +5265,11 @@ impl App {
     fn outline_key(&mut self, key: KeyEvent) -> bool {
         // Before the next draw: a jump earlier in this batch of keys must be seen by the next.
         self.sync_outline();
-        let Some((taken, ask)) = self.outline.as_mut().map(|open| open.key(&key)) else {
+        let rows = match self.form() {
+            Some(OutlineForm::Window) => self.view.height.saturating_sub(7),
+            _ => self.view.height.saturating_sub(2),
+        };
+        let Some((taken, ask)) = self.outline.as_mut().map(|open| open.key(&key, rows)) else {
             return false;
         };
         match ask {
@@ -8846,16 +8876,35 @@ diff --git a/src/d.rs b/src/d.rs
     }
 
     #[test]
+    fn only_a_file_click_in_the_outline_leaves_the_review_overview() {
+        let mut app = reviewing(TREE);
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Tab);
+        draw(&mut app, 120, 20);
+        assert_eq!(app.overview, Some(1));
+        for row in [0, 1, 8] {
+            click(&mut app, 3, row);
+            assert_eq!(app.overview, Some(1));
+        }
+        click(&mut app, 3, 4);
+        assert_eq!(app.overview, None);
+        assert_eq!(app.current_file(), Some(1));
+        assert!(draw(&mut app, 120, 20).contains("new main"));
+    }
+
+    #[test]
     fn a_click_on_the_outline_is_not_a_click_on_the_diff() {
         let mut app = tree_app();
         press(&mut app, KeyCode::Char('t'));
         draw(&mut app, 120, 20);
-        let before = (app.cursor, app.scroll);
         click(&mut app, 3, 6);
-        assert_eq!((app.cursor, app.scroll), before);
+        // The click follows the outline entry; it starts no diff selection or drag.
+        assert!(app.drag_origin.is_none() && app.selection.is_none());
+        let on_entry = (app.cursor, app.scroll);
         // The diff itself still takes a click.
         click(&mut app, 100, 6);
-        assert_ne!((app.cursor, app.scroll), before);
+        assert_ne!((app.cursor, app.scroll), on_entry);
     }
 
     /// Files of `lines` rows each, so the diff is taller than the screen.

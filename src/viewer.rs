@@ -4158,7 +4158,11 @@ impl App {
     fn outline_key(&mut self, key: &KeyEvent) -> bool {
         // Before the next draw: a jump earlier in this batch of keys must be seen by the next.
         self.sync_outline();
-        let Some((taken, ask)) = self.outline.as_mut().map(|open| open.key(key)) else {
+        let rows = match self.form() {
+            Some(OutlineForm::Window) => (self.view_height + FOOTER_ROWS).saturating_sub(8),
+            _ => self.view_height.saturating_sub(2),
+        };
+        let Some((taken, ask)) = self.outline.as_mut().map(|open| open.key(key, rows)) else {
             return false;
         };
         match ask {
@@ -5531,6 +5535,33 @@ impl App {
             let (taken, width) = open.edge_mouse(mouse.kind, mouse.column, beside);
             if let Some(width) = width {
                 self.outline_columns = width;
+            }
+            if taken {
+                return;
+            }
+        }
+        // A click or a scroll on the sidebar moves the outline; a release is let
+        // through, so a drag begun in the text still ends.
+        if self.form() == Some(OutlineForm::Sidebar)
+            && mouse.column < self.beside
+            && mouse.row < self.view_height
+        {
+            let rows = self.view_height.saturating_sub(2);
+            let (taken, node) = self
+                .outline
+                .as_mut()
+                .map(|open| open.panel_mouse(mouse.kind, mouse.row, rows))
+                .unwrap_or((false, None));
+            if let Some(node) = node {
+                let place = (self.current, self.offset);
+                self.outline_go(node);
+                if place != (self.current, self.offset) {
+                    self.follow = false;
+                }
+                // The next queued event must not step from the stale selection.
+                if let Some(open) = self.outline.as_mut() {
+                    open.follows(Some(node));
+                }
             }
             if taken {
                 return;
@@ -9556,6 +9587,26 @@ mod tests {
     }
 
     #[test]
+    fn the_outline_window_keys_survive_a_short_screen() {
+        // A window pane over a 7-row terminal leaves no room for the panel's
+        // own rows; the half-screen step must not underflow computing `rows`.
+        let mut s = Screen::new(
+            book(&["# One", "words", "# Two", "more"]),
+            120,
+            7,
+            ViewerOptions::default(),
+        );
+        s.tap(KeyCode::Char('T'));
+        assert!(s.app.outline.is_some());
+        s.key(KeyEvent {
+            code: KeyCode::Char('d'),
+            modifiers: KeyModifiers::CONTROL,
+            kind: KeyEventKind::Press,
+            state: KeyEventState::NONE,
+        });
+    }
+
+    #[test]
     fn ctrl_d_scrolls_half_a_screen_instead_of_taking_the_pen() {
         let text: String = (1..=80).map(|i| format!("Line {i}\n\n")).collect();
         let mut s = Screen::new(Doc::whole("Notes", text), 120, 30, ViewerOptions::default());
@@ -10646,6 +10697,22 @@ mod tests {
         s.press(KeyCode::Char('q'));
         assert_eq!(s.app.form(), None);
         assert!(!s.app.quit);
+    }
+
+    #[test]
+    fn the_outline_mouse_stops_following_narration_only_when_the_text_moves() {
+        let text = format!("# One\n\n{}## Two\n\n{}", filler(14), filler(20));
+        let mut s = Screen::new(Doc::whole("Doc", text), 120, 30, ViewerOptions::default());
+        s.press(KeyCode::Char('t'));
+        s.app.follow = true;
+        let click = MouseEventKind::Down(MouseButton::Left);
+        assert_eq!(picked(&s.mouse(click, 3, 2)), "Two");
+        assert!(!s.app.follow);
+        s.app.follow = true;
+        s.mouse(click, 3, 2);
+        assert!(s.app.follow);
+        assert_eq!(picked(&s.mouse(MouseEventKind::ScrollUp, 3, 2)), "One");
+        assert!(!s.app.follow);
     }
 
     #[test]
