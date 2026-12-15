@@ -12,14 +12,24 @@
 # A stable release also bumps Formula/leaf.rb in DeepanshuMishraa/homebrew-tap,
 # pushed with the HOMEBREW_TAP_DEPLOY_KEY secret (a write deploy key on the tap).
 #
-# Pull requests run only `cargo build --locked`, on Linux and Windows. The complete release workflow
-# runs only when a v tag is pushed.
+# Pull requests build on Linux and Windows. Only main saves dependency caches,
+# since tags and new pull requests can't read another pull request's caches.
 
 name: Release
 
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+    # Path filters apply to branches, not tags.
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - .cargo/**
+      - .github/windows-setup.sh
+      - .github/workflows/release.yml
+  schedule:
+    - cron: "23 3 * * 2,5"
   pull_request:
 
 permissions:
@@ -28,12 +38,13 @@ permissions:
 concurrency:
   group: release-${{ github.ref }}
   # A tag's release run is never cut off halfway; a second run for the same tag waits.
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   CARGO_NET_RETRY: "10"
+  CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_RELEASE_STRIP: symbols
   # Builds for macOS 11 and later, whichever macOS the runner has.
   MACOSX_DEPLOYMENT_TARGET: "11.0"
@@ -47,22 +58,37 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-2025]
+        include:
+          - &linux-dev
+            os: ubuntu-22.04
+          - &windows-dev
+            os: windows-2025
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Linux build dependencies
-        if: runner.os == 'Linux'
+      - &toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ env.TARGET }}
+
+      - &dependencies
+        uses: Swatinem/rust-cache@v2
+        id: cache
+        with:
+          shared-key: &cache-key ${{ env.TARGET || 'dev' }}-${{ runner.os == 'Windows' && hashFiles('.github/windows-setup.sh') || 'unix' }}
+          cache-bin: false
+          save-if: false
+
+      - &linux-dependencies
+        name: Install Linux build dependencies
+        if: runner.os == 'Linux' && (github.ref != 'refs/heads/main' || steps.cache.outputs.cache-hit != 'true')
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config libclang-dev libasound2-dev zlib1g-dev
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Prepare the Windows build
-        if: runner.os == 'Windows'
+      - &windows-dependencies
+        name: Prepare the Windows build
+        if: runner.os == 'Windows' && (github.ref != 'refs/heads/main' || steps.cache.outputs.cache-hit != 'true')
         shell: bash
         run: sh .github/windows-setup.sh
 
@@ -71,7 +97,7 @@ jobs:
 
   check:
     name: Check version
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -105,22 +131,14 @@ jobs:
   test:
     name: Test
     needs: check
-    if: github.event_name == 'push'
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Linux build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config libclang-dev libasound2-dev zlib1g-dev
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - *toolchain
+      - *dependencies
+      - *linux-dependencies
 
       - name: Test
         run: cargo test --locked
@@ -128,7 +146,6 @@ jobs:
   build:
     name: Build ${{ matrix.target }}
     needs: check
-    if: github.event_name == 'push'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -136,19 +153,24 @@ jobs:
       matrix:
         include:
           # macOS 26 runners carry the Xcode 26 SDK, which captions.swift needs (SpeechAnalyzer).
-          - target: aarch64-apple-darwin
+          - &macos-arm
+            target: aarch64-apple-darwin
             os: macos-26
           # Cross-built on Apple silicon (Intel runners are being retired)
           # and run under Rosetta for the smoke test.
-          - target: x86_64-apple-darwin
+          - &macos-intel
+            target: x86_64-apple-darwin
             os: macos-26
             run: arch -x86_64
           # The oldest supported Ubuntu, so the binary needs the oldest glibc (2.35).
-          - target: x86_64-unknown-linux-gnu
+          - &linux-x64
+            target: x86_64-unknown-linux-gnu
             os: ubuntu-22.04
-          - target: aarch64-unknown-linux-gnu
+          - &linux-arm
+            target: aarch64-unknown-linux-gnu
             os: ubuntu-22.04-arm
-          - target: x86_64-pc-windows-msvc
+          - &windows-x64
+            target: x86_64-pc-windows-msvc
             os: windows-2025
     env:
       VERSION: ${{ needs.check.outputs.version }}
@@ -156,25 +178,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Linux build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config libclang-dev libasound2-dev zlib1g-dev
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Prepare the Windows build
-        if: runner.os == 'Windows'
-        shell: bash
-        run: sh .github/windows-setup.sh
+      - *toolchain
+      - *dependencies
+      - *linux-dependencies
+      - *windows-dependencies
 
       - name: Build
         shell: bash
@@ -275,8 +282,66 @@ jobs:
         with:
           name: leaf-${{ matrix.target }}
           path: dist/*
+          compression-level: 0
           if-no-files-found: error
           retention-days: 7
+
+  warm:
+    name: Cache dependencies (${{ matrix.target || matrix.os }})
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      TARGET: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - *linux-dev
+          - *windows-dev
+          - *macos-arm
+          - *macos-intel
+          - *linux-x64
+          - *linux-arm
+          - *windows-x64
+    steps:
+      - uses: actions/checkout@v7
+      - *toolchain
+      - name: Check for an exact cache match
+        id: cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: *cache-key
+          cache-bin: false
+          lookup-only: true
+          save-if: false
+
+      - name: Reuse unchanged dependencies and save the new cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: *cache-key
+          cache-bin: false
+
+      - *linux-dependencies
+      - *windows-dependencies
+
+      - name: Compile dependencies without building leaf or its native helpers
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          project="$RUNNER_TEMP/deps"
+          mkdir -p "$project/src"
+          cp Cargo.toml Cargo.lock "$project/"
+          printf 'fn main() {}\n' > "$project/src/main.rs"
+          cp "$project/src/main.rs" "$project/build.rs"
+          set -- --locked --manifest-path "$project/Cargo.toml" --target-dir target
+          if [ -n "$TARGET" ]; then
+            set -- "$@" --release --target "$TARGET"
+          fi
+          cargo build "$@"
+          cargo clean --package leaf-reader "$@"
 
   release:
     name: Publish the release
@@ -394,6 +459,9 @@ jobs:
       - name: Install the ALSA runtime
         if: runner.os == 'Linux'
         run: |
+          if ldconfig -p | grep -F 'libasound.so.2 '; then
+            exit 0
+          fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libasound2t64 || sudo apt-get install -y --no-install-recommends libasound2
 

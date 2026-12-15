@@ -11,13 +11,13 @@
 set -eu
 
 llvm='C:\Program Files\LLVM\bin'
-echo "$llvm" >> "$GITHUB_PATH"
+printf '%s\n' "$llvm" >> "$GITHUB_PATH"
 {
-  echo "LIBCLANG_PATH=$llvm"
+  printf 'LIBCLANG_PATH=%s\n' "$llvm"
   echo "CC=clang-cl"
 } >> "$GITHUB_ENV"
 
-cargo fetch --locked
+cargo fetch --locked --target x86_64-pc-windows-msvc
 
 cargo_home=$(cygpath -u "${CARGO_HOME:-$USERPROFILE/.cargo}")
 found=0
