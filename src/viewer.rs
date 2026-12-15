@@ -5553,7 +5553,11 @@ impl App {
                 .map(|open| open.panel_mouse(mouse.kind, mouse.row, rows))
                 .unwrap_or((false, None));
             if let Some(node) = node {
+                let place = (self.current, self.offset);
                 self.outline_go(node);
+                if place != (self.current, self.offset) {
+                    self.follow = false;
+                }
                 // The next queued event must not step from the stale selection.
                 if let Some(open) = self.outline.as_mut() {
                     open.follows(Some(node));
@@ -10693,6 +10697,22 @@ mod tests {
         s.press(KeyCode::Char('q'));
         assert_eq!(s.app.form(), None);
         assert!(!s.app.quit);
+    }
+
+    #[test]
+    fn the_outline_mouse_stops_following_narration_only_when_the_text_moves() {
+        let text = format!("# One\n\n{}## Two\n\n{}", filler(14), filler(20));
+        let mut s = Screen::new(Doc::whole("Doc", text), 120, 30, ViewerOptions::default());
+        s.press(KeyCode::Char('t'));
+        s.app.follow = true;
+        let click = MouseEventKind::Down(MouseButton::Left);
+        assert_eq!(picked(&s.mouse(click, 3, 2)), "Two");
+        assert!(!s.app.follow);
+        s.app.follow = true;
+        s.mouse(click, 3, 2);
+        assert!(s.app.follow);
+        assert_eq!(picked(&s.mouse(MouseEventKind::ScrollUp, 3, 2)), "One");
+        assert!(!s.app.follow);
     }
 
     #[test]

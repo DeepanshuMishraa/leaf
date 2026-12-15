@@ -5255,6 +5255,7 @@ impl App {
             .as_ref()
             .and_then(|open| open.tree.nodes[node].locator);
         if let Some(outline::Locator::Diff(index)) = locator {
+            self.overview = None;
             self.open_file(index);
             // The file starts at the top of the diff, its name and first hunk above the cursor.
             self.scroll = self.heading_start(self.cursor).min(self.max_scroll());
@@ -8872,6 +8873,24 @@ diff --git a/src/d.rs b/src/d.rs
             app.toast.as_ref().map(|toast| toast.text.as_str()),
             Some("This diff has no files")
         );
+    }
+
+    #[test]
+    fn only_a_file_click_in_the_outline_leaves_the_review_overview() {
+        let mut app = reviewing(TREE);
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Tab);
+        draw(&mut app, 120, 20);
+        assert_eq!(app.overview, Some(1));
+        for row in [0, 1, 8] {
+            click(&mut app, 3, row);
+            assert_eq!(app.overview, Some(1));
+        }
+        click(&mut app, 3, 4);
+        assert_eq!(app.overview, None);
+        assert_eq!(app.current_file(), Some(1));
+        assert!(draw(&mut app, 120, 20).contains("new main"));
     }
 
     #[test]
