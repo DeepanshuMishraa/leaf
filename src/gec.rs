@@ -189,7 +189,7 @@ fn cs64(text: &[u8], digest: &[u8; 32]) -> (u32, u32) {
         let mut term = word * if even { key_a } else { key_b };
         let mut offset = rol16(word) * if even { 0xEF0569FB } else { 0xC31713DB };
         if i == 0 {
-            term += CS64_ADJUSTMENT0 as u64 * factors[0];
+            term = term.wrapping_add(CS64_ADJUSTMENT0 as u64 * factors[0]);
             offset += CS64_ADJUSTMENT1 as u64;
         }
         terms.push(term & MASK);
@@ -232,4 +232,12 @@ pub fn token(text: &str) -> String {
     let mut keyed = a.to_le_bytes().to_vec();
     keyed.extend_from_slice(&b.to_le_bytes());
     format!("{}-{}", hex(&keyed), hex(&digest))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_first_word_wraps_the_same_way_in_debug_and_release_builds() {
+        assert_eq!(super::cs64(&[255; 7], &[255; 32]), (0xbae32aba, 0xb9883224));
+    }
 }
