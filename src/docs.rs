@@ -48,7 +48,22 @@ pub fn command(args: &[String]) -> ExitCode {
         [flag, rest @ ..] if flag == "--docs-pane" => (true, true, rest),
         _ => (false, false, args),
     };
-    let query = words.join(" ");
+    let interactive = io::stdout().is_terminal() && io::stdin().is_terminal();
+    let query = if split && words.is_empty() && interactive {
+        eprintln!("Open docs. Try `neovim keymaps`, `axum http handler` or a documentation URL.");
+        eprint!("Name and topic or URL (enter to cancel): ");
+        let mut line = String::new();
+        if let Err(error) = io::stdin().read_line(&mut line) {
+            eprintln!("leaf: {}", DocsFailed::Terminal(error));
+            return ExitCode::FAILURE;
+        }
+        if line.trim().is_empty() {
+            return ExitCode::SUCCESS;
+        }
+        line.trim().to_owned()
+    } else {
+        words.join(" ")
+    };
     if query.trim().is_empty()
         || query.trim_start().starts_with('-')
         || query.chars().any(char::is_control)
@@ -72,7 +87,6 @@ pub fn command(args: &[String]) -> ExitCode {
             }
         }
     }
-    let interactive = io::stdout().is_terminal() && io::stdin().is_terminal();
     if interactive {
         eprint!("Looking up documentation…");
     }

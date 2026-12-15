@@ -87,6 +87,8 @@ leaf docs https://neovim.io/doc/user/lua-guide/#lua-guide-mappings
 
 `leaf docs` works from any folder, including `~`. It opens the publisher's page in Leaf's reader. In Rex, tmux and Herdr, it opens a pane on the right. Run `leaf docs --here neovim` to stay in this pane. Without a terminal, `--here` prints the matching source links. If several projects share a name, use `↑` and `↓` to choose one, `enter` to open it or `esc` to cancel.
 
+In Rex, press `cmd+shift+p` (`ctrl+shift+p` on Windows) and choose **Leaf: Open Docs…**. Type `neovim`, `axum http handler` or a URL and press `enter`. If Rex can't show the prompt, Leaf asks in the new pane.
+
 Press `F` to search the manual's topics, or `f` to find text on the open page. Click a link on the same site to read it in Leaf. `H` and `L` go back and forward. Drag over a passage and press `@`. Type a question such as “Why would I use `vim.keymap.set` here?” and press `enter`. Your agent gets the selection, the surrounding lines and the source link. Run `leaf agents` to choose the agent.
 
 Leaf looks up names in the [DevDocs](https://devdocs.io/) catalog, npm, PyPI, crates.io, Debian's command manuals and GitHub. You can name a repository as `owner/repo`. Leaf doesn't read your project's dependencies or choose a version from them. Topic coverage depends on the manual's index and links. If a name isn't listed, pass an HTTP or HTTPS link to the page, Markdown file or PDF. Pages that require JavaScript or a login may need `leaf browser <url>` instead.
@@ -429,7 +431,7 @@ Your agent hands you a plan or a diff, you leave notes on lines, blocks or files
 leaf rex install
 ```
 
-Adds Leaf to Rex's command palette (`cmd+shift+p`, or `ctrl+shift+p` on Windows): open documents, review diffs, browse PRs, pick an agent and control reading aloud. Remote sessions work too. On Windows the plugin goes in `%AppData%\rex`, beside Rex's `init.lua`.
+Adds Leaf to Rex's command palette (`cmd+shift+p`, or `ctrl+shift+p` on Windows): open documents, look up documentation with **Leaf: Open Docs…**, review diffs, browse PRs, pick an agent and control reading aloud. Remote sessions work too. On Windows the plugin goes in `%AppData%\rex`, beside Rex's `init.lua`.
 
 **In a session on a remote host,** **Open Browser** and **Open Simulator…** run on the host and show in your pane, since the terminal draws them. The simulator's host must be a Mac. Run `leaf sim install` for 3D phone models or use flat mode. **Open Simulator…** there lists no devices in the palette: leaf asks in the pane, by number, when the host has more than one simulator. Run `leaf sim open` on the host to do the same by hand. A client that isn't a Mac still offers **Open Simulator…** for such sessions. On a Windows client, **Ask Agent About Selection** is `shift+ctrl+a`; `ask_key` in `setup` changes it.
 

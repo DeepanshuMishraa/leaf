@@ -158,7 +158,7 @@ function M.setup(opts)
   -- Asking in Rex's palette -------------------------------------------------
   --
   -- Rex 17 and later can ask a question in its own command palette
-  -- (`rex.ui.pick`). Pickers ask there, and fall back to leaf's popover when
+  -- (`rex.ui.pick` or `rex.ui.input`). Pickers fall back to leaf's popover when
   -- no app can show the question or the Rex here is older. leaf prints the
   -- rows as JSON. On a remote host the files and agents are the host's, so
   -- those keep the popover, which runs leaf there.
@@ -174,8 +174,11 @@ function M.setup(opts)
 
   -- The answer; or nil and a reason, `fallback` when leaf's picker should ask.
   local function ask(spec)
-    if not can_ask() then return nil, "fallback" end
-    local answer, reason, detail = rex.ui.pick(spec)
+    if type(rex.ui) ~= "table" then return nil, "fallback" end
+    local prompt = rex.ui.pick
+    if spec.items == nil then prompt = rex.ui.input end
+    if type(prompt) ~= "function" then return nil, "fallback" end
+    local answer, reason, detail = prompt(spec)
     if answer ~= nil then return answer end
     if FALL_BACK[reason] then
       if detail ~= nil then rex.log("warn", "leaf: palette prompt failed: " .. tostring(detail)) end
@@ -531,6 +534,29 @@ exit "$status"
         end
       end
       place(ctx, target:match("([^/\\]+)$") or "leaf", "open", target)
+    end,
+  }
+
+  rex.action{
+    name = "leaf_docs",
+    title = "Leaf: Open Docs…",
+    description = "Read documentation by name, topic or URL in a pane beside this one.",
+    category = "Leaf",
+    keywords = "leaf docs documentation help manual reference api lookup topic url",
+    args = { query = "string?" },
+    run = function(ctx, args)
+      local query = (args and args.query or ""):match("^%s*(.-)%s*$")
+      if query == "" then
+        local answer, reason = ask{
+          title = "Open docs",
+          placeholder = "Name and optional topic, or URL",
+          confirm = "Open docs",
+        }
+        if answer == nil and reason ~= "fallback" then return end
+        query = answer and answer:match("^%s*(.-)%s*$")
+        if query == "" then return end
+      end
+      open_pane(ctx, "docs", pane_command(ctx, "docs", "--docs-pane", query), cwd(ctx))
     end,
   }
 
