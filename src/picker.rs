@@ -48,7 +48,9 @@ fn readable(path: &Path) -> bool {
 
 pub fn is_link(text: &str) -> bool {
     let lower = text.trim().to_ascii_lowercase();
-    lower.starts_with("http://") || lower.starts_with("https://")
+    lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || crate::docs::recent_url(text).is_some()
 }
 
 pub fn tilde(path: &str) -> String {

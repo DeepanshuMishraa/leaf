@@ -16,6 +16,7 @@ actions! {
         OutlineWindow = "outline_window" ["T"] "outline over the text",
         Bookmark = "bookmark" ["m"] "bookmark this spot, or remove it",
         Bookmarks = "bookmarks" ["'"] "list the bookmarks",
+        FindDocs = "find_docs" ["F"] "search topics in leaf docs",
         Find = "find" ["f", "F"] "find text",
         NextMatch = "next_match" ["n"] "next match, while a search has one on the page",
         PreviousMatch = "previous_match" ["N"] "previous match",

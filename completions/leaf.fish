@@ -6,6 +6,8 @@ complete -c leaf -n '__fish_seen_subcommand_from open' -F
 complete -c leaf -n '__fish_seen_subcommand_from open' -l database-url -d 'Open the PostgreSQL URL in DATABASE_URL'
 complete -c leaf -n '__fish_seen_subcommand_from open' -l model -d 'Open a local file as a 3D model on macOS or Linux'
 complete -c leaf -n '__fish_seen_subcommand_from open' -l type -x -a 'md rst html txt' -d 'Read the file in this format, whatever its name'
+complete -c leaf -n __fish_use_subcommand -a docs -d 'Read documentation by name, topic or URL'
+complete -c leaf -n '__fish_seen_subcommand_from docs' -l here -d 'Read in this pane'
 complete -c leaf -n __fish_use_subcommand -a diff -d 'Review a diff'
 complete -c leaf -n __fish_use_subcommand -a git -d 'Review, stage and commit changes in a Git worktree'
 complete -c leaf -n '__fish_seen_subcommand_from git; and not __fish_seen_subcommand_from status handoff propose' -a 'status handoff propose (__fish_complete_directories)'

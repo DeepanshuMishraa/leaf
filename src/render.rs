@@ -146,6 +146,7 @@ pub struct Laid {
     pub hidden_link_urls: Vec<std::ops::Range<usize>>,
     /// Numbered in the order they are drawn.
     pub headings: Vec<Heading>,
+    pub(crate) markdown_headings: Vec<(Range<usize>, usize)>,
     pub(crate) big_headings: Vec<BigHeading>,
     /// The start of each rendered block in page text and in Markdown bytes.
     pub(crate) markdown_blocks: Vec<(usize, usize)>,
@@ -268,7 +269,7 @@ struct ListItem {
 #[derive(Debug, Clone)]
 enum Node {
     Paragraph(Inlines),
-    Heading(u8, Inlines),
+    Heading(u8, Inlines, Option<Range<usize>>),
     /// A block quote, or a GitHub alert (`> [!NOTE]`) when it has a kind.
     Quote(Option<BlockQuoteKind>, Vec<Node>),
     Code {
@@ -504,13 +505,18 @@ pub(crate) fn code_style(kind: syntax::Kind) -> Style {
     }
 }
 
-fn parse(markdown: &str, read_html: bool) -> impl Iterator<Item = Node> + use<> {
-    parse_with_offsets(markdown, read_html).map(|(node, _)| node)
+fn parse(
+    markdown: &str,
+    read_html: bool,
+    link_urls: LinkUrls,
+) -> impl Iterator<Item = Node> + use<> {
+    parse_with_offsets(markdown, read_html, link_urls).map(|(node, _)| node)
 }
 
 fn parse_with_offsets(
     markdown: &str,
     read_html: bool,
+    link_urls: LinkUrls,
 ) -> impl Iterator<Item = (Node, usize)> + use<> {
     let mut b = Builder {
         stack: vec![Frame::Root(Vec::new())],
@@ -654,7 +660,7 @@ fn parse_with_offsets(
                     let inlines = std::mem::take(&mut b.inlines);
                     b.inline_start = None;
                     b.images.clear();
-                    b.emit(Node::Heading(depth, inlines));
+                    b.emit(Node::Heading(depth, inlines, read_html.then_some(span)));
                 }
                 TagEnd::BlockQuote(_) => {
                     b.flush_paragraph();
@@ -708,7 +714,7 @@ fn parse_with_offsets(
                         // Other HTML (a README's centered logo, <details>) is read as the markdown it stands for.
                         _ if b.read_html => {
                             for node in htmd::convert(&html)
-                                .map(|md| parse(&md, false).collect::<Vec<_>>())
+                                .map(|md| parse(&md, false, link_urls).collect::<Vec<_>>())
                                 .unwrap_or_default()
                             {
                                 b.emit(node);
@@ -792,13 +798,15 @@ fn parse_with_offsets(
                                 suffix = LinkSuffix::AfterImage;
                             }
                         }
-                        b.inlines.push(Run {
-                            text: format!(" ({url})"),
-                            style: b.style().fg(DIM).remove_modifier(Modifier::UNDERLINED),
-                            link: Some(Link::Url(url.clone())),
-                            link_suffix: suffix,
-                            math: None,
-                        });
+                        if link_urls != LinkUrls::LabelsOnly || suffix != LinkSuffix::AfterText {
+                            b.inlines.push(Run {
+                                text: format!(" ({url})"),
+                                style: b.style().fg(DIM).remove_modifier(Modifier::UNDERLINED),
+                                link: Some(Link::Url(url.clone())),
+                                link_suffix: suffix,
+                                math: None,
+                            });
+                        }
                     }
                     b.links.pop();
                 }
@@ -845,7 +853,7 @@ fn parse_with_offsets(
                         html.push_str(&tag);
                     }
                     if has_image && let Ok(markdown) = htmd::convert(&html) {
-                        for node in parse(&markdown, false) {
+                        for node in parse(&markdown, false, link_urls) {
                             if let Node::Figures(images) = node {
                                 for image in images {
                                     b.image(image.href, image.link);
@@ -915,7 +923,7 @@ pub(crate) fn image_destinations(markdown: &str) -> std::collections::HashSet<St
         }
     }
     let mut destinations = std::collections::HashSet::new();
-    for node in parse(markdown, true) {
+    for node in parse(markdown, true, LinkUrls::Show) {
         walk(node, &mut destinations);
     }
     destinations
@@ -971,6 +979,7 @@ enum Wrap {
 pub enum LinkUrls {
     Show,
     Hide,
+    LabelsOnly,
 }
 
 struct Ctx<'a> {
@@ -1793,7 +1802,14 @@ impl Ctx<'_> {
             Node::Paragraph(runs) => {
                 self.flow_runs(runs, x, width, Align::Left, Wrap::Word);
             }
-            Node::Heading(depth, runs) => self.heading(*depth, runs, x, width, Align::Left),
+            Node::Heading(depth, runs, span) => {
+                if let Some(span) = span {
+                    self.laid
+                        .markdown_headings
+                        .push((span.clone(), self.laid.headings.len()));
+                }
+                self.heading(*depth, runs, x, width, Align::Left);
+            }
             Node::Quote(kind, blocks) => self.quote(*kind, blocks, x, width),
             Node::Code {
                 lang,
@@ -2136,7 +2152,7 @@ pub fn layout_reader(
         quote_depth: 0,
         grid_size: None,
     };
-    for (node, byte) in parse_with_offsets(markdown, true) {
+    for (node, byte) in parse_with_offsets(markdown, true, link_urls) {
         let start = ctx.laid.text.len();
         let index = ctx.laid.markdown_blocks.len();
         if spaced_above(&node) {
@@ -2480,6 +2496,29 @@ mod tests {
             draw("See [1] and [x](https://e.com).", 60)[0],
             "See [1] and x (https://e.com)."
         );
+    }
+
+    #[test]
+    fn html_blocks_keep_the_outer_link_policy_for_copied_text() {
+        let content =
+            r#"<div><p>Read <a href="https://example.org/guide">guide</a> now.</p></div>"#;
+        let colors = MarkdownColors::colorful(Colors::DARK);
+        let render = |policy| layout_with_colors(content, 80, (8, 16), &no_images, colors, policy);
+        let docs = render(LinkUrls::LabelsOnly);
+        assert_eq!(
+            docs.text.iter().collect::<String>().trim(),
+            "Read guide now."
+        );
+        assert_eq!(
+            docs.link_at(5),
+            Some(&Link::Url("https://example.org/guide".into()))
+        );
+        let ordinary = render(LinkUrls::Show);
+        assert_eq!(
+            ordinary.text.iter().collect::<String>().trim(),
+            "Read guide (https://example.org/guide) now."
+        );
+        assert_eq!(ordinary.text, render(LinkUrls::Hide).text);
     }
 
     #[test]
