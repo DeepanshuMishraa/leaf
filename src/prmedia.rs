@@ -605,6 +605,11 @@ impl Gallery {
         self.slots.insert(href.to_owned(), Slot::Image(pixels));
     }
 
+    /// Lets go of pixels `hold` took for `href`; what's on screen goes at the next flush.
+    pub fn release(&mut self, href: &str) {
+        self.slots.remove(href);
+    }
+
     /// Starts fetching a figure the first time it's asked for.
     pub fn want(&mut self, href: &str) {
         if self.kitty.is_none() || self.slots.contains_key(href) {

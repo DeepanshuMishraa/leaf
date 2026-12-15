@@ -247,6 +247,8 @@ struct Drawn {
     source: String,
     /// The source's lines in the plan, 1-based and inclusive.
     lines: (usize, usize),
+    /// Which of the block's ```mermaid fences it is, counting from 0.
+    fence: usize,
 }
 
 /// Draws each source in turn, `None` for one that can't be drawn.
@@ -638,8 +640,13 @@ impl App {
             }
         }
         if !missing.is_empty() {
-            let drawn = (self.draw_diagrams)(&missing);
-            let drawn = drawn.into_iter().chain(std::iter::repeat(None));
+            let (ink, paper) = (self.ink, self.paper);
+            // An SVG resvg can't read would leave a blank where the source was,
+            // so it counts as not drawn.
+            let drawn = (self.draw_diagrams)(&missing)
+                .into_iter()
+                .map(|diagram| diagram.filter(|d| d.rasterize(1, ink, paper).is_some()))
+                .chain(std::iter::repeat(None));
             self.diagrams.extend(missing.into_iter().zip(drawn));
         }
         self.diagrams.retain(|source, _| sources.contains(source));
@@ -651,8 +658,13 @@ impl App {
         let mut fences = Vec::new();
         let mut sizes: HashMap<String, (u32, u32)> = HashMap::new();
         if self.draws_diagrams() {
+            // A name no image in the block's own text can have.
+            let mut prefix = String::from("leaf-diagram-");
+            while block.text.contains(&prefix) {
+                prefix.push('-');
+            }
             let mut at = 0;
-            for fence in planblocks::mermaid(&block.text) {
+            for (index, fence) in planblocks::mermaid(&block.text).into_iter().enumerate() {
                 let Some(Some(diagram)) = self.diagrams.get(&fence.source) else {
                     continue;
                 };
@@ -660,12 +672,12 @@ impl App {
                     continue;
                 }
                 // A paragraph of its own, so it's a figure and not part of the text around it.
-                let href = format!("mermaid-{}", fences.len());
+                let href = format!("{prefix}{index}");
                 text.push_str(&block.text[at..fence.range.start]);
                 text.push_str(&format!("\n![]({href})\n"));
                 at = fence.range.end;
                 sizes.insert(href.clone(), diagram.size);
-                fences.push((href, fence));
+                fences.push((href, index, fence));
             }
             text.push_str(&block.text[at..]);
         } else {
@@ -703,7 +715,7 @@ impl App {
         let width_px = |cols: u16| u32::from(cols) * u32::from(self.gallery.cell().0);
         let drawn = fences
             .into_iter()
-            .filter_map(|(href, fence)| {
+            .filter_map(|(href, index, fence)| {
                 let figure = laid.figures.iter().find(|f| f.href == href)?;
                 let mut hasher = std::hash::DefaultHasher::new();
                 fence.source.hash(&mut hasher);
@@ -718,14 +730,30 @@ impl App {
                         fence.lines.1 + block.lines.0 - 1,
                     ),
                     source: fence.source,
+                    fence: index,
                 })
             })
             .collect();
         (laid, drawn)
     }
 
-    /// Draws the pixels of each laid-out diagram the gallery doesn't hold yet.
+    /// Draws the pixels of each laid-out diagram the gallery doesn't hold
+    /// yet, and lets go of those no diagram shows at this width any more.
     fn hold_diagrams(&mut self) {
+        let shown: HashSet<&str> = self
+            .drawn
+            .iter()
+            .flatten()
+            .map(|drawn| drawn.figure.href.as_str())
+            .collect();
+        for stale in self
+            .held
+            .iter()
+            .filter(|href| !shown.contains(href.as_str()))
+        {
+            self.gallery.release(stale);
+        }
+        self.held.retain(|href| shown.contains(href.as_str()));
         let cell_width = u32::from(self.gallery.cell().0);
         for drawn in self.drawn.iter().flatten() {
             if self.held.contains(&drawn.figure.href) {
@@ -916,24 +944,17 @@ impl App {
             );
             return;
         }
-        // The diagram under the cursor, by its source.
+        // Which of the block's fences the cursor is on, drawn or as source.
         let here = match self.focus {
             Focus::Block(block) => match self.drawn_at(block, self.row) {
-                Some(drawn) => Some(drawn.source.clone()),
+                Some(drawn) => Some(drawn.fence),
                 None => {
                     let (first, last) = self.line_of(block, self.row);
-                    self.row_span(block, first, last)
-                        .map(|(start, end)| {
-                            self.selected_text(Selection::single(block, start, end))
+                    self.row_span(block, first, last).and_then(|(start, _)| {
+                        self.source_ranges(block).iter().position(|range| {
+                            range.is_some_and(|(from, to)| from <= start && start < to)
                         })
-                        .map(|line| line.trim().to_owned())
-                        .filter(|line| !line.is_empty())
-                        .and_then(|line| {
-                            planblocks::mermaid(&self.blocks[block].text)
-                                .into_iter()
-                                .find(|fence| fence.source.contains(&line))
-                                .map(|fence| fence.source)
-                        })
+                    })
                 }
             },
             Focus::Global => None,
@@ -942,17 +963,17 @@ impl App {
         self.clear_selection();
         self.laid.clear();
         self.lay_out(self.laid_width);
-        if let (Some(source), Focus::Block(block)) = (here, self.focus) {
+        if let (Some(fence), Focus::Block(block)) = (here, self.focus) {
             let row = if self.diagram_source {
-                source
-                    .lines()
-                    .find(|line| !line.trim().is_empty())
-                    .and_then(|line| self.passage_range(block, line.trim()))
+                self.source_ranges(block)
+                    .get(fence)
+                    .copied()
+                    .flatten()
                     .and_then(|(start, _)| self.row_of_offset(block, start))
             } else {
                 self.drawn
                     .get(block)
-                    .and_then(|drawn| drawn.iter().find(|drawn| drawn.source == source))
+                    .and_then(|drawn| drawn.iter().find(|drawn| drawn.fence == fence))
                     .map(|drawn| drawn.figure.top)
             };
             if let Some(row) = row {
@@ -975,6 +996,33 @@ impl App {
         } else {
             format!("diagrams drawn · {key} shows their source")
         });
+    }
+
+    /// Where each of block `block`'s ```mermaid fences shows its source in
+    /// the laid-out text, in order; `None` for one drawn as a diagram. A
+    /// fence is looked for after the one before, so two alike stay apart.
+    fn source_ranges(&self, block: usize) -> Vec<Option<(usize, usize)>> {
+        let Some(laid) = self.laid.get(block) else {
+            return Vec::new();
+        };
+        let mut from = 0;
+        planblocks::mermaid(&self.blocks[block].text)
+            .iter()
+            .map(|fence| {
+                let source: Vec<char> = fence.source.trim_end().chars().collect();
+                if source.is_empty() {
+                    return None;
+                }
+                let start = from
+                    + laid
+                        .text
+                        .get(from..)?
+                        .windows(source.len())
+                        .position(|window| window == source.as_slice())?;
+                from = start + source.len();
+                Some((start, from))
+            })
+            .collect()
     }
 
     /// The row of block `block` that draws character `offset` of its text.
@@ -1110,12 +1158,25 @@ impl App {
             return None;
         };
         let block = block_of(&note.target);
+        let bottom = |drawn: &Drawn| drawn.figure.top + usize::from(drawn.figure.rows.max(1)) - 1;
+        // A passage of a drawn diagram's source hangs under that diagram,
+        // found by its lines first, so the same text elsewhere can't take it.
+        if let PlanTarget::Passage {
+            lines: Some((first, last)),
+            ..
+        } = &note.target
+            && let Some(drawn) = self
+                .drawn
+                .get(block)?
+                .iter()
+                .find(|drawn| drawn.lines.0 <= *first && *last <= drawn.lines.1)
+        {
+            return Some(bottom(drawn));
+        }
         let Some((_, end)) = self.passage_range(block, quote) else {
-            // A passage of a diagram's source hangs under the diagram.
             let quote = quote.trim();
             return self.drawn.get(block)?.iter().find_map(|drawn| {
-                (!quote.is_empty() && drawn.source.contains(quote))
-                    .then(|| drawn.figure.top + usize::from(drawn.figure.rows.max(1)) - 1)
+                (!quote.is_empty() && drawn.source.contains(quote)).then(|| bottom(drawn))
             });
         };
         let last = end.checked_sub(1)?;
@@ -3497,6 +3558,10 @@ Then it ends.
         sources
             .iter()
             .map(|source| {
+                if source.contains("unreadable") {
+                    // Sized, so Pele's answer looks fine, but not an SVG resvg can read.
+                    return Diagram::new(r#"<svg width="320" height="160"><g></svg>"#);
+                }
                 (!source.contains("broken")).then(|| {
                     Diagram::new(r#"<svg xmlns="http://www.w3.org/2000/svg" width="320" height="160"></svg>"#)
                         .expect("an svg with a size")
@@ -3628,6 +3693,86 @@ Then it ends.
                 .unwrap()
                 .starts_with("1 diagram couldn't be drawn")
         );
+    }
+
+    const TWIN_PLAN: &str = "# Flow
+
+```mermaid
+graph LR
+  A-->B
+```
+
+```mermaid
+graph LR
+  A-->B
+```
+";
+
+    #[test]
+    fn a_note_on_the_second_of_two_alike_diagrams_stays_with_it() {
+        let mut app = drawing(TWIN_PLAN);
+        assert_eq!(app.drawn[0].len(), 2);
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.drawn_at(0, app.row).map(|d| d.fence), Some(1));
+        press(&mut app, KeyCode::Char('c'));
+        type_text(&mut app, "Second one");
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(
+            app.notes[0].target,
+            PlanTarget::Passage {
+                lines: Some((9, 10)),
+                ..
+            }
+        ));
+        let second = &app.drawn[0][1].figure;
+        assert_eq!(
+            app.note_row(0),
+            Some(second.top + usize::from(second.rows) - 1)
+        );
+    }
+
+    #[test]
+    fn s_keeps_the_cursor_on_the_second_of_two_alike_diagrams() {
+        let mut app = drawing(TWIN_PLAN);
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Char('s'));
+        let second = app.source_ranges(0)[1].expect("the second fence shows as source");
+        assert_eq!(app.row_of_offset(0, second.0), Some(app.row));
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.drawn_at(0, app.row).map(|d| d.fence), Some(1));
+    }
+
+    #[test]
+    fn an_image_named_like_a_diagram_keeps_its_place() {
+        let mut app = drawing(&DIAGRAM_PLAN.replace(
+            "How a request goes.",
+            "How a request goes.\n\n![](leaf-diagram-0)",
+        ));
+        assert_eq!(app.laid[0].figures.len(), 1);
+        let figure = &app.drawn[0][0].figure;
+        assert!(
+            app.written_lines(0)
+                .iter()
+                .all(|(first, _)| *first != figure.top)
+        );
+        assert!(app.laid[0].rows[figure.top].segs.is_empty());
+    }
+
+    #[test]
+    fn a_diagram_resvg_cant_read_stays_as_source() {
+        let app = drawing(&DIAGRAM_PLAN.replace("sequenceDiagram", "unreadable"));
+        assert!(app.drawn[0].is_empty());
+        assert!(laid_text(&app, 0).contains("unreadable"));
+    }
+
+    #[test]
+    fn pixels_for_an_old_width_are_let_go() {
+        let mut app = drawing(DIAGRAM_PLAN);
+        assert_eq!(app.held.len(), 1);
+        let before = app.held.clone();
+        app.lay_out(24);
+        assert_eq!(app.held.len(), 1);
+        assert_ne!(app.held, before);
     }
 
     #[test]

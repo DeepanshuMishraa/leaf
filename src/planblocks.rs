@@ -54,42 +54,36 @@ pub fn mermaid(text: &str) -> Vec<Mermaid> {
     }
     let lines = Lines::new(text);
     let mut out = Vec::new();
-    let mut open: Option<(Range<usize>, String)> = None;
+    // The fence, its source, and the bytes the source spans, as the parser
+    // reads them: inside a quote or a list, without the marks before each line.
+    let mut open: Option<(Range<usize>, String, Option<Range<usize>>)> = None;
     for (event, range) in Parser::new_ext(text, MARKDOWN).into_offset_iter() {
         match event {
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))
                 if info.split_whitespace().next() == Some("mermaid") =>
             {
-                open = Some((range, String::new()))
+                open = Some((range, String::new(), None))
             }
             Event::Text(chunk) => {
-                if let Some((_, source)) = &mut open {
+                if let Some((_, source, spans)) = &mut open {
                     source.push_str(&chunk);
+                    let start = spans.as_ref().map_or(range.start, |s| s.start);
+                    *spans = Some(start..range.end);
                 }
             }
             Event::End(TagEnd::CodeBlock) => {
-                let Some((range, source)) = open.take() else {
+                let Some((range, source, spans)) = open.take() else {
                     continue;
                 };
-                let (first, last) = lines.span(text, &range);
-                // An unclosed fence runs to the end of the text, and its last line is source.
-                let fenced = text[range.clone()]
-                    .trim_end()
-                    .lines()
-                    .last()
-                    .is_some_and(|line| {
-                        let line = line.trim_start();
-                        line.starts_with("```") || line.starts_with("~~~")
-                    });
-                let last = if fenced && last > first {
-                    last - 1
-                } else {
-                    last
+                let first = lines.line(range.start) + 1;
+                let lines = match spans {
+                    Some(spans) => lines.span(text, &spans),
+                    None => (first, first),
                 };
                 out.push(Mermaid {
                     range,
                     source,
-                    lines: (first + 1, last.max(first + 1)),
+                    lines,
                 });
             }
             _ => {}
@@ -574,6 +568,13 @@ Loose closing paragraph.
         assert_eq!(found[1].source, "graph LR\n");
         assert_eq!(found[1].lines, (13, 13));
         assert!(mermaid("```rust\nfn main() {}\n```").is_empty());
+    }
+
+    #[test]
+    fn a_mermaid_fence_in_a_quote_leaves_out_its_closing_fence() {
+        let found = mermaid("> ```mermaid\n> graph LR\n>   A-->B\n> ```\n");
+        assert_eq!(found[0].source, "graph LR\n  A-->B\n");
+        assert_eq!(found[0].lines, (2, 3));
     }
 
     #[test]
