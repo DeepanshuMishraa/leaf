@@ -5,6 +5,7 @@ Use --stress to include the 1 GiB log. Allow 4 GiB of RAM for older Leaf builds.
 Each sample uses a new process and home. File caches are not flushed.
 Diff keys wait for the line-number footer, not an unrelated idle repaint.
 The missing search waits for the result rather than a progress frame.
+For board export, first_ms measures the whole command instead of a frame.
 """
 
 import argparse
@@ -19,6 +20,7 @@ import select
 import shutil
 import signal
 import struct
+import subprocess
 import tempfile
 import termios
 import zlib
@@ -47,6 +49,23 @@ def fixtures(folder, stress):
     source = repeat("source.rs", b"fn uptime() -> u64 { let elapsed = 20; elapsed + 1 }\n", 100_000)
     sheet = repeat("records.csv", b"London,09/10/2026,201,active,weekly\n", 100_000)
     database = shutil.copyfile("examples/bookshop.db", folder / "bookshop.db")
+    icon = folder / "shapes.svg"
+    icon.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="180" height="140">'
+        '<rect width="120" height="90" fill="#144cba" opacity="0.5"/>'
+        '<circle cy="75" cx="95" r="40" fill="orange"/></svg>'
+    )
+    board = folder / "drawing.excalidraw"
+    board.write_text(
+        """{"type":"excalidraw","version":2,"elements":[
+        {"id":"box","type":"rectangle","x":15,"y":15,"width":880,"height":460,
+         "strokeColor":"#222222","backgroundColor":"#e4f4fa","fillStyle":"solid","seed":12},
+        {"id":"blue","type":"ellipse","x":30,"y":70,"width":231,"height":280,
+         "strokeColor":"#1847ac","backgroundColor":"#90b1ce","fillStyle":"solid","seed":5},
+        {"id":"label","type":"text","text":"Leaf  123","fontSize":35,"fontFamily":2,
+         "x":76,"y":145,"width":114,"height":66,"strokeColor":"#000000"}
+        ]}"""
+    )
     patch = folder / "import.patch"
     with patch.open("w") as out:
         out.write(
@@ -93,6 +112,8 @@ def fixtures(folder, stress):
         "log": {"args": [repeat("server.log", log, 4_000_000)]},
         "js": {"args": [repeat("bundle.js", b"const result = (x) => x + 1; ", 200_000)]},
         "png": {"args": [picture]},
+        "svg": {"args": [icon]},
+        "board": {"args": ["board", board, "--export", folder / "export.png"]},
         "source": {"args": [source]},
         "markdown": {"args": [book]},
         "find": {"args": [source], "keys": [b"fno_such_symbol\r"]},
@@ -135,6 +156,26 @@ def respond(fd, request, theme):
         os.write(fd, reply)
 
 
+def export_png(binary, args, env):
+    output = args[-1]
+    output.unlink(missing_ok=True)
+    start = monotonic()
+    with subprocess.Popen([binary, *args], env=env, stdout=subprocess.DEVNULL) as child:
+        _, status, usage = os.wait4(child.pid, 0)
+        elapsed = monotonic() - start
+        child.returncode = os.waitstatus_to_exitcode(status)
+        if child.returncode:
+            raise RuntimeError(f"board export exited with {child.returncode}")
+    return {
+        "first_ms": 1000 * elapsed,
+        "keys_ms": 0,
+        "cpu_ms": 1000 * (usage.ru_utime + usage.ru_stime),
+        "rss_mib": usage.ru_maxrss / 1024,
+        "frames": 0,
+        "png_sha": hashlib.sha256(output.read_bytes()).hexdigest()[:16],
+    }
+
+
 def run(binary, args, keys=(), theme=False, idle=0):
     grid = args[0] == "diff" or Path(args[0]).suffix in {".csv", ".xlsx", ".db"}
     marker = b"\x1b[?25l" if grid else b"\x1b[?2026l"
@@ -152,6 +193,8 @@ def run(binary, args, keys=(), theme=False, idle=0):
         }
         if not theme:
             env["LEAF_THEME"] = "dark"
+        if args[0] == "board":
+            return export_png(binary, args, env)
         master, slave = os.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 42, 130, 1040, 672))
         start = monotonic()
