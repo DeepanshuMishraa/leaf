@@ -13,8 +13,7 @@ pub struct Look {
     scheme: Scheme,
     colors: Colors,
     ui: Ui,
-    /// Where the UI setting is read again from; `None` keeps the one read first.
-    pub store: Option<Rc<Store>>,
+    store: Option<Rc<Store>>,
     reader_font: Option<Option<String>>,
     reader_font_rev: u64,
     checked: Instant,
@@ -39,6 +38,17 @@ impl Look {
             reader_font_rev: 0,
             checked: Instant::now(),
         }
+    }
+
+    pub fn store(&mut self) -> Option<Rc<Store>> {
+        self.store_with(settings)
+    }
+
+    fn store_with(&mut self, open: impl FnOnce() -> Option<Store>) -> Option<Rc<Store>> {
+        if self.store.is_none() {
+            self.store = open().map(Rc::new);
+        }
+        self.store.clone()
     }
 
     pub fn watch_reader_font(&mut self) {
@@ -152,6 +162,22 @@ fn settings() -> Option<Store> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn services_retry_a_failed_open_and_share_the_first_store_that_works() {
+        let mut look = Look::detect();
+        assert!(look.store_with(|| None).is_none());
+        let recovered = look
+            .store_with(|| Store::open(std::path::Path::new(":memory:")).ok())
+            .unwrap();
+        recovered.save_seen_version("older").unwrap();
+        assert!(crate::news::News::unseen(look.store().as_deref()).is_some());
+        let shared = look
+            .store_with(|| panic!("opened the store twice"))
+            .unwrap();
+        assert!(Rc::ptr_eq(&recovered, &shared));
+        assert!(crate::news::News::unseen(Some(&shared)).is_none());
+    }
 
     #[test]
     fn classic_draws_until_dither_is_picked() {

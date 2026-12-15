@@ -1112,13 +1112,13 @@ impl App {
         let split = Split::new(&loaded.diff, options.layout, &HashSet::new());
         let cursor = split.first_content().unwrap_or(0);
         let key = loaded.key.clone();
-        let look = Look::detect();
+        let mut look = Look::detect();
         let palette = Palette::of(look.colors());
         let mut app = App {
             loaded,
             palette,
-            news: News::unseen(look.store.as_deref()),
-            clock: usage::Clock::recording(look.store.clone()),
+            news: News::unseen(look.store().as_deref()),
+            clock: usage::Clock::recording(look.store()),
             look,
             last_input: Instant::now(),
             polled: Instant::now(),
