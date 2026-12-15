@@ -1181,7 +1181,13 @@ impl App {
         if self.selection.is_some() || self.overlaying() || !matches!(self.drag, Drag::Idle) {
             return false;
         }
-        let Some(doc) = self.watch.as_mut().and_then(|watch| watch.document()) else {
+        let Some(watch) = &mut self.watch else {
+            return false;
+        };
+        if self.doc.source.stale() {
+            watch.invalidate();
+        }
+        let Some(doc) = watch.document() else {
             return false;
         };
         if self.narrator.active() {
@@ -1211,7 +1217,17 @@ impl App {
         }
         self.pixels.clear();
         self.selection = None;
-        self.search = None;
+        let last = self.last();
+        if let Some(Search {
+            seek: Seek::Seeking { from, step, .. },
+            ..
+        }) = &mut self.search
+        {
+            from.page = from.page.min(last);
+            *step = 0;
+        } else {
+            self.search = None;
+        }
         true
     }
 
@@ -1578,6 +1594,9 @@ impl App {
         };
         let query = search.query.typed();
         match search.seek {
+            Seek::Seeking { .. } if self.doc.source.stale() => {
+                format!("file changed · waiting to search \"{query}\"")
+            }
             Seek::Seeking {
                 direction,
                 from,
@@ -4299,6 +4318,7 @@ impl App {
         self.search
             .as_ref()
             .is_some_and(|s| matches!(s.seek, Seek::Seeking { .. }))
+            && !self.doc.source.stale()
     }
 
     /// Searches from `from`, reading pages for a while.
@@ -4332,16 +4352,22 @@ impl App {
         let started = Instant::now();
         let pages = self.pages();
         let seek = loop {
+            if self.doc.source.stale() {
+                break search.seek;
+            }
             if pages == 0 || step > pages {
                 break Seek::Missing;
             }
             let page = direction.page(from.page, step, pages);
             let cached = self.laid.contains_key(&page);
-            if cached
+            let candidate = cached
                 || self.translation != translate::Mode::Original
-                || self.doc.source.may_contain(page, &search.query)
-            {
+                || self.doc.source.may_contain(page, &search.query);
+            if candidate && !self.doc.source.stale() {
                 let found = self.matches_for(page, &search.query);
+                if self.doc.source.stale() {
+                    break search.seek;
+                }
                 let ranges = if step == 0 || step == pages {
                     let cut = found.partition_point(|&(start, _)| start < from.offset);
                     if (direction == Direction::Forward) == (step == 0) {
@@ -9763,6 +9789,79 @@ mod tests {
         let hit = s.app.found_here().unwrap();
         assert_eq!((hit.page, hit.start, hit.end), (2, 0, 14));
         assert!(!s.app.laid.contains_key(&1));
+    }
+
+    #[test]
+    fn find_waits_for_new_page_offsets_after_an_in_place_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.log");
+        let first = ("x".repeat(1100) + "\n").repeat(1000);
+        std::fs::write(&path, format!("{first}needle\n")).unwrap();
+        let options = ViewerOptions {
+            watch: Some(Watch::live(path.clone())),
+            ..ViewerOptions::default()
+        };
+        let mut s = Screen::new(crate::text::open(&path).unwrap(), 120, 30, options);
+        for c in "fneedle".chars() {
+            s.tap(KeyCode::Char(c));
+        }
+        std::fs::write(&path, format!("extra\n{first}needle\n")).unwrap();
+        std::thread::sleep(crate::doc::LIVE_TICK);
+        assert!(!s.app.reload());
+        s.tap(KeyCode::Enter);
+        s.app.advance_search(Duration::from_secs(1));
+        assert!(!s.draw().contains("not found"));
+        assert!(!s.app.seeking());
+        assert!(s.app.reload());
+        s.app.advance_search(Duration::from_secs(5));
+        let hit = s.app.found_here().unwrap();
+        assert_eq!((hit.page, hit.start, hit.end), (1, 1101, 1107));
+    }
+
+    #[test]
+    fn an_interrupted_search_sleeps_until_the_file_returns_then_restarts_on_a_valid_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.log");
+        let text = ("x".repeat(550) + "\n").repeat(2000) + "needle\n";
+        std::fs::write(&path, text).unwrap();
+        let options = ViewerOptions {
+            watch: Some(Watch::live(path.clone())),
+            ..ViewerOptions::default()
+        };
+        let mut s = Screen::new(crate::text::open(&path).unwrap(), 120, 30, options);
+        s.app.search = Some(Search {
+            query: Query::new("needle").unwrap(),
+            seek: Seek::Seeking {
+                direction: Direction::Forward,
+                from: TextPos { page: 1, offset: 0 },
+                step: 0,
+            },
+        });
+        s.app.advance_search(Duration::ZERO);
+        assert!(matches!(
+            s.app.search.as_ref().map(|s| s.seek),
+            Some(Seek::Seeking { step: 1, .. })
+        ));
+        std::fs::write(&path, "").unwrap();
+        std::fs::rename(&path, dir.path().join("previous.log")).unwrap();
+        s.app.advance_search(Duration::from_secs(1));
+        std::thread::sleep(crate::doc::LIVE_TICK);
+        assert!(!s.app.reload());
+        assert!(!s.app.seeking());
+        assert!(s.draw().contains("waiting to search"));
+        std::fs::write(&path, "new needle\n").unwrap();
+        std::thread::sleep(crate::doc::LIVE_TICK);
+        assert!(s.app.reload());
+        assert!(matches!(
+            s.app.search.as_ref().map(|s| s.seek),
+            Some(Seek::Seeking {
+                from: TextPos { page: 0, .. },
+                step: 0,
+                ..
+            })
+        ));
+        s.app.advance_search(Duration::from_secs(1));
+        assert_eq!(s.app.found_here().unwrap().start, 4);
     }
 
     #[test]

@@ -3,11 +3,13 @@
 //! `LINES` lines so a long log opens at once and each page is colored on its
 //! own. A file that isn't text is refused, so leaf never shows binary noise.
 
+use std::cell::Cell;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::rc::Rc;
 
+use flate2::Crc;
 use image::RgbaImage;
 
 use crate::doc::{Doc, Source};
@@ -96,7 +98,7 @@ enum Text {
     Pages(Vec<Rc<str>>),
     Indexed {
         file: File,
-        offsets: Vec<u64>,
+        index: PageIndex,
         lang: Option<String>,
     },
 }
@@ -111,10 +113,10 @@ impl Text {
             let Some(head) = read_head(&mut file)? else {
                 return Ok(None);
             };
-            let offsets = page_offsets(head.as_slice().chain(&file).take(meta.len()))?;
+            let index = PageIndex::read(head.as_slice().chain(&file).take(meta.len()))?;
             return Ok(Some(Self::Indexed {
                 file,
-                offsets,
+                index,
                 lang: lang.map(str::to_owned),
             }));
         }
@@ -127,75 +129,103 @@ impl Text {
     fn len(&self) -> usize {
         match self {
             Self::Pages(pages) => pages.len(),
-            Self::Indexed { offsets, .. } => offsets.len() - 1,
+            Self::Indexed { index, .. } => index.checksums.len(),
         }
     }
 }
 
-/// Each page starts just after a whole line. The last offset is the end of the file.
-fn page_offsets(mut reader: impl Read) -> io::Result<Vec<u64>> {
-    let mut offsets = vec![0];
-    let mut buffer = vec![0; 256 * 1024];
-    let mut total = 0;
-    let mut lines = 0;
-    loop {
-        let n = match reader.read(&mut buffer) {
-            Ok(0) => break,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            result => result?,
-        };
-        for at in memchr::memchr_iter(b'\n', &buffer[..n]) {
-            lines += 1;
-            if lines == LINES {
-                offsets.push(total + at as u64 + 1);
-                lines = 0;
+struct PageIndex {
+    offsets: Vec<u64>,
+    checksums: Vec<u32>,
+    stale: Cell<bool>,
+}
+
+impl PageIndex {
+    /// Each page starts just after a whole line. The last offset is the end of the file.
+    fn read(mut reader: impl Read) -> io::Result<Self> {
+        let mut offsets = vec![0];
+        let mut checksums = Vec::new();
+        let mut crc = Crc::new();
+        let mut buffer = vec![0; 256 * 1024];
+        let mut total = 0;
+        let mut lines = 0;
+        loop {
+            let n = match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                result => result?,
+            };
+            let mut start = 0;
+            for at in memchr::memchr_iter(b'\n', &buffer[..n]) {
+                lines += 1;
+                if lines == LINES {
+                    crc.update(&buffer[start..=at]);
+                    checksums.push(crc.sum());
+                    crc.reset();
+                    start = at + 1;
+                    offsets.push(total + start as u64);
+                    lines = 0;
+                }
             }
+            crc.update(&buffer[start..n]);
+            total += n as u64;
         }
-        total += n as u64;
+        if total == 0 || offsets.last() != Some(&total) {
+            offsets.push(total);
+            checksums.push(crc.sum());
+        }
+        Ok(Self {
+            offsets,
+            checksums,
+            stale: Cell::new(false),
+        })
     }
-    if total == 0 || offsets.last() != Some(&total) {
-        offsets.push(total);
-    }
-    Ok(offsets)
-}
 
-fn read_page(mut file: &File, offsets: &[u64], index: usize) -> io::Result<Vec<u8>> {
-    let start = offsets[index];
-    let len = offsets[index + 1] - start;
-    file.seek(SeekFrom::Start(start))?;
-    let mut bytes = vec![0; len as usize];
-    file.read_exact(&mut bytes)?;
-    Ok(bytes)
+    fn page(&self, mut file: &File, page: usize) -> io::Result<Vec<u8>> {
+        let start = self.offsets[page];
+        let len = self.offsets[page + 1] - start;
+        let mut bytes = vec![0; len as usize];
+        file.seek(SeekFrom::Start(start))
+            .and_then(|_| file.read_exact(&mut bytes))
+            .inspect_err(|_| self.stale.set(true))?;
+        let mut crc = Crc::new();
+        crc.update(&bytes);
+        if crc.sum() != self.checksums[page] {
+            self.stale.set(true);
+            return Err(io::Error::other("the file changed"));
+        }
+        Ok(bytes)
+    }
 }
 
 impl Source for Text {
-    fn page(&self, index: usize) -> Rc<str> {
-        if index >= self.len() {
+    fn page(&self, page: usize) -> Rc<str> {
+        if page >= self.len() {
             return "".into();
         }
         match self {
-            Self::Pages(pages) => pages[index].clone(),
-            Self::Indexed {
-                file,
-                offsets,
-                lang,
-            } => match read_page(file, offsets, index) {
-                Ok(bytes) => code_page(&String::from_utf8_lossy(&bytes), index, lang.as_deref()),
-                Err(error) => format!("Page {} could not be read ({error}).", index + 1).into(),
+            Self::Pages(pages) => pages[page].clone(),
+            Self::Indexed { file, index, lang } => match index.page(file, page) {
+                Ok(bytes) => code_page(&String::from_utf8_lossy(&bytes), page, lang.as_deref()),
+                Err(error) => format!("Page {} could not be read ({error}).", page + 1).into(),
             },
         }
     }
 
-    fn may_contain(&self, index: usize, query: &crate::find::Query) -> bool {
+    fn may_contain(&self, page: usize, query: &crate::find::Query) -> bool {
         match self {
             Self::Pages(pages) => pages
-                .get(index)
+                .get(page)
                 .is_none_or(|p| query.may_match(p.as_bytes())),
-            Self::Indexed { file, offsets, .. } if index < self.len() => {
-                read_page(file, offsets, index).map_or(true, |bytes| query.may_match(&bytes))
-            }
+            Self::Indexed { file, index, .. } if page < self.len() => index
+                .page(file, page)
+                .map_or(true, |bytes| query.may_match(&bytes)),
             _ => true,
         }
+    }
+
+    fn stale(&self) -> bool {
+        matches!(self, Self::Indexed { index, .. } if index.stale.get())
     }
 
     fn image_size(&self, _id: &str) -> Option<(u32, u32)> {
@@ -361,8 +391,31 @@ mod tests {
                 vec![0, LINES as u64, LINES as u64 + 1],
             ),
         ] {
-            assert_eq!(page_offsets(input.as_bytes()).unwrap(), expected);
+            let index = PageIndex::read(input.as_bytes()).unwrap();
+            assert_eq!(index.offsets, expected);
+            assert_eq!(index.checksums.len() + 1, index.offsets.len());
         }
+    }
+
+    #[test]
+    fn an_indexed_page_rejects_a_same_length_rewrite_even_with_the_old_timestamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.log");
+        let first = ("x".repeat(1100) + "\n").repeat(LINES);
+        std::fs::write(&path, format!("{first}old\n")).unwrap();
+        let modified = path.metadata().unwrap().modified().unwrap();
+        let doc = open(&path).unwrap();
+        std::fs::write(&path, format!("{first}new\n")).unwrap();
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert!(!doc.source.stale());
+        assert!(!doc.source.page(1).contains("new"));
+        assert!(doc.source.stale());
+        assert!(open(&path).unwrap().source.page(1).contains("new"));
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Leaf ships a smaller binary and opens code without compiling its syntax highlighter. Large logs and source files load a page at a time instead of staying in memory (#181).
+- Leaf ships a smaller binary and opens code without compiling its syntax highlighter. Large logs and source files load a page at a time instead of staying in memory. If a file changes during a search, Find retries after it reloads (#181).
 - Search results stay ready as you scroll. `leaf diff` pairs changed lines once and skips unchanged patch files on refresh. Undo in CSV and TSV files keeps the changed cells, rows or columns instead of copying the sheet (#181).
 - Pictures reuse the first decode and scale a row at a time. SVGs without text skip looking up system fonts. Leaf asks the terminal for its colors in one round trip (#181).
 - Playing audio at a different speed takes less CPU. Reading aloud no longer stops on an integer overflow in debug builds (#181).

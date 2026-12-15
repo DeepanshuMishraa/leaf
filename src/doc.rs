@@ -106,8 +106,12 @@ impl Watch {
     /// rather than taken as ours, since someone else may have written it
     /// right after; the reader drops it when it matches what it wrote.
     pub fn saved(&mut self) {
-        self.loaded = None;
+        self.invalidate();
         self.failed = None;
+    }
+
+    pub fn invalidate(&mut self) {
+        self.loaded = None;
     }
 
     pub fn read<T, E>(&mut self, load: impl FnOnce(&Path) -> Result<T, E>) -> Option<T> {
@@ -197,6 +201,9 @@ pub trait Source {
     /// False only when the source can rule out a match without laying out the page.
     fn may_contain(&self, _index: usize, _query: &crate::find::Query) -> bool {
         true
+    }
+    fn stale(&self) -> bool {
+        false
     }
     /// Pixel size of an embedded image, known without decoding it.
     fn image_size(&self, id: &str) -> Option<(u32, u32)>;
@@ -313,6 +320,23 @@ impl Source for Whole {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalidating_a_stale_index_reloads_an_unchanged_stamp_but_respects_failed_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("input.log");
+        std::fs::write(&path, "text").unwrap();
+        let mut watch = Watch::live(path);
+        watch.tick = Duration::ZERO;
+        assert!(watch.read(|_| Ok::<_, ()>(())).is_none());
+        watch.invalidate();
+        assert!(watch.read(|_| Err::<(), _>("busy")).is_none());
+        watch.invalidate();
+        assert!(watch.read(|_| Ok::<_, ()>(())).is_none());
+        watch.failed.as_mut().unwrap().1 -= RETRY;
+        assert!(watch.read(|_| Ok::<_, ()>(())).is_some());
+        assert!(watch.read(|_| Ok::<_, ()>(())).is_none());
+    }
 
     #[test]
     fn watched_files_settle_and_failed_reads_retry() {
