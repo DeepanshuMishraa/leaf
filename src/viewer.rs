@@ -6281,13 +6281,6 @@ pub(crate) fn query_color(code: u8) -> Option<Rgb> {
     parse_color_reply(&String::from_utf8_lossy(&reply))
 }
 
-/// Asks the terminal for one of its 256 palette colors (OSC 4).
-#[cfg_attr(test, allow(dead_code))]
-pub(crate) fn query_palette(index: u8) -> Option<Rgb> {
-    let reply = query_terminal(&format!("\x1b]4;{index};?\x1b\\"))?;
-    parse_color_reply(&String::from_utf8_lossy(&reply))
-}
-
 /// Asks the terminal whether it shows its light or dark theme (`CSI ? 996 n`,
 /// which Rex and Ghostty answer); `Some(true)` for light.
 pub(crate) fn query_color_scheme() -> Option<bool> {
@@ -6370,20 +6363,21 @@ fn device_attributes_at(reply: &[u8]) -> Option<usize> {
 
 /// Reads "rgb:RRRR/GGGG/BBBB" (one to four hex digits a channel) from an OSC
 /// color reply; some terminals answer "rgba:" with an alpha channel after.
-fn parse_color_reply(reply: &str) -> Option<Rgb> {
+pub(crate) fn parse_color_reply(reply: &str) -> Option<Rgb> {
     let (_, rgb) = reply
         .split_once("rgb:")
         .or_else(|| reply.split_once("rgba:"))?;
-    let channels: Vec<u8> = rgb
-        .split(['/', '\x07', '\x1b'])
-        .take(3)
-        .map(|hex| {
-            let value = u32::from_str_radix(hex, 16).ok()?;
-            let max = (1u32 << (4 * hex.len() as u32)) - 1;
-            Some((value * 255 / max.max(1)) as u8)
-        })
-        .collect::<Option<_>>()?;
-    Some([*channels.first()?, *channels.get(1)?, *channels.get(2)?])
+    let mut channels = rgb.split(['/', '\x07', '\x1b']);
+    let mut channel = || {
+        let hex = channels.next()?;
+        if !(1..=4).contains(&hex.len()) {
+            return None;
+        }
+        let value = u32::from_str_radix(hex, 16).ok()?;
+        let max = (1u32 << (4 * hex.len())) - 1;
+        Some((value * 255 / max) as u8)
+    };
+    Some([channel()?, channel()?, channel()?])
 }
 
 fn row_spans(row: std::ops::Range<u16>, y: u16, cuts: &[Rect]) -> Vec<std::ops::Range<u16>> {
