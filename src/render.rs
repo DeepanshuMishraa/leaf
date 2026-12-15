@@ -505,12 +505,13 @@ pub(crate) fn code_style(kind: syntax::Kind) -> Style {
 }
 
 fn parse(markdown: &str, read_html: bool) -> impl Iterator<Item = Node> + use<> {
-    parse_with_offsets(markdown, read_html).map(|(node, _)| node)
+    parse_with_offsets(markdown, read_html, LinkUrls::Show).map(|(node, _)| node)
 }
 
 fn parse_with_offsets(
     markdown: &str,
     read_html: bool,
+    link_urls: LinkUrls,
 ) -> impl Iterator<Item = (Node, usize)> + use<> {
     let mut b = Builder {
         stack: vec![Frame::Root(Vec::new())],
@@ -792,13 +793,15 @@ fn parse_with_offsets(
                                 suffix = LinkSuffix::AfterImage;
                             }
                         }
-                        b.inlines.push(Run {
-                            text: format!(" ({url})"),
-                            style: b.style().fg(DIM).remove_modifier(Modifier::UNDERLINED),
-                            link: Some(Link::Url(url.clone())),
-                            link_suffix: suffix,
-                            math: None,
-                        });
+                        if link_urls != LinkUrls::LabelsOnly || suffix != LinkSuffix::AfterText {
+                            b.inlines.push(Run {
+                                text: format!(" ({url})"),
+                                style: b.style().fg(DIM).remove_modifier(Modifier::UNDERLINED),
+                                link: Some(Link::Url(url.clone())),
+                                link_suffix: suffix,
+                                math: None,
+                            });
+                        }
                     }
                     b.links.pop();
                 }
@@ -971,6 +974,7 @@ enum Wrap {
 pub enum LinkUrls {
     Show,
     Hide,
+    LabelsOnly,
 }
 
 struct Ctx<'a> {
@@ -2136,7 +2140,7 @@ pub fn layout_reader(
         quote_depth: 0,
         grid_size: None,
     };
-    for (node, byte) in parse_with_offsets(markdown, true) {
+    for (node, byte) in parse_with_offsets(markdown, true, link_urls) {
         let start = ctx.laid.text.len();
         let index = ctx.laid.markdown_blocks.len();
         if spaced_above(&node) {

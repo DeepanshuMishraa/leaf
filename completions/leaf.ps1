@@ -7,6 +7,7 @@ Register-ArgumentCompleter -Native -CommandName leaf -ScriptBlock {
 
     $commands = [ordered]@{
         'open'       = 'Read a PDF, office file, markdown file, HTML page, text file or web page'
+        'docs'       = 'Read documentation by name, topic or URL'
         'play'       = 'Play a song from a link or found by name'
         'diff'       = 'Review a diff'
         'pr'         = 'Pull requests and issues that concern you'
@@ -56,6 +57,7 @@ Register-ArgumentCompleter -Native -CommandName leaf -ScriptBlock {
             '--model'        = 'Open a local file as a 3D model on macOS or Linux'
             '--type'         = 'Read the file in this format, whatever its name'
         }
+        'docs'       = [ordered]@{ '--here' = 'Read in this pane' }
         'diff'       = $diffFlags
         'plan'       = & $merge $reviewFlags ([ordered]@{ '--title' = 'Name shown for the plan' })
         'review'     = & $merge $reviewFlags $diffFlags

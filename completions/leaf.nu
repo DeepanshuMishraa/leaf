@@ -42,6 +42,12 @@ export extern "leaf open" [
   ...documents: path
 ]
 
+export extern "leaf docs" [
+  --here                     # Read in this pane
+  project: string            # Project name or documentation URL
+  ...topic: string
+]
+
 # Play a song from a link or found by name
 export extern "leaf play" [
   ...song: path              # Link, words or audio file

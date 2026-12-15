@@ -69,7 +69,7 @@ pub fn open(path: &Path) -> Result<Doc, HtmlFailed> {
 }
 
 /// The page as markdown, or `None` when it holds no text.
-fn to_markdown(html: &str) -> Option<String> {
+pub(crate) fn to_markdown(html: &str) -> Option<String> {
     let converter = HtmlToMarkdown::builder()
         .options(Options {
             bullet_list_marker: BulletListMarker::Dash,

@@ -2,6 +2,7 @@
 
 use std::path::Path;
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use htmd::HtmlToMarkdown;
 use htmd::options::{BulletListMarker, Options};
@@ -187,9 +188,29 @@ pub fn from_html(html: &str, url: &str) -> Result<(String, String), ArticleFaile
     Ok((title, markdown))
 }
 
-pub fn open(link: &str) -> Result<Doc, ArticleFailed> {
+pub(crate) enum Content {
+    Pdf(Vec<u8>),
+    Markdown(String),
+    Html(String),
+}
+
+pub(crate) struct Download {
+    pub url: Url,
+    pub content: Content,
+}
+
+#[derive(PartialEq)]
+pub(crate) enum Purpose {
+    Article,
+    Docs,
+}
+
+pub(crate) fn fetch(link: &str, purpose: Purpose) -> Result<Download, ArticleFailed> {
     let url = raw_markdown_url(&paper_url(link));
-    let response = ureq::get(&url)
+    let response = ureq::get(url.split('#').next().unwrap_or(&url))
+        .config()
+        .timeout_global((purpose == Purpose::Docs).then_some(Duration::from_secs(30)))
+        .build()
         .header("user-agent", "Mozilla/5.0 (leaf reader)")
         .call()
         .map_err(|e| match e {
@@ -203,6 +224,13 @@ pub fn open(link: &str) -> Result<Doc, ArticleFailed> {
             },
         })?;
     let final_url = response.get_uri().to_string();
+    let mut base = Url::parse(&final_url).map_err(|e| ArticleFailed::Fetch {
+        url: final_url.clone(),
+        cause: e.to_string(),
+    })?;
+    if base.fragment().is_none() {
+        base.set_fragment(link.split_once('#').map(|(_, tag)| tag));
+    }
     let content_type = response
         .headers()
         .get("content-type")
@@ -213,38 +241,55 @@ pub fn open(link: &str) -> Result<Doc, ArticleFailed> {
         cause: e.to_string(),
     };
     let mut body = response.into_body();
+    let text_limit = match purpose {
+        Purpose::Article => MAX_DOWNLOAD_BYTES,
+        Purpose::Docs => 16 * 1024 * 1024,
+    };
     // Paper links often serve a PDF from a URL without ".pdf"; trust the content type.
-    if is_pdf(content_type.as_deref(), &final_url) {
+    let content = if is_pdf(content_type.as_deref(), &final_url) {
+        Content::Pdf(
+            body.with_config()
+                .limit(MAX_DOWNLOAD_BYTES)
+                .read_to_vec()
+                .map_err(download)?,
+        )
+    } else if is_markdown(content_type.as_deref(), &final_url)
+        || (purpose == Purpose::Docs
+            && media_type(content_type.as_deref()).as_deref() == Some("text/plain"))
+    {
         let bytes = body
             .with_config()
-            .limit(MAX_DOWNLOAD_BYTES)
+            .limit(text_limit)
             .read_to_vec()
             .map_err(download)?;
-        return Ok(pdf::from_bytes(&bytes, &url, &link_title(&final_url))?);
+        Content::Markdown(String::from_utf8_lossy(&bytes).into_owned())
+    } else {
+        Content::Html(
+            body.with_config()
+                .limit(text_limit)
+                .read_to_string()
+                .map_err(download)?,
+        )
+    };
+    Ok(Download { url: base, content })
+}
+
+impl Download {
+    pub fn into_doc(self) -> Result<Doc, ArticleFailed> {
+        let url = self.url.as_str();
+        match self.content {
+            Content::Pdf(bytes) => Ok(pdf::from_bytes(&bytes, url, &link_title(url))?),
+            Content::Markdown(text) => Ok(markdown::from_url(link_title(url), &text, &self.url)),
+            Content::Html(html) => {
+                let (title, markdown) = from_html(&html, url)?;
+                Ok(Doc::whole(title, markdown))
+            }
+        }
     }
-    if is_markdown(content_type.as_deref(), &final_url) {
-        let bytes = body
-            .with_config()
-            .limit(MAX_DOWNLOAD_BYTES)
-            .read_to_vec()
-            .map_err(download)?;
-        let base = Url::parse(&final_url).map_err(|e| ArticleFailed::Fetch {
-            url: final_url.clone(),
-            cause: e.to_string(),
-        })?;
-        return Ok(markdown::from_url(
-            link_title(&final_url),
-            &String::from_utf8_lossy(&bytes),
-            &base,
-        ));
-    }
-    let html = body
-        .with_config()
-        .limit(MAX_DOWNLOAD_BYTES)
-        .read_to_string()
-        .map_err(download)?;
-    let (title, markdown) = from_html(&html, &final_url)?;
-    Ok(Doc::whole(title, markdown))
+}
+
+pub fn open(link: &str) -> Result<Doc, ArticleFailed> {
+    fetch(link, Purpose::Article)?.into_doc()
 }
 
 /// Downloads a remote image for a figure. `None` when it can't be fetched or decoded;
