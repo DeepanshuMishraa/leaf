@@ -14,7 +14,7 @@ use resvg::{tiny_skia, usvg};
 
 use crate::mono::Rgb;
 
-const PELE: &str = include_str!("../vendor/pele/pele.global.js");
+const PELE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pele.js.gz"));
 /// Draws each source in `SOURCES`, printing the SVGs split by NULs; one Pele can't read is empty.
 const DRIVER: &str = r#";process.stdout.write(SOURCES.map(s => { try { return pele.render(s).svg; } catch { return ""; } }).join("\0"));"#;
 /// Runtimes tried in turn until one is installed, each reading the script from stdin.
@@ -74,14 +74,22 @@ pub fn render(sources: &[String]) -> Vec<Option<Diagram>> {
     if sources.is_empty() {
         return Vec::new();
     }
-    let script = format!(
-        "const SOURCES = [{}];\n{PELE}\n{DRIVER}",
+    let mut script = format!(
+        "const SOURCES = [{}];\n",
         sources
             .iter()
             .map(|s| js_string(s))
             .collect::<Vec<_>>()
             .join(",")
     );
+    if flate2::read::GzDecoder::new(PELE)
+        .read_to_string(&mut script)
+        .is_err()
+    {
+        return none();
+    }
+    script.push('\n');
+    script.push_str(DRIVER);
     let spawn = |runtime: &&str| {
         Command::new(runtime)
             .arg("-")
@@ -94,7 +102,7 @@ pub fn render(sources: &[String]) -> Vec<Option<Diagram>> {
     let Some(child) = RUNTIMES.iter().find_map(spawn) else {
         return none();
     };
-    let Some(out) = finish(child, &script, DEADLINE) else {
+    let Some(out) = finish(child, script, DEADLINE) else {
         return none();
     };
     let svgs: Vec<&str> = out.split('\0').collect();
@@ -106,12 +114,12 @@ pub fn render(sources: &[String]) -> Vec<Option<Diagram>> {
 
 /// Feeds `script` to the runtime and returns what it printed, or `None` if
 /// it fails or is still running at `deadline` (then it's killed).
-fn finish(mut child: Child, script: &str, deadline: Duration) -> Option<String> {
+fn finish(mut child: Child, script: impl Into<String>, deadline: Duration) -> Option<String> {
     let (mut stdin, mut stdout) = (child.stdin.take()?, child.stdout.take()?);
     // Written and read on their own threads, so a runtime that stalls on
     // either pipe still stops at the deadline. A failed write shows as a
     // failed run or a short answer.
-    let script = script.to_owned();
+    let script = script.into();
     std::thread::spawn(move || stdin.write_all(script.as_bytes()));
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {

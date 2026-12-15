@@ -20,8 +20,8 @@ use std::process::{Command, ExitCode, Stdio};
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
-const WEBKIT_HOST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/leaf-webkit-host"));
-const REACT_GRAB: &[u8] = include_bytes!("../vendor/react-grab/react-grab.js");
+const WEBKIT_HOST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/leaf-webkit-host.gz"));
+const REACT_GRAB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/react-grab.js.gz"));
 
 /// Longest a single picked element may be in a prompt, in characters.
 const ELEMENT_LIMIT: usize = 4000;
@@ -244,73 +244,31 @@ fn parse_version(text: &str) -> Option<(u32, u32)> {
     Some((major, minor))
 }
 
-/// FNV-1a, to name the unpacked helper after its contents.
-fn fingerprint(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-    })
-}
+#[cfg(test)]
+use crate::helper::fingerprint;
 
-/// The helper on disk, unpacking it the first time this build runs it.
+/// Keep the executable name fixed so WebKit's cookies and site data last across updates.
 pub(crate) fn helper() -> Result<PathBuf, String> {
     if WEBKIT_HOST.is_empty() {
         return Err("this leaf was built without the WebKit browser (Apple's Swift toolchain wasn't available). Install the Xcode Command Line Tools with `xcode-select --install`, then reinstall leaf.".into());
     }
-    let home = std::env::var_os("HOME")
-        .ok_or("HOME is unset, so there's nowhere to keep the browser helper")?;
-    let dir = PathBuf::from(home)
-        .join("Library/Caches/leaf")
-        .join(format!(
-            "webkit-{:016x}",
-            fingerprint(WEBKIT_HOST) ^ fingerprint(REACT_GRAB).rotate_left(1)
-        ));
-    // A fixed name: WebKit keys cookies and site data by it, so they last
-    // across Leaf updates.
-    let executable = dir.join("leaf-webkit-host");
-    let script = dir.join("react-grab.js");
-    let unpacked = |path: &PathBuf, bytes: &[u8]| {
-        fs::metadata(path).is_ok_and(|meta| meta.len() == bytes.len() as u64)
-    };
-    if unpacked(&executable, WEBKIT_HOST) && unpacked(&script, REACT_GRAB) {
-        return Ok(executable);
-    }
-    fs::create_dir_all(&dir).map_err(|e| format!("couldn't create {}: {e}", dir.display()))?;
-    // Written beside, then renamed into place, so a second pane opening at
-    // the same moment never runs a half-written file.
-    let place = |target: &PathBuf, bytes: &[u8], mode: u32| -> Result<(), String> {
-        let partial = target.with_extension(format!("{}.part", std::process::id()));
-        fs::write(&partial, bytes)
-            .map_err(|e| format!("couldn't write {}: {e}", partial.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&partial, fs::Permissions::from_mode(mode))
-                .map_err(|e| format!("couldn't set permissions on {}: {e}", partial.display()))?;
-        }
-        #[cfg(not(unix))]
-        let _ = mode;
-        fs::rename(&partial, target)
-            .map_err(|e| format!("couldn't place {}: {e}", target.display()))
-    };
-    place(&script, REACT_GRAB, 0o644)?;
-    place(&executable, WEBKIT_HOST, 0o755)?;
-    // Helpers from earlier Leaf versions are no longer used. Removing them is
-    // best effort: one left behind only takes a little disk space, and a
-    // browser still running from it keeps working.
-    if let Some(cache) = dir.parent()
-        && let Ok(entries) = fs::read_dir(cache)
-    {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let stale = path != dir
-                && entry.file_name().to_string_lossy().starts_with("webkit-")
-                && path.is_dir();
-            if stale {
-                let _ = fs::remove_dir_all(path);
-            }
-        }
-    }
-    Ok(executable)
+    let dir = crate::helper::unpack(
+        "webkit",
+        "browser",
+        &[
+            crate::helper::Part {
+                name: "leaf-webkit-host",
+                gzip: WEBKIT_HOST,
+                mode: 0o755,
+            },
+            crate::helper::Part {
+                name: "react-grab.js",
+                gzip: REACT_GRAB,
+                mode: 0o644,
+            },
+        ],
+    )?;
+    Ok(dir.join("leaf-webkit-host"))
 }
 
 /// Whether the browser's address bar is always on screen.

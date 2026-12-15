@@ -183,7 +183,7 @@ mod mac {
     use std::process::Command;
 
     const HOST_NAME: &str = "leaf-model-host";
-    const HOST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/leaf-model-host"));
+    const HOST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/leaf-model-host.gz"));
 
     pub(super) fn open(path: &Path) -> Result<(), String> {
         let source = std::path::absolute(path).map_err(|error| error.to_string())?;
@@ -204,7 +204,7 @@ mod mac {
             "3D model viewer",
             &[helper::Part {
                 name: HOST_NAME,
-                bytes: HOST,
+                gzip: HOST,
                 mode: 0o755,
             }],
         )?;
@@ -288,7 +288,7 @@ mod mac {
         }
         let dir = tempfile::tempdir().unwrap();
         let executable = dir.path().join(HOST_NAME);
-        std::fs::write(&executable, HOST).unwrap();
+        helper::write_gzip(&executable, HOST).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
         let status = Command::new(executable)
