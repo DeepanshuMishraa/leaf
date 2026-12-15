@@ -1693,7 +1693,13 @@ impl App {
 
     fn current_page_hash(&self) -> u64 {
         let mut hasher = DefaultHasher::new();
-        self.doc.source.page(self.current).hash(&mut hasher);
+        if let Some(page) = self.laid.get(&self.current)
+            && page.source_images.is_none()
+        {
+            page.text.markdown.hash(&mut hasher);
+        } else {
+            self.doc.source.page(self.current).hash(&mut hasher);
+        }
         hasher.finish()
     }
 

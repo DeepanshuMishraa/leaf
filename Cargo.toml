@@ -26,6 +26,7 @@ htmd = "0.5"
 httparse = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff", "tga", "pnm", "qoi", "hdr", "exr", "dds", "ff"] }
 libc = "0.2"
+memchr = { version = "2.8.3", default-features = false, features = ["std"] }
 mupdf = { version = "0.8", default-features = false, features = ["base14-fonts", "system-fonts", "epub", "svg"] }
 mupdf-sys = { version = "0.8.0", default-features = false, features = ["epub", "svg"] }
 parley = { version = "0.12.0", default-features = false, features = ["system", "complex-scripts"] }

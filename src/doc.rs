@@ -176,6 +176,10 @@ pub enum ImageRef<'a> {
 pub trait Source {
     /// Markdown of the page at `index` (0-based).
     fn page(&self, index: usize) -> Rc<str>;
+    /// False only when the source can rule out a match without laying out the page.
+    fn may_contain(&self, _index: usize, _query: &crate::find::Query) -> bool {
+        true
+    }
     /// Pixel size of an embedded image, known without decoding it.
     fn image_size(&self, id: &str) -> Option<(u32, u32)>;
     /// The pixels of an embedded image, at most `width` pixels wide, or `None`

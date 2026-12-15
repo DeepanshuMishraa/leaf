@@ -45,6 +45,26 @@ impl Query {
         &self.typed
     }
 
+    /// In plain ASCII code, every word must be present even before spaces,
+    /// tabs and line endings are normalized. Leave Unicode folding to `matches`.
+    pub fn may_match(&self, text: &[u8]) -> bool {
+        let Some(word) = self.typed.split_whitespace().max_by_key(|w| w.len()) else {
+            return true;
+        };
+        if !word.is_ascii() || !text.is_ascii() {
+            return true;
+        }
+        let word = word.as_bytes();
+        let first = word[0];
+        memchr::memchr2_iter(first.to_ascii_lowercase(), first.to_ascii_uppercase(), text).any(
+            |at| {
+                text[at..]
+                    .get(..word.len())
+                    .is_some_and(|s| s.eq_ignore_ascii_case(word))
+            },
+        )
+    }
+
     /// Where a match starting at `start` ends, if one does.
     fn match_at(&self, text: &[char], start: usize) -> Option<usize> {
         let space = |i: usize| text.get(i).is_some_and(|c| c.is_whitespace());
@@ -121,6 +141,16 @@ mod tests {
     #[test]
     fn a_blank_query_is_none() {
         assert_eq!(Query::new("  \t "), None);
+    }
+
+    #[test]
+    fn the_code_prefilter_only_skips_impossible_matches() {
+        let query = Query::new("line  Number").unwrap();
+        assert!(query.may_match(b"LINE\r\n\tNumBER"));
+        assert!(!query.may_match(b"line counter"));
+        assert!(Query::new("don't").unwrap().may_match("don’t".as_bytes()));
+        assert!(Query::new("K").unwrap().may_match(b"K"));
+        assert!(Query::new("d–e").unwrap().may_match(b"d-e"));
     }
 
     #[test]

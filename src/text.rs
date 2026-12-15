@@ -3,6 +3,8 @@
 //! `LINES` lines so a long log opens at once and each page is colored on its
 //! own. A file that isn't text is refused, so leaf never shows binary noise.
 
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -14,6 +16,7 @@ use crate::doc::{Doc, Source};
 const LINES: usize = 1000;
 /// Bytes read to decide whether a file is text.
 const SNIFF: usize = 8192;
+const IN_MEMORY: u64 = 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum TextFailed {
@@ -42,17 +45,17 @@ fn is_text(bytes: &[u8]) -> bool {
     }
 }
 
-/// All of `file`, or `None` when its first `SNIFF` bytes aren't text. The
-/// rest is read only after the start passes, so a large binary file is
-/// refused without loading it.
-fn read_text(file: impl std::io::Read) -> std::io::Result<Option<Vec<u8>>> {
-    use std::io::Read;
-    let mut file = file;
+/// Check the start before reading or indexing the rest of a large file.
+fn read_head(file: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
     let mut bytes = Vec::with_capacity(SNIFF);
-    file.by_ref().take(SNIFF as u64).read_to_end(&mut bytes)?;
-    if !is_text(&bytes) {
+    file.take(SNIFF as u64).read_to_end(&mut bytes)?;
+    Ok(is_text(&bytes).then_some(bytes))
+}
+
+fn read_text(mut file: impl Read) -> io::Result<Option<Vec<u8>>> {
+    let Some(mut bytes) = read_head(&mut file)? else {
         return Ok(None);
-    }
+    };
     file.read_to_end(&mut bytes)?;
     Ok(Some(bytes))
 }
@@ -82,19 +85,119 @@ fn language(path: &Path) -> Option<String> {
 /// A fence of backticks longer than any run of them in `text`, so the text
 /// can't close it early.
 fn fence(text: &str) -> String {
+    if !text.contains('`') {
+        return "```".to_owned();
+    }
     let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     "`".repeat(longest.max(2) + 1)
 }
 
-struct Text {
-    /// Each page's markdown: one fenced code block.
-    pages: Vec<Rc<str>>,
+enum Text {
+    Pages(Vec<Rc<str>>),
+    Indexed {
+        file: File,
+        offsets: Vec<u64>,
+        lang: Option<String>,
+    },
+}
+
+impl Text {
+    fn read(mut file: File, lang: Option<&str>) -> io::Result<Option<Self>> {
+        if let Ok(meta) = file.metadata()
+            && meta.is_file()
+            && meta.len() > IN_MEMORY
+            && file.stream_position().is_ok()
+        {
+            let Some(head) = read_head(&mut file)? else {
+                return Ok(None);
+            };
+            let offsets = page_offsets(head.as_slice().chain(&file).take(meta.len()))?;
+            return Ok(Some(Self::Indexed {
+                file,
+                offsets,
+                lang: lang.map(str::to_owned),
+            }));
+        }
+        Ok(
+            read_text(file)?
+                .map(|bytes| Self::Pages(pages(&String::from_utf8_lossy(&bytes), lang))),
+        )
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Pages(pages) => pages.len(),
+            Self::Indexed { offsets, .. } => offsets.len() - 1,
+        }
+    }
+}
+
+/// Each page starts just after a whole line. The last offset is the end of the file.
+fn page_offsets(mut reader: impl Read) -> io::Result<Vec<u64>> {
+    let mut offsets = vec![0];
+    let mut buffer = vec![0; 256 * 1024];
+    let mut total = 0;
+    let mut lines = 0;
+    loop {
+        let n = match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        for at in memchr::memchr_iter(b'\n', &buffer[..n]) {
+            lines += 1;
+            if lines == LINES {
+                offsets.push(total + at as u64 + 1);
+                lines = 0;
+            }
+        }
+        total += n as u64;
+    }
+    if total == 0 || offsets.last() != Some(&total) {
+        offsets.push(total);
+    }
+    Ok(offsets)
+}
+
+fn read_page(mut file: &File, offsets: &[u64], index: usize) -> io::Result<Vec<u8>> {
+    let start = offsets[index];
+    let len = offsets[index + 1] - start;
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = vec![0; len as usize];
+    file.read_exact(&mut bytes)?;
+    Ok(bytes)
 }
 
 impl Source for Text {
     fn page(&self, index: usize) -> Rc<str> {
-        self.pages.get(index).cloned().unwrap_or_else(|| "".into())
+        if index >= self.len() {
+            return "".into();
+        }
+        match self {
+            Self::Pages(pages) => pages[index].clone(),
+            Self::Indexed {
+                file,
+                offsets,
+                lang,
+            } => match read_page(file, offsets, index) {
+                Ok(bytes) => code_page(&String::from_utf8_lossy(&bytes), index, lang.as_deref()),
+                Err(error) => format!("Page {} could not be read ({error}).", index + 1).into(),
+            },
+        }
     }
+
+    fn may_contain(&self, index: usize, query: &crate::find::Query) -> bool {
+        match self {
+            Self::Pages(pages) => pages
+                .get(index)
+                .is_none_or(|p| query.may_match(p.as_bytes())),
+            Self::Indexed { file, offsets, .. } if index < self.len() => {
+                read_page(file, offsets, index).map_or(true, |bytes| query.may_match(&bytes))
+            }
+            _ => true,
+        }
+    }
+
     fn image_size(&self, _id: &str) -> Option<(u32, u32)> {
         None
     }
@@ -105,19 +208,35 @@ impl Source for Text {
 
 /// The pages of `text`, each a code block in `lang`.
 fn pages(text: &str, lang: Option<&str>) -> Vec<Rc<str>> {
-    let text = text.strip_suffix('\n').unwrap_or(text);
-    let lines: Vec<&str> = text.split('\n').collect();
-    lines
-        .chunks(LINES)
-        .enumerate()
-        .map(|(page, chunk)| {
-            let code = chunk.join("\n");
-            let fence = fence(&code);
-            let line = page * LINES + 1;
-            let lang = lang.map(|l| format!("{l} ")).unwrap_or_default();
-            format!("{fence}{lang}line={line}\n{code}\n{fence}\n").into()
-        })
-        .collect()
+    let mut pages = Vec::new();
+    let mut start = 0;
+    for end in memchr::memchr_iter(b'\n', text.as_bytes())
+        .skip(LINES - 1)
+        .step_by(LINES)
+    {
+        pages.push(code_page(&text[start..=end], pages.len(), lang));
+        start = end + 1;
+    }
+    if start < text.len() || pages.is_empty() {
+        pages.push(code_page(&text[start..], pages.len(), lang));
+    }
+    pages
+}
+
+fn code_page(text: &str, page: usize, lang: Option<&str>) -> Rc<str> {
+    let normalized;
+    let text = if text.contains('\r') {
+        normalized = text.replace("\r\n", "\n");
+        &normalized
+    } else {
+        text
+    };
+    let code = text.strip_suffix('\n').unwrap_or(text);
+    let fence = fence(code);
+    let line = page * LINES + 1;
+    let space = if lang.is_some() { " " } else { "" };
+    let lang = lang.unwrap_or_default();
+    format!("{fence}{lang}{space}line={line}\n{code}\n{fence}\n").into()
 }
 
 pub fn open(path: &Path) -> Result<Doc, TextFailed> {
@@ -128,8 +247,8 @@ pub fn open(path: &Path) -> Result<Doc, TextFailed> {
 /// file's name points to.
 pub fn open_as(path: &Path, language: Option<&str>) -> Result<Doc, TextFailed> {
     let shown = || path.display().to_string();
-    let bytes = std::fs::File::open(path)
-        .and_then(read_text)
+    let text = File::open(path)
+        .and_then(|file| Text::read(file, language))
         .map_err(|cause| {
             if cause.kind() == std::io::ErrorKind::PermissionDenied {
                 TextFailed::Blocked {
@@ -143,20 +262,18 @@ pub fn open_as(path: &Path, language: Option<&str>) -> Result<Doc, TextFailed> {
                 }
             }
         })?;
-    let Some(bytes) = bytes else {
+    let Some(text) = text else {
         return Err(TextFailed::Binary { path: shown() });
     };
-    let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
-    let pages = pages(&text, language);
     let title = path
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     Ok(Doc {
         title,
-        page_count: (pages.len() > 1).then_some(pages.len()),
+        page_count: (text.len() > 1).then_some(text.len()),
         bookmarks: Vec::new(),
-        source: Box::new(Text { pages }),
+        source: Box::new(text),
     })
 }
 
@@ -200,6 +317,68 @@ mod tests {
         let text = "a".repeat(SNIFF * 2);
         let bytes = read_text(text.as_bytes()).unwrap();
         assert_eq!(bytes.as_deref(), Some(text.as_bytes()));
+    }
+
+    #[test]
+    fn indexed_files_match_in_memory_pages_across_buffer_and_line_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.rs");
+        let mut bytes = "fn café() {}\r\n".repeat(LINES - 1).into_bytes();
+        bytes.extend(std::iter::repeat_n(b'x', IN_MEMORY as usize));
+        bytes.extend_from_slice(b"```\r\n\tlet name = 1;\r\n\xff\n");
+        bytes.extend_from_slice("last\n".repeat(LINES - 2).as_bytes());
+        std::fs::write(&path, &bytes).unwrap();
+        let expected = pages(&String::from_utf8_lossy(&bytes), Some("rs"));
+        let doc = open(&path).unwrap();
+        assert_eq!(doc.page_count, Some(2));
+        assert!(doc.source.page(2).is_empty());
+        for index in [1, 0, 1] {
+            assert_eq!(doc.source.page(index), expected[index]);
+        }
+        assert!(
+            doc.source
+                .page(0)
+                .starts_with("````rs line=1\nfn café() {}\n")
+        );
+        assert!(
+            doc.source
+                .page(1)
+                .starts_with("```rs line=1001\n\tlet name = 1;\n�\n")
+        );
+    }
+
+    #[test]
+    fn the_page_index_has_one_end_offset_even_at_a_full_page() {
+        for (input, expected) in [
+            (String::new(), vec![0, 0]),
+            ("\n".repeat(LINES), vec![0, LINES as u64]),
+            (
+                "\n".repeat(LINES) + "z",
+                vec![0, LINES as u64, LINES as u64 + 1],
+            ),
+            (
+                "\n".repeat(LINES + 1),
+                vec![0, LINES as u64, LINES as u64 + 1],
+            ),
+        ] {
+            assert_eq!(page_offsets(input.as_bytes()).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn an_indexed_file_keeps_its_open_handle_when_a_save_replaces_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.log");
+        let text = ("x".repeat(1200) + "\n").repeat(LINES) + "end";
+        std::fs::write(&path, text).unwrap();
+        let doc = open(&path).unwrap();
+        std::fs::rename(&path, dir.path().join("previous.log")).unwrap();
+        std::fs::write(&path, "new").unwrap();
+        assert_eq!(&*doc.source.page(1), "```line=1001\nend\n```\n");
+        assert_eq!(
+            &*open(&path).unwrap().source.page(0),
+            "```line=1\nnew\n```\n"
+        );
     }
 
     #[test]
