@@ -54,15 +54,13 @@ impl Query {
         if !word.is_ascii() || !text.is_ascii() {
             return true;
         }
-        let word = word.as_bytes();
-        let first = word[0];
-        memchr::memchr2_iter(first.to_ascii_lowercase(), first.to_ascii_uppercase(), text).any(
-            |at| {
-                text[at..]
-                    .get(..word.len())
-                    .is_some_and(|s| s.eq_ignore_ascii_case(word))
-            },
-        )
+        let fragment = &word.as_bytes()[word.len().saturating_sub(32)..];
+        let Some(ends) = text.get(fragment.len() - 1..) else {
+            return false;
+        };
+        let last = fragment[fragment.len() - 1];
+        memchr::memchr2_iter(last.to_ascii_lowercase(), last.to_ascii_uppercase(), ends)
+            .any(|at| text[at..at + fragment.len()].eq_ignore_ascii_case(fragment))
     }
 
     /// Where a match starting at `start` ends, if one does.
@@ -151,6 +149,19 @@ mod tests {
         assert!(Query::new("don't").unwrap().may_match("don’t".as_bytes()));
         assert!(Query::new("K").unwrap().may_match(b"K"));
         assert!(Query::new("d–e").unwrap().may_match(b"d-e"));
+    }
+
+    #[test]
+    fn long_words_use_a_bounded_filter_but_still_match_in_full() {
+        let phrase = format!("z {}b", "a".repeat(8191));
+        let query = Query::new(&phrase).unwrap();
+        assert!(!query.may_match(&vec![b'a'; 1024 * 1024]));
+        let near = format!("z x{}b", "a".repeat(8190));
+        assert!(query.may_match(near.as_bytes()));
+        assert!(query.matches(&chars(&near)).is_empty());
+        let upper = phrase.to_ascii_uppercase();
+        assert!(query.may_match(upper.as_bytes()));
+        assert_eq!(query.matches(&chars(&upper)), [(0, phrase.len())]);
     }
 
     #[test]
