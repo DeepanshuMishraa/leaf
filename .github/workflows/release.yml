@@ -152,14 +152,17 @@ jobs:
       fail-fast: true
       matrix:
         include:
+          # The macOS and Windows builds use thin LTO over 16 codegen units:
+          # fat LTO in one unit kept each of them on a single core for over
+          # 10 minutes. The binaries are a little larger.
           # macOS 26 runners carry the Xcode 26 SDK, which captions.swift needs (SpeechAnalyzer).
           - &macos-arm
             target: aarch64-apple-darwin
             os: macos-26
+            lto: thin
+            codegen-units: 16
           # Cross-built on Apple silicon (Intel runners are being retired)
-          # and run under Rosetta for the smoke test. Thin LTO over 16
-          # codegen units, since fat LTO in one unit kept this job on a
-          # single core for over 12 minutes; the binary is a little larger.
+          # and run under Rosetta for the smoke test.
           - &macos-intel
             target: x86_64-apple-darwin
             os: macos-26
@@ -176,6 +179,8 @@ jobs:
           - &windows-x64
             target: x86_64-pc-windows-msvc
             os: windows-2025
+            lto: thin
+            codegen-units: 16
     env:
       VERSION: ${{ needs.check.outputs.version }}
       TARGET: ${{ matrix.target }}
