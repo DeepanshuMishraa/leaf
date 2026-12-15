@@ -63,7 +63,6 @@ unicode-segmentation = "1.13"
 unicode-width = "0.2"
 ureq = "3"
 url = "2"
-wasmtime = { version = "50.0.0", default-features = false, features = ["cranelift", "parallel-compilation", "runtime", "std"] }
 zip = { version = "9.7", default-features = false, features = ["deflate"] }
 dom_query = { version = "0.28", default-features = false }
 
@@ -93,3 +92,6 @@ winsplit = { version = "0.1.0", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 glam = { version = "0.34.3", default-features = false, features = ["std"] }
+
+[build-dependencies]
+wasm2rs = { version = "0.7.0", default-features = false }

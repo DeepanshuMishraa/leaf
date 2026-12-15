@@ -1218,7 +1218,6 @@ fn open_with_ready(
             }
         };
     }
-    std::thread::spawn(syntax::warm);
     let mut target = first.to_owned();
     let mut path_override: Option<PathBuf> = None;
     let mut guide = None;
@@ -1409,7 +1408,6 @@ fn diff_command(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    std::thread::spawn(syntax::warm);
     let loaded = match request.load() {
         Ok(loaded) => loaded,
         Err(e) => {
@@ -1469,7 +1467,6 @@ fn pr_command(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    std::thread::spawn(syntax::warm);
     let keys = match config::load() {
         Ok(config) => config.keys,
         Err(error) => {

@@ -1,4 +1,5 @@
-//! Compiles Leaf's native pane helpers on macOS so they can be embedded in
+//! Compiles the Highlights lexers to Rust on every target, and Leaf's
+//! native pane helpers on macOS so they can be embedded in
 //! the leaf binary: the WebKit browser (src/browser.swift and its entry
 //! point, src/browser/main.swift), the iOS Simulator (src/simulator.swift
 //! and 3D model viewer (with the pane code in src/pane.swift), the audio player's captions
@@ -77,6 +78,19 @@ const HELPERS: [Helper; 5] = [
 ];
 
 fn main() {
+    let options = wasm2rs::TranspileOptions::default()
+        .with_entry_exports(Some(vec!["highlight".into()]))
+        .with_named_exports(true)
+        .with_named_imports(true)
+        .with_reentrant_imports(true)
+        .with_call_depth_limit(Some(128));
+    wasm2rs::build::transpile_to_out_dir_with_options(
+        "vendor/highlights/highlights.wasm",
+        "highlights.rs",
+        &options,
+    )
+    .expect("compile the bundled Highlights lexers");
+
     for helper in &HELPERS {
         for source in helper.sources {
             println!("cargo:rerun-if-changed={source}");

@@ -332,7 +332,6 @@ pub fn review_command(args: &[String]) -> ExitCode {
             }
         };
     }
-    std::thread::spawn(crate::syntax::warm);
     let loaded = match request.load() {
         Ok(loaded) => loaded,
         Err(e) => {
