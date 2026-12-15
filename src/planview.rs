@@ -3744,7 +3744,7 @@ graph LR
 
     #[test]
     fn an_image_named_like_a_diagram_keeps_its_place() {
-        let mut app = drawing(&DIAGRAM_PLAN.replace(
+        let app = drawing(&DIAGRAM_PLAN.replace(
             "How a request goes.",
             "How a request goes.\n\n![](leaf-diagram-0)",
         ));
