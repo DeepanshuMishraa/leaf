@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The outline moves in bigger steps: `ctrl+d` and `ctrl+u` page the selection half a screen of entries, rebindable as `half_screen_down` and `half_screen_up` under `[keys.outline]` (#179).
+- Click an entry in the outline sidebar to go to it, and scroll on the sidebar to step through entries one at a time, in the reader and the diff (#179).
 - `leaf git` is laid out like a desktop Git client: a toolbar with Fetch, Pull and Push buttons, a sidebar with every section and its count, file names before their folders, and commits with their age and ID. It uses the terminal's own colors. The footer shows the keys for the selection, and `?` lists every action under headings, the common ones first. Press `\` to hide or show the sidebar, or rebind it as `sidebar` under `[keys.git]` (#178).
 - Open `leaf git` to stage files, hunks or lines with `space`, discard them with `d`, and commit with `c` and `enter`. The keys follow lazygit. Fetch, pull and push run in the background without leaving the screen. Browse history, branches, worktrees and stashes, resolve conflicts, and find Git actions with `:`.
 - `leaf git` rewrites history without an editor: reword, squash, fixup, drop, move and edit a commit from History, and undo or redo any change to HEAD with `z` and `ctrl+z`. Reset, check out, tag or branch from a commit, and copy its ID with `y`.
