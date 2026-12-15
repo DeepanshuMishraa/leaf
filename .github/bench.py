@@ -3,6 +3,8 @@
 python3 .github/bench.py ./before ./after --runs 5 --json measurements.json
 Use --stress to include the 1 GiB log. Allow 4 GiB of RAM for older Leaf builds.
 Each sample uses a new process and home. File caches are not flushed.
+Diff keys wait for the line-number footer, not an unrelated idle repaint.
+The missing search waits for the result rather than a progress frame.
 """
 
 import argparse
@@ -183,25 +185,31 @@ def run(binary, args, keys=(), theme=False, idle=0):
                 pending.clear()
             return bool(data)
 
-        def frame():
+        def frame(required=b""):
             offset = len(output)
-            while output.find(marker, offset) < 0:
-                if not read(60):
+            deadline = monotonic() + 60
+            while True:
+                at = output.find(required, offset)
+                if at >= 0 and output.find(marker, at) >= 0:
+                    return monotonic()
+                left = deadline - monotonic()
+                if left <= 0:
+                    raise TimeoutError(f"{args}: no completed frame for {required!r}")
+                if not read(left):
                     raise RuntimeError(f"{args}: early exit: {output[-250:]!r}")
-            return monotonic()
 
         try:
             first = frame()
             key_time = 0
             for key in keys:
-                offset = len(output)
+                required = b""
+                if args[0] == "diff":
+                    required = b"\x1b[42;"
+                elif key == b"fno_such_symbol\r":
+                    required = b"found"
                 then = monotonic()
                 os.write(master, key)
-                end = frame()
-                if key == b"fno_such_symbol\r":
-                    while output.find(b"found", offset) < 0:
-                        end = frame()
-                key_time += end - then
+                key_time += frame(required) - then
             if idle:
                 until = monotonic() + idle
                 while select.select([master], [], [], max(0, until - monotonic()))[0]:
