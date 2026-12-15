@@ -1,9 +1,10 @@
-//! Splits a plan's Markdown into the blocks Margin reviews one at a time, and
-//! finds where a quoted passage sits in the source.
+//! Splits a plan's Markdown into the blocks Margin reviews one at a time,
+//! finds where a quoted passage sits in the source, and finds the Mermaid
+//! diagrams in a block.
 
 use std::ops::Range;
 
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use crate::render::MARKDOWN;
 
@@ -33,6 +34,68 @@ pub struct Block {
     pub kind: BlockKind,
     /// The block's source lines.
     pub text: String,
+}
+
+/// A ```mermaid fence in a block's text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mermaid {
+    /// The fence, from its opening line to its closing one, in bytes of the text.
+    pub range: Range<usize>,
+    /// The diagram's source: what's between the fences.
+    pub source: String,
+    /// The source's lines, 1-based and inclusive, in the text.
+    pub lines: (usize, usize),
+}
+
+/// The ```mermaid fences in `text`, in order.
+pub fn mermaid(text: &str) -> Vec<Mermaid> {
+    if !text.contains("```") && !text.contains("~~~") {
+        return Vec::new();
+    }
+    let lines = Lines::new(text);
+    let mut out = Vec::new();
+    let mut open: Option<(Range<usize>, String)> = None;
+    for (event, range) in Parser::new_ext(text, MARKDOWN).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))
+                if info.split_whitespace().next() == Some("mermaid") =>
+            {
+                open = Some((range, String::new()))
+            }
+            Event::Text(chunk) => {
+                if let Some((_, source)) = &mut open {
+                    source.push_str(&chunk);
+                }
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                let Some((range, source)) = open.take() else {
+                    continue;
+                };
+                let (first, last) = lines.span(text, &range);
+                // An unclosed fence runs to the end of the text, and its last line is source.
+                let fenced = text[range.clone()]
+                    .trim_end()
+                    .lines()
+                    .last()
+                    .is_some_and(|line| {
+                        let line = line.trim_start();
+                        line.starts_with("```") || line.starts_with("~~~")
+                    });
+                let last = if fenced && last > first {
+                    last - 1
+                } else {
+                    last
+                };
+                out.push(Mermaid {
+                    range,
+                    source,
+                    lines: (first + 1, last.max(first + 1)),
+                });
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// A top-level piece of the document, before paragraphs join their heading.
@@ -497,6 +560,26 @@ Loose closing paragraph.
             ),
             Some((3, 4))
         );
+    }
+
+    #[test]
+    fn mermaid_fences_are_found_with_their_source_lines() {
+        let text = "# Plan\n\n```mermaid\nsequenceDiagram\n  A->>B: hi\n```\n\n```sql\nselect 1;\n```\n\n~~~ mermaid\ngraph LR\n~~~";
+        let found = mermaid(text);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].source, "sequenceDiagram\n  A->>B: hi\n");
+        assert_eq!(found[0].lines, (4, 5));
+        assert!(text[found[0].range.clone()].starts_with("```mermaid"));
+        assert!(text[found[0].range.clone()].trim_end().ends_with("```"));
+        assert_eq!(found[1].source, "graph LR\n");
+        assert_eq!(found[1].lines, (13, 13));
+        assert!(mermaid("```rust\nfn main() {}\n```").is_empty());
+    }
+
+    #[test]
+    fn an_unclosed_mermaid_fence_keeps_its_last_line() {
+        let found = mermaid("```mermaid\ngraph LR\n  A-->B");
+        assert_eq!(found[0].lines, (2, 3));
     }
 
     #[test]

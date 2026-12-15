@@ -26,6 +26,7 @@ actions! {
         GlobalNote = "global_note" ["C"] "global note on the whole plan",
         Remove = "remove" ["x"] "remove the selection, or mark the block (again: keep it)",
         Replace = "replace" ["r"] "replace the selection or the block with your text",
+        Source = "source" ["s"] "show Mermaid diagrams as their source, or draw them again",
         Clear = "clear" ["X"] "clear the block's notes",
         NextChange = "next_change" ["D"] "next block that changed since the last round",
         Notes = "notes" ["L"] "list the notes on blocks",

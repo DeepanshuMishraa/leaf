@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `leaf plan` draws ```` ```mermaid ```` blocks as diagrams, as `leaf open` does, in terminals with Kitty graphics and with `bun` or `node` installed. The cursor stops on a diagram as one line, and `c` comments on its source lines. `s` shows every diagram as its source, so `V`, `c`, `x` and `r` work on single lines, and `s` again draws them. Notes on a diagram's lines show under the diagram. Rebind the key as `source` under `[keys.plan]`. Other terminals show the source as before (#182).
+
 ## 0.21.3
 
 - Leaf ships a smaller binary and opens code without compiling its syntax highlighter. Large logs and source files load a page at a time instead of staying in memory. If a file changes during a search, Find retries after it reloads (#181).

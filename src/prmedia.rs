@@ -501,9 +501,14 @@ impl Gallery {
         Gallery::new(kitty, (font.width.max(1), font.height.max(1)))
     }
 
-    #[cfg(test)]
+    /// A gallery that draws nothing, for before the terminal is asked.
     pub fn plain() -> Self {
         Gallery::new(false, (8, 16))
+    }
+
+    #[cfg(test)]
+    pub fn with_kitty(cell: (u16, u16)) -> Self {
+        Gallery::new(true, cell)
     }
 
     /// Whether images are drawn; without Kitty graphics they're placeholders.
@@ -588,6 +593,16 @@ impl Gallery {
             .get(id.as_str())
             .filter(|(_, at)| at.elapsed() < SIGNED_LINKS_LAST)
             .map(|(link, _)| link.clone())
+    }
+
+    /// Shows `pixels` for the figure at `href`: a picture made here, such as
+    /// a diagram, rather than one fetched.
+    pub fn hold(&mut self, href: &str, pixels: RgbaImage) {
+        if self.kitty.is_none() {
+            return;
+        }
+        self.requests.remove(href);
+        self.slots.insert(href.to_owned(), Slot::Image(pixels));
     }
 
     /// Starts fetching a figure the first time it's asked for.
