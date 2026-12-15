@@ -1,11 +1,9 @@
 //! Margin's plan screen: the plan split into numbered blocks, notes on each
 //! block or on the whole plan, and a verdict that sends them all at once.
-//! In a terminal with Kitty graphics, each ```mermaid fence is drawn as its
-//! diagram, the way the reader draws it, until `s` shows the source.
 
-use std::collections::{HashMap, HashSet};
-use std::hash::{Hash as _, Hasher as _};
+use std::collections::HashSet;
 use std::io::{self, Write as _};
+use std::process::Command;
 use std::time::Duration;
 
 use base64::Engine;
@@ -31,11 +29,14 @@ use crate::look::Look;
 use crate::mermaid::{self, Diagram};
 use crate::mono::Rgb;
 use crate::planblocks::{self, Block};
+use crate::plandiagrams::Diagrams;
 use crate::plankeys::{PlanAction, PlanNotesAction, PlanQuitAction};
 use crate::prmedia::Gallery;
 use crate::render::{self, DIM, Figure, Laid};
 use crate::review::{Notes, Outcome, PlanEdit, PlanNote, PlanTarget, Review, Verdict};
+use crate::scheme::Colors;
 use crate::textbox::{self, TextBox};
+use crate::theme;
 
 /// Widest the plan's text gets.
 const MAX_TEXT_WIDTH: u16 = 80;
@@ -45,6 +46,9 @@ const WHEEL_STEP: usize = 3;
 const EDGE_SCROLL_TICK: Duration = Duration::from_millis(80);
 const ACCENT: Color = Color::Blue;
 const SELECTION: Color = Color::Indexed(8);
+/// Diagram colors on a light theme the terminal didn't describe.
+const LIGHT_INK: Rgb = [31, 31, 31];
+const LIGHT_PAPER: Rgb = [255, 255, 255];
 
 /// Hears the unsent notes, as JSON, each time they change; `None` once the
 /// review is sent and there's nothing left to keep.
@@ -238,11 +242,56 @@ fn hue_of(edit: &PlanEdit) -> Color {
     }
 }
 
+/// A diagram's size for layout: as wide as `width` columns allow, up to the
+/// most it's drawn sharp at, and as tall as that makes it. A diagram drawn
+/// to fit a figure's height cap shrinks its labels past reading.
+fn diagram_size(diagram: &Diagram, width: u16, cell: (u16, u16)) -> render::ImageSize {
+    let sharpest = diagram.size.0 * mermaid::MAX_SCALE / u32::from(cell.0.max(1));
+    let cols = u16::try_from(sharpest)
+        .unwrap_or(u16::MAX)
+        .clamp(1, width.max(1));
+    render::ImageSize {
+        pixels: diagram.size,
+        kind: render::ImageKind::Zoomed(cols),
+    }
+}
+
+/// The ink and paper diagrams are drawn in. The theme says whether the
+/// background is light, and gives its color when it knows it; the colors the
+/// terminal answered are used only when they agree, so a reply that never
+/// came doesn't leave a light pane with diagrams drawn for a dark one.
+fn diagram_colors(colors: Colors, (ink, paper): (Option<Rgb>, Option<Rgb>)) -> (Rgb, Rgb) {
+    let light = colors.light;
+    let paper = colors
+        .theme
+        .map(|theme| theme.background)
+        .or(paper.filter(|paper| theme::is_light(*paper) == light))
+        .unwrap_or(if light {
+            LIGHT_PAPER
+        } else {
+            crate::viewer::FALLBACK_PAPER
+        });
+    let ink = ink
+        .filter(|ink| theme::is_light(*ink) != light)
+        .unwrap_or(if light {
+            LIGHT_INK
+        } else {
+            crate::viewer::FALLBACK_INK
+        });
+    (ink, paper)
+}
+
+/// Where the `nth` diagram of block `block` is held in the gallery.
+fn diagram_href(block: usize, nth: usize) -> String {
+    format!("leaf-plan:diagram-{block}-{nth}")
+}
+
 /// A diagram drawn in a block in place of its fence.
 #[derive(Debug, Clone, PartialEq)]
 struct Drawn {
-    /// Where it sits among the block's rows, and the gallery's name for its pixels.
-    figure: Figure,
+    /// Its first row among the block's rows, and how many it covers.
+    top: usize,
+    rows: u16,
     /// What's between the fences.
     source: String,
     /// The source's lines in the plan, 1-based and inclusive.
@@ -250,9 +299,6 @@ struct Drawn {
     /// Which of the block's ```mermaid fences it is, counting from 0.
     fence: usize,
 }
-
-/// Draws each source in turn, `None` for one that can't be drawn.
-type DrawDiagrams = fn(&[String]) -> Vec<Option<Diagram>>;
 
 struct App {
     subject: String,
@@ -269,6 +315,30 @@ struct App {
     laid: Vec<Laid>,
     laid_width: u16,
     laid_heading_color: Color,
+    /// `diagram_generation` when `laid` was laid out.
+    laid_diagram_generation: u64,
+    diagrams: Diagrams,
+    /// Draws diagrams over the text with Kitty graphics, when the terminal can.
+    gallery: Gallery,
+    /// Whether diagrams are drawn (`m` switches to their source, for line comments).
+    show_diagrams: bool,
+    /// Bumped when a drawing arrives or `show_diagrams` changes, so blocks are laid out again.
+    diagram_generation: u64,
+    /// The terminal's text and background colors, as it answered when asked.
+    asked_colors: (Option<Rgb>, Option<Rgb>),
+    /// The ink and paper `laid`'s diagrams were drawn in.
+    laid_colors: (Rgb, Rgb),
+    /// A diagram written out to open in the reader, once the screen is handed
+    /// over: the file, alone in a folder of its own, since the reader steps
+    /// through every picture in the folder of the one it opens.
+    open_diagram: Option<(tempfile::TempDir, std::path::PathBuf)>,
+    /// Widest a diagram may be drawn, in columns: the pane, less a margin.
+    figure_width: u16,
+    laid_figure_width: u16,
+    /// The diagrams drawn in each block, as laid out.
+    drawn: Vec<Vec<Drawn>>,
+    /// The gallery names diagrams are held under, so those gone can be let go.
+    held: HashSet<String>,
     look: Look,
     notes: Vec<PlanNote>,
     global: Option<String>,
@@ -309,20 +379,6 @@ struct App {
     jump: Jump,
     /// `[plan] scrolloff`: rows kept below the cursor as it moves down.
     scrolloff: usize,
-    /// Shows the diagrams; it draws nothing until the terminal says it has Kitty graphics.
-    gallery: Gallery,
-    /// What Pele drew of each diagram source in the plan.
-    diagrams: HashMap<String, Option<Diagram>>,
-    draw_diagrams: DrawDiagrams,
-    /// `s`: diagrams show as their source, so their lines take notes.
-    diagram_source: bool,
-    /// The diagrams drawn in each block, as laid out.
-    drawn: Vec<Vec<Drawn>>,
-    /// The gallery's names for the pixels it holds.
-    held: HashSet<String>,
-    /// The terminal's text and background, which diagrams are drawn in.
-    ink: Rgb,
-    paper: Rgb,
 }
 
 impl App {
@@ -345,6 +401,18 @@ impl App {
             laid: Vec::new(),
             laid_width: 0,
             laid_heading_color: look.colors().heading_color(),
+            laid_diagram_generation: 0,
+            diagrams: Diagrams::new(mermaid::render),
+            gallery: Gallery::plain(),
+            show_diagrams: true,
+            diagram_generation: 0,
+            asked_colors: (None, None),
+            open_diagram: None,
+            laid_colors: (crate::viewer::FALLBACK_INK, crate::viewer::FALLBACK_PAPER),
+            figure_width: MAX_TEXT_WIDTH,
+            laid_figure_width: 0,
+            drawn: Vec::new(),
+            held: HashSet::new(),
             look,
             notes: Vec::new(),
             global: None,
@@ -370,14 +438,6 @@ impl App {
             keys: KeysConfig::default(),
             jump: Jump::default(),
             scrolloff: 0,
-            gallery: Gallery::plain(),
-            diagrams: HashMap::new(),
-            draw_diagrams: mermaid::render,
-            diagram_source: false,
-            drawn: Vec::new(),
-            held: HashSet::new(),
-            ink: crate::viewer::FALLBACK_INK,
-            paper: crate::viewer::FALLBACK_PAPER,
         };
         if let Some(previous) = plan.previous.as_deref() {
             let mut before: std::collections::HashMap<String, usize> =
@@ -579,21 +639,131 @@ impl App {
 
     fn lay_out(&mut self, width: u16) {
         let heading_color = self.look.colors().heading_color();
-        let same_layout = width == self.laid_width && self.laid.len() == self.blocks.len();
-        if same_layout && heading_color == self.laid_heading_color {
+        let colors = diagram_colors(self.look.colors(), self.asked_colors);
+        let drawing = self.show_diagrams && self.gallery.shows_media();
+        let fences: Vec<_> = self
+            .blocks
+            .iter()
+            .map(|block| planblocks::mermaid(&block.text))
+            .collect();
+        // The pane's width matters only to a diagram drawn wider than the text.
+        let figure_width = if drawing && fences.iter().any(|f| !f.is_empty()) {
+            self.figure_width
+        } else {
+            0
+        };
+        let same_layout = width == self.laid_width
+            && self.laid.len() == self.blocks.len()
+            && self.laid_diagram_generation == self.diagram_generation
+            && self.laid_figure_width == figure_width;
+        if same_layout && heading_color == self.laid_heading_color && colors == self.laid_colors {
             return;
         }
         self.laid_width = width;
         self.laid_heading_color = heading_color;
-        self.render_diagrams();
-        let (laid, drawn) = self
-            .blocks
+        self.laid_colors = colors;
+        self.laid_diagram_generation = self.diagram_generation;
+        self.laid_figure_width = figure_width;
+        if drawing {
+            let sources: Vec<String> = fences
+                .iter()
+                .flatten()
+                .map(|fence| fence.source.clone())
+                .collect();
+            self.diagrams.want(&sources);
+        }
+        let cell = self.gallery.cell();
+        let mut laid_blocks = Vec::with_capacity(self.blocks.len());
+        let mut drawn_blocks = Vec::with_capacity(self.blocks.len());
+        let mut drawn: Vec<(String, u16, Diagram)> = Vec::new();
+        for (index, (block, fences)) in self.blocks.iter().zip(fences).enumerate() {
+            // Each diagram drawn so far takes its fence's place as a figure,
+            // under a name no image in the block's own text can have.
+            let mut prefix = String::from("leaf-diagram-");
+            while block.text.contains(&prefix) {
+                prefix.push('-');
+            }
+            let mut diagrams: Vec<(String, Diagram, planblocks::Mermaid, usize)> = Vec::new();
+            let mut edits = Vec::new();
+            for (nth, fence) in fences.into_iter().enumerate() {
+                let Some(diagram) = self.diagrams.get(&fence.source).filter(|_| drawing) else {
+                    continue;
+                };
+                let href = format!("{prefix}{nth}");
+                edits.push((fence.range.clone(), format!("\n![]({href})\n")));
+                diagrams.push((href, diagram.clone(), fence, nth));
+            }
+            let markdown = crate::markdown::splice(&block.text, edits);
+            let image_size = |at: &str| {
+                diagrams
+                    .iter()
+                    .find(|(href, ..)| href == at)
+                    .map(|(_, diagram, ..)| diagram_size(diagram, figure_width, cell))
+            };
+            // Layout spaces blocks apart; here the gaps are drawn between
+            // blocks instead, so each starts on its first line of text.
+            let mut laid = render::layout_with_heading_color(
+                markdown.as_ref(),
+                width,
+                cell,
+                &image_size,
+                heading_color,
+            );
+            let lead = laid.rows.iter().take_while(|r| r.segs.is_empty()).count();
+            let lead = lead.min(laid.figures.iter().map(|f| f.top).min().unwrap_or(lead));
+            laid.rows.drain(..lead);
+            for figure in &mut laid.figures {
+                figure.top -= lead;
+            }
+            // Trailing blank rows go, but not the rows a figure is drawn over.
+            let held = laid
+                .figures
+                .iter()
+                .map(|f| f.top + usize::from(f.rows))
+                .max()
+                .unwrap_or(0);
+            while laid.rows.len() > held && laid.rows.last().is_some_and(|r| r.segs.is_empty()) {
+                laid.rows.pop();
+            }
+            let mut in_block = Vec::new();
+            for figure in &mut laid.figures {
+                let (_, diagram, fence, nth) = diagrams
+                    .iter()
+                    .find(|(href, ..)| *href == figure.href)
+                    .expect("every figure in a plan is a diagram");
+                figure.href = diagram_href(index, *nth);
+                drawn.push((figure.href.clone(), figure.cols, diagram.clone()));
+                in_block.push(Drawn {
+                    top: figure.top,
+                    rows: figure.rows.max(1),
+                    source: fence.source.clone(),
+                    lines: (
+                        fence.lines.0 + block.lines.0 - 1,
+                        fence.lines.1 + block.lines.0 - 1,
+                    ),
+                    fence: *nth,
+                });
+            }
+            laid_blocks.push(laid);
+            drawn_blocks.push(in_block);
+        }
+        self.laid = laid_blocks;
+        self.drawn = drawn_blocks;
+        let shown: HashSet<&str> = drawn.iter().map(|(href, ..)| href.as_str()).collect();
+        for stale in self
+            .held
             .iter()
-            .map(|block| self.lay_out_block(block, width, heading_color))
-            .unzip();
-        self.laid = laid;
-        self.drawn = drawn;
-        self.hold_diagrams();
+            .filter(|href| !shown.contains(href.as_str()))
+        {
+            self.gallery.release(stale);
+        }
+        self.held = shown.into_iter().map(str::to_owned).collect();
+        for (href, cols, diagram) in drawn {
+            let width = u32::from(cols) * u32::from(cell.0);
+            if let Some(pixels) = diagram.rasterize(width, colors.0, colors.1) {
+                self.gallery.hold(&href, pixels);
+            }
+        }
         if same_layout {
             return;
         }
@@ -616,165 +786,12 @@ impl App {
         }
     }
 
-    /// Whether diagrams are drawn rather than shown as source.
-    fn draws_diagrams(&self) -> bool {
-        !self.diagram_source && self.gallery.shows_media()
-    }
-
-    /// Has Pele draw the plan's diagrams it hasn't drawn yet, all in one
-    /// run of the JavaScript runtime, and forgets those no longer in it.
-    fn render_diagrams(&mut self) {
-        if !self.draws_diagrams() {
-            return;
-        }
-        let sources: Vec<String> = self
-            .blocks
-            .iter()
-            .flat_map(|block| planblocks::mermaid(&block.text))
-            .map(|fence| fence.source)
-            .collect();
-        let mut missing: Vec<String> = Vec::new();
-        for source in &sources {
-            if !self.diagrams.contains_key(source) && !missing.contains(source) {
-                missing.push(source.clone());
-            }
-        }
-        if !missing.is_empty() {
-            let (ink, paper) = (self.ink, self.paper);
-            // An SVG resvg can't read would leave a blank where the source was,
-            // so it counts as not drawn.
-            let drawn = (self.draw_diagrams)(&missing)
-                .into_iter()
-                .map(|diagram| diagram.filter(|d| d.rasterize(1, ink, paper).is_some()))
-                .chain(std::iter::repeat(None));
-            self.diagrams.extend(missing.into_iter().zip(drawn));
-        }
-        self.diagrams.retain(|source, _| sources.contains(source));
-    }
-
-    /// Lays out one block, with each diagram Pele drew in place of its fence.
-    fn lay_out_block(&self, block: &Block, width: u16, heading_color: Color) -> (Laid, Vec<Drawn>) {
-        let mut text = String::with_capacity(block.text.len());
-        let mut fences = Vec::new();
-        let mut sizes: HashMap<String, (u32, u32)> = HashMap::new();
-        if self.draws_diagrams() {
-            // A name no image in the block's own text can have.
-            let mut prefix = String::from("leaf-diagram-");
-            while block.text.contains(&prefix) {
-                prefix.push('-');
-            }
-            let mut at = 0;
-            for (index, fence) in planblocks::mermaid(&block.text).into_iter().enumerate() {
-                let Some(Some(diagram)) = self.diagrams.get(&fence.source) else {
-                    continue;
-                };
-                if fence.range.start < at {
-                    continue;
-                }
-                // A paragraph of its own, so it's a figure and not part of the text around it.
-                let href = format!("{prefix}{index}");
-                text.push_str(&block.text[at..fence.range.start]);
-                text.push_str(&format!("\n![]({href})\n"));
-                at = fence.range.end;
-                sizes.insert(href.clone(), diagram.size);
-                fences.push((href, index, fence));
-            }
-            text.push_str(&block.text[at..]);
-        } else {
-            text.push_str(&block.text);
-        }
-        let mut laid = render::layout_with_heading_color(
-            &text,
-            width,
-            self.gallery.cell(),
-            &|href| sizes.get(href).map(|size| render::ImageSize::from(*size)),
-            heading_color,
-        );
-        // Layout spaces blocks apart; here the gaps are drawn between blocks
-        // instead, so each starts on its first line. A diagram's rows are
-        // blank too, and stay.
-        let first_figure = laid.figures.iter().map(|f| f.top).min();
-        let figures_end = laid
-            .figures
-            .iter()
-            .map(|f| f.top + usize::from(f.rows))
-            .max()
-            .unwrap_or(0);
-        let lead = laid
-            .rows
-            .iter()
-            .take_while(|r| r.segs.is_empty())
-            .count()
-            .min(first_figure.unwrap_or(usize::MAX));
-        laid.rows.drain(..lead);
-        while laid.rows.len() + lead > figures_end
-            && laid.rows.last().is_some_and(|r| r.segs.is_empty())
-        {
-            laid.rows.pop();
-        }
-        let width_px = |cols: u16| u32::from(cols) * u32::from(self.gallery.cell().0);
-        let drawn = fences
-            .into_iter()
-            .filter_map(|(href, index, fence)| {
-                let figure = laid.figures.iter().find(|f| f.href == href)?;
-                let mut hasher = std::hash::DefaultHasher::new();
-                fence.source.hash(&mut hasher);
-                Some(Drawn {
-                    figure: Figure {
-                        href: format!("mermaid:{:016x}:{}", hasher.finish(), width_px(figure.cols)),
-                        top: figure.top - lead,
-                        ..figure.clone()
-                    },
-                    lines: (
-                        fence.lines.0 + block.lines.0 - 1,
-                        fence.lines.1 + block.lines.0 - 1,
-                    ),
-                    source: fence.source,
-                    fence: index,
-                })
-            })
-            .collect();
-        (laid, drawn)
-    }
-
-    /// Draws the pixels of each laid-out diagram the gallery doesn't hold
-    /// yet, and lets go of those no diagram shows at this width any more.
-    fn hold_diagrams(&mut self) {
-        let shown: HashSet<&str> = self
-            .drawn
-            .iter()
-            .flatten()
-            .map(|drawn| drawn.figure.href.as_str())
-            .collect();
-        for stale in self
-            .held
-            .iter()
-            .filter(|href| !shown.contains(href.as_str()))
-        {
-            self.gallery.release(stale);
-        }
-        self.held.retain(|href| shown.contains(href.as_str()));
-        let cell_width = u32::from(self.gallery.cell().0);
-        for drawn in self.drawn.iter().flatten() {
-            if self.held.contains(&drawn.figure.href) {
-                continue;
-            }
-            let Some(Some(diagram)) = self.diagrams.get(&drawn.source) else {
-                continue;
-            };
-            let width = u32::from(drawn.figure.cols) * cell_width;
-            if let Some(pixels) = diagram.rasterize(width, self.ink, self.paper) {
-                self.gallery.hold(&drawn.figure.href, pixels);
-                self.held.insert(drawn.figure.href.clone());
-            }
-        }
-    }
-
     /// The diagram drawn on row `row` of block `block`.
     fn drawn_at(&self, block: usize, row: usize) -> Option<&Drawn> {
-        self.drawn.get(block)?.iter().find(|drawn| {
-            (drawn.figure.top..drawn.figure.top + usize::from(drawn.figure.rows)).contains(&row)
-        })
+        self.drawn
+            .get(block)?
+            .iter()
+            .find(|drawn| (drawn.top..drawn.top + usize::from(drawn.rows)).contains(&row))
     }
 
     /// Block `block`'s lines as Markdown has them, top to bottom: the first
@@ -784,10 +801,11 @@ impl App {
     fn text_lines(&self, block: usize) -> Vec<(usize, usize)> {
         let mut lines = self.written_lines(block);
         if let Some(drawn) = self.drawn.get(block).filter(|drawn| !drawn.is_empty()) {
-            lines.extend(drawn.iter().map(|drawn| {
-                let top = drawn.figure.top;
-                (top, top + usize::from(drawn.figure.rows.max(1)) - 1)
-            }));
+            lines.extend(
+                drawn
+                    .iter()
+                    .map(|drawn| (drawn.top, drawn.top + usize::from(drawn.rows) - 1)),
+            );
             lines.sort_unstable();
         }
         lines
@@ -923,119 +941,6 @@ impl App {
         self.select_rows(block, self.row, self.row);
     }
 
-    /// `s`: shows the diagrams as their source, so single lines of them take
-    /// notes, or draws them again. The cursor stays on the diagram it's on.
-    fn toggle_diagrams(&mut self) {
-        let key = self.keys.plan.first(PlanAction::Source);
-        let fences: Vec<String> = self
-            .blocks
-            .iter()
-            .flat_map(|block| planblocks::mermaid(&block.text))
-            .map(|fence| fence.source)
-            .collect();
-        if fences.is_empty() {
-            self.toast = Some("the plan has no ```mermaid diagrams to draw".into());
-            return;
-        }
-        if !self.gallery.shows_media() {
-            self.toast = Some(
-                "this terminal can't show images, so diagrams stay as source; leaf draws them with Kitty graphics, outside tmux"
-                    .into(),
-            );
-            return;
-        }
-        // Which of the block's fences the cursor is on, drawn or as source.
-        let here = match self.focus {
-            Focus::Block(block) => match self.drawn_at(block, self.row) {
-                Some(drawn) => Some(drawn.fence),
-                None => {
-                    let (first, last) = self.line_of(block, self.row);
-                    self.row_span(block, first, last).and_then(|(start, _)| {
-                        self.source_ranges(block).iter().position(|range| {
-                            range.is_some_and(|(from, to)| from <= start && start < to)
-                        })
-                    })
-                }
-            },
-            Focus::Global => None,
-        };
-        self.diagram_source = !self.diagram_source;
-        self.clear_selection();
-        self.laid.clear();
-        self.lay_out(self.laid_width);
-        if let (Some(fence), Focus::Block(block)) = (here, self.focus) {
-            let row = if self.diagram_source {
-                self.source_ranges(block)
-                    .get(fence)
-                    .copied()
-                    .flatten()
-                    .and_then(|(start, _)| self.row_of_offset(block, start))
-            } else {
-                self.drawn
-                    .get(block)
-                    .and_then(|drawn| drawn.iter().find(|drawn| drawn.fence == fence))
-                    .map(|drawn| drawn.figure.top)
-            };
-            if let Some(row) = row {
-                self.row = self.line_of(block, row).0;
-            }
-        }
-        self.follow_cursor = true;
-        self.follow();
-        let failed = fences
-            .iter()
-            .filter(|source| matches!(self.diagrams.get(*source), Some(None)))
-            .count();
-        self.toast = Some(if self.diagram_source {
-            format!("diagrams show as source · {key} draws them")
-        } else if failed > 0 {
-            format!(
-                "{} couldn't be drawn and show as source; leaf needs `bun` or `node`, and Mermaid it can read",
-                plural(failed, "diagram")
-            )
-        } else {
-            format!("diagrams drawn · {key} shows their source")
-        });
-    }
-
-    /// Where each of block `block`'s ```mermaid fences shows its source in
-    /// the laid-out text, in order; `None` for one drawn as a diagram. A
-    /// fence is looked for after the one before, so two alike stay apart.
-    fn source_ranges(&self, block: usize) -> Vec<Option<(usize, usize)>> {
-        let Some(laid) = self.laid.get(block) else {
-            return Vec::new();
-        };
-        let mut from = 0;
-        planblocks::mermaid(&self.blocks[block].text)
-            .iter()
-            .map(|fence| {
-                let source: Vec<char> = fence.source.trim_end().chars().collect();
-                if source.is_empty() {
-                    return None;
-                }
-                let start = from
-                    + laid
-                        .text
-                        .get(from..)?
-                        .windows(source.len())
-                        .position(|window| window == source.as_slice())?;
-                from = start + source.len();
-                Some((start, from))
-            })
-            .collect()
-    }
-
-    /// The row of block `block` that draws character `offset` of its text.
-    fn row_of_offset(&self, block: usize, offset: usize) -> Option<usize> {
-        self.laid.get(block)?.rows.iter().position(|row| {
-            row.segs.iter().any(|seg| {
-                seg.offset.is_some_and(|start| {
-                    start <= offset && offset < start + seg.text.chars().count()
-                })
-            })
-        })
-    }
-
     /// Ends visual mode and lets go of the selection.
     fn clear_selection(&mut self) {
         self.visual = None;
@@ -1158,7 +1063,7 @@ impl App {
             return None;
         };
         let block = block_of(&note.target);
-        let bottom = |drawn: &Drawn| drawn.figure.top + usize::from(drawn.figure.rows.max(1)) - 1;
+        let bottom = |drawn: &Drawn| drawn.top + usize::from(drawn.rows) - 1;
         // A passage of a drawn diagram's source hangs under that diagram,
         // found by its lines first, so the same text elsewhere can't take it.
         if let PlanTarget::Passage {
@@ -1833,7 +1738,6 @@ impl App {
             A::GlobalNote => self.compose_global(),
             A::Remove => self.remove_here(),
             A::Replace => self.compose_replace(),
-            A::Source => self.toggle_diagrams(),
             A::Clear => match block {
                 Some(block) => self.clear_block(block),
                 None => {
@@ -1846,6 +1750,8 @@ impl App {
                 self.selection = None;
                 self.next_change()
             }
+            A::Diagrams => self.toggle_diagrams(),
+            A::OpenDiagram => self.open_diagram(),
             A::Notes => {
                 if self.note_count() == 0 {
                     self.toast = Some("no notes yet".into());
@@ -1862,6 +1768,160 @@ impl App {
                     self.outcome = Some(Outcome::Closed);
                 }
             }
+        }
+    }
+
+    /// `m`: draws the plan's diagrams, or shows their source so single lines
+    /// take comments. The cursor stays on the diagram it's on.
+    fn toggle_diagrams(&mut self) {
+        if !self
+            .blocks
+            .iter()
+            .any(|block| !planblocks::mermaid(&block.text).is_empty())
+        {
+            self.toast = Some("This plan has no diagrams.".into());
+            return;
+        }
+        if !self.gallery.shows_media() {
+            self.toast =
+                Some("This terminal can't draw pictures, so diagrams show as source.".into());
+            return;
+        }
+        // Which of the block's fences the cursor is on, drawn or as source.
+        let here = match self.focus {
+            Focus::Block(block) => match self.drawn_at(block, self.row) {
+                Some(drawn) => Some(drawn.fence),
+                None => {
+                    let (first, last) = self.line_of(block, self.row);
+                    self.row_span(block, first, last).and_then(|(start, _)| {
+                        self.source_ranges(block).iter().position(|range| {
+                            range.is_some_and(|(from, to)| from <= start && start < to)
+                        })
+                    })
+                }
+            },
+            Focus::Global => None,
+        };
+        self.show_diagrams = !self.show_diagrams;
+        self.diagram_generation += 1;
+        self.clear_selection();
+        self.lay_out(self.laid_width);
+        if let (Some(fence), Focus::Block(block)) = (here, self.focus) {
+            let row = if self.show_diagrams {
+                self.drawn
+                    .get(block)
+                    .and_then(|drawn| drawn.iter().find(|drawn| drawn.fence == fence))
+                    .map(|drawn| drawn.top)
+            } else {
+                self.source_ranges(block)
+                    .get(fence)
+                    .copied()
+                    .flatten()
+                    .and_then(|(start, _)| self.row_of_offset(block, start))
+            };
+            if let Some(row) = row {
+                self.row = self.line_of(block, row).0;
+            }
+            self.follow_cursor = true;
+            self.follow();
+        }
+        let key = self.keys.plan.first(PlanAction::Diagrams);
+        self.toast = Some(if self.show_diagrams {
+            format!("Diagrams drawn. {key} shows their source, to comment on lines.")
+        } else {
+            format!("Diagrams as source. {key} draws them.")
+        });
+    }
+
+    /// Where each of block `block`'s ```mermaid fences shows its source in
+    /// the laid-out text, in order; `None` for one drawn as a diagram. A
+    /// fence is looked for after the one before, so two alike stay apart.
+    fn source_ranges(&self, block: usize) -> Vec<Option<(usize, usize)>> {
+        let Some(laid) = self.laid.get(block) else {
+            return Vec::new();
+        };
+        let mut from = 0;
+        planblocks::mermaid(&self.blocks[block].text)
+            .iter()
+            .map(|fence| {
+                let source: Vec<char> = fence.source.trim_end().chars().collect();
+                if source.is_empty() {
+                    return None;
+                }
+                let start = from
+                    + laid
+                        .text
+                        .get(from..)?
+                        .windows(source.len())
+                        .position(|window| window == source.as_slice())?;
+                from = start + source.len();
+                Some((start, from))
+            })
+            .collect()
+    }
+
+    /// The row of block `block` that draws character `offset` of its text.
+    fn row_of_offset(&self, block: usize, offset: usize) -> Option<usize> {
+        self.laid.get(block)?.rows.iter().position(|row| {
+            row.segs.iter().any(|seg| {
+                seg.offset.is_some_and(|start| {
+                    start <= offset && offset < start + seg.text.chars().count()
+                })
+            })
+        })
+    }
+
+    /// Follows the pane's cell size, so diagrams are drawn as sharp as its cells.
+    fn observe_window(&mut self) {
+        if let Ok(window) = crossterm::terminal::window_size()
+            && self.gallery.observe(&window)
+        {
+            self.diagram_generation += 1;
+        }
+    }
+
+    /// `o`: writes the focused block's first diagram out, in the plan's
+    /// colors, for the event loop to open in the reader.
+    fn open_diagram(&mut self) {
+        let Focus::Block(block) = self.focus else {
+            self.toast = Some("Move to a block with a diagram first.".into());
+            return;
+        };
+        // The diagram under the cursor, or else the block's first.
+        let nth = self
+            .drawn_at(block, self.row)
+            .map_or(0, |drawn| drawn.fence);
+        let fences = planblocks::mermaid(&self.blocks[block].text);
+        let Some(source) = fences.get(nth).or(fences.first()).map(|f| &f.source) else {
+            self.toast = Some("This block has no diagram.".into());
+            return;
+        };
+        let Some(diagram) = self.diagrams.get(source) else {
+            self.toast = Some(
+                "This diagram isn't drawn: it's still drawing, or bun or node can't read it."
+                    .into(),
+            );
+            return;
+        };
+        let (ink, paper) = self.laid_colors;
+        let written = tempfile::Builder::new()
+            .prefix("leaf-plan-diagram-")
+            .tempdir()
+            .and_then(|folder| {
+                let path = folder.path().join("diagram.svg");
+                std::fs::write(&path, diagram.themed_svg(ink, paper))?;
+                Ok((folder, path))
+            });
+        match written {
+            Ok(written) => self.open_diagram = Some(written),
+            Err(e) => self.toast = Some(format!("The diagram couldn't be written out: {e}.")),
+        }
+    }
+
+    /// Takes in diagrams drawn since the last call.
+    fn receive_diagrams(&mut self) {
+        if self.diagrams.receive() {
+            self.diagram_generation += 1;
         }
     }
 
@@ -2134,7 +2194,7 @@ impl App {
         };
         let column_width = area.width.saturating_sub(GUTTER + 2).min(MAX_TEXT_WIDTH);
         let left = area.x + area.width.saturating_sub(column_width + GUTTER) / 2;
-        self.gallery.begin();
+        self.figure_width = area.width.saturating_sub(4);
         self.lay_out(column_width);
         self.view_height = body.height as usize;
         self.body_y = body.y;
@@ -2153,22 +2213,23 @@ impl App {
                 ..area
             };
             self.draw_composer(f, at);
+            self.gallery.uncover(at);
         }
         self.draw_footer(f, footer);
-        let panel = match self.dialog {
-            Dialog::None => None,
-            Dialog::Help => Some(draw_help(f, area, &self.keys.plan)),
-            Dialog::Verdict => Some(self.draw_verdict(f, area)),
-            Dialog::Quit => Some(self.draw_quit(f, area)),
-            Dialog::Notes { selected } => Some(self.draw_notes(f, area, selected)),
-        };
-        // Images are drawn over the text, so none may show through a dialog.
-        if let Some(panel) = panel {
-            self.gallery.uncover(panel);
+        // Kitty images sit above the text, so any under a dialog would hide it.
+        if self.dialog != Dialog::None {
+            self.gallery.uncover(area);
+        }
+        match self.dialog {
+            Dialog::None => {}
+            Dialog::Help => draw_help(f, area, &self.keys.plan),
+            Dialog::Verdict => self.draw_verdict(f, area),
+            Dialog::Quit => self.draw_quit(f, area),
+            Dialog::Notes { selected } => self.draw_notes(f, area, selected),
         }
     }
 
-    fn draw_notes(&self, f: &mut Frame, area: Rect, selected: usize) -> Rect {
+    fn draw_notes(&self, f: &mut Frame, area: Rect, selected: usize) {
         let mut lines = vec![
             Line::from(Span::styled(
                 format!("Notes ({})", self.note_count()),
@@ -2217,7 +2278,7 @@ impl App {
             ),
             Style::default().fg(DIM),
         )));
-        popup(f, area, lines, width as u16 + 4)
+        popup(f, area, lines, width as u16 + 4);
     }
 
     fn draw_header(&self, f: &mut Frame, area: Rect) {
@@ -2275,8 +2336,19 @@ impl App {
                 .first()
                 .map(|note| hue_of(&self.notes[*note].edit))
         };
+        // Diagrams are drawn on a clear background, so the gutter's bars would
+        // show through one wide enough to cover them.
+        let bar_x = left + GUTTER - 2;
+        let under_figure = |block: usize, row: usize| {
+            self.laid[block].figures.iter().any(|figure| {
+                let x = area.x + area.width.saturating_sub(figure.cols) / 2;
+                (figure.top..figure.top + usize::from(figure.rows)).contains(&row)
+                    && (x..x + figure.cols).contains(&bar_x)
+            })
+        };
         for (y, row) in (area.y..area.bottom()).zip(rows.iter().skip(self.scroll)) {
             self.shown.push((y, *row));
+            let covered = matches!(*row, Row::Text { block, row } if under_figure(block, row));
             let focused = row.focus() == Some(self.focus);
             // The cursor's line gets the full bar; the rest of its block a thin one.
             let cursor = match (*row, self.focus) {
@@ -2292,7 +2364,9 @@ impl App {
                 _ => (None, false),
             };
             let buf = f.buffer_mut();
-            if cursor {
+            if covered {
+                // The diagram is drawn over this row's gutter.
+            } else if cursor {
                 buf.set_string(left + GUTTER - 2, y, "▌", Style::default().fg(ACCENT));
             } else if let Some(hue) = row_block.and_then(bar_hue) {
                 let joint = match *row {
@@ -2439,22 +2513,22 @@ impl App {
                 Row::Gap => {}
             }
         }
-        // Diagrams go over their blank rows, placed by where they sit among all the plan's rows.
-        let body = Rect {
-            x: text_x,
-            width,
-            ..area
-        };
-        for (at, row) in rows.iter().enumerate() {
-            let Row::Text { block, row } = *row else {
-                continue;
-            };
-            for drawn in self.drawn[block].iter().filter(|d| d.figure.top == row) {
-                let figure = Figure {
-                    top: at,
-                    ..drawn.figure.clone()
+        // A figure's rows hold no text, so no note comes between them: it
+        // sits from wherever its first row falls among the plan's rows.
+        // Diagrams may be wider than the text, so they center on the pane.
+        let body = area;
+        for (block, laid) in self.laid.iter().enumerate() {
+            for figure in &laid.figures {
+                let top = rows
+                    .iter()
+                    .position(|row| matches!(*row, Row::Text { block: b, row } if b == block && row == figure.top))
+                    .expect("a figure's first row is among the plan's rows");
+                let placed = Figure {
+                    top,
+                    x: area.width.saturating_sub(figure.cols) / 2,
+                    ..figure.clone()
                 };
-                self.gallery.place(&figure, body, self.scroll);
+                self.gallery.place(&placed, body, self.scroll);
             }
         }
     }
@@ -2481,6 +2555,18 @@ impl App {
             Paragraph::new(composer.text.lines(width, inner.height as usize)),
             inner,
         );
+    }
+
+    /// Whether the cursor is on a drawn diagram, when the focused block has
+    /// a diagram the terminal can draw.
+    fn diagram_here(&self) -> Option<bool> {
+        let Focus::Block(block) = self.focus else {
+            return None;
+        };
+        if !self.gallery.shows_media() || planblocks::mermaid(&self.blocks[block].text).is_empty() {
+            return None;
+        }
+        Some(self.drawn_at(block, self.row).is_some())
     }
 
     fn draw_footer(&self, f: &mut Frame, area: Rect) {
@@ -2515,22 +2601,25 @@ impl App {
                     ]
                 } else if self.selection.is_some() {
                     vec![(key(PlanAction::Escape), "clear")]
-                } else if let Some((block, on_diagram)) = self.diagram_here() {
-                    let source = if self.draws_diagrams() && !self.drawn[block].is_empty() {
-                        "show source"
-                    } else {
-                        "draw diagram"
-                    };
+                } else if let Some(on_diagram) = self.diagram_here() {
                     let mut keys = if on_diagram {
-                        vec![(key(PlanAction::Comment), "comment diagram")]
+                        vec![
+                            (key(PlanAction::Comment), "comment diagram"),
+                            (key(PlanAction::OpenDiagram), "zoom"),
+                        ]
                     } else {
                         vec![
                             (key(PlanAction::Comment), "comment line"),
                             (key(PlanAction::Select), "select lines"),
                         ]
                     };
+                    let diagrams = if self.show_diagrams {
+                        "show source"
+                    } else {
+                        "draw diagrams"
+                    };
                     keys.extend([
-                        (key(PlanAction::Source), source),
+                        (key(PlanAction::Diagrams), diagrams),
                         (key(PlanAction::BlockComment), "comment block"),
                         (key(PlanAction::SendReview), "send"),
                         (key(PlanAction::Notes), "notes"),
@@ -2559,19 +2648,7 @@ impl App {
         f.render_widget(Paragraph::new(Line::from(spans)), area);
     }
 
-    /// The focused block, when it has a diagram the terminal can draw, and
-    /// whether the cursor is on the drawn diagram.
-    fn diagram_here(&self) -> Option<(usize, bool)> {
-        let Focus::Block(block) = self.focus else {
-            return None;
-        };
-        if !self.gallery.shows_media() || planblocks::mermaid(&self.blocks[block].text).is_empty() {
-            return None;
-        }
-        Some((block, self.drawn_at(block, self.row).is_some()))
-    }
-
-    fn draw_verdict(&self, f: &mut Frame, area: Rect) -> Rect {
+    fn draw_verdict(&self, f: &mut Frame, area: Rect) {
         let count = self.note_count();
         let title = match count {
             0 => "Send review".to_owned(),
@@ -2620,10 +2697,10 @@ impl App {
                 Style::default().fg(DIM),
             )),
         ];
-        popup(f, area, lines, 42)
+        popup(f, area, lines, 42);
     }
 
-    fn draw_quit(&self, f: &mut Frame, area: Rect) -> Rect {
+    fn draw_quit(&self, f: &mut Frame, area: Rect) {
         let keys = &self.keys.plan_quit;
         let key = |action| {
             Span::styled(
@@ -2651,7 +2728,7 @@ impl App {
                 Style::default().fg(DIM),
             )),
         ];
-        popup(f, area, lines, 42)
+        popup(f, area, lines, 42);
     }
 }
 
@@ -2811,7 +2888,7 @@ fn wrapped(text: &str, width: usize) -> Vec<String> {
     out
 }
 
-fn popup(f: &mut Frame, area: Rect, lines: Vec<Line>, width: u16) -> Rect {
+fn popup(f: &mut Frame, area: Rect, lines: Vec<Line>, width: u16) {
     let width = width.min(area.width.saturating_sub(2));
     let height = (lines.len() as u16 + 2).min(area.height);
     let at = Rect {
@@ -2829,11 +2906,10 @@ fn popup(f: &mut Frame, area: Rect, lines: Vec<Line>, width: u16) -> Rect {
         ),
         at,
     );
-    at
 }
 
 /// The keys as `[keys.plan]` binds them, so a rebound key shows here too.
-fn draw_help(f: &mut Frame, area: Rect, keymap: &Keymap<PlanAction>) -> Rect {
+fn draw_help(f: &mut Frame, area: Rect, keymap: &Keymap<PlanAction>) {
     use PlanAction as A;
     let keys = |actions: &[PlanAction]| keymap.labels(actions);
     let rows = [
@@ -2888,16 +2964,20 @@ fn draw_help(f: &mut Frame, area: Rect, keymap: &Keymap<PlanAction>) -> Rect {
         ),
         (keys(&[A::Clear]), "clear the block's notes".to_owned()),
         (
-            keys(&[A::Source]),
-            "diagrams as source, or drawn".to_owned(),
-        ),
-        (
             keys(&[A::Notes]),
             "notes on blocks: go to, edit or delete one".to_owned(),
         ),
         (
             keys(&[A::NextChange]),
             "next block that changed since the last round (+)".to_owned(),
+        ),
+        (
+            keys(&[A::Diagrams]),
+            "show diagrams drawn or as source, to comment on their lines".to_owned(),
+        ),
+        (
+            keys(&[A::OpenDiagram]),
+            "open the block's diagram in the reader, to zoom and pan (q comes back)".to_owned(),
         ),
         (
             "drag".to_owned(),
@@ -2934,7 +3014,7 @@ fn draw_help(f: &mut Frame, area: Rect, keymap: &Keymap<PlanAction>) -> Rect {
             ])
         })
         .collect();
-    popup(f, area, lines, 60)
+    popup(f, area, lines, 60);
 }
 
 /// Opens the plan for review and says how it was left.
@@ -2954,16 +3034,17 @@ pub fn run(plan: Plan, keys: KeysConfig, settings: PlanConfig) -> io::Result<(Ou
     )
     .and_then(|()| crate::keyboard::enhance());
     let mut app = App::new(plan);
+    // Asked once the terminal is in raw mode, so the replies aren't echoed.
+    app.gallery = Gallery::detect();
+    app.observe_window();
+    app.asked_colors = (
+        crate::viewer::query_color(10),
+        crate::viewer::query_color(11),
+    );
+    app.diagram_generation += 1;
     app.keys = keys;
     app.jump = settings.jump;
     app.scrolloff = settings.scrolloff;
-    // Asked once the terminal is raw, as the reader does.
-    app.gallery = Gallery::detect();
-    if app.gallery.shows_media() {
-        app.ink = crate::viewer::query_color(10).unwrap_or(app.ink);
-        app.paper = crate::viewer::query_color(11).unwrap_or(app.paper);
-        app.laid.clear();
-    }
     let result = setup.and_then(|_| event_loop(&mut app, &mut terminal));
     let _ = app.gallery.clear();
     crate::keyboard::restore();
@@ -2976,6 +3057,41 @@ pub fn run(plan: Plan, keys: KeysConfig, settings: PlanConfig) -> io::Result<(Ou
     result.map(|()| (app.outcome.unwrap_or(Outcome::Closed), app.source))
 }
 
+/// Hands the screen to the reader on the diagram at `path`, then takes it back.
+fn read_diagram(
+    app: &mut App,
+    terminal: &mut ratatui::DefaultTerminal,
+    path: &std::path::Path,
+) -> io::Result<()> {
+    app.gallery.clear()?;
+    crate::keyboard::restore();
+    execute!(
+        io::stdout(),
+        DisableMouseCapture,
+        crossterm::event::DisableBracketedPaste
+    )?;
+    ratatui::try_restore()?;
+    let opened =
+        std::env::current_exe().and_then(|leaf| Command::new(leaf).arg("open").arg(path).status());
+    *terminal = ratatui::try_init()?;
+    execute!(
+        io::stdout(),
+        EnableMouseCapture,
+        crossterm::event::EnableBracketedPaste
+    )?;
+    crate::keyboard::enhance()?;
+    terminal.clear()?;
+    app.gallery.reset();
+    app.observe_window();
+    app.diagram_generation += 1;
+    app.toast = match opened {
+        Ok(status) if status.success() => None,
+        Ok(status) => Some(format!("The reader stopped ({status}).")),
+        Err(e) => Some(format!("The reader couldn't start: {e}.")),
+    };
+    Ok(())
+}
+
 fn copy_to_clipboard(text: &str) {
     let encoded = base64::engine::general_purpose::STANDARD.encode(text);
     let mut out = io::stdout();
@@ -2986,6 +3102,8 @@ fn copy_to_clipboard(text: &str) {
 fn event_loop(app: &mut App, terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
     loop {
         app.reload();
+        app.receive_diagrams();
+        app.gallery.begin();
         terminal.draw(|f| app.draw(f))?;
         app.gallery.flush()?;
         if let Some(text) = app.copy.take() {
@@ -3006,10 +3124,19 @@ fn event_loop(app: &mut App, terminal: &mut ratatui::DefaultTerminal) -> io::Res
             continue;
         }
         match event::read()? {
-            Event::Key(key) => app.key(key),
+            Event::Key(key) => {
+                app.key(key);
+                if let Some((_folder, path)) = app.open_diagram.take() {
+                    read_diagram(app, terminal, &path)?;
+                }
+            }
             Event::Mouse(mouse) => app.mouse(mouse),
             Event::Paste(text) => app.paste(&text),
-            Event::Resize(..) => app.gallery.reset(),
+            // The redraw after a resize clears the screen, and the images with it.
+            Event::Resize(..) => {
+                app.gallery.reset();
+                app.observe_window();
+            }
             _ => {}
         }
     }
@@ -3126,6 +3253,382 @@ create table tokens (id int);
             &app.notes[0].target,
             PlanTarget::Passage { quote, block: 2, lines: Some((8, 8)) } if quote == "Backfill"
         ));
+    }
+
+    const DIAGRAM_PLAN: &str = "# Flow
+
+How a request moves.
+
+```mermaid
+graph LR
+  A-->B
+```
+";
+
+    fn wide_boxes(sources: &[String]) -> Vec<Option<Diagram>> {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200"><rect width="400" height="200" fill="red"/></svg>"#;
+        sources.iter().map(|_| Diagram::new(svg)).collect()
+    }
+
+    /// An app over `DIAGRAM_PLAN` in a terminal that draws pictures, its diagram drawn.
+    fn drawn_app() -> App {
+        let (mut app, _) = saving(DIAGRAM_PLAN, None);
+        app.gallery = Gallery::drawing();
+        app.diagrams = Diagrams::new(wide_boxes);
+        app.diagram_generation += 1;
+        app.lay_out(MAX_TEXT_WIDTH);
+        app.diagrams.settle();
+        app.diagram_generation += 1;
+        app.lay_out(MAX_TEXT_WIDTH);
+        app
+    }
+
+    #[test]
+    fn a_drawn_diagram_leaves_the_text_around_it_commentable_and_m_brings_back_its_lines() {
+        let mut app = drawn_app();
+        assert_eq!(app.laid[0].figures.len(), 1);
+        assert_eq!(
+            app.gallery.shown(&diagram_href(0, 0)),
+            crate::prmedia::Shown::Image
+        );
+        let screen = draw(&mut app, 100, 40);
+        assert!(!screen.contains("A-->B"), "{screen}");
+        assert!(screen.contains("How a request moves."), "{screen}");
+        // The block's bar stops where the diagram, wider than the text, covers it.
+        let figure = &app.laid[0].figures[0];
+        let covered: Vec<u16> = app
+            .shown
+            .iter()
+            .filter(|(_, row)| {
+                matches!(*row, Row::Text { block: 0, row }
+                    if (figure.top..figure.top + usize::from(figure.rows)).contains(&row))
+            })
+            .map(|(y, _)| *y)
+            .collect();
+        assert!(!covered.is_empty());
+        let lines: Vec<&str> = screen.lines().collect();
+        assert!(
+            covered
+                .iter()
+                .all(|y| !lines[usize::from(*y)].contains(['▏', '▌'])),
+            "{screen}"
+        );
+        // The cursor starts on the paragraph; the big heading holds no line.
+        press(&mut app, KeyCode::Char('c'));
+        type_text(&mut app, "Say who sends it");
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(
+            &app.notes[0].target,
+            PlanTarget::Passage { quote, block: 1, .. } if quote.contains("How a request moves.")
+        ));
+
+        press(&mut app, KeyCode::Char('m'));
+        let screen = draw(&mut app, 100, 40);
+        assert!(screen.contains("A-->B"), "{screen}");
+        assert!(app.laid[0].figures.is_empty());
+        for _ in 0..10 {
+            let here = app.line_target().expect("the cursor is on a block");
+            if target_text(&here).contains("A-->B") {
+                break;
+            }
+            press(&mut app, KeyCode::Char('j'));
+        }
+        press(&mut app, KeyCode::Char('c'));
+        type_text(&mut app, "Name the edge");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.notes.iter().any(|note| matches!(
+            &note.target,
+            PlanTarget::Passage { quote, block: 1, .. } if quote.contains("A-->B")
+        )));
+    }
+
+    const AROUND_PLAN: &str = "# Flow
+
+How a request goes.
+
+```mermaid
+sequenceDiagram
+  A->>B: request
+  B-->>A: response
+```
+
+Then it ends.
+";
+
+    const TWIN_PLAN: &str = "# Flow
+
+```mermaid
+graph LR
+  A-->B
+```
+
+```mermaid
+graph LR
+  A-->B
+```
+";
+
+    /// Draws every diagram as a 320 by 160 picture, except one that says
+    /// `broken`, which can't be drawn, or `unreadable`, which resvg can't read.
+    fn some_boxes(sources: &[String]) -> Vec<Option<Diagram>> {
+        sources
+            .iter()
+            .map(|source| {
+                if source.contains("unreadable") {
+                    return Diagram::new(r#"<svg width="320" height="160"><g></svg>"#);
+                }
+                (!source.contains("broken")).then(|| {
+                    Diagram::new(
+                        r#"<svg xmlns="http://www.w3.org/2000/svg" width="320" height="160"></svg>"#,
+                    )
+                    .expect("an svg with a size")
+                })
+            })
+            .collect()
+    }
+
+    /// An app over `source` in a terminal that draws pictures, its diagrams drawn.
+    fn drawing_app(source: &str) -> App {
+        let (mut app, _) = saving(source, None);
+        app.gallery = Gallery::drawing();
+        app.diagrams = Diagrams::new(some_boxes);
+        app.diagram_generation += 1;
+        app.lay_out(MAX_TEXT_WIDTH);
+        app.diagrams.settle();
+        app.diagram_generation += 1;
+        app.lay_out(MAX_TEXT_WIDTH);
+        app
+    }
+
+    fn laid_text(app: &App, block: usize) -> String {
+        app.laid[block].text.iter().collect()
+    }
+
+    #[test]
+    fn a_drawn_diagram_is_one_line_and_c_comments_on_its_source() {
+        let mut app = drawing_app(AROUND_PLAN);
+        assert_eq!(app.drawn[0].len(), 1);
+        assert_eq!(app.drawn[0][0].lines, (6, 8));
+        // The paragraph, the diagram, the closing line; a big heading isn't a line.
+        assert_eq!(app.text_lines(0).len(), 3);
+        press(&mut app, KeyCode::Char('j'));
+        assert!(app.drawn_at(0, app.row).is_some());
+        let screen = draw(&mut app, 90, 40);
+        assert!(!screen.contains("sequenceDiagram"), "{screen}");
+        assert!(screen.contains("c comment diagram"), "{screen}");
+        press(&mut app, KeyCode::Char('c'));
+        type_text(&mut app, "Add a timeout");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.notes[0].target,
+            PlanTarget::Passage {
+                quote: "sequenceDiagram\n  A->>B: request\n  B-->>A: response".into(),
+                block: 1,
+                lines: Some((6, 8)),
+            }
+        );
+        let drawn = &app.drawn[0][0];
+        assert_eq!(
+            app.note_row(0),
+            Some(drawn.top + usize::from(drawn.rows) - 1)
+        );
+    }
+
+    #[test]
+    fn m_shows_the_source_with_the_cursor_on_it_and_draws_it_again() {
+        let mut app = drawing_app(AROUND_PLAN);
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Char('m'));
+        assert!(app.drawn[0].is_empty());
+        assert!(app.held.is_empty());
+        let (start, _) = app.source_ranges(0)[0].expect("the source shows");
+        assert_eq!(app.row_of_offset(0, start), Some(app.row));
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Char('c'));
+        type_text(&mut app, "Sign it");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.notes[0].target,
+            PlanTarget::Passage {
+                quote: "A->>B: request".into(),
+                block: 1,
+                lines: Some((7, 7)),
+            }
+        );
+        press(&mut app, KeyCode::Char('m'));
+        assert!(app.drawn_at(0, app.row).is_some());
+        // The line's note hangs under the diagram it's in.
+        let drawn = &app.drawn[0][0];
+        assert_eq!(
+            app.note_row(0),
+            Some(drawn.top + usize::from(drawn.rows) - 1)
+        );
+    }
+
+    #[test]
+    fn a_note_on_the_second_of_two_alike_diagrams_stays_with_it() {
+        let mut app = drawing_app(TWIN_PLAN);
+        assert_eq!(app.drawn[0].len(), 2);
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.drawn_at(0, app.row).map(|d| d.fence), Some(1));
+        press(&mut app, KeyCode::Char('c'));
+        type_text(&mut app, "Second one");
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(
+            app.notes[0].target,
+            PlanTarget::Passage {
+                lines: Some((9, 10)),
+                ..
+            }
+        ));
+        let second = &app.drawn[0][1];
+        assert_eq!(
+            app.note_row(0),
+            Some(second.top + usize::from(second.rows) - 1)
+        );
+    }
+
+    #[test]
+    fn m_keeps_the_cursor_on_the_second_of_two_alike_diagrams() {
+        let mut app = drawing_app(TWIN_PLAN);
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Char('m'));
+        let second = app.source_ranges(0)[1].expect("the second fence shows as source");
+        assert_eq!(app.row_of_offset(0, second.0), Some(app.row));
+        press(&mut app, KeyCode::Char('m'));
+        assert_eq!(app.drawn_at(0, app.row).map(|d| d.fence), Some(1));
+    }
+
+    #[test]
+    fn an_image_named_like_a_diagram_keeps_its_place() {
+        let app = drawing_app(&AROUND_PLAN.replace(
+            "How a request goes.",
+            "How a request goes.\n\n![](leaf-diagram-0)",
+        ));
+        assert_eq!(app.laid[0].figures.len(), 1);
+        let drawn = &app.drawn[0][0];
+        assert_eq!(app.laid[0].figures[0].top, drawn.top);
+        assert!(app.laid[0].rows[drawn.top].segs.is_empty());
+    }
+
+    #[test]
+    fn a_diagram_that_cant_be_drawn_or_read_stays_as_source() {
+        for word in ["broken", "unreadable"] {
+            let app = drawing_app(&AROUND_PLAN.replace("sequenceDiagram", word));
+            assert!(app.drawn[0].is_empty());
+            assert!(laid_text(&app, 0).contains(word));
+        }
+    }
+
+    #[test]
+    fn a_diagram_is_drawn_again_for_the_cell_size_the_pane_settles_on() {
+        let mut app = drawn_app();
+        let href = diagram_href(0, 0);
+        let cols = u32::from(app.laid[0].figures[0].cols);
+        // Drawn for the placeholder 8×16 cell a new split reports at first.
+        assert_eq!(app.gallery.size(&href).map(|(w, _)| w), Some(cols * 8));
+        let settled = crossterm::terminal::WindowSize {
+            columns: 100,
+            rows: 40,
+            width: 100 * 20,
+            height: 40 * 40,
+        };
+        assert!(app.gallery.observe(&settled));
+        app.diagram_generation += 1;
+        app.lay_out(MAX_TEXT_WIDTH);
+        let cols = u32::from(app.laid[0].figures[0].cols);
+        assert_eq!(app.gallery.size(&href).map(|(w, _)| w), Some(cols * 20));
+        assert!(
+            !app.gallery.observe(&settled),
+            "the same size changes nothing"
+        );
+    }
+
+    #[test]
+    fn diagrams_on_a_light_theme_are_dark_on_light_whatever_the_terminal_answered() {
+        let light = Colors {
+            theme: None,
+            light: true,
+        };
+        // No reply, and a reply for a dark theme, both give way to the theme.
+        assert_eq!(
+            diagram_colors(light, (None, None)),
+            (LIGHT_INK, LIGHT_PAPER)
+        );
+        assert_eq!(
+            diagram_colors(
+                light,
+                (
+                    Some(crate::viewer::FALLBACK_INK),
+                    Some(crate::viewer::FALLBACK_PAPER)
+                )
+            ),
+            (LIGHT_INK, LIGHT_PAPER)
+        );
+        let answered = ([40, 40, 60], [250, 248, 240]);
+        assert_eq!(
+            diagram_colors(light, (Some(answered.0), Some(answered.1))),
+            answered
+        );
+    }
+
+    #[test]
+    fn a_diagram_takes_the_pane_width_up_to_its_sharpest() {
+        let wide = wide_boxes(&["graph LR".to_owned()])
+            .remove(0)
+            .expect("draws");
+        // 400 px drawn at most 4 times over, in 8 px cells: 200 columns.
+        assert_eq!(
+            diagram_size(&wide, 170, (8, 16)).kind,
+            render::ImageKind::Zoomed(170)
+        );
+        assert_eq!(
+            diagram_size(&wide, 300, (8, 16)).kind,
+            render::ImageKind::Zoomed(200)
+        );
+    }
+
+    #[test]
+    fn o_writes_the_blocks_diagram_out_in_the_plans_colors_to_open() {
+        let mut app = drawn_app();
+        press(&mut app, KeyCode::Char('o'));
+        let (folder, path) = app.open_diagram.take().expect("a diagram to open");
+        let svg = std::fs::read_to_string(&path).expect("written");
+        // Alone in its folder, so the reader has no other pictures to step to.
+        assert_eq!(std::fs::read_dir(folder.path()).expect("listed").count(), 1);
+        assert!(svg.starts_with("<svg"), "{svg}");
+        assert!(svg.contains("fill=\"red\""), "{svg}");
+        assert!(!svg.contains("var(--pele"), "colors are resolved: {svg}");
+    }
+
+    #[test]
+    fn o_on_a_block_without_a_diagram_says_so() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('o'));
+        assert!(app.open_diagram.is_none());
+        assert_eq!(app.toast.as_deref(), Some("This block has no diagram."));
+    }
+
+    #[test]
+    fn a_terminal_without_pictures_keeps_diagrams_as_source_and_says_so() {
+        let (mut app, _) = saving(DIAGRAM_PLAN, None);
+        let screen = draw(&mut app, 100, 40);
+        assert!(screen.contains("A-->B"), "{screen}");
+        press(&mut app, KeyCode::Char('m'));
+        assert!(
+            app.toast
+                .as_deref()
+                .is_some_and(|t| t.contains("can't draw pictures")),
+            "{:?}",
+            app.toast
+        );
+    }
+
+    #[test]
+    fn m_on_a_plan_without_diagrams_says_there_are_none() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('m'));
+        assert_eq!(app.toast.as_deref(), Some("This plan has no diagrams."));
     }
 
     #[test]
@@ -3538,248 +4041,6 @@ create table tokens (id int);
             })
             .collect::<Vec<_>>()
             .join("\n")
-    }
-
-    const DIAGRAM_PLAN: &str = "# Flow
-
-How a request goes.
-
-```mermaid
-sequenceDiagram
-  A->>B: request
-  B-->>A: response
-```
-
-Then it ends.
-";
-
-    /// Draws every diagram as a blank 320 by 160 picture, except one that says `broken`.
-    fn fake_diagrams(sources: &[String]) -> Vec<Option<Diagram>> {
-        sources
-            .iter()
-            .map(|source| {
-                if source.contains("unreadable") {
-                    // Sized, so Pele's answer looks fine, but not an SVG resvg can read.
-                    return Diagram::new(r#"<svg width="320" height="160"><g></svg>"#);
-                }
-                (!source.contains("broken")).then(|| {
-                    Diagram::new(r#"<svg xmlns="http://www.w3.org/2000/svg" width="320" height="160"></svg>"#)
-                        .expect("an svg with a size")
-                })
-            })
-            .collect()
-    }
-
-    fn no_runtime(_: &[String]) -> Vec<Option<Diagram>> {
-        panic!("diagrams are drawn only for a terminal that can show them")
-    }
-
-    fn plan_app(source: &str) -> App {
-        App::new(Plan {
-            subject: "plan.md".into(),
-            source: source.into(),
-            watch: None,
-            round: None,
-            previous: None,
-            draft: None,
-            save: Box::new(|_| {}),
-        })
-    }
-
-    /// An app in a terminal with Kitty graphics.
-    fn drawing(source: &str) -> App {
-        let mut app = plan_app(source);
-        app.gallery = Gallery::with_kitty((8, 16));
-        app.draw_diagrams = fake_diagrams;
-        app.laid.clear();
-        app.lay_out(MAX_TEXT_WIDTH);
-        app
-    }
-
-    fn laid_text(app: &App, block: usize) -> String {
-        app.laid[block].text.iter().collect()
-    }
-
-    #[test]
-    fn a_drawn_diagram_is_one_line_and_c_comments_on_its_source() {
-        let mut app = drawing(DIAGRAM_PLAN);
-        assert_eq!(app.drawn[0].len(), 1);
-        assert_eq!(app.drawn[0][0].lines, (6, 8));
-        assert!(!laid_text(&app, 0).contains("sequenceDiagram"));
-        // The paragraph, the diagram, the closing line; a big heading isn't a line.
-        assert_eq!(app.text_lines(0).len(), 3);
-        press(&mut app, KeyCode::Char('j'));
-        assert!(app.drawn_at(0, app.row).is_some());
-        let screen = draw(&mut app, 90, 40);
-        assert!(!screen.contains("sequenceDiagram"));
-        assert!(screen.contains("c comment diagram"));
-        press(&mut app, KeyCode::Char('c'));
-        type_text(&mut app, "Add a timeout");
-        press(&mut app, KeyCode::Enter);
-        assert_eq!(
-            app.notes[0].target,
-            PlanTarget::Passage {
-                quote: "sequenceDiagram\n  A->>B: request\n  B-->>A: response".into(),
-                block: 1,
-                lines: Some((6, 8)),
-            }
-        );
-        let figure = &app.drawn[0][0].figure;
-        assert_eq!(
-            app.note_row(0),
-            Some(figure.top + usize::from(figure.rows) - 1)
-        );
-        let screen = draw(&mut app, 90, 40);
-        assert!(screen.contains("comment  Add a timeout"));
-    }
-
-    #[test]
-    fn s_shows_the_source_with_the_cursor_on_it_and_draws_it_again() {
-        let mut app = drawing(DIAGRAM_PLAN);
-        press(&mut app, KeyCode::Char('j'));
-        press(&mut app, KeyCode::Char('s'));
-        assert!(app.drawn[0].is_empty());
-        assert!(laid_text(&app, 0).contains("sequenceDiagram"));
-        let (start, _) = app
-            .passage_range(0, "sequenceDiagram")
-            .expect("source shows");
-        assert_eq!(app.row_of_offset(0, start), Some(app.row));
-        assert!(app.toast.as_deref().unwrap().contains("s draws them"));
-        press(&mut app, KeyCode::Char('j'));
-        press(&mut app, KeyCode::Char('c'));
-        type_text(&mut app, "Sign it");
-        press(&mut app, KeyCode::Enter);
-        assert_eq!(
-            app.notes[0].target,
-            PlanTarget::Passage {
-                quote: "A->>B: request".into(),
-                block: 1,
-                lines: Some((7, 7)),
-            }
-        );
-        press(&mut app, KeyCode::Char('s'));
-        assert_eq!(app.drawn[0].len(), 1);
-        assert!(app.drawn_at(0, app.row).is_some());
-        // The line's note hangs under the diagram it's in.
-        let figure = &app.drawn[0][0].figure;
-        assert_eq!(
-            app.note_row(0),
-            Some(figure.top + usize::from(figure.rows) - 1)
-        );
-    }
-
-    #[test]
-    fn without_kitty_graphics_diagrams_stay_as_source() {
-        let mut app = plan_app(DIAGRAM_PLAN);
-        app.draw_diagrams = no_runtime;
-        app.laid.clear();
-        app.lay_out(MAX_TEXT_WIDTH);
-        assert!(laid_text(&app, 0).contains("sequenceDiagram"));
-        press(&mut app, KeyCode::Char('s'));
-        assert!(app.toast.as_deref().unwrap().contains("can't show images"));
-        assert!(app.drawn[0].is_empty());
-    }
-
-    #[test]
-    fn a_diagram_that_cant_be_drawn_stays_as_source() {
-        let mut app = drawing(&DIAGRAM_PLAN.replace("sequenceDiagram", "broken"));
-        assert!(app.drawn[0].is_empty());
-        assert!(laid_text(&app, 0).contains("broken"));
-        press(&mut app, KeyCode::Char('s'));
-        press(&mut app, KeyCode::Char('s'));
-        assert!(
-            app.toast
-                .as_deref()
-                .unwrap()
-                .starts_with("1 diagram couldn't be drawn")
-        );
-    }
-
-    const TWIN_PLAN: &str = "# Flow
-
-```mermaid
-graph LR
-  A-->B
-```
-
-```mermaid
-graph LR
-  A-->B
-```
-";
-
-    #[test]
-    fn a_note_on_the_second_of_two_alike_diagrams_stays_with_it() {
-        let mut app = drawing(TWIN_PLAN);
-        assert_eq!(app.drawn[0].len(), 2);
-        press(&mut app, KeyCode::Char('j'));
-        assert_eq!(app.drawn_at(0, app.row).map(|d| d.fence), Some(1));
-        press(&mut app, KeyCode::Char('c'));
-        type_text(&mut app, "Second one");
-        press(&mut app, KeyCode::Enter);
-        assert!(matches!(
-            app.notes[0].target,
-            PlanTarget::Passage {
-                lines: Some((9, 10)),
-                ..
-            }
-        ));
-        let second = &app.drawn[0][1].figure;
-        assert_eq!(
-            app.note_row(0),
-            Some(second.top + usize::from(second.rows) - 1)
-        );
-    }
-
-    #[test]
-    fn s_keeps_the_cursor_on_the_second_of_two_alike_diagrams() {
-        let mut app = drawing(TWIN_PLAN);
-        press(&mut app, KeyCode::Char('j'));
-        press(&mut app, KeyCode::Char('s'));
-        let second = app.source_ranges(0)[1].expect("the second fence shows as source");
-        assert_eq!(app.row_of_offset(0, second.0), Some(app.row));
-        press(&mut app, KeyCode::Char('s'));
-        assert_eq!(app.drawn_at(0, app.row).map(|d| d.fence), Some(1));
-    }
-
-    #[test]
-    fn an_image_named_like_a_diagram_keeps_its_place() {
-        let app = drawing(&DIAGRAM_PLAN.replace(
-            "How a request goes.",
-            "How a request goes.\n\n![](leaf-diagram-0)",
-        ));
-        assert_eq!(app.laid[0].figures.len(), 1);
-        let figure = &app.drawn[0][0].figure;
-        assert!(
-            app.written_lines(0)
-                .iter()
-                .all(|(first, _)| *first != figure.top)
-        );
-        assert!(app.laid[0].rows[figure.top].segs.is_empty());
-    }
-
-    #[test]
-    fn a_diagram_resvg_cant_read_stays_as_source() {
-        let app = drawing(&DIAGRAM_PLAN.replace("sequenceDiagram", "unreadable"));
-        assert!(app.drawn[0].is_empty());
-        assert!(laid_text(&app, 0).contains("unreadable"));
-    }
-
-    #[test]
-    fn pixels_for_an_old_width_are_let_go() {
-        let mut app = drawing(DIAGRAM_PLAN);
-        assert_eq!(app.held.len(), 1);
-        let before = app.held.clone();
-        app.lay_out(24);
-        assert_eq!(app.held.len(), 1);
-        assert_ne!(app.held, before);
-    }
-
-    #[test]
-    fn s_says_when_the_plan_has_no_diagrams() {
-        let mut app = drawing(PLAN);
-        press(&mut app, KeyCode::Char('s'));
-        assert!(app.toast.as_deref().unwrap().contains("no ```mermaid"));
     }
 
     fn sent(app: &App) -> &str {

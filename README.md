@@ -423,7 +423,7 @@ leaf plan plan.md
 leaf review --branch
 ```
 
-Your agent hands you a plan or a diff, you leave notes on lines, blocks or files, and `S` sends one review back as its next message. In a terminal with Kitty graphics, `leaf plan` draws ```` ```mermaid ```` blocks as diagrams, as the reader does. `c` on a diagram comments on its source lines, and `s` shows every diagram as source so you can select and comment on single lines, then draws them again. Hooks are installed for Claude Code, Codex, Cursor, Grok Build, Antigravity and Pi; OpenCode uses the skills. When an agent opens a review it appears in a pane beside it (needs Rex, tmux or Herdr).
+Your agent hands you a plan or a diff, you leave notes on lines, blocks or files, and `S` sends one review back as its next message. In `leaf plan`, Mermaid diagrams are drawn in place: `c` on a diagram comments on its source lines, `m` switches them to their source to comment on single lines, and `o` opens one in the reader to zoom. Hooks are installed for Claude Code, Codex, Cursor, Grok Build, Antigravity and Pi; OpenCode uses the skills. When an agent opens a review it appears in a pane beside it (needs Rex, tmux or Herdr).
 
 ## Rex
 
