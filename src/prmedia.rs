@@ -1070,11 +1070,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<RgbaImage> {
 
 /// An SVG's drawing, or `None` when `bytes` aren't one.
 pub(crate) fn svg(bytes: &[u8]) -> Option<usvg::Tree> {
-    let options = usvg::Options {
-        fontdb: crate::mermaid::FONTS.clone(),
-        ..Default::default()
-    };
-    usvg::Tree::from_data(bytes, &options).ok()
+    usvg::Tree::from_data(bytes, &crate::mermaid::svg_options()).ok()
 }
 
 /// An SVG drawn `width` pixels wide, larger or smaller than its own size, so

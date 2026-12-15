@@ -61,6 +61,20 @@ pub(crate) static FONTS: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|
     Arc::new(fonts)
 });
 
+/// Loading the system fonts can take longer than drawing a diagram. Let
+/// the SVG parser ask for them at the first text span, including nested SVGs.
+pub(crate) fn svg_options() -> usvg::Options<'static> {
+    let mut options = usvg::Options::default();
+    let select = options.font_resolver.select_font;
+    options.font_resolver.select_font = Box::new(move |font, fonts| {
+        if fonts.is_empty() {
+            *fonts = FONTS.clone();
+        }
+        select(font, fonts)
+    });
+    options
+}
+
 #[derive(Clone)]
 pub struct Diagram {
     svg: String,
@@ -228,10 +242,7 @@ impl Diagram {
     /// The diagram in `ink` on a transparent `paper`, at most `width` pixels wide.
     pub fn rasterize(&self, width: u32, ink: Rgb, paper: Rgb) -> Option<RgbaImage> {
         let width = width.min(self.size.0 * MAX_SCALE);
-        let options = usvg::Options {
-            fontdb: FONTS.clone(),
-            ..Default::default()
-        };
+        let options = svg_options();
         let tree =
             usvg::Tree::from_str(&resolve_vars(&self.svg, &palette(ink, paper)), &options).ok()?;
         let scale = width.max(1) as f32 / tree.size().width();
@@ -251,6 +262,20 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+
+    #[test]
+    fn only_svg_text_needs_the_shared_font_database() {
+        let parse = |body| {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">{body}</svg>"#
+            );
+            usvg::Tree::from_str(&svg, &svg_options()).unwrap()
+        };
+        let shapes = parse(r#"<circle cx="20" cy="20" r="10"/>"#);
+        assert!(shapes.fontdb().is_empty());
+        let label = parse(r#"<text x="1" y="20" font-family="sans-serif">leaf</text>"#);
+        assert!(Arc::ptr_eq(label.fontdb(), &FONTS));
+    }
 
     #[test]
     fn variables_resolve_through_their_fallbacks() {

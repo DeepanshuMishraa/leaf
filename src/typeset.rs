@@ -600,11 +600,7 @@ pub fn svg_line(out: &mut String, line: &Line, x: f32, y: f32) {
 
 /// Draws an SVG `width` pixels wide.
 pub fn rasterize(svg: &str, width: u32) -> Option<RgbaImage> {
-    let options = usvg::Options {
-        fontdb: crate::mermaid::FONTS.clone(),
-        ..Default::default()
-    };
-    let tree = usvg::Tree::from_str(svg, &options).ok()?;
+    let tree = usvg::Tree::from_str(svg, &crate::mermaid::svg_options()).ok()?;
     let size = tree.size();
     let scale = width.max(1) as f32 / size.width().max(1.0);
     let height = ((size.height() * scale).round() as u32).max(1);

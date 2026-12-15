@@ -593,11 +593,7 @@ pub fn export(board: &Board, scale: f64) -> Option<String> {
 /// one per core, since a full-screen board is millions of pixels and the
 /// board repaints while the mouse moves.
 pub fn rasterize(svg: &str) -> Option<RgbaImage> {
-    let options = usvg::Options {
-        fontdb: crate::mermaid::FONTS.clone(),
-        ..Default::default()
-    };
-    let tree = usvg::Tree::from_str(svg, &options).ok()?;
+    let tree = usvg::Tree::from_str(svg, &crate::mermaid::svg_options()).ok()?;
     let size = tree.size().to_int_size();
     let (width, height) = (size.width(), size.height());
     let mut pixels = tiny_skia::Pixmap::new(width, height)?;
