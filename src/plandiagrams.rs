@@ -102,6 +102,11 @@ impl Diagrams {
         true
     }
 
+    /// Whether a drawing is on its way.
+    pub fn is_drawing(&self) -> bool {
+        self.drawing.is_some()
+    }
+
     /// The drawing of `source`, once it's drawn and if it could be.
     pub fn get(&self, source: &str) -> Option<&Diagram> {
         self.drawn.get(source)?.as_ref()

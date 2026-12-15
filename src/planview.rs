@@ -286,6 +286,18 @@ fn diagram_href(block: usize, nth: usize) -> String {
     format!("leaf-plan:diagram-{block}-{nth}")
 }
 
+/// Where each image in `markdown` points, as the parser reads it (with
+/// entities decoded), so a name made up for a diagram can avoid them all.
+fn image_destinations(markdown: &str) -> Vec<String> {
+    use pulldown_cmark::{Event, Parser, Tag};
+    Parser::new_ext(markdown, render::MARKDOWN)
+        .filter_map(|event| match event {
+            Event::Start(Tag::Image { dest_url, .. }) => Some(dest_url.into_string()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// A diagram drawn in a block in place of its fence.
 #[derive(Debug, Clone, PartialEq)]
 struct Drawn {
@@ -339,6 +351,8 @@ struct App {
     drawn: Vec<Vec<Drawn>>,
     /// The gallery names diagrams are held under, so those gone can be let go.
     held: HashSet<String>,
+    /// `m` asked for diagrams still being drawn, so the toast follows up.
+    waiting_for_diagrams: bool,
     look: Look,
     notes: Vec<PlanNote>,
     global: Option<String>,
@@ -413,6 +427,7 @@ impl App {
             laid_figure_width: 0,
             drawn: Vec::new(),
             held: HashSet::new(),
+            waiting_for_diagrams: false,
             look,
             notes: Vec::new(),
             global: None,
@@ -679,8 +694,10 @@ impl App {
         for (index, (block, fences)) in self.blocks.iter().zip(fences).enumerate() {
             // Each diagram drawn so far takes its fence's place as a figure,
             // under a name no image in the block's own text can have.
+            let pictures = image_destinations(&block.text);
             let mut prefix = String::from("leaf-diagram-");
-            while block.text.contains(&prefix) {
+            while block.text.contains(&prefix) || pictures.iter().any(|dest| dest.contains(&prefix))
+            {
                 prefix.push('-');
             }
             let mut diagrams: Vec<(String, Diagram, planblocks::Mermaid, usize)> = Vec::new();
@@ -740,10 +757,12 @@ impl App {
             }
             let mut in_block = Vec::new();
             for figure in &mut laid.figures {
-                let (_, diagram, fence, nth) = diagrams
-                    .iter()
-                    .find(|(href, ..)| *href == figure.href)
-                    .expect("every figure in a plan is a diagram");
+                // Other pictures in the plan hold their rows, as they always have.
+                let Some((_, diagram, fence, nth)) =
+                    diagrams.iter().find(|(href, ..)| *href == figure.href)
+                else {
+                    continue;
+                };
                 figure.href = diagram_href(index, *nth);
                 drawn.push((figure.href.clone(), figure.cols, diagram.clone()));
                 in_block.push(Drawn {
@@ -1091,7 +1110,7 @@ impl App {
         {
             return Some(bottom(drawn));
         }
-        let Some((_, end)) = self.passage_range(block, quote) else {
+        let Some((_, end)) = self.quote_range(block, &note.target) else {
             let quote = quote.trim();
             return self.drawn.get(block)?.iter().find_map(|drawn| {
                 (!quote.is_empty() && drawn.source.contains(quote)).then(|| bottom(drawn))
@@ -1838,12 +1857,23 @@ impl App {
             self.follow_cursor = true;
             self.follow();
         }
+        self.toast = Some(self.diagrams_toast());
+        self.waiting_for_diagrams = self.show_diagrams && self.diagrams.is_drawing();
+    }
+
+    /// What `m` did: whether diagrams show as source, are drawn, are still
+    /// drawing, or couldn't be drawn.
+    fn diagrams_toast(&self) -> String {
         let key = self.keys.plan.first(PlanAction::Diagrams);
-        self.toast = Some(if self.show_diagrams {
-            format!("Diagrams drawn. {key} shows their source, to comment on lines.")
-        } else {
+        if !self.show_diagrams {
             format!("Diagrams as source. {key} draws them.")
-        });
+        } else if self.drawn.iter().any(|drawn| !drawn.is_empty()) {
+            format!("Diagrams drawn. {key} shows their source, to comment on lines.")
+        } else if self.diagrams.is_drawing() {
+            "Drawing the diagrams…".to_owned()
+        } else {
+            "The diagrams couldn't be drawn, so they show as source. leaf draws them with `bun` or `node`, and Mermaid it can read.".to_owned()
+        }
     }
 
     /// Where each of block `block`'s ```mermaid fences shows its source in
@@ -1948,6 +1978,12 @@ impl App {
     fn receive_diagrams(&mut self) {
         if self.diagrams.receive() {
             self.diagram_generation += 1;
+            // `m` said they were drawing; say how that went.
+            if self.waiting_for_diagrams {
+                self.waiting_for_diagrams = false;
+                self.lay_out(self.laid_width);
+                self.toast = Some(self.diagrams_toast());
+            }
         }
     }
 
@@ -2183,14 +2219,42 @@ impl App {
     /// note's color.
     fn passage_marks(&self, block: usize) -> Vec<(usize, usize, Color)> {
         self.notes_on(block)
-            .filter_map(|(_, note)| match &note.target {
-                PlanTarget::Passage { quote, .. } => {
-                    let (start, end) = self.passage_range(block, quote)?;
-                    Some((start, end, hue_of(&note.edit)))
-                }
-                PlanTarget::Block { .. } => None,
+            .filter_map(|(_, note)| {
+                let (start, end) = self.quote_range(block, &note.target)?;
+                Some((start, end, hue_of(&note.edit)))
             })
             .collect()
+    }
+
+    /// Where a passage note's quote sits in block `block`'s laid-out text.
+    /// One on a diagram's source shown as text is looked for in the fence
+    /// its lines are in, so a note on the second of two alike diagrams
+    /// stays with it; anything else is its first occurrence.
+    fn quote_range(&self, block: usize, target: &PlanTarget) -> Option<(usize, usize)> {
+        let PlanTarget::Passage { quote, lines, .. } = target else {
+            return None;
+        };
+        if let Some((first, last)) = *lines {
+            let offset = self.blocks.get(block)?.lines.0 - 1;
+            let fences = planblocks::mermaid(&self.blocks[block].text);
+            let wanted: Vec<char> = quote.chars().collect();
+            for (fence, range) in fences.iter().zip(self.source_ranges(block)) {
+                let (a, b) = (fence.lines.0 + offset, fence.lines.1 + offset);
+                let (Some((from, to)), true) = (range, a <= first && last <= b) else {
+                    continue;
+                };
+                if wanted.is_empty() {
+                    break;
+                }
+                let found = self.laid[block].text[from..to]
+                    .windows(wanted.len())
+                    .position(|window| window == wanted.as_slice());
+                if let Some(at) = found {
+                    return Some((from + at, from + at + wanted.len()));
+                }
+            }
+        }
+        self.passage_range(block, quote)
     }
 
     // Drawing
@@ -2365,16 +2429,21 @@ impl App {
         // Diagrams are drawn on a clear background, so the gutter's bars would
         // show through one wide enough to cover them.
         let bar_x = left + GUTTER - 2;
+        // The left edge of the figure drawn over the gutter on this row, if one is.
         let under_figure = |block: usize, row: usize| {
-            self.laid[block].figures.iter().any(|figure| {
+            self.laid[block].figures.iter().find_map(|figure| {
                 let x = area.x + area.width.saturating_sub(figure.cols) / 2;
-                (figure.top..figure.top + usize::from(figure.rows)).contains(&row)
-                    && (x..x + figure.cols).contains(&bar_x)
+                ((figure.top..figure.top + usize::from(figure.rows)).contains(&row)
+                    && (x..x + figure.cols).contains(&bar_x))
+                .then_some(x)
             })
         };
         for (y, row) in (area.y..area.bottom()).zip(rows.iter().skip(self.scroll)) {
             self.shown.push((y, *row));
-            let covered = matches!(*row, Row::Text { block, row } if under_figure(block, row));
+            let covered = match *row {
+                Row::Text { block, row } => under_figure(block, row),
+                _ => None,
+            };
             let focused = row.focus() == Some(self.focus);
             // The cursor's line gets the full bar; the rest of its block a thin one.
             let cursor = match (*row, self.focus) {
@@ -2390,8 +2459,12 @@ impl App {
                 _ => (None, false),
             };
             let buf = f.buffer_mut();
-            if covered {
-                // The diagram is drawn over this row's gutter.
+            if let Some(x) = covered {
+                // The diagram is drawn over this row's gutter, so the cursor
+                // goes just left of it, where there's room.
+                if cursor && x > area.x {
+                    buf.set_string(x - 1, y, "▌", Style::default().fg(ACCENT));
+                }
             } else if cursor {
                 buf.set_string(left + GUTTER - 2, y, "▌", Style::default().fg(ACCENT));
             } else if let Some(hue) = row_block.and_then(bar_hue) {
@@ -3063,10 +3136,18 @@ pub fn run(plan: Plan, keys: KeysConfig, settings: PlanConfig) -> io::Result<(Ou
     // Asked once the terminal is in raw mode, so the replies aren't echoed.
     app.gallery = Gallery::detect();
     app.observe_window();
-    app.asked_colors = (
-        crate::viewer::query_color(10),
-        crate::viewer::query_color(11),
-    );
+    // Only a plan with diagrams to draw needs the colors: a key pressed
+    // while the terminal is asked could be read as its answer.
+    let has_diagrams = app
+        .blocks
+        .iter()
+        .any(|block| !planblocks::mermaid(&block.text).is_empty());
+    if app.gallery.shows_media() && has_diagrams {
+        app.asked_colors = (
+            crate::viewer::query_color(10),
+            crate::viewer::query_color(11),
+        );
+    }
     app.diagram_generation += 1;
     app.keys = keys;
     app.jump = settings.jump;
@@ -3567,15 +3648,78 @@ graph LR
     }
 
     #[test]
+    fn a_picture_in_a_plan_is_left_alone() {
+        let plan = "# Plan\n\n![Mockup](https://example.com/mockup.png)\n\nText.\n";
+        let app = drawing_app(plan);
+        assert!(app.drawn[0].is_empty());
+        let app = drawing_app(&format!("{plan}\n```mermaid\ngraph LR\n```\n"));
+        assert_eq!(app.drawn[0].len(), 1);
+    }
+
+    #[test]
+    fn a_note_on_the_second_alike_diagram_stays_with_its_source() {
+        let mut app = drawing_app(TWIN_PLAN);
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Char('c'));
+        type_text(&mut app, "Second one");
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('m'));
+        let (_, end) = app.source_ranges(0)[1].expect("the second fence shows as source");
+        assert_eq!(app.note_row(0), app.row_of_offset(0, end - 1));
+        let marks = app.passage_marks(0);
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0].1, end);
+    }
+
+    #[test]
+    fn m_says_when_diagrams_could_not_be_drawn() {
+        let mut app = drawing_app(&AROUND_PLAN.replace("sequenceDiagram", "broken"));
+        press(&mut app, KeyCode::Char('m'));
+        press(&mut app, KeyCode::Char('m'));
+        let toast = app.toast.clone().unwrap_or_default();
+        assert!(
+            toast.starts_with("The diagrams couldn't be drawn"),
+            "{toast}"
+        );
+        let mut app = drawing_app(AROUND_PLAN);
+        press(&mut app, KeyCode::Char('m'));
+        press(&mut app, KeyCode::Char('m'));
+        assert!(app.toast.unwrap_or_default().starts_with("Diagrams drawn."));
+    }
+
+    #[test]
+    fn the_cursor_shows_beside_a_diagram_that_covers_the_gutter() {
+        let mut app = drawn_app();
+        press(&mut app, KeyCode::Char('j'));
+        assert!(app.drawn_at(0, app.row).is_some());
+        let screen = draw(&mut app, 100, 60);
+        assert!(screen.lines().any(|line| line.contains('▌')), "{screen}");
+    }
+
+    #[test]
     fn an_image_named_like_a_diagram_keeps_its_place() {
-        let app = drawing_app(&AROUND_PLAN.replace(
-            "How a request goes.",
-            "How a request goes.\n\n![](leaf-diagram-0)",
-        ));
-        assert_eq!(app.laid[0].figures.len(), 1);
-        let drawn = &app.drawn[0][0];
-        assert_eq!(app.laid[0].figures[0].top, drawn.top);
-        assert!(app.laid[0].rows[drawn.top].segs.is_empty());
+        for name in ["leaf-diagram-0", "leaf&#45;diagram-0"] {
+            let app = drawing_app(&AROUND_PLAN.replace(
+                "How a request goes.",
+                &format!("How a request goes.\n\n![]({name})"),
+            ));
+            let drawn = &app.drawn[0][0];
+            let figure = app.laid[0]
+                .figures
+                .iter()
+                .find(|figure| figure.href == diagram_href(0, 0))
+                .expect("the diagram is laid out");
+            assert_eq!(figure.top, drawn.top, "{name}");
+            assert_eq!(
+                app.laid[0]
+                    .figures
+                    .iter()
+                    .filter(|figure| figure.href == diagram_href(0, 0))
+                    .count(),
+                1,
+                "{name}"
+            );
+        }
     }
 
     #[test]
