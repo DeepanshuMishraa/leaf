@@ -690,7 +690,20 @@ impl App {
                     continue;
                 };
                 let href = format!("{prefix}{nth}");
-                edits.push((fence.range.clone(), format!("\n![]({href})\n")));
+                // The figure keeps the fence's place in a list or a quote: its
+                // lines carry what comes before the fence on its line, with a
+                // list marker turned into spaces.
+                let line_start = block.text[..fence.range.start]
+                    .rfind('\n')
+                    .map_or(0, |at| at + 1);
+                let inside: String = block.text[line_start..fence.range.start]
+                    .chars()
+                    .map(|c| if c == '>' { '>' } else { ' ' })
+                    .collect();
+                edits.push((
+                    fence.range.clone(),
+                    format!("\n{inside}![]({href})\n{inside}\n"),
+                ));
                 diagrams.push((href, diagram.clone(), fence, nth));
             }
             let markdown = crate::markdown::splice(&block.text, edits);
@@ -1844,6 +1857,19 @@ impl App {
         planblocks::mermaid(&self.blocks[block].text)
             .iter()
             .map(|fence| {
+                // Not before the top-level block or list item the fence is
+                // in, so a code block earlier with the same text can't match.
+                // Drawn diagrams move the text, so then only order counts.
+                if self.drawn.get(block).is_none_or(|drawn| drawn.is_empty()) {
+                    let enclosing = laid
+                        .markdown_blocks
+                        .iter()
+                        .filter(|(_, byte)| *byte <= fence.range.start)
+                        .map(|(start, _)| *start)
+                        .max()
+                        .unwrap_or(0);
+                    from = from.max(enclosing);
+                }
                 let source: Vec<char> = fence.source.trim_end().chars().collect();
                 if source.is_empty() {
                     return None;
@@ -3497,6 +3523,47 @@ graph LR
         assert_eq!(app.row_of_offset(0, second.0), Some(app.row));
         press(&mut app, KeyCode::Char('m'));
         assert_eq!(app.drawn_at(0, app.row).map(|d| d.fence), Some(1));
+    }
+
+    #[test]
+    fn m_finds_a_diagram_source_and_not_an_earlier_code_block_alike() {
+        let plan = "# Flow\n\n```text\ngraph LR\n  A-->B\n```\n\nThen:\n\n```mermaid\ngraph LR\n  A-->B\n```\n";
+        let mut app = drawing_app(plan);
+        app.row = app.drawn[0][0].top;
+        press(&mut app, KeyCode::Char('m'));
+        let text: String = laid_text(&app, 0);
+        let mermaid = text.rfind("graph LR").expect("the source shows");
+        assert_eq!(
+            app.source_ranges(0)[0].map(|(start, _)| start),
+            Some(text[..mermaid].chars().count())
+        );
+        assert_eq!(
+            app.row_of_offset(0, text[..mermaid].chars().count()),
+            Some(app.row)
+        );
+    }
+
+    #[test]
+    fn a_diagram_in_a_list_item_or_a_quote_stays_inside_it() {
+        let in_list = "- Step one\n\n  ```mermaid\n  graph LR\n  ```\n\n  More about the step.\n";
+        let in_quote = "> ```mermaid\n> graph LR\n> ```\n>\n> After it.\n";
+        for (plan, after) in [(in_list, "More about the step."), (in_quote, "After it.")] {
+            let app = drawing_app(plan);
+            assert_eq!(app.laid[0].figures.len(), 1, "{plan}");
+            let row = app.laid[0]
+                .rows
+                .iter()
+                .find(|row| row.segs.iter().any(|seg| seg.text.contains(after)))
+                .expect("the text after the diagram shows");
+            // Not a code block, which draws a bar down its side.
+            assert!(!row.segs.iter().any(|seg| seg.text.contains('┃')), "{plan}");
+            let seg = row
+                .segs
+                .iter()
+                .find(|seg| seg.text.contains(after))
+                .unwrap();
+            assert!(seg.x > 0, "{plan}: still indented inside its container");
+        }
     }
 
     #[test]
