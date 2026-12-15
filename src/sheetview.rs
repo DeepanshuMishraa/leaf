@@ -7,6 +7,7 @@
 //! files can be edited, with undo, and are written only when saved (see
 //! `csvfile`); workbooks are only read.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::io::{self, Write as _};
 use std::path::Path;
@@ -119,10 +120,12 @@ fn value(text: &str) -> Option<f64> {
     if !t.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
         return None;
     }
-    let plain: String = if grouped(t) {
-        t.chars().filter(|&c| c != ',').collect()
+    let cleaned;
+    let plain = if t.contains(',') && grouped(t) {
+        cleaned = t.replace(',', "");
+        &cleaned
     } else {
-        t.to_owned()
+        t
     };
     let n: f64 = plain.parse().ok().filter(|n: &f64| n.is_finite())?;
     let n = if percent { n / 100.0 } else { n };
@@ -132,11 +135,14 @@ fn value(text: &str) -> Option<f64> {
 /// Whether `t` groups its whole part by thousands with commas, as `1,234.5`.
 fn grouped(t: &str) -> bool {
     let whole = t.split('.').next().unwrap_or(t);
-    let groups: Vec<&str> = whole.split(',').collect();
-    groups.len() > 1
-        && (1..=3).contains(&groups[0].len())
-        && groups[1..].iter().all(|g| g.len() == 3)
-        && groups.iter().all(|g| g.chars().all(|c| c.is_ascii_digit()))
+    let Some((first, rest)) = whole.split_once(',') else {
+        return false;
+    };
+    (1..=3).contains(&first.len())
+        && first.bytes().all(|b| b.is_ascii_digit())
+        && rest
+            .split(',')
+            .all(|g| g.len() == 3 && g.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// A number as the status line shows it: grouped by thousands.
@@ -179,35 +185,44 @@ fn widths(sheet: &Sheet) -> Vec<u16> {
 /// are numbers, among the first rows.
 fn numeric(sheet: &Sheet) -> Vec<bool> {
     let columns = sheet.rows.first().map_or(0, Vec::len);
-    (0..columns)
-        .map(|c| {
-            let (numbers, filled) = sheet
-                .rows
-                .iter()
-                .skip(1)
-                .take(SIZING_ROWS)
-                .filter_map(|row| row.get(c))
-                .filter(|cell| !cell.trim().is_empty())
-                .fold((0, 0), |(n, f), cell| {
-                    (n + usize::from(value(cell).is_some()), f + 1)
-                });
-            numbers * 2 > filled
-        })
-        .collect()
+    (0..columns).map(|c| numeric_column(sheet, c)).collect()
+}
+
+fn numeric_column(sheet: &Sheet, col: usize) -> bool {
+    let (numbers, filled) = sheet
+        .rows
+        .iter()
+        .skip(1)
+        .take(SIZING_ROWS)
+        .filter_map(|row| row.get(col))
+        .filter(|cell| !cell.trim().is_empty())
+        .fold((0, 0), |(n, f), cell| {
+            (n + usize::from(value(cell).is_some()), f + 1)
+        });
+    numbers * 2 > filled
 }
 
 /// Cell text on one line: line breaks and tabs become spaces.
-fn one_line(text: &str) -> String {
-    text.trim()
-        .chars()
-        .map(|c| {
-            if c.is_whitespace() || c.is_control() {
-                ' '
-            } else {
-                c
-            }
-        })
-        .collect()
+fn one_line(text: &str) -> Cow<'_, str> {
+    let text = text.trim();
+    let replace = |c: char| c != ' ' && (c.is_whitespace() || c.is_control());
+    if text.contains(replace) {
+        Cow::Owned(text.replace(replace, " "))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+fn contains(cell: &str, lower: &str) -> bool {
+    if cell.is_ascii() {
+        lower.is_empty()
+            || cell
+                .as_bytes()
+                .windows(lower.len())
+                .any(|s| s.eq_ignore_ascii_case(lower.as_bytes()))
+    } else {
+        cell.to_lowercase().contains(lower)
+    }
 }
 
 /// `text` cut to `width` cells, with `…` when something was cut.
@@ -240,6 +255,10 @@ fn compare(a: &str, b: &str) -> Ordering {
         (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
         (Some(_), None) => Ordering::Less,
         (None, Some(_)) => Ordering::Greater,
+        (None, None) if a.is_ascii() && b.is_ascii() => a
+            .bytes()
+            .map(|b| b.to_ascii_lowercase())
+            .cmp(b.bytes().map(|b| b.to_ascii_lowercase())),
         (None, None) => a.to_lowercase().cmp(&b.to_lowercase()),
     }
 }
@@ -394,14 +413,17 @@ impl Tab {
     fn arrange(&mut self) {
         let keep = self.source(self.cursor.row);
         let rows = &self.sheet.rows;
-        let mut order: Vec<usize> = (1..rows.len())
-            .filter(|&r| match &self.filter {
-                Some((col, text)) => rows[r]
-                    .get(*col)
-                    .is_some_and(|cell| cell.to_lowercase().contains(&text.to_lowercase())),
-                None => true,
-            })
-            .collect();
+        let mut order = std::mem::take(&mut self.order);
+        order.clear();
+        if let Some((col, text)) = &self.filter {
+            let text = text.to_lowercase();
+            order.extend(
+                (1..rows.len())
+                    .filter(|&r| rows[r].get(*col).is_some_and(|cell| contains(cell, &text))),
+            );
+        } else {
+            order.extend(1..rows.len());
+        }
         if let Some((col, sort)) = self.sort {
             let key = |r: &usize| rows[*r].get(col).map_or("", String::as_str);
             order.sort_by(|a, b| {
@@ -463,7 +485,7 @@ impl Tab {
                 row: i / columns,
                 col: i % columns,
             })
-            .find(|&pos| self.cell(pos).to_lowercase().contains(&query))
+            .find(|&pos| contains(self.cell(pos), &query))
     }
 
     /// The cell `text` names, such as `B12`, `b12` or `12`, in the file's
@@ -522,76 +544,132 @@ impl Tab {
         }
     }
 
-    fn snapshot(&self) -> Snapshot {
+    fn change(&mut self, edit: impl FnOnce(&mut Self) -> SavedCells) -> Snapshot {
         Snapshot {
-            rows: self.sheet.rows.clone(),
             widths: self.widths.clone(),
             cursor: self.cursor,
+            cells: edit(self),
         }
     }
 
-    fn restore(&mut self, snapshot: Snapshot) {
+    /// Swapping leaves the inverse edit in the same snapshot for redo.
+    fn restore(&mut self, mut snapshot: Snapshot) -> Snapshot {
         let columns = self.columns();
-        self.sheet.rows = snapshot.rows;
-        self.widths = snapshot.widths;
-        self.numeric = numeric(&self.sheet);
+        match &mut snapshot.cells {
+            SavedCells::Range { col, rows } => {
+                for (row, cells) in &mut *rows {
+                    self.sheet.rows[*row][*col..*col + cells.len()].swap_with_slice(cells);
+                }
+                if let Some((_, cells)) = rows.first() {
+                    self.refresh_numeric(*col..*col + cells.len());
+                }
+            }
+            SavedCells::Rows { indices, removed } => {
+                if removed.is_empty() {
+                    *removed = self.take_rows(indices);
+                } else if let [at] = indices.as_slice() {
+                    self.sheet.rows.insert(*at, removed.remove(0));
+                } else {
+                    let mut rows = std::mem::take(&mut self.sheet.rows).into_iter();
+                    let mut restored = Vec::with_capacity(rows.len() + indices.len());
+                    for (&at, row) in indices.iter().zip(std::mem::take(removed)) {
+                        restored.extend(rows.by_ref().take(at - restored.len()));
+                        restored.push(row);
+                    }
+                    restored.extend(rows);
+                    self.sheet.rows = restored;
+                }
+                self.numeric = numeric(&self.sheet);
+            }
+            SavedCells::Column { col, cells } => {
+                if cells.is_empty() {
+                    *cells = self.take_column(*col);
+                } else {
+                    for (row, cell) in self.sheet.rows.iter_mut().zip(std::mem::take(cells)) {
+                        row.insert(*col, cell);
+                    }
+                }
+                self.numeric = numeric(&self.sheet);
+            }
+        }
+        std::mem::swap(&mut self.widths, &mut snapshot.widths);
+        let cursor = std::mem::replace(&mut snapshot.cursor, self.cursor);
         if self.columns() != columns {
             self.sort = None;
             self.filter = None;
         }
-        self.arrange();
-        self.go(snapshot.cursor, false);
+        if !matches!(snapshot.cells, SavedCells::Range { .. })
+            || self.sort.is_some()
+            || self.filter.is_some()
+        {
+            self.arrange();
+        }
+        self.go(cursor, false);
+        snapshot
     }
 
-    /// Writes a cell without looking at the column again; see `set`.
-    fn write(&mut self, pos: Pos, text: String) {
-        let Some(r) = self.source(pos.row) else {
-            return;
-        };
+    fn set(&mut self, pos: Pos, text: String) -> SavedCells {
+        let saved = self.clear_range(pos, pos);
         let width = one_line(&text)
             .width()
             .clamp(MIN_WIDTH as usize, MAX_WIDTH as usize) as u16;
-        if let Some(cell) = self
-            .sheet
-            .rows
-            .get_mut(r)
-            .and_then(|row| row.get_mut(pos.col))
+        if let Some(row) = self.source(pos.row)
+            && let Some(cell) = self.sheet.rows[row].get_mut(pos.col)
         {
             *cell = text;
             if let Some(w) = self.widths.get_mut(pos.col) {
                 *w = (*w).max(width);
             }
+            self.refresh_numeric(pos.col..pos.col + 1);
         }
+        saved
     }
 
-    fn set(&mut self, pos: Pos, text: String) {
-        self.write(pos, text);
-        self.numeric = numeric(&self.sheet);
-    }
-
-    fn clear(&mut self) {
-        let (from, to) = self.selection();
-        for row in from.row..=to.row {
-            for col in from.col..=to.col {
-                self.write(Pos { row, col }, String::new());
+    fn refresh_numeric(&mut self, columns: std::ops::Range<usize>) {
+        for col in columns {
+            if let Some(numeric) = self.numeric.get_mut(col) {
+                *numeric = numeric_column(&self.sheet, col);
             }
         }
-        self.numeric = numeric(&self.sheet);
+    }
+
+    fn clear(&mut self) -> SavedCells {
+        let (from, to) = self.selection();
+        let saved = self.clear_range(from, to);
+        self.refresh_numeric(from.col..to.col + 1);
+        saved
+    }
+
+    fn clear_range(&mut self, from: Pos, to: Pos) -> SavedCells {
+        let mut rows = Vec::with_capacity(to.row - from.row + 1);
+        for line in from.row..=to.row {
+            if let Some(row) = self.source(line)
+                && let Some(cells) = self.sheet.rows[row].get_mut(from.col..=to.col)
+            {
+                rows.push((row, cells.iter_mut().map(std::mem::take).collect()));
+            }
+        }
+        SavedCells::Range {
+            col: from.col,
+            rows,
+        }
     }
 
     /// Drops the sort and the filter, so lines are rows in the file's
     /// order again. Says whether there was either.
     fn unsorted(&mut self) -> bool {
         let had = self.sort.is_some() || self.filter.is_some();
-        self.sort = None;
-        self.filter = None;
-        self.arrange();
+        if had {
+            self.sort = None;
+            self.filter = None;
+            self.arrange();
+        }
         had
     }
 
     /// Adds an empty row next to the cursor's. Expects `unsorted` first, so
     /// the new row shows where it went.
-    fn insert_row(&mut self, below: bool) {
+    fn insert_row(&mut self, below: bool) -> SavedCells {
         if self.widths.is_empty() {
             self.widths.push(8);
             self.numeric.push(false);
@@ -612,6 +690,10 @@ impl Tab {
             },
             false,
         );
+        SavedCells::Rows {
+            indices: vec![at],
+            removed: Vec::new(),
+        }
     }
 
     /// The rows the selection covers, by index into `sheet.rows`.
@@ -622,14 +704,27 @@ impl Tab {
             .collect()
     }
 
-    /// Deletes the selected rows. The caller checks that some row is left.
-    fn delete_rows(&mut self) {
-        let line = self.selection().0.row;
-        let mut doomed = self.selected_rows();
-        doomed.sort_unstable();
-        for r in doomed.into_iter().rev() {
-            self.sheet.rows.remove(r);
+    fn take_rows(&mut self, indices: &[usize]) -> Vec<Vec<String>> {
+        if let [at] = indices {
+            return vec![self.sheet.rows.remove(*at)];
         }
+        let mut doomed = indices.iter().copied().peekable();
+        let mut row = 0;
+        self.sheet
+            .rows
+            .extract_if(.., |_| {
+                let remove = doomed.next_if_eq(&row).is_some();
+                row += 1;
+                remove
+            })
+            .collect()
+    }
+
+    /// Deletes the selected rows. The caller checks that some row is left.
+    fn delete_rows(&mut self, mut indices: Vec<usize>) -> SavedCells {
+        let line = self.selection().0.row;
+        indices.sort_unstable();
+        let removed = self.take_rows(&indices);
         self.numeric = numeric(&self.sheet);
         self.arrange();
         self.go(
@@ -639,19 +734,15 @@ impl Tab {
             },
             false,
         );
+        SavedCells::Rows { indices, removed }
     }
 
     /// Adds an empty column right of the cursor's. Expects `unsorted` first.
-    fn insert_column(&mut self) {
-        let at = if self.columns() == 0 {
-            0
-        } else {
-            self.cursor.col + 1
-        };
+    fn insert_column(&mut self) -> SavedCells {
         if self.sheet.rows.is_empty() {
-            self.sheet.rows.push(Vec::new());
-            self.arrange();
+            return self.insert_row(false);
         }
+        let at = (self.cursor.col + 1).min(self.columns());
         for row in &mut self.sheet.rows {
             row.insert(at, String::new());
         }
@@ -664,31 +755,49 @@ impl Tab {
             },
             false,
         );
+        SavedCells::Column {
+            col: at,
+            cells: Vec::new(),
+        }
     }
 
-    /// Deletes the selected columns. Expects `unsorted` first, and the
-    /// caller checks that some column is left.
-    fn delete_columns(&mut self) {
-        let (from, to) = self.selection();
-        for row in &mut self.sheet.rows {
-            row.drain(from.col..=to.col.min(row.len().saturating_sub(1)));
-        }
-        self.widths.drain(from.col..=to.col);
-        self.numeric.drain(from.col..=to.col);
-        self.go(
-            Pos {
-                col: from.col,
-                ..self.cursor
-            },
-            false,
-        );
+    fn take_column(&mut self, col: usize) -> Vec<String> {
+        self.sheet
+            .rows
+            .iter_mut()
+            .map(|row| row.remove(col))
+            .collect()
+    }
+
+    /// Returning to file order leaves only the cursor's column selected.
+    fn delete_column(&mut self) -> SavedCells {
+        let col = self.cursor.col;
+        let cells = self.take_column(col);
+        self.widths.remove(col);
+        self.numeric.remove(col);
+        self.go(self.cursor, false);
+        SavedCells::Column { col, cells }
     }
 }
 
-/// A sheet's cells before an edit, so it can be undone.
-#[derive(Debug, Clone)]
+/// Keep source row numbers: the order on screen can change before undo.
+enum SavedCells {
+    Range {
+        col: usize,
+        rows: Vec<(usize, Vec<String>)>,
+    },
+    Rows {
+        indices: Vec<usize>,
+        removed: Vec<Vec<String>>,
+    },
+    Column {
+        col: usize,
+        cells: Vec<String>,
+    },
+}
+
 struct Snapshot {
-    rows: Vec<Vec<String>>,
+    cells: SavedCells,
     widths: Vec<u16>,
     cursor: Pos,
 }
@@ -931,12 +1040,12 @@ impl App {
         self.file.is_some()
     }
 
-    /// Keeps the sheet as it is now for undo, before an edit.
-    fn record(&mut self) {
-        let Some(tab) = self.tabs.get(self.current) else {
+    /// Keep only what the edit takes out, for undo.
+    fn record(&mut self, edit: impl FnOnce(&mut Tab) -> SavedCells) {
+        let Some(tab) = self.tabs.get_mut(self.current) else {
             return;
         };
-        self.undo.push(tab.snapshot());
+        self.undo.push(tab.change(edit));
         if self.undo.len() > UNDO_LIMIT {
             self.undo.remove(0);
             self.saved_at = self.saved_at.and_then(|at| at.checked_sub(1));
@@ -963,8 +1072,7 @@ impl App {
             return;
         };
         if let Some(tab) = self.tabs.get_mut(self.current) {
-            to.push(tab.snapshot());
-            tab.restore(snapshot);
+            to.push(tab.restore(snapshot));
         }
     }
 
@@ -1010,35 +1118,27 @@ impl App {
             A::Edit => {
                 self.prompt = Some(Prompt::Edit(TextBox::exact(tab.cell(tab.cursor))));
             }
-            A::Clear => {
-                self.record();
-                if let Some(tab) = self.tab() {
-                    tab.clear();
-                }
-            }
+            A::Clear => self.record(Tab::clear),
             A::InsertRowBelow | A::InsertRowAbove => {
-                self.record();
-                if let Some(tab) = self.tab() {
-                    let had = tab.unsorted();
-                    tab.insert_row(action == A::InsertRowBelow);
-                    if had {
-                        self.notice = Some(
-                            "Sort and filter are off, so the new row shows where it goes."
-                                .to_owned(),
-                        );
-                    }
+                let mut had = false;
+                self.record(|tab| {
+                    had = tab.unsorted();
+                    tab.insert_row(action == A::InsertRowBelow)
+                });
+                if had {
+                    self.notice = Some(
+                        "Sort and filter are off, so the new row shows where it goes.".to_owned(),
+                    );
                 }
             }
             A::DeleteRows => {
-                if tab.selected_rows().len() >= tab.sheet.rows.len() {
+                let rows = tab.selected_rows();
+                if rows.len() >= tab.sheet.rows.len() {
                     self.notice =
                         Some("A sheet keeps at least one row. Nothing was deleted.".to_owned());
                     return true;
                 }
-                self.record();
-                if let Some(tab) = self.tab() {
-                    tab.delete_rows();
-                }
+                self.record(|tab| tab.delete_rows(rows));
             }
             A::InsertColumn | A::DeleteColumns => {
                 let (from, to) = tab.selection();
@@ -1047,15 +1147,14 @@ impl App {
                         Some("A sheet keeps at least one column. Nothing was deleted.".to_owned());
                     return true;
                 }
-                self.record();
-                if let Some(tab) = self.tab() {
+                self.record(|tab| {
                     tab.unsorted();
                     if action == A::InsertColumn {
-                        tab.insert_column();
+                        tab.insert_column()
                     } else {
-                        tab.delete_columns();
+                        tab.delete_column()
                     }
-                }
+                });
             }
             A::Undo => self.step_history(false),
             A::Redo => self.step_history(true),
@@ -1228,11 +1327,11 @@ impl App {
         match prompt {
             Prompt::Ask(question) => self.ask(&question.text()),
             Prompt::Edit(text) => {
-                self.record();
-                if let Some(tab) = self.tab() {
-                    tab.set(tab.cursor, text.text());
+                self.record(|tab| {
+                    let saved = tab.set(tab.cursor, text.text());
                     tab.step(1, 0, false);
-                }
+                    saved
+                });
             }
             Prompt::Find(text) if !text.is_empty() => self.find(&text.text(), true),
             Prompt::Find(_) => {}
@@ -1673,7 +1772,7 @@ fn draw_grid(tab: &mut Tab, colors: &Colors, area: Rect, buf: &mut Buffer, g: &m
         }));
         let row = tab.source(cursor.row).unwrap_or(0);
         if row == 0 {
-            column
+            column.into_owned()
         } else {
             format!("{column} · {}", top_origin + row)
         }
@@ -1688,7 +1787,7 @@ fn draw_grid(tab: &mut Tab, colors: &Colors, area: Rect, buf: &mut Buffer, g: &m
         if tab.database { dim } else { colors.accent },
     );
     let content = match tab.formula(cursor) {
-        Some(formula) => format!("{formula}  →  {}", one_line(tab.cell(cursor))),
+        Some(formula) => Cow::Owned(format!("{formula}  →  {}", one_line(tab.cell(cursor)))),
         None => one_line(tab.cell(cursor)),
     };
     let bar_x = area.x + 1 + address.width() as u16 + 2;
@@ -1767,7 +1866,7 @@ fn draw_grid(tab: &mut Tab, colors: &Colors, area: Rect, buf: &mut Buffer, g: &m
                 format!(" {shown}{} ", " ".repeat(pad))
             };
             let mut style = if line == 0 { bold } else { Style::default() };
-            if ERRORS.contains(&text.as_str()) {
+            if ERRORS.contains(&text.as_ref()) {
                 style = style.fg(Color::Indexed(1));
             }
             if pos == cursor {
@@ -1802,7 +1901,7 @@ fn draw_grid(tab: &mut Tab, colors: &Colors, area: Rect, buf: &mut Buffer, g: &m
 }
 
 pub fn run(path: &Path, keys: Keymap<SheetAction>) -> Result<(), SheetViewFailed> {
-    let sheets = sheet::load(path)?;
+    let (sheets, file) = sheet::load_with_format(path)?;
     let title = path
         .file_name()
         .map_or_else(|| "sheet".into(), |n| n.to_string_lossy().into_owned());
@@ -1816,7 +1915,7 @@ pub fn run(path: &Path, keys: Keymap<SheetAction>) -> Result<(), SheetViewFailed
     // before, it arrived late and was read as typed keys.
     let colors = Colors::of(Theme::query());
     let mut app = App::new(title.clone(), sheets, keys, colors);
-    app.file = CsvFile::detect(path);
+    app.file = file;
     app.source = Some(
         std::fs::canonicalize(path)
             .unwrap_or_else(|_| path.to_owned())
@@ -2236,6 +2335,123 @@ mod tests {
             "{status}"
         );
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn filtering_and_sorting_keep_unicode_case_and_trimmed_cell_text() {
+        assert!(contains("NEW York", "york"));
+        assert!(contains("Étage", "ét"));
+        assert!(!contains("Yokohama", "york"));
+        assert_eq!(compare("Ada", "ADA"), Ordering::Equal);
+        assert_eq!(compare("Étage", "étage"), Ordering::Equal);
+        assert_eq!(one_line("    two\twords\n"), "two words");
+        assert!(matches!(one_line("  two words  "), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn undo_realigns_the_column_changed_by_the_edit() {
+        let mut tab = Tab::new(sheet(&[&["Number", "City"], &["1", "London"]]));
+        tab.go(Pos { row: 1, col: 0 }, false);
+        let undo = tab.change(|tab| tab.set(tab.cursor, "one".into()));
+        assert_eq!(tab.numeric, [false, false]);
+        let redo = tab.restore(undo);
+        assert_eq!(tab.numeric, [true, false]);
+        tab.restore(redo);
+        assert_eq!(tab.numeric, [false, false]);
+    }
+
+    #[test]
+    fn cell_history_keeps_only_the_source_cells_an_edit_changes() {
+        let mut tab = Tab::new(people());
+        tab.cursor.col = 1;
+        tab.cycle_sort();
+        tab.cycle_sort();
+        tab.go(Pos { row: 1, col: 1 }, false);
+        let snapshot = tab.change(|tab| tab.set(tab.cursor, "7".into()));
+        let SavedCells::Range { col, rows } = &snapshot.cells else {
+            panic!("one cell must not copy the sheet");
+        };
+        assert_eq!(*col, 1);
+        assert_eq!(rows, &[(3, vec![String::from("1,200")])]);
+        tab.unsorted();
+        let redo = tab.restore(snapshot);
+        assert_eq!(tab.sheet.rows[3][1], "1,200");
+        tab.restore(redo);
+        assert_eq!(tab.sheet.rows[3][1], "7");
+    }
+
+    #[test]
+    fn clearing_a_filtered_range_only_undoes_the_visible_cells() {
+        let mut tab = Tab::new(people());
+        tab.filter = Some((2, "o".into()));
+        tab.arrange();
+        let before = tab.sheet.rows.clone();
+        tab.go(Pos { row: 1, col: 0 }, false);
+        tab.go(Pos { row: 3, col: 1 }, true);
+        let snapshot = tab.change(Tab::clear);
+        let after = tab.sheet.rows.clone();
+        assert_eq!(after[3], before[3]);
+        assert_eq!(after[4][0], "");
+        tab.unsorted();
+        let redo = tab.restore(snapshot);
+        assert_eq!(tab.sheet.rows, before);
+        tab.restore(redo);
+        assert_eq!(tab.sheet.rows, after);
+    }
+
+    #[test]
+    fn row_history_restores_nonadjacent_source_rows_after_the_filter_is_removed() {
+        let mut tab = Tab::new(people());
+        let before = tab.sheet.rows.clone();
+        tab.filter = Some((2, "o".to_owned()));
+        tab.arrange();
+        tab.go(Pos { row: 1, col: 0 }, false);
+        tab.go(Pos { row: 3, col: 0 }, true);
+        let selected = tab.selected_rows();
+        assert_eq!(selected, [1, 2, 4]);
+        let undo = tab.change(|tab| tab.delete_rows(selected));
+        tab.unsorted();
+        let after = tab.sheet.rows.clone();
+        assert_eq!(after, [before[0].clone(), before[3].clone()]);
+        let redo = tab.restore(undo);
+        assert_eq!(tab.sheet.rows, before);
+        tab.restore(redo);
+        assert_eq!(tab.sheet.rows, after);
+    }
+
+    #[test]
+    fn mixed_edits_restore_only_the_removed_columns_rows_and_cells() {
+        let (mut app, path) = csv_app(
+            "shapes",
+            "id,name,year,city\n1,Ada,1815,London\n2,Grace,1906,New York\n",
+        );
+        let before = app.tabs[0].sheet.rows.clone();
+        press(&mut app, "jlLX");
+        assert_eq!(app.tabs[0].sheet.rows[1], ["1", "Ada", "London"]);
+        let SavedCells::Column { cells, .. } = &app.undo[0].cells else {
+            panic!("a column deletion keeps the removed cells");
+        };
+        assert_eq!(cells, &["year", "1815", "1906"]);
+        press(&mut app, "IoeNotes\nx");
+        let after = app.tabs[0].sheet.rows.clone();
+        press(&mut app, "uuuuu");
+        assert_eq!(app.tabs[0].sheet.rows, before);
+        assert!(!app.unsaved());
+        press(&mut app, "UUUUU");
+        assert_eq!(app.tabs[0].sheet.rows, after);
+        assert!(app.unsaved());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn undoing_the_first_column_of_an_empty_file_removes_the_row_too() {
+        let mut tab = Tab::new(sheet(&[]));
+        let undo = tab.change(Tab::insert_column);
+        assert_eq!((tab.lines(), tab.columns()), (1, 1));
+        let redo = tab.restore(undo);
+        assert_eq!((tab.lines(), tab.columns()), (0, 0));
+        tab.restore(redo);
+        assert_eq!((tab.lines(), tab.columns()), (1, 1));
     }
 
     #[test]

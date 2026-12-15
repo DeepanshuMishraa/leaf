@@ -118,7 +118,7 @@ pub struct Captions {
 }
 
 #[cfg(target_os = "macos")]
-const HELPER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/leaf-captions"));
+const HELPER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/leaf-captions.gz"));
 
 impl Captions {
     /// Starts transcribing the file at `path`.
@@ -142,7 +142,7 @@ impl Captions {
             "captions",
             &[crate::helper::Part {
                 name: "leaf-captions",
-                bytes: HELPER,
+                gzip: HELPER,
                 mode: 0o755,
             }],
         ) {

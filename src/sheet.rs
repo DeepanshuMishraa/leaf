@@ -12,6 +12,7 @@ use std::rc::Rc;
 use calamine::{Data, Reader, SheetType, SheetVisible};
 use image::RgbaImage;
 
+use crate::csvfile::CsvFile;
 use crate::doc::{Doc, Look, Source};
 use crate::grid::{Grid, Looks, letters};
 
@@ -124,6 +125,10 @@ impl Source for Book {
 
 /// Every sheet in a spreadsheet or CSV file, trimmed of empty edges.
 pub fn load(path: &Path) -> Result<Vec<Sheet>, SheetFailed> {
+    load_with_format(path).map(|(sheets, _)| sheets)
+}
+
+pub fn load_with_format(path: &Path) -> Result<(Vec<Sheet>, Option<CsvFile>), SheetFailed> {
     let shown = || path.display().to_string();
     let ext = path
         .extension()
@@ -138,15 +143,16 @@ pub fn load(path: &Path) -> Result<Vec<Sheet>, SheetFailed> {
             })?;
             let text = String::from_utf8_lossy(&bytes);
             let delimiter = if ext == "tsv" { '\t' } else { delimiter(&text) };
+            let file = CsvFile::new(path, delimiter, &text);
             let sheet = Sheet {
                 name: String::new(),
                 origin: (0, 0),
                 rows: parse_csv(&text, delimiter),
                 formulas: HashMap::new(),
             };
-            Ok(vec![trim(sheet, true)])
+            Ok((vec![trim(sheet, true)], Some(file)))
         }
-        _ => workbook(path, &shown()),
+        _ => workbook(path, &shown()).map(|sheets| (sheets, None)),
     }
 }
 
@@ -383,7 +389,8 @@ fn parse_csv(text: &str, delimiter: char) -> Vec<Vec<String>> {
         }
         if i < n {
             row.push(field);
-            rows.push(std::mem::take(&mut row));
+            let next = Vec::with_capacity(row.len());
+            rows.push(std::mem::replace(&mut row, next));
             i += if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
                 2
             } else {
@@ -423,15 +430,25 @@ fn trim(mut sheet: Sheet, keep_trailing_columns: bool) -> Sheet {
             .max()
             .unwrap_or(0)
     });
-    let left = sheet
-        .rows
-        .iter()
-        .filter_map(|r| r.iter().position(|c| !blank(c)))
-        .min()
-        .unwrap_or(0);
+    let mut left = width;
+    for row in &sheet.rows {
+        if let Some(col) = row.iter().take(left).position(|c| !blank(c)) {
+            left = col;
+            if left == 0 {
+                break;
+            }
+        }
+    }
+    if sheet.rows.is_empty() {
+        left = 0;
+    }
     for row in &mut sheet.rows {
-        row.resize(width, String::new());
-        row.drain(..left.min(row.len()));
+        if row.len() != width {
+            row.resize(width, String::new());
+        }
+        if left > 0 {
+            row.drain(..left);
+        }
     }
     sheet.origin.1 += left;
     sheet

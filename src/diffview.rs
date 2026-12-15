@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::{self, Write};
+use std::num::NonZeroU32;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::mpsc::{self, TryRecvError};
@@ -386,15 +387,42 @@ enum Done {
 /// Sends comment text to an agent, returning the pane it reached.
 type Deliver = Box<dyn FnMut(&str) -> Result<agent::Agent, agent::AgentFailed>>;
 
+/// Rows fit in the patch's 32-bit offsets. Store index + 1 so a missing
+/// side and row zero (the first file heading) each fit in four bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct RowSlot(Option<NonZeroU32>);
+
+impl RowSlot {
+    fn new(index: Option<usize>) -> Self {
+        Self(index.and_then(|i| NonZeroU32::new(u32::try_from(i).ok()?.checked_add(1)?)))
+    }
+
+    fn get(self) -> Option<usize> {
+        self.0.map(|n| n.get() as usize - 1)
+    }
+
+    fn is_none(self) -> bool {
+        self.0.is_none()
+    }
+
+    fn map<T>(self, f: impl FnOnce(usize) -> T) -> Option<T> {
+        self.get().map(f)
+    }
+
+    fn is_some_and(self, f: impl FnOnce(usize) -> bool) -> bool {
+        self.get().is_some_and(f)
+    }
+}
+
 /// One line on screen. In the split layout changed blocks are paired
 /// left-to-right; inline, each line holds one changed row, or a context row on
 /// both sides. Headings and notes span the width. A folded file is its
 /// heading alone, with `folded` set.
 #[derive(Debug, Clone, Copy)]
 struct SplitRow {
-    left: Option<usize>,
-    right: Option<usize>,
-    band: Option<usize>,
+    left: RowSlot,
+    right: RowSlot,
+    band: RowSlot,
     folded: bool,
 }
 
@@ -406,9 +434,18 @@ struct SideState {
 }
 
 impl SplitRow {
+    fn code(left: Option<usize>, right: Option<usize>) -> Self {
+        Self {
+            left: RowSlot::new(left),
+            right: RowSlot::new(right),
+            band: RowSlot::default(),
+            folded: false,
+        }
+    }
+
     /// A line of code, on either side.
     fn is_content(self) -> bool {
-        self.left.is_some() || self.right.is_some()
+        self.band.is_none()
     }
 
     /// A line the cursor can rest on: code, or a folded file's heading.
@@ -418,245 +455,136 @@ impl SplitRow {
 
     /// The side the cursor and a new comment prefer: the new side.
     fn focus_row(self) -> Option<usize> {
-        self.right.or(self.left).or(self.band)
+        self.right.get().or(self.left.get()).or(self.band.get())
     }
 
     fn rows(self) -> impl Iterator<Item = usize> {
-        [self.left, self.right, self.band].into_iter().flatten()
-    }
-
-    fn first_row(self) -> Option<usize> {
-        self.rows().min()
-    }
-
-    fn last_row(self) -> Option<usize> {
-        self.rows().max()
+        [self.left, self.right, self.band]
+            .into_iter()
+            .filter_map(RowSlot::get)
     }
 }
 
-/// The split view's lines, and the line each diff row is drawn on.
+/// The displayed line and its counterpart, even when the two are drawn inline.
+#[derive(Clone, Copy, Default)]
+struct Placement {
+    line: u32,
+    partner: RowSlot,
+}
+
 struct Split {
     lines: Vec<SplitRow>,
-    line_of_row: Vec<usize>,
-    /// For a change block whose lines don't pair in Git's order, its first
-    /// removed row and how far its shorter side shifts (see `linediff::alignment`).
-    shifts: HashMap<usize, usize>,
-}
-
-/// The removed rows and the added rows of the change block holding `row`,
-/// which must be a removed or added row inside `hunk`.
-fn change_block(
-    rows: &[diff::Row],
-    hunk: &diff::Hunk,
-    row: usize,
-) -> Option<(std::ops::Range<usize>, std::ops::Range<usize>)> {
-    let is = |at: usize, kind: RowKind| rows.get(at).is_some_and(|r| r.kind == kind);
-    let mut first = row;
-    if is(row, RowKind::Added) {
-        while first > hunk.first && is(first - 1, RowKind::Added) {
-            first -= 1;
-        }
-    } else if !is(row, RowKind::Removed) {
-        return None;
-    }
-    while first > hunk.first && is(first - 1, RowKind::Removed) {
-        first -= 1;
-    }
-    let mut middle = first;
-    while middle < hunk.end && is(middle, RowKind::Removed) {
-        middle += 1;
-    }
-    let mut end = middle;
-    while end < hunk.end && is(end, RowKind::Added) {
-        end += 1;
-    }
-    Some((first..middle, middle..end))
-}
-
-/// Each change block with removed and added rows that pair better shifted,
-/// by its first removed row.
-fn block_shifts(diff: &Diff) -> HashMap<usize, usize> {
-    let rows = diff.rows();
-    let mut shifts = HashMap::new();
-    let mut at = 0;
-    while at < rows.len() {
-        if rows[at].kind != RowKind::Removed {
-            at += 1;
-            continue;
-        }
-        let first = at;
-        while at < rows.len() && rows[at].kind == RowKind::Removed {
-            at += 1;
-        }
-        let middle = at;
-        while at < rows.len() && rows[at].kind == RowKind::Added {
-            at += 1;
-        }
-        let old: Vec<&str> = (first..middle).map(|row| diff.content(row)).collect();
-        let new: Vec<&str> = (middle..at).map(|row| diff.content(row)).collect();
-        let shift = linediff::alignment(&old, &new);
-        if shift > 0 {
-            shifts.insert(first, shift);
-        }
-    }
-    shifts
+    by_row: Vec<Placement>,
 }
 
 impl Split {
-    /// The row `row` is drawn beside and compared with: the added row paired
-    /// with a removed one, or the other way round.
-    fn partner(&self, diff: &Diff, row: usize) -> Option<usize> {
-        let rows = diff.rows();
-        let r = rows.get(row)?;
-        let hunk = diff.file(r.file as usize)?.hunks.get(r.hunk as usize)?;
-        let (old, new) = change_block(rows, hunk, row)?;
-        let shift = self.shifts.get(&old.start).copied().unwrap_or(0);
-        let new_longer = new.len() > old.len();
-        if r.kind == RowKind::Removed {
-            let k = row - old.start;
-            let index = if new_longer {
-                Some(k + shift)
-            } else {
-                k.checked_sub(shift)
-            };
-            index.filter(|&i| i < new.len()).map(|i| new.start + i)
-        } else {
-            let k = row - new.start;
-            let index = if new_longer {
-                k.checked_sub(shift)
-            } else {
-                Some(k + shift)
-            };
-            index.filter(|&i| i < old.len()).map(|i| old.start + i)
+    fn partner(&self, row: usize) -> Option<usize> {
+        self.by_row.get(row)?.partner.get()
+    }
+
+    fn push(&mut self, line: SplitRow) {
+        for row in line.rows() {
+            self.by_row[row].line = self.lines.len() as u32;
         }
+        self.lines.push(line);
     }
 
     /// The lines for `diff`, with the files in `folded` shown as their
     /// heading alone.
     fn new(diff: &Diff, layout: Layout, folded: &HashSet<usize>) -> Self {
         let rows = diff.rows();
-        let shifts = block_shifts(diff);
-        let mut lines = Vec::new();
-        let mut line_of_row = vec![0; rows.len()];
-        let mut push = |line: SplitRow, line_of_row: &mut Vec<usize>| {
-            let index = lines.len();
-            for row in line.rows() {
-                if let Some(slot) = line_of_row.get_mut(row) {
-                    *slot = index;
-                }
-            }
-            lines.push(line);
+        let mut split = Self {
+            lines: Vec::new(),
+            by_row: vec![Placement::default(); rows.len()],
         };
         let mut at = 0;
         while at < rows.len() {
             match rows[at].kind {
-                RowKind::File if folded.contains(&(rows[at].file as usize)) => {
-                    push(
-                        SplitRow {
-                            left: None,
-                            right: None,
-                            band: Some(at),
-                            folded: true,
-                        },
-                        &mut line_of_row,
-                    );
-                    // The file's rows all land on its heading.
-                    let line = line_of_row[at];
-                    at += 1;
-                    while at < rows.len() && rows[at].kind != RowKind::File {
-                        line_of_row[at] = line;
-                        at += 1;
-                    }
-                }
                 RowKind::Context => {
-                    push(
-                        SplitRow {
-                            left: Some(at),
-                            right: Some(at),
-                            band: None,
-                            folded: false,
-                        },
-                        &mut line_of_row,
-                    );
-                    at += 1;
-                }
-                RowKind::Removed if layout == Layout::Inline => {
-                    push(
-                        SplitRow {
-                            left: Some(at),
-                            right: None,
-                            band: None,
-                            folded: false,
-                        },
-                        &mut line_of_row,
-                    );
+                    split.push(SplitRow::code(Some(at), Some(at)));
                     at += 1;
                 }
                 RowKind::Removed => {
-                    let old_start = at;
+                    let first = at;
                     while at < rows.len() && rows[at].kind == RowKind::Removed {
                         at += 1;
                     }
-                    let new_start = at;
+                    let middle = at;
                     while at < rows.len() && rows[at].kind == RowKind::Added {
                         at += 1;
                     }
-                    let old = new_start - old_start;
-                    let new = at - new_start;
-                    let shift = shifts.get(&old_start).copied().unwrap_or(0);
-                    let (left_shift, right_shift) = if new > old { (shift, 0) } else { (0, shift) };
-                    for pair in 0..old.max(new) {
-                        let side = |shift: usize, len: usize, start: usize| {
-                            pair.checked_sub(shift)
-                                .filter(|&i| i < len)
-                                .map(|i| start + i)
-                        };
-                        push(
-                            SplitRow {
-                                left: side(left_shift, old, old_start),
-                                right: side(right_shift, new, new_start),
-                                band: None,
-                                folded: false,
-                            },
-                            &mut line_of_row,
-                        );
-                    }
+                    split.change(diff, layout, first..middle, middle..at);
                 }
                 RowKind::Added => {
-                    let start = at;
-                    while at < rows.len() && rows[at].kind == RowKind::Added {
-                        at += 1;
-                    }
-                    for row in start..at {
-                        push(
-                            SplitRow {
-                                left: None,
-                                right: Some(row),
-                                band: None,
-                                folded: false,
-                            },
-                            &mut line_of_row,
-                        );
-                    }
+                    split.push(SplitRow::code(None, Some(at)));
+                    at += 1;
                 }
                 RowKind::File | RowKind::Hunk | RowKind::Meta | RowKind::NoNewline => {
-                    push(
-                        SplitRow {
-                            left: None,
-                            right: None,
-                            band: Some(at),
-                            folded: false,
-                        },
-                        &mut line_of_row,
-                    );
+                    let closed = rows[at].kind == RowKind::File
+                        && folded.contains(&(rows[at].file as usize));
+                    split.push(SplitRow {
+                        left: RowSlot::default(),
+                        right: RowSlot::default(),
+                        band: RowSlot::new(Some(at)),
+                        folded: closed,
+                    });
+                    let header = split.by_row[at].line;
                     at += 1;
+                    if closed {
+                        while at < rows.len() && rows[at].kind != RowKind::File {
+                            split.by_row[at].line = header;
+                            at += 1;
+                        }
+                    }
                 }
             }
         }
-        Split {
-            lines,
-            line_of_row,
-            shifts,
+        split
+    }
+
+    fn change(
+        &mut self,
+        diff: &Diff,
+        layout: Layout,
+        old: std::ops::Range<usize>,
+        new: std::ops::Range<usize>,
+    ) {
+        let shift = if linediff::can_shift(old.len(), new.len()) {
+            let text = |range: std::ops::Range<usize>| {
+                range.map(|row| diff.content(row)).collect::<Vec<_>>()
+            };
+            linediff::alignment(&text(old.clone()), &text(new.clone()))
+        } else {
+            0
+        };
+        let (left_shift, right_shift) = if new.len() > old.len() {
+            (shift, 0)
+        } else {
+            (0, shift)
+        };
+        for pair in 0..old.len().max(new.len()) {
+            let side = |shift: usize, range: &std::ops::Range<usize>| {
+                pair.checked_sub(shift)
+                    .filter(|&i| i < range.len())
+                    .map(|i| range.start + i)
+            };
+            let left = side(left_shift, &old);
+            let right = side(right_shift, &new);
+            if let (Some(a), Some(b)) = (left, right) {
+                self.by_row[a].partner = RowSlot::new(right);
+                self.by_row[b].partner = RowSlot::new(left);
+            }
+            if layout == Layout::Split {
+                self.push(SplitRow::code(left, right));
+            }
+        }
+        if layout == Layout::Inline {
+            for row in old {
+                self.push(SplitRow::code(Some(row), None));
+            }
+            for row in new {
+                self.push(SplitRow::code(None, Some(row)));
+            }
         }
     }
 
@@ -665,7 +593,7 @@ impl Split {
     }
 
     fn line_for_row(&self, row: usize) -> Option<usize> {
-        self.line_of_row.get(row).copied()
+        self.by_row.get(row).map(|at| at.line as usize)
     }
 
     /// The display lines for a pair of diff rows, in reading order.
@@ -678,11 +606,11 @@ impl Split {
     /// The diff rows a range of display lines covers.
     fn rows_between(&self, first: usize, last: usize) -> Option<(usize, usize)> {
         let (first, last) = (first.min(last), first.max(last));
-        let mut rows = self.lines.get(first..=last)?.iter().flat_map(|line| {
-            let start = line.first_row();
-            let end = line.last_row();
-            start.into_iter().chain(end)
-        });
+        let mut rows = self
+            .lines
+            .get(first..=last)?
+            .iter()
+            .flat_map(|line| line.rows());
         let first = rows.next()?;
         Some(rows.fold((first, first), |(low, high), row| {
             (low.min(row), high.max(row))
@@ -704,9 +632,12 @@ impl Split {
             return Some(all);
         }
         let lines = self.lines.get(first..=last)?;
-        let span = |rows: Vec<usize>| Some((*rows.iter().min()?, *rows.iter().max()?));
-        span(lines.iter().filter_map(|line| line.right).collect())
-            .or_else(|| span(lines.iter().filter_map(|line| line.left).collect()))
+        let span = |side: fn(&SplitRow) -> RowSlot| {
+            let mut rows = lines.iter().filter_map(|line| side(line).get());
+            let first = rows.next()?;
+            Some((first, rows.next_back().unwrap_or(first)))
+        };
+        span(|line| line.right).or_else(|| span(|line| line.left))
     }
 
     fn first_content(&self) -> Option<usize> {
@@ -786,7 +717,7 @@ impl Search {
     fn order(&mut self, split: &Split) {
         let selected = self.selected();
         self.rows
-            .sort_unstable_by_key(|r| (split.line_of_row[r.row], r.row));
+            .sort_unstable_by_key(|r| (split.by_row[r.row].line, r.row));
         self.total = 0;
         for entry in &mut self.rows {
             entry.before = self.total;
@@ -819,7 +750,7 @@ impl Search {
         } else {
             // The cursor moved independently. Start on its line, on either side.
             let at = self.rows.partition_point(|r| {
-                let line = split.line_of_row[r.row];
+                let line = split.by_row[r.row].line as usize;
                 line < cursor || (!forward && line == cursor)
             });
             self.rows.get(at).map_or(self.total, |r| r.before)
@@ -837,7 +768,7 @@ impl Search {
         row: usize,
         text: &'a str,
     ) -> Option<Highlights<'a>> {
-        let key = |r: usize| (split.line_of_row[r], r);
+        let key = |r: usize| (split.by_row[r].line, r);
         let at = self
             .rows
             .binary_search_by_key(&key(row), |entry| key(entry.row))
@@ -942,10 +873,9 @@ impl WrapLayout {
             if !line.is_content() {
                 continue;
             }
-            let mut breaks = |row: Option<usize>, width| {
-                row.map_or(0..0, |row| {
-                    wrap_line(&mut self.breaks, diff.content(row), width)
-                })
+            let mut breaks = |row: RowSlot, width| {
+                row.map(|row| wrap_line(&mut self.breaks, diff.content(row), width))
+                    .unwrap_or(0..0)
             };
             let left = if layout == Layout::Split || line.right.is_none() {
                 breaks(line.left, left_width)
@@ -1018,6 +948,65 @@ impl WrapLayout {
     }
 }
 
+/// One color per character, indexed by patch row. A missing-newline marker
+/// occupies an empty line so it never colors the code beside it.
+struct HunkColors {
+    first: usize,
+    starts: Vec<u32>,
+    kinds: Vec<syntax::Kind>,
+}
+
+impl HunkColors {
+    fn new(diff: &Diff, file: &File, hunk: &diff::Hunk) -> Option<Self> {
+        let hint = Path::new(file.path())
+            .extension()
+            .and_then(|ext| ext.to_str());
+        if hunk.end - hunk.first > HIGHLIGHT_BYTES + 1
+            || hint.is_some_and(|lang| !syntax::knows(lang))
+        {
+            return None;
+        }
+        let mut code = String::new();
+        for row in hunk.first..hunk.end {
+            if row > hunk.first {
+                code.push('\n');
+            }
+            if diff.rows()[row].kind.is_content() {
+                let text = diff.content(row);
+                if code.len() + text.len() > HIGHLIGHT_BYTES {
+                    return None;
+                }
+                code.push_str(text);
+            }
+        }
+        let kinds = syntax::kinds(&code, hint);
+        if kinds.is_empty() {
+            return None;
+        }
+        let mut starts = Vec::with_capacity(hunk.end - hunk.first);
+        starts.push(0);
+        starts.extend(
+            code.chars()
+                .enumerate()
+                .filter_map(|(i, c)| (c == '\n').then_some(i as u32 + 1)),
+        );
+        Some(Self {
+            first: hunk.first,
+            starts,
+            kinds,
+        })
+    }
+
+    fn line(&self, row: usize) -> &[syntax::Kind] {
+        let i = row - self.first;
+        let end = self
+            .starts
+            .get(i + 1)
+            .map_or(self.kinds.len(), |&next| next as usize - 1);
+        &self.kinds[self.starts[i] as usize..end]
+    }
+}
+
 struct App {
     loaded: Loaded,
     palette: Palette,
@@ -1083,8 +1072,9 @@ struct App {
     view: Rect,
     /// Rows inside the comment box, for moving the cursor.
     composer_view: u16,
-    highlight: HashMap<(u32, u32), Rc<Vec<Vec<syntax::Kind>>>>,
+    highlight: HashMap<(u32, u32), Option<Rc<HunkColors>>>,
     new_highlights: u8,
+    pending_highlight: bool,
     deliver: Deliver,
     /// File and global notes and viewed marks.
     notes: FileNotes,
@@ -1122,14 +1112,14 @@ impl App {
         let split = Split::new(&loaded.diff, options.layout, &HashSet::new());
         let cursor = split.first_content().unwrap_or(0);
         let key = loaded.key.clone();
-        let look = Look::detect();
+        let mut look = Look::detect();
         let palette = Palette::of(look.colors());
         let mut app = App {
             loaded,
             palette,
+            news: News::unseen(look.store().as_deref()),
+            clock: usage::Clock::recording(look.store()),
             look,
-            news: News::unseen(),
-            clock: usage::Clock::start(),
             last_input: Instant::now(),
             polled: Instant::now(),
             auto_refresh: options.auto_refresh,
@@ -1169,6 +1159,7 @@ impl App {
             composer_view: 0,
             highlight: HashMap::new(),
             new_highlights: HIGHLIGHT_BUDGET,
+            pending_highlight: false,
             deliver: Box::new(agent::deliver),
             notes: options
                 .margin
@@ -1201,9 +1192,12 @@ impl App {
     }
 
     fn event_loop(&mut self, terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
+        let mut redraw = true;
         loop {
+            redraw |= self.job.is_some() || self.toast.is_some() || self.pending_highlight;
             self.receive_job();
             self.poll();
+            self.expire_toast();
             // The reply is read straight from stdin, so a key typed meanwhile
             // could be taken with it: ask only while the reader is idle (no
             // key waiting, none in the last second, not writing a comment).
@@ -1212,23 +1206,27 @@ impl App {
                 && !event::poll(Duration::ZERO)?;
             if self.look.refresh(idle) {
                 self.palette = Palette::of(self.look.colors());
+                redraw = true;
             }
-            terminal.draw(|f| self.draw(f))?;
+            if redraw {
+                terminal.draw(|f| self.draw(f))?;
+            }
             if let Some(text) = self.copy.take() {
                 let encoded = base64::engine::general_purpose::STANDARD.encode(text);
                 let mut out = io::stdout();
                 // A terminal that refuses the clipboard write only loses the copy.
                 let _ = write!(out, "\x1b]52;c;{encoded}\x07").and_then(|_| out.flush());
             }
-            self.expire_toast();
             if self.quit {
                 return Ok(());
             }
             if let Some(wait) = self.wait_duration()
                 && !event::poll(wait)?
             {
+                redraw = false;
                 continue;
             }
+            redraw = true;
             loop {
                 let event = event::read()?;
                 if matches!(event, Event::Key(_) | Event::Mouse(_) | Event::Paste(_)) {
@@ -1329,6 +1327,10 @@ impl App {
             && self.can_refresh()
             && self.polled.elapsed() >= self.loaded.request.refresh_interval()
         {
+            if !self.stale && self.loaded.patch_unchanged() {
+                self.polled = Instant::now();
+                return;
+            }
             self.start_load(self.loaded.request.clone(), None);
         }
     }
@@ -1758,6 +1760,7 @@ impl PatchView {
         }
         let app = &mut self.0;
         app.new_highlights = HIGHLIGHT_BUDGET;
+        app.pending_highlight = false;
         app.prepare_rows(area);
         app.draw_rows(f, area);
     }
@@ -2602,9 +2605,9 @@ impl App {
             return None;
         }
         let pick = |line: SplitRow| match side {
-            Some(Side::Old) => line.left.or(line.band),
-            Some(Side::New) => line.right.or(line.band),
-            None => line.right.or(line.left).or(line.band),
+            Some(Side::Old) => line.left.get().or(line.band.get()),
+            Some(Side::New) => line.right.get().or(line.band.get()),
+            None => line.focus_row(),
         };
         let mut content = Vec::new();
         let mut fallback = Vec::new();
@@ -2926,7 +2929,7 @@ impl App {
         let Some((row, _)) = search.selected() else {
             return true;
         };
-        if self.split.lines()[self.split.line_of_row[row]].folded {
+        if self.split.lines()[self.split.by_row[row].line as usize].folded {
             // Unfolding can reorder the two sides. Keep the match number in display order.
             let target = search.current.take();
             self.set_folded(self.loaded.diff.rows()[row].file as usize, false);
@@ -2957,7 +2960,7 @@ impl App {
         } else {
             Side::New
         };
-        self.cursor = self.split.line_of_row[row];
+        self.cursor = self.split.by_row[row].line as usize;
         let mut screen = self.screen_line(self.cursor);
         if let Some(wrap) = &self.wrapped {
             screen += wrap
@@ -3118,10 +3121,10 @@ impl App {
         let lines = self.split.lines();
         // A file's own name is as far up as its headings go: above it is another file.
         let is_file = |at: usize| {
-            lines
-                .get(at)
-                .and_then(|line| line.band)
-                .is_some_and(|row| diff.rows()[row].kind == RowKind::File)
+            lines.get(at).is_some_and(|line| {
+                line.band
+                    .is_some_and(|row| diff.rows()[row].kind == RowKind::File)
+            })
         };
         let mut top = line;
         while top > 0
@@ -3130,7 +3133,7 @@ impl App {
                 .split
                 .lines()
                 .get(top - 1)
-                .is_some_and(|line| line.band.is_some() && !line.folded)
+                .is_some_and(|line| !line.is_content() && !line.folded)
         {
             top -= 1;
         }
@@ -3686,7 +3689,7 @@ impl App {
             // A replacement's old line in inline view has the same destination
             // as its partner on the right in split view.
             if diff.rows()[at].kind == RowKind::Removed {
-                self.split.partner(diff, at).unwrap_or(at)
+                self.split.partner(at).unwrap_or(at)
             } else {
                 at
             }
@@ -3769,6 +3772,7 @@ impl App {
 impl App {
     fn draw(&mut self, f: &mut Frame) {
         self.new_highlights = HIGHLIGHT_BUDGET;
+        self.pending_highlight = false;
         let area = f.area();
         if area.width == 0 || area.height == 0 {
             return;
@@ -4033,7 +4037,7 @@ impl App {
         // File headers, by screen row and the width of their text.
         let mut headers = Vec::new();
         if let Some(index) = pinned
-            && let Some(row) = self.split.lines()[index].band
+            && let Some(row) = self.split.lines()[index].band.get()
         {
             let mut drawn = self.row_line(row);
             if self.split.lines()[index].folded {
@@ -4048,7 +4052,7 @@ impl App {
             let part = screen - self.screen_line(index);
             let after = self.screen_line(index + 1).min(end);
             let line = self.split.lines()[index];
-            let Some(row) = line.band else {
+            let Some(row) = line.band.get() else {
                 let start = lines.len();
                 lines.resize_with(start + (after - screen), Line::default);
                 self.draw_content(&mut lines[start..], index, area.width, part);
@@ -4196,10 +4200,10 @@ impl App {
         };
         if self.layout == Layout::Inline {
             // A context row is on both sides: draw it once, with both numbers.
-            let drawn = if row.right.is_some() {
-                Side::New
-            } else {
+            let drawn = if row.right.is_none() {
                 Side::Old
+            } else {
+                Side::New
             };
             self.draw_side(lines, line_index, part, drawn, width, side);
             return;
@@ -4236,8 +4240,8 @@ impl App {
         }
         let row = self.split.lines()[line_index];
         let index = match side {
-            Side::Old => row.left,
-            Side::New => row.right,
+            Side::Old => row.left.get(),
+            Side::New => row.right.get(),
         };
         let breaks = self
             .wrapped
@@ -4324,10 +4328,7 @@ impl App {
         }
         let kinds = self.kinds_for(index);
         let text = self.loaded.diff.content(index);
-        let kinds_line = kinds
-            .as_ref()
-            .and_then(|lines| lines.get(self.hunk_line(index)))
-            .map(Vec::as_slice);
+        let kinds_line = kinds.as_ref().map(|colors| colors.line(index));
         let emphasis = self.emphasis(index);
         let word = match (diff_row.kind, side) {
             (RowKind::Added, Side::New) => self.palette.added_word,
@@ -4388,87 +4389,33 @@ impl App {
         ((self.loaded.diff.max_line().ilog10() + 1) as usize).max(3)
     }
 
-    /// The index of `row` among its hunk's content rows, matching the lines
-    /// the lexer returned.
-    fn hunk_line(&self, row: usize) -> usize {
+    fn kinds_for(&mut self, row_index: usize) -> Option<Rc<HunkColors>> {
         let diff = &self.loaded.diff;
-        let Some(hunk) = diff
-            .rows()
-            .get(row)
-            .and_then(|row| diff.file(row.file as usize)?.hunks.get(row.hunk as usize))
-        else {
-            return 0;
-        };
-        (hunk.first..row)
-            .filter(|&index| diff.rows()[index].kind.is_content())
-            .count()
-    }
-
-    /// Lexes the hunk a row belongs to, at most once per frame, and returns
-    /// one kind per character for each of its content lines.
-    fn kinds_for(&mut self, row_index: usize) -> Option<Rc<Vec<Vec<syntax::Kind>>>> {
-        let row = *self.loaded.diff.rows().get(row_index)?;
-        if !row.kind.is_content() || row.hunk == u32::MAX {
-            return None;
-        }
+        let row = diff.rows().get(row_index)?;
         let key = (row.file, row.hunk);
-        if let Some(kinds) = self.highlight.get(&key) {
-            return Some(kinds.clone());
+        if let Some(colors) = self.highlight.get(&key) {
+            return colors.clone();
         }
         if self.new_highlights == 0 {
+            self.pending_highlight = true;
             return None;
         }
-        let file = self.loaded.diff.file(row.file as usize)?;
+        let file = diff.file(row.file as usize)?;
         let hunk = file.hunks.get(row.hunk as usize)?;
-        let mut code = String::new();
-        for index in hunk.first..hunk.end {
-            if index > hunk.first {
-                code.push('\n');
-            }
-            code.push_str(self.loaded.diff.content(index));
-            if code.len() > HIGHLIGHT_BYTES {
-                self.cache(key, Rc::new(Vec::new()));
-                return None;
-            }
-        }
-        let hint = Path::new(file.path())
-            .extension()
-            .and_then(|extension| extension.to_str());
-        let kinds = syntax::kinds(&code, hint);
-        if kinds.is_empty() {
-            // No lexer for this file: remember that, so it stays plain
-            // without being retried on every frame.
-            self.cache(key, Rc::new(Vec::new()));
-            return None;
-        }
-        let mut lines: Vec<Vec<syntax::Kind>> = Vec::new();
-        let mut current = Vec::new();
-        for (at, ch) in code.chars().enumerate() {
-            if ch == '\n' {
-                lines.push(std::mem::take(&mut current));
-            } else {
-                current.push(kinds.get(at).copied().unwrap_or(syntax::Kind::Plain));
-            }
-        }
-        lines.push(current);
-        let kinds = Rc::new(lines);
-        self.cache(key, kinds.clone());
-        Some(kinds)
-    }
-
-    fn cache(&mut self, key: (u32, u32), kinds: Rc<Vec<Vec<syntax::Kind>>>) {
-        self.new_highlights = self.new_highlights.saturating_sub(1);
-        if self.highlight.len() >= HIGHLIGHT_CACHE {
+        let colors = HunkColors::new(diff, file, hunk).map(Rc::new);
+        self.new_highlights -= 1;
+        if self.highlight.len() >= HIGHLIGHT_CACHE.max(self.view.height as usize) {
             self.highlight.clear();
         }
-        self.highlight.insert(key, kinds);
+        self.highlight.insert(key, colors.clone());
+        colors
     }
 
     /// The changed text of a removed or added line, as character ranges,
     /// against the line it is paired with. Empty when it has no partner.
     fn emphasis(&self, row_index: usize) -> Vec<std::ops::Range<usize>> {
         let diff = &self.loaded.diff;
-        let Some(partner) = self.split.partner(diff, row_index) else {
+        let Some(partner) = self.split.partner(row_index) else {
             return Vec::new();
         };
         let (text, other) = (diff.content(row_index), diff.content(partner));
@@ -4769,19 +4716,6 @@ impl App {
             Span::styled(" back to editing", Style::default().fg(DIM)),
         ]));
         panel(f, area, self.look.ink(), "post to github", lines, width);
-    }
-
-    fn has_pending_highlight(&self) -> bool {
-        let diff = &self.loaded.diff;
-        let end = (self.scroll + self.view.height as usize).min(self.split.lines().len());
-        (self.scroll..end).any(|index| {
-            self.split.lines()[index].rows().any(|row| {
-                let row = diff.rows()[row];
-                row.kind.is_content()
-                    && row.hunk != u32::MAX
-                    && !self.highlight.contains_key(&(row.file, row.hunk))
-            })
-        })
     }
 }
 
@@ -5393,7 +5327,7 @@ impl App {
             Some(Duration::from_millis(40))
         } else if let Some(toast) = &self.toast {
             Some(toast.until.saturating_duration_since(Instant::now()))
-        } else if self.has_pending_highlight() {
+        } else if self.pending_highlight {
             Some(Duration::from_millis(16))
         } else {
             None
@@ -6013,6 +5947,57 @@ diff --git a/a.rs b/a.rs
 ";
 
     #[test]
+    fn only_visible_hunks_waiting_for_color_schedule_another_frame() {
+        let patch = "diff --git a/a.rs b/a.rs\n@@ -1 +1 @@\n-one\n+two\n@@ -10 +10 @@\n-3\n+4\n";
+        let mut app = App::new(loaded(patch), Options::default());
+        draw(&mut app, 120, 30);
+        assert!(app.pending_highlight);
+        draw(&mut app, 120, 30);
+        assert!(!app.pending_highlight);
+        app.highlight.clear();
+        app.show_overview();
+        draw(&mut app, 120, 30);
+        assert!(!app.pending_highlight);
+        assert!(app.highlight.is_empty());
+    }
+
+    #[test]
+    fn display_rows_keep_both_sides_and_the_first_heading_in_sixteen_bytes() {
+        assert!(std::mem::size_of::<SplitRow>() <= 16);
+        assert!(std::mem::size_of::<Placement>() <= 8);
+        assert_eq!(RowSlot::new(None).get(), None);
+        for row in [0, 1, 1_000_000, u32::MAX as usize - 1] {
+            assert_eq!(RowSlot::new(Some(row)).get(), Some(row));
+        }
+    }
+
+    #[test]
+    fn paired_rows_are_symmetric_in_both_layouts_and_stop_at_hunk_boundaries() {
+        let patch = "diff --git a/a.rs b/a.rs\n@@ -1,3 +1,2 @@\n-one\n-two\n-three\n+1\n+2\n@@ -10 +9 @@\n-ten\n+10\n";
+        let diff = Diff::parse(patch.to_owned());
+        for layout in [Layout::Inline, Layout::Split] {
+            let split = Split::new(&diff, layout, &HashSet::new());
+            for (old, new) in [(2, 5), (3, 6), (8, 9)] {
+                assert_eq!(split.partner(old), Some(new));
+                assert_eq!(split.partner(new), Some(old));
+            }
+            assert_eq!(split.partner(4), None);
+            assert_eq!(split.partner(7), None);
+            assert_eq!(split.partner(10), None);
+        }
+    }
+
+    #[test]
+    fn a_missing_newline_marker_keeps_the_next_rows_syntax_at_its_own_offset() {
+        let diff = Diff::parse("diff --git a/a.rs b/a.rs\n@@ -1 +1 @@\n-// café\n\\ No newline at end of file\n+fn f() {}\n".into());
+        let file = &diff.files()[0];
+        let colors = HunkColors::new(&diff, file, &file.hunks[0]).unwrap();
+        assert_eq!(colors.line(2), [syntax::Kind::Comment; 7]);
+        assert!(colors.line(3).is_empty());
+        assert_eq!(colors.line(4)[0], syntax::Kind::Keyword);
+    }
+
+    #[test]
     fn a_line_inserted_above_an_edit_pairs_the_edit_with_its_old_line() {
         let diff = Diff::parse(SHIFTED.to_owned());
         let split = Split::new(&diff, Layout::Split, &HashSet::new());
@@ -6280,6 +6265,92 @@ diff --git a/a.rs b/a.rs
         assert!(!app.quit_armed);
         press(&mut app, KeyCode::Char('q'));
         assert!(!app.quit, "the first q after another key only asks");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn replacing_a_patch_with_the_same_size_and_modification_time_still_refreshes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.patch");
+        std::fs::write(&path, PATCH).unwrap();
+        let modified = path.metadata().unwrap().modified().unwrap();
+        let request = Request {
+            origin: Origin::Patch { path: path.clone() },
+            repo: None,
+            paths: Vec::new(),
+        };
+        let loaded = request.load().unwrap();
+        assert!(loaded.patch_unchanged());
+        let other = dir.path().join("replacement");
+        let changed = PATCH.replace("let b = 3;", "let b = 4;");
+        assert_ne!(changed, PATCH);
+        std::fs::write(&other, changed).unwrap();
+        std::fs::File::open(&other)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        std::fs::rename(other, path).unwrap();
+        assert!(!loaded.patch_unchanged());
+    }
+
+    #[test]
+    fn an_unstamped_patch_picks_up_in_place_edits_even_with_the_original_mtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.patch");
+        std::fs::write(&path, PATCH).unwrap();
+        let modified = path.metadata().unwrap().modified().unwrap();
+        let mut initial = loaded(PATCH);
+        initial.request.origin = Origin::Patch { path: path.clone() };
+        let mut app = App::new(initial, Options::default());
+        let changed = PATCH.replace("let b = 3;", "let b = 4;");
+        assert_ne!(changed, PATCH);
+        assert_eq!(changed.len(), PATCH.len());
+        std::fs::write(&path, &changed).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        app.polled -= Duration::from_secs(2);
+        app.poll();
+        let Some(Job::Load { rx, background, .. }) = app.job.take() else {
+            panic!("an unstamped patch should be read on the next poll");
+        };
+        assert!(background);
+        let new = rx.recv_timeout(Duration::from_secs(2)).unwrap().unwrap();
+        assert!(new.diff.same_content(&Diff::parse(changed)));
+    }
+
+    #[test]
+    fn an_unchanged_patch_skips_automatic_loads_but_not_manual_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.patch");
+        std::fs::write(&path, PATCH).unwrap();
+        let request = Request {
+            origin: Origin::Patch { path },
+            repo: None,
+            paths: Vec::new(),
+        };
+        let mut app = App::new(request.load().unwrap(), Options::default());
+        app.polled -= Duration::from_secs(2);
+        app.poll();
+        if cfg!(unix) {
+            assert!(app.job.is_none());
+        } else {
+            let Some(Job::Load { rx, background, .. }) = app.job.take() else {
+                panic!("patches need polling without a reliable change time");
+            };
+            assert!(background);
+            assert!(rx.recv_timeout(Duration::from_secs(2)).unwrap().is_ok());
+        }
+        assert!(app.wait_duration().is_some_and(|wait| !wait.is_zero()));
+        app.reload();
+        let Some(Job::Load { rx, background, .. }) = app.job.take() else {
+            panic!("a manual reload should read even an unchanged patch");
+        };
+        assert!(!background);
+        assert!(rx.recv_timeout(Duration::from_secs(2)).unwrap().is_ok());
     }
 
     #[test]

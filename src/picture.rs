@@ -1,6 +1,7 @@
 //! A picture file opened on its own: one page holding the image, so `i`
 //! switches it between its own colors and the theme's, as in any document.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -42,22 +43,30 @@ pub fn is_picture(path: &Path) -> bool {
     })
 }
 
-/// How a picture's pixels come about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    /// Fixed pixels, shrunk to fit.
-    Raster,
-    /// Shapes (SVG), drawn afresh at whatever width is shown.
-    Vector,
+enum Original {
+    Raster(RgbaImage),
+    Vector(Box<resvg::usvg::Tree>),
 }
 
-/// Holds the path and size, not the pixels: a large photo would otherwise
-/// keep its full-resolution decode in memory while the document is open.
+impl Original {
+    fn read(path: &Path, bytes: &[u8]) -> Option<Self> {
+        if let Some(image) = crate::prmedia::oriented(bytes) {
+            return Some(Self::Raster(image.into_rgba8()));
+        }
+        if let Some(tree) = crate::prmedia::svg(bytes) {
+            return Some(Self::Vector(Box::new(tree)));
+        }
+        through_sips(path).map(Self::Raster)
+    }
+}
+
+/// Hand the decode used to validate and measure the picture to the first
+/// frame. Later zooms read it again rather than holding a full-size photo.
 struct Picture {
     text: Rc<str>,
     path: PathBuf,
     size: (u32, u32),
-    kind: Kind,
+    first: RefCell<Option<Original>>,
 }
 
 impl Source for Picture {
@@ -74,22 +83,15 @@ impl Source for Picture {
     }
 
     fn decode(&self, _id: &str, width: u32) -> Option<RgbaImage> {
-        let bytes = std::fs::read(&self.path).ok()?;
-        if self.kind == Kind::Vector {
-            return crate::prmedia::draw_svg(&crate::prmedia::svg(&bytes)?, width);
-        }
-        let pixels = pixels(&self.path, &bytes)?;
-        let width = width.max(1);
-        if pixels.width() <= width {
-            return Some(pixels);
-        }
-        let height = (pixels.height() as u64 * width as u64 / pixels.width() as u64).max(1) as u32;
-        Some(image::imageops::resize(
-            &pixels,
-            width,
-            height,
-            image::imageops::FilterType::Triangle,
-        ))
+        let original = self
+            .first
+            .take()
+            .or_else(|| Original::read(&self.path, &std::fs::read(&self.path).ok()?))?;
+        let pixels = match original {
+            Original::Vector(tree) => return crate::prmedia::draw_svg(&tree, width),
+            Original::Raster(image) => image,
+        };
+        Some(crate::scale::fit_width(pixels, width))
     }
 }
 
@@ -108,21 +110,19 @@ pub fn open(path: &Path) -> Result<Doc, PictureFailed> {
             }
         }
     })?;
-    let undecodable = || PictureFailed::Undecodable { path: shown() };
-    let (size, kind) = match crate::prmedia::svg(&bytes) {
+    let original =
+        Original::read(path, &bytes).ok_or_else(|| PictureFailed::Undecodable { path: shown() })?;
+    let size = match &original {
         // An SVG's own size is often icon-sized; laid out at that size and
         // stretched, it would show small and blurred. It is laid out as large
         // as leaf draws one instead, keeping its shape, so it fills the window.
-        Some(tree) => {
+        Original::Vector(tree) => {
             let (w, h) = (tree.size().width(), tree.size().height());
             let scale = crate::prmedia::MAX_SVG_SIDE / w.max(h);
             let side = |v: f32| ((v * scale).round() as u32).max(1);
-            ((side(w), side(h)), Kind::Vector)
+            (side(w), side(h))
         }
-        None => (
-            pixels(path, &bytes).ok_or_else(undecodable)?.dimensions(),
-            Kind::Raster,
-        ),
+        Original::Raster(image) => (image.width(), image.height()),
     };
     Ok(Doc {
         title: path
@@ -135,7 +135,7 @@ pub fn open(path: &Path) -> Result<Doc, PictureFailed> {
             text: format!("![]({})", Doc::image_href("0")).into(),
             path: path.to_path_buf(),
             size,
-            kind,
+            first: RefCell::new(Some(original)),
         }),
     })
 }
@@ -214,10 +214,6 @@ fn natural(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-fn pixels(path: &Path, bytes: &[u8]) -> Option<RgbaImage> {
-    crate::prmedia::decode(bytes).or_else(|| through_sips(path))
-}
-
 /// Formats the image crate can't read (HEIC, AVIF, JPEG XL), converted to PNG
 /// by macOS's `sips`.
 fn through_sips(path: &Path) -> Option<RgbaImage> {
@@ -235,7 +231,7 @@ fn through_sips(path: &Path) -> Option<RgbaImage> {
     let pixels = converted
         .then(|| image::open(&out).ok())
         .flatten()
-        .map(|image| image.to_rgba8());
+        .map(image::DynamicImage::into_rgba8);
     let _ = std::fs::remove_file(&out);
     pixels
 }
@@ -243,6 +239,33 @@ fn through_sips(path: &Path) -> Option<RgbaImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_frame_reuses_the_checked_picture_then_releases_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("square.png");
+        let pixels = RgbaImage::from_pixel(64, 64, image::Rgba([21, 35, 55, 255]));
+        pixels.save(&path).unwrap();
+        let doc = open(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(doc.source.decode("0", 64).as_ref(), Some(&pixels));
+        assert!(doc.source.decode("0", 32).is_none());
+    }
+
+    #[test]
+    fn high_depth_pictures_are_converted_to_display_colors_before_resampling() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ramp.png");
+        let image = image::ImageBuffer::from_fn(128, 12, |x, y| {
+            image::Luma([((x * 573 + y * 231) % 65536) as u16])
+        });
+        image.save(&path).unwrap();
+        let pixels = image::DynamicImage::ImageLuma16(image).into_rgba8();
+        let expected =
+            image::imageops::resize(&pixels, 32, 3, image::imageops::FilterType::Triangle);
+        let doc = open(&path).unwrap();
+        assert_eq!(doc.source.decode("0", 32), Some(expected));
+    }
 
     #[test]
     fn opens_a_picture_as_one_image_page() {

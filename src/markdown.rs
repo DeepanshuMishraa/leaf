@@ -1,6 +1,7 @@
 //! Markdown files and links, read as written. Images beside the file (or
 //! relative to the link) show inline, along with Mermaid diagrams and TeX math.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -67,31 +68,40 @@ enum Image {
 fn data_uri(href: &str) -> Option<Vec<u8>> {
     let rest = href.strip_prefix("data:")?;
     let (meta, data) = rest.split_once(',')?;
-    if !meta.to_ascii_lowercase().starts_with("image/") {
+    let meta = meta.to_ascii_lowercase();
+    if !meta.starts_with("image/") {
         return None;
     }
-    if meta.to_ascii_lowercase().ends_with(";base64") {
-        let data: String = data.chars().filter(|c| !c.is_whitespace()).collect();
+    if meta.ends_with(";base64") {
+        let compact;
+        let data = if data.contains(char::is_whitespace) {
+            compact = data
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>();
+            &compact
+        } else {
+            data
+        };
         base64::engine::general_purpose::STANDARD.decode(data).ok()
     } else {
         Some(crate::article::percent_decode(data).into_bytes())
     }
 }
 
-/// Whether `href` is an image the source decodes itself rather than a full address.
-fn is_embedded(href: &str) -> bool {
-    is_relative(href) || data_uri(href).is_some()
-}
-
 /// Points relative images where the viewer finds them: files beside a local
 /// document and `data:` images become embedded ids the source decodes, and
 /// paths in a linked document become full URLs. Returns the markdown and each
 /// id's image.
-fn localize(markdown: &str, base: Base) -> (String, Vec<Image>) {
+fn localize<'a>(markdown: &'a str, base: Base) -> (Cow<'a, str>, Vec<Image>) {
+    if !markdown.contains("![") && !markdown.contains('<') {
+        return (Cow::Borrowed(markdown), Vec::new());
+    }
     let mut images: Vec<Image> = Vec::new();
     let mut id = |href: &str| {
         let image = match (data_uri(href), base) {
             (Some(bytes), _) => Image::Inline(bytes),
+            (None, _) if !is_relative(href) => return None,
             (None, Base::Dir(dir)) => {
                 let path = href
                     .split(['?', '#'])
@@ -101,28 +111,27 @@ fn localize(markdown: &str, base: Base) -> (String, Vec<Image>) {
                 Image::File(dir.join(path))
             }
             (None, Base::Url(url)) => {
-                return url
-                    .join(href)
-                    .map(String::from)
-                    .unwrap_or_else(|_| href.to_owned());
+                return Some(
+                    url.join(href)
+                        .map(String::from)
+                        .unwrap_or_else(|_| href.to_owned()),
+                );
             }
         };
         images.push(image);
-        Doc::image_href(&(images.len() - 1).to_string())
+        Some(Doc::image_href(&(images.len() - 1).to_string()))
     };
     let mut edits: Vec<(Range<usize>, String)> = Vec::new();
     for (event, range) in Parser::new_ext(markdown, render::MARKDOWN).into_offset_iter() {
         match event {
-            Event::Start(Tag::Image { dest_url, .. }) if is_embedded(&dest_url) => {
-                edits.push((range, format!("![]({})", id(&dest_url))))
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                if let Some(src) = id(&dest_url) {
+                    edits.push((range, format!("![]({src})")));
+                }
             }
             Event::Html(html) | Event::InlineHtml(html) if IMG_SRC.is_match(&html) => {
                 let replaced = IMG_SRC.replace_all(&html, |c: &regex::Captures| {
-                    let src = if is_embedded(&c[3]) {
-                        id(&c[3])
-                    } else {
-                        c[3].to_owned()
-                    };
+                    let src = id(&c[3]).unwrap_or_else(|| c[3].to_owned());
                     format!("{}{}{src}{}", &c[1], &c[2], &c[4])
                 });
                 edits.push((range, replaced.into_owned()));
@@ -171,7 +180,10 @@ fn cached(
 fn diagrams(
     markdown: &str,
     draw: impl FnOnce(&[String]) -> Vec<Option<Diagram>>,
-) -> (String, Vec<Diagram>) {
+) -> (Cow<'_, str>, Vec<Diagram>) {
+    if !markdown.contains("```") && !markdown.contains("~~~") {
+        return (Cow::Borrowed(markdown), Vec::new());
+    }
     let mut blocks: Vec<(Range<usize>, String)> = Vec::new();
     let mut open: Option<(Range<usize>, String)> = None;
     for (event, range) in Parser::new_ext(markdown, render::MARKDOWN).into_offset_iter() {
@@ -191,7 +203,7 @@ fn diagrams(
         }
     }
     if blocks.is_empty() {
-        return (markdown.to_owned(), Vec::new());
+        return (Cow::Borrowed(markdown), Vec::new());
     }
     let drawn = draw(
         &blocks
@@ -217,7 +229,10 @@ fn diagrams(
 }
 
 /// `markdown` with each range replaced by its text.
-fn splice(markdown: &str, edits: Vec<(Range<usize>, String)>) -> String {
+fn splice(markdown: &str, edits: Vec<(Range<usize>, String)>) -> Cow<'_, str> {
+    if edits.is_empty() {
+        return Cow::Borrowed(markdown);
+    }
     let mut out = String::with_capacity(markdown.len());
     let mut at = 0;
     for (range, text) in edits {
@@ -230,7 +245,7 @@ fn splice(markdown: &str, edits: Vec<(Range<usize>, String)>) -> String {
         at = range.end;
     }
     out.push_str(&markdown[at..]);
-    out
+    Cow::Owned(out)
 }
 
 struct MarkdownSource {
@@ -286,18 +301,19 @@ impl Source for MarkdownSource {
                 Image::File(path) => image::image_dimensions(path)
                     .ok()
                     .or_else(|| svg_size(&std::fs::read(path).ok()?)),
-                Image::Inline(bytes) => image::load_from_memory(bytes)
+                Image::Inline(bytes) => image::ImageReader::new(std::io::Cursor::new(bytes))
+                    .with_guessed_format()
                     .ok()
-                    .map(|i| (i.width(), i.height()))
+                    .and_then(|reader| reader.into_dimensions().ok())
                     .or_else(|| svg_size(bytes)),
             })
     }
 
     fn decode(&self, id: &str, width: u32) -> Option<RgbaImage> {
         let width = width.max(1);
-        let bytes = match self.image(id)?.1 {
-            Image::File(path) => std::fs::read(path).ok()?,
-            Image::Inline(bytes) => bytes.clone(),
+        let bytes: Cow<'_, [u8]> = match self.image(id)?.1 {
+            Image::File(path) => Cow::Owned(std::fs::read(path).ok()?),
+            Image::Inline(bytes) => Cow::Borrowed(bytes),
         };
         if let Ok(image) = image::load_from_memory(&bytes) {
             let image = if image.width() > width {
@@ -305,7 +321,7 @@ impl Source for MarkdownSource {
             } else {
                 image
             };
-            return Some(image.to_rgba8());
+            return Some(image.into_rgba8());
         }
         // An SVG is drawn at its own size or the width shown, whichever is
         // smaller, so it stays sharp rather than being shrunk from a raster.
@@ -379,15 +395,20 @@ pub fn from_url(title: String, text: &str, url: &Url) -> Doc {
 }
 
 fn document(title: String, text: &str, base: Base) -> Doc {
-    let text = FRONT_MATTER.replace(text, "");
-    let (markdown, images) = localize(&math::normalize(&text), base);
+    let text = if text.starts_with("---") || text.starts_with("+++") {
+        FRONT_MATTER.replace(text, "")
+    } else {
+        Cow::Borrowed(text)
+    };
+    let normalized = math::normalize(&text);
+    let (markdown, images) = localize(&normalized, base);
     let (markdown, diagrams) = diagrams(&markdown, |sources| cached(sources, mermaid::render));
     Doc {
         title,
         page_count: None,
         bookmarks: Vec::new(),
         source: Box::new(MarkdownSource {
-            text: markdown.into(),
+            text: markdown.as_ref().into(),
             images,
             diagrams,
             formulas: RefCell::default(),
@@ -399,6 +420,21 @@ fn document(title: String, text: &str, base: Base) -> Doc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markdown_without_image_or_diagram_edits_stays_borrowed() {
+        for md in [
+            "# Prose\n\nOne paragraph.",
+            "```rust\nfn main() {}\n```",
+            "![](https://example.com/logo.png)",
+        ] {
+            let (text, images) = localize(md, Base::Dir(Path::new(".")));
+            assert!(images.is_empty());
+            assert!(matches!(text, Cow::Borrowed(_)));
+            let (text, _) = diagrams(&text, |_| panic!("no diagram"));
+            assert!(matches!(text, Cow::Borrowed(_)));
+        }
+    }
 
     #[test]
     fn mdx_files_are_read_as_markdown() {

@@ -17,7 +17,7 @@ use crossterm::event::{
 use crossterm::execute;
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate, SetTitle, WindowSize};
 use dither_ratatui::dither_core::Field;
-use image::{DynamicImage, RgbaImage};
+use image::{DynamicImage, GenericImageView, RgbaImage};
 use ratatui::Frame;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Alignment, Rect, Size};
@@ -138,6 +138,7 @@ struct PageLayout {
     laid: Rc<Laid>,
     text: translate::PageText,
     source_images: Option<HashSet<String>>,
+    matches: Option<(Query, PageMatches)>,
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -488,25 +489,35 @@ struct Search {
     seek: Seek,
 }
 
+type PageMatches = Rc<Vec<(usize, usize)>>;
+
 /// Finds visible text and reports matches in the original page offsets.
 fn page_matches(query: &Query, laid: &Laid) -> Vec<(usize, usize)> {
     if laid.hidden_link_urls.is_empty() {
         return query.matches(&laid.text);
     }
 
-    let mut offsets = Vec::with_capacity(laid.text.len());
+    let mut text = Vec::with_capacity(laid.text.len());
     let mut start = 0;
     for hidden in &laid.hidden_link_urls {
-        offsets.extend(start..hidden.start);
+        text.extend_from_slice(&laid.text[start..hidden.start]);
         start = hidden.end;
     }
-    offsets.extend(start..laid.text.len());
-    let text: Vec<_> = offsets.iter().map(|&offset| laid.text[offset]).collect();
-    query
-        .matches(&text)
-        .into_iter()
-        .map(|(start, end)| (offsets[start], offsets[end - 1] + 1))
-        .collect()
+    text.extend_from_slice(&laid.text[start..]);
+    let mut found = query.matches(&text);
+    let mut hidden = laid.hidden_link_urls.iter().peekable();
+    let mut skipped = 0;
+    let mut original = |offset| {
+        while let Some(range) = hidden.next_if(|r| r.start <= offset + skipped) {
+            skipped += range.len();
+        }
+        offset + skipped
+    };
+    for (start, end) in &mut found {
+        *start = original(*start);
+        *end = original(*end - 1) + 1;
+    }
+    found
 }
 
 /// A place in a page's text.
@@ -661,7 +672,12 @@ impl Marks<'_> {
         {
             style = style.bg(h.hue.marker()).fg(MARK_INK);
         }
-        if self.found.iter().any(|&(start, end)| overlaps(start, end)) {
+        let i = self.found.partition_point(|&(_, end)| end <= source.start);
+        if self
+            .found
+            .get(i)
+            .is_some_and(|&(start, _)| start < source.end)
+        {
             let here = self
                 .here
                 .is_some_and(|m| m.page == page && overlaps(m.start, m.end));
@@ -1051,9 +1067,9 @@ impl App {
             view_height: 1,
             ink: None,
             paper: None,
+            news: News::unseen(look.store().as_deref()),
+            clock: usage::Clock::recording(look.store()),
             look,
-            news: News::unseen(),
-            clock: usage::Clock::start(),
             selection: None,
             dialog: Dialog::None,
             remote: HashMap::new(),
@@ -1165,7 +1181,13 @@ impl App {
         if self.selection.is_some() || self.overlaying() || !matches!(self.drag, Drag::Idle) {
             return false;
         }
-        let Some(doc) = self.watch.as_mut().and_then(|watch| watch.document()) else {
+        let Some(watch) = &mut self.watch else {
+            return false;
+        };
+        if self.doc.source.stale() {
+            watch.invalidate();
+        }
+        let Some(doc) = watch.document() else {
             return false;
         };
         if self.narrator.active() {
@@ -1195,7 +1217,17 @@ impl App {
         }
         self.pixels.clear();
         self.selection = None;
-        self.search = None;
+        let last = self.last();
+        if let Some(Search {
+            seek: Seek::Seeking { from, step, .. },
+            ..
+        }) = &mut self.search
+        {
+            from.page = from.page.min(last);
+            *step = 0;
+        } else {
+            self.search = None;
+        }
         true
     }
 
@@ -1328,6 +1360,7 @@ impl App {
             laid,
             text,
             source_images,
+            matches: None,
         }
     }
 
@@ -1561,6 +1594,9 @@ impl App {
         };
         let query = search.query.typed();
         match search.seek {
+            Seek::Seeking { .. } if self.doc.source.stale() => {
+                format!("file changed · waiting to search \"{query}\"")
+            }
             Seek::Seeking {
                 direction,
                 from,
@@ -1693,7 +1729,13 @@ impl App {
 
     fn current_page_hash(&self) -> u64 {
         let mut hasher = DefaultHasher::new();
-        self.doc.source.page(self.current).hash(&mut hasher);
+        if let Some(page) = self.laid.get(&self.current)
+            && page.source_images.is_none()
+        {
+            page.text.markdown.hash(&mut hasher);
+        } else {
+            self.doc.source.page(self.current).hash(&mut hasher);
+        }
         hasher.finish()
     }
 
@@ -1961,12 +2003,13 @@ impl App {
         if let Some(found) = found
             && let Some(mut search) = self.search.take()
         {
-            let laid = self.laid(found.page);
+            let matches = self.matches_for(found.page, &search.query);
             let near = match_anchor.map_or(found.start, |anchor| {
                 anchor.resolve(&self.laid[&found.page])
             });
-            search.seek = page_matches(&search.query, &laid)
-                .into_iter()
+            search.seek = matches
+                .iter()
+                .copied()
                 .min_by_key(|&(start, _)| start.abs_diff(near))
                 .map_or(Seek::Missing, |(start, end)| {
                     Seek::Found(Match {
@@ -2196,7 +2239,7 @@ impl App {
             };
             let marks = Marks {
                 selection,
-                found: found.get(&page).map_or(&[], Vec::as_slice),
+                found: found.get(&page).map_or(&[], |hits| hits.as_slice()),
                 here: self.found_here(),
                 said: self.narrator.said(),
             };
@@ -2315,8 +2358,22 @@ impl App {
         }
     }
 
+    fn matches_for(&mut self, page: usize, query: &Query) -> PageMatches {
+        if let Some((previous, found)) = self.laid.get(&page).and_then(|p| p.matches.as_ref())
+            && previous == query
+        {
+            return found.clone();
+        }
+        let laid = self.laid(page);
+        let found = Rc::new(page_matches(query, &laid));
+        if let Some(layout) = self.laid.get_mut(&page) {
+            layout.matches = Some((query.clone(), found.clone()));
+        }
+        found
+    }
+
     /// Every match of the search on the pages on screen.
-    fn matches_on(&mut self, screen: &[Option<ScreenRow>]) -> HashMap<usize, Vec<(usize, usize)>> {
+    fn matches_on(&mut self, screen: &[Option<ScreenRow>]) -> HashMap<usize, PageMatches> {
         let Some(query) = self.search.as_ref().map(|s| s.query.clone()) else {
             return HashMap::new();
         };
@@ -2324,7 +2381,7 @@ impl App {
         for page in screen.iter().flatten().map(|s| s.page) {
             found
                 .entry(page)
-                .or_insert_with(|| page_matches(&query, &self.laid(page)));
+                .or_insert_with(|| self.matches_for(page, &query));
         }
         found
     }
@@ -2376,6 +2433,8 @@ impl App {
         let font_line = laid.font_rows.get(&(row - prefix));
         let drawn = font_line.is_some() && self.kitty.is_some();
         let buf = f.buffer_mut();
+        let highlights = self.shown_highlights();
+        let right = column.right().min(buf.area.right());
         for seg in &line.segs {
             if drawn
                 && font_line
@@ -2383,18 +2442,41 @@ impl App {
             {
                 continue;
             }
+            let mut marks = marks;
+            if let Some(offset) = seg.offset
+                && !marks.found.is_empty()
+            {
+                let first = marks.found.partition_point(|&(_, end)| end <= offset);
+                let found = &marks.found[first..];
+                let limit = offset + seg.text.len();
+                marks.found = &found[..found.partition_point(|&(start, _)| start < limit)];
+            }
+            let marked = marks.selection.is_some()
+                || !marks.found.is_empty()
+                || marks.said.is_some()
+                || !highlights.is_empty();
             let mut x = column.x + seg.x;
             for (i, c) in seg.text.chars().enumerate() {
-                if x < column.right() {
-                    let style = marks.style(
+                if x >= right {
+                    break;
+                }
+                let style = if marked {
+                    marks.style(
                         seg.style,
-                        self.shown_highlights(),
+                        highlights,
                         page,
                         seg.offset.map(|o| o + i..o + i + 1),
-                    );
-                    buf.set_string(x, y, c.to_string(), style);
+                    )
+                } else {
+                    seg.style
+                };
+                if matches!(c, ' '..='~') {
+                    buf[(x, y)].set_char(c).set_style(style);
+                    x += 1;
+                } else {
+                    buf.set_string(x, y, c.encode_utf8(&mut [0; 4]), style);
+                    x += char_width(c);
                 }
-                x += char_width(c);
             }
         }
     }
@@ -2403,7 +2485,7 @@ impl App {
         &mut self,
         screen: &[Option<ScreenRow>],
         selection: Option<(TextPos, TextPos)>,
-        found: &HashMap<usize, Vec<(usize, usize)>>,
+        found: &HashMap<usize, PageMatches>,
         cuts: &[Rect],
     ) {
         if self.kitty.is_none() || self.column.width == 0 {
@@ -2433,7 +2515,7 @@ impl App {
             }
             let marks = Marks {
                 selection,
-                found: found.get(&page).map_or(&[], Vec::as_slice),
+                found: found.get(&page).map_or(&[], |hits| hits.as_slice()),
                 here,
                 said,
             };
@@ -2612,8 +2694,7 @@ impl App {
                     let y0 = pixel_at(h, from, figure.rows);
                     let y1 = pixel_at(h, to, figure.rows).max(y0 + 1);
                     let slice =
-                        image::imageops::crop_imm(pixels.as_ref(), x0, y0, x1 - x0, y1 - y0)
-                            .to_image();
+                        image::imageops::crop_imm(pixels.as_ref(), x0, y0, x1 - x0, y1 - y0);
                     // Protocols never scale an image up, so it's sized to fill its cells first.
                     let (cell_width, cell_height) = self.image_cell();
                     let (box_w, box_h) = (
@@ -2642,16 +2723,7 @@ impl App {
                             ((slice.height() as f32 * scale) as u32).max(1),
                         )
                     };
-                    let slice = if fitted == slice.dimensions() {
-                        slice
-                    } else {
-                        image::imageops::resize(
-                            &slice,
-                            fitted.0,
-                            fitted.1,
-                            image::imageops::FilterType::Triangle,
-                        )
-                    };
+                    let slice = crate::scale::resize(&slice, fitted);
                     let drawn = match &mut self.kitty {
                         Some(kitty) => {
                             let is_math = matches!(Doc::image_ref(&figure.href),
@@ -4246,6 +4318,7 @@ impl App {
         self.search
             .as_ref()
             .is_some_and(|s| matches!(s.seek, Seek::Seeking { .. }))
+            && !self.doc.source.stale()
     }
 
     /// Searches from `from`, reading pages for a while.
@@ -4279,26 +4352,42 @@ impl App {
         let started = Instant::now();
         let pages = self.pages();
         let seek = loop {
+            if self.doc.source.stale() {
+                break search.seek;
+            }
             if pages == 0 || step > pages {
                 break Seek::Missing;
             }
             let page = direction.page(from.page, step, pages);
-            let keep = |start: usize| match direction {
-                Direction::Forward if step == 0 => start >= from.offset,
-                Direction::Forward if step == pages => start < from.offset,
-                Direction::Backward if step == 0 => start < from.offset,
-                Direction::Backward if step == pages => start >= from.offset,
-                _ => true,
-            };
-            let mut ranges = page_matches(&search.query, &self.laid(page))
-                .into_iter()
-                .filter(|&(start, _)| keep(start));
-            let hit = match direction {
-                Direction::Forward => ranges.next(),
-                Direction::Backward => ranges.next_back(),
-            };
-            if let Some((start, end)) = hit {
-                break Seek::Found(Match { page, start, end });
+            let cached = self.laid.contains_key(&page);
+            let candidate = cached
+                || self.translation != translate::Mode::Original
+                || self.doc.source.may_contain(page, &search.query);
+            if candidate && !self.doc.source.stale() {
+                let found = self.matches_for(page, &search.query);
+                if self.doc.source.stale() {
+                    break search.seek;
+                }
+                let ranges = if step == 0 || step == pages {
+                    let cut = found.partition_point(|&(start, _)| start < from.offset);
+                    if (direction == Direction::Forward) == (step == 0) {
+                        &found[cut..]
+                    } else {
+                        &found[..cut]
+                    }
+                } else {
+                    found.as_slice()
+                };
+                let hit = match direction {
+                    Direction::Forward => ranges.first(),
+                    Direction::Backward => ranges.last(),
+                };
+                if let Some(&(start, end)) = hit {
+                    break Seek::Found(Match { page, start, end });
+                }
+                if !cached {
+                    self.laid.remove(&page);
+                }
             }
             step += 1;
             if started.elapsed() >= budget {
@@ -4729,8 +4818,12 @@ impl App {
         if self.picked.take().is_some() {
         } else if self.tool != Tool::Select {
             self.tool = Tool::Select;
-        } else if self.selection.take().is_none() && self.search.take().is_none() {
-            if self.narrator.active() {
+        } else if self.selection.take().is_none() {
+            if self.search.take().is_some() {
+                for page in self.laid.values_mut() {
+                    page.matches = None;
+                }
+            } else if self.narrator.active() {
                 self.narrator.stop();
             } else if self.translation != translate::Mode::Original {
                 self.set_translation(translate::Mode::Original);
@@ -6097,7 +6190,8 @@ impl App {
         };
         let mut ranges = Vec::new();
         for page in start.page..=end.page {
-            let text = self.laid(page).text.clone();
+            let laid = self.laid(page);
+            let text = &laid.text;
             let from = if page == start.page { start.offset } else { 0 }.min(text.len());
             let to = if page == end.page {
                 end.offset
@@ -6275,13 +6369,6 @@ pub(crate) fn query_color(code: u8) -> Option<Rgb> {
     parse_color_reply(&String::from_utf8_lossy(&reply))
 }
 
-/// Asks the terminal for one of its 256 palette colors (OSC 4).
-#[cfg_attr(test, allow(dead_code))]
-pub(crate) fn query_palette(index: u8) -> Option<Rgb> {
-    let reply = query_terminal(&format!("\x1b]4;{index};?\x1b\\"))?;
-    parse_color_reply(&String::from_utf8_lossy(&reply))
-}
-
 /// Asks the terminal whether it shows its light or dark theme (`CSI ? 996 n`,
 /// which Rex and Ghostty answer); `Some(true)` for light.
 pub(crate) fn query_color_scheme() -> Option<bool> {
@@ -6364,20 +6451,21 @@ fn device_attributes_at(reply: &[u8]) -> Option<usize> {
 
 /// Reads "rgb:RRRR/GGGG/BBBB" (one to four hex digits a channel) from an OSC
 /// color reply; some terminals answer "rgba:" with an alpha channel after.
-fn parse_color_reply(reply: &str) -> Option<Rgb> {
+pub(crate) fn parse_color_reply(reply: &str) -> Option<Rgb> {
     let (_, rgb) = reply
         .split_once("rgb:")
         .or_else(|| reply.split_once("rgba:"))?;
-    let channels: Vec<u8> = rgb
-        .split(['/', '\x07', '\x1b'])
-        .take(3)
-        .map(|hex| {
-            let value = u32::from_str_radix(hex, 16).ok()?;
-            let max = (1u32 << (4 * hex.len() as u32)) - 1;
-            Some((value * 255 / max.max(1)) as u8)
-        })
-        .collect::<Option<_>>()?;
-    Some([*channels.first()?, *channels.get(1)?, *channels.get(2)?])
+    let mut channels = rgb.split(['/', '\x07', '\x1b']);
+    let mut channel = || {
+        let hex = channels.next()?;
+        if !(1..=4).contains(&hex.len()) {
+            return None;
+        }
+        let value = u32::from_str_radix(hex, 16).ok()?;
+        let max = (1u32 << (4 * hex.len())) - 1;
+        Some((value * 255 / max) as u8)
+    };
+    Some([channel()?, channel()?, channel()?])
 }
 
 fn row_spans(row: std::ops::Range<u16>, y: u16, cuts: &[Rect]) -> Vec<std::ops::Range<u16>> {
@@ -9663,6 +9751,128 @@ mod tests {
             s.press(KeyCode::Char(c));
         }
         s.press(KeyCode::Enter)
+    }
+
+    #[test]
+    fn search_reuses_matches_until_the_query_or_page_changes() {
+        let mut s = Screen::new(
+            book(&["Hello hello there"]),
+            100,
+            20,
+            ViewerOptions::default(),
+        );
+        let query = Query::new("hello").unwrap();
+        search(&mut s, "hello");
+        let first = s.app.matches_for(0, &query);
+        assert_eq!(*first, [(0, 5), (6, 11)]);
+        s.press(KeyCode::Char('n'));
+        assert!(Rc::ptr_eq(&first, &s.app.matches_for(0, &query)));
+        s.app.laid.clear();
+        s.draw();
+        assert!(!Rc::ptr_eq(&first, &s.app.matches_for(0, &query)));
+        search(&mut s, "there");
+        assert_eq!(s.app.found_here().unwrap().start, 12);
+        s.press(KeyCode::Esc);
+        assert!(s.app.laid[&0].matches.is_none());
+    }
+
+    #[test]
+    fn search_skips_absent_code_pages_but_finds_folded_text_and_tabs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.log");
+        let text = ("x".repeat(600) + "\r\n").repeat(2000) + "What’s\tNext\n";
+        std::fs::write(&path, text).unwrap();
+        let doc = crate::text::open(&path).unwrap();
+        let mut s = Screen::new(doc, 120, 30, ViewerOptions::default());
+        search(&mut s, "what's next");
+        s.app.advance_search(Duration::from_secs(1));
+        let hit = s.app.found_here().unwrap();
+        assert_eq!((hit.page, hit.start, hit.end), (2, 0, 14));
+        assert!(!s.app.laid.contains_key(&1));
+    }
+
+    #[test]
+    fn find_waits_for_new_page_offsets_after_an_in_place_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.log");
+        let first = ("x".repeat(1100) + "\n").repeat(1000);
+        std::fs::write(&path, format!("{first}needle\n")).unwrap();
+        let options = ViewerOptions {
+            watch: Some(Watch::live(path.clone())),
+            ..ViewerOptions::default()
+        };
+        let mut s = Screen::new(crate::text::open(&path).unwrap(), 120, 30, options);
+        for c in "fneedle".chars() {
+            s.tap(KeyCode::Char(c));
+        }
+        std::fs::write(&path, format!("extra\n{first}needle\n")).unwrap();
+        std::thread::sleep(crate::doc::LIVE_TICK);
+        assert!(!s.app.reload());
+        s.tap(KeyCode::Enter);
+        s.app.advance_search(Duration::from_secs(1));
+        assert!(!s.draw().contains("not found"));
+        assert!(!s.app.seeking());
+        assert!(s.app.reload());
+        s.app.advance_search(Duration::from_secs(5));
+        let hit = s.app.found_here().unwrap();
+        assert_eq!((hit.page, hit.start, hit.end), (1, 1101, 1107));
+    }
+
+    #[test]
+    fn an_interrupted_search_sleeps_until_the_file_returns_then_restarts_on_a_valid_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.log");
+        let text = ("x".repeat(550) + "\n").repeat(2000) + "needle\n";
+        std::fs::write(&path, text).unwrap();
+        let options = ViewerOptions {
+            watch: Some(Watch::live(path.clone())),
+            ..ViewerOptions::default()
+        };
+        let mut s = Screen::new(crate::text::open(&path).unwrap(), 120, 30, options);
+        s.app.search = Some(Search {
+            query: Query::new("needle").unwrap(),
+            seek: Seek::Seeking {
+                direction: Direction::Forward,
+                from: TextPos { page: 1, offset: 0 },
+                step: 0,
+            },
+        });
+        s.app.advance_search(Duration::ZERO);
+        assert!(matches!(
+            s.app.search.as_ref().map(|s| s.seek),
+            Some(Seek::Seeking { step: 1, .. })
+        ));
+        std::fs::write(&path, "").unwrap();
+        std::fs::rename(&path, dir.path().join("previous.log")).unwrap();
+        s.app.advance_search(Duration::from_secs(1));
+        std::thread::sleep(crate::doc::LIVE_TICK);
+        assert!(!s.app.reload());
+        assert!(!s.app.seeking());
+        assert!(s.draw().contains("waiting to search"));
+        std::fs::write(&path, "new needle\n").unwrap();
+        std::thread::sleep(crate::doc::LIVE_TICK);
+        assert!(s.app.reload());
+        assert!(matches!(
+            s.app.search.as_ref().map(|s| s.seek),
+            Some(Seek::Seeking {
+                from: TextPos { page: 0, .. },
+                step: 0,
+                ..
+            })
+        ));
+        s.app.advance_search(Duration::from_secs(1));
+        assert_eq!(s.app.found_here().unwrap().start, 4);
+    }
+
+    #[test]
+    fn hidden_urls_only_extend_matches_that_cross_them() {
+        let mut laid = Laid::default();
+        laid.text = "a123b45a67b".chars().collect();
+        laid.hidden_link_urls = vec![1..4, 5..7, 8..10];
+        let find = |word| page_matches(&Query::new(word).unwrap(), &laid);
+        assert_eq!(find("a"), [(0, 1), (7, 8)]);
+        assert_eq!(find("b"), [(4, 5), (10, 11)]);
+        assert_eq!(find("ab"), [(0, 5), (7, 11)]);
     }
 
     #[test]

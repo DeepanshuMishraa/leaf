@@ -13,7 +13,7 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
-use image::{Rgba, RgbaImage};
+use image::{GenericImageView, Rgba, RgbaImage};
 use ratatui::layout::Rect;
 use ratatui_image::picker::{Picker, ProtocolType};
 use regex::{Captures, Regex};
@@ -699,7 +699,7 @@ impl Gallery {
             let rows = u32::from(figure.rows.max(1));
             let y0 = h * u32::from(from) / rows;
             let y1 = (h * u32::from(to) / rows).max(y0 + 1).min(h);
-            let slice = image::imageops::crop_imm(pixels, 0, y0, w, y1 - y0).to_image();
+            let slice = image::imageops::crop_imm(pixels, 0, y0, w, y1 - y0);
             // Placements never scale up, so the slice is sized to fill its cells first.
             let (cw, ch) = (f32::from(self.cell.0), f32::from(self.cell.1));
             let (box_w, box_h) = (f32::from(figure.cols) * cw, f32::from(to - from) * ch);
@@ -708,16 +708,7 @@ impl Gallery {
                 ((slice.width() as f32 * scale) as u32).max(1),
                 ((slice.height() as f32 * scale) as u32).max(1),
             );
-            let slice = if fitted == slice.dimensions() {
-                slice
-            } else {
-                image::imageops::resize(
-                    &slice,
-                    fitted.0,
-                    fitted.1,
-                    image::imageops::FilterType::Triangle,
-                )
-            };
+            let slice = crate::scale::resize(&slice, fitted);
             let cells = |px: u32, cell: u16, max: u16| {
                 (px.div_ceil(u32::from(cell.max(1))) as u16).clamp(1, max)
             };
@@ -853,7 +844,7 @@ fn fetch(url: &str, presigned: Option<String>, video: bool, budget: &Arc<AtomicU
     match &slot {
         Slot::Video(pixels) => {
             let mut png = Vec::new();
-            if image::DynamicImage::ImageRgba8(pixels.clone())
+            if pixels
                 .write_to(&mut io::Cursor::new(&mut png), image::ImageFormat::Png)
                 .is_ok()
             {
@@ -1070,7 +1061,7 @@ fn animation(bytes: &[u8], budget: &Arc<AtomicUsize>) -> Option<Animation> {
 /// its own size.
 pub(crate) fn decode(bytes: &[u8]) -> Option<RgbaImage> {
     if let Some(image) = oriented(bytes) {
-        return Some(image.to_rgba8());
+        return Some(image.into_rgba8());
     }
     let tree = svg(bytes)?;
     let size = tree.size();
@@ -1079,11 +1070,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<RgbaImage> {
 
 /// An SVG's drawing, or `None` when `bytes` aren't one.
 pub(crate) fn svg(bytes: &[u8]) -> Option<usvg::Tree> {
-    let options = usvg::Options {
-        fontdb: crate::mermaid::FONTS.clone(),
-        ..Default::default()
-    };
-    usvg::Tree::from_data(bytes, &options).ok()
+    usvg::Tree::from_data(bytes, &crate::mermaid::svg_options()).ok()
 }
 
 /// An SVG drawn `width` pixels wide, larger or smaller than its own size, so
@@ -1100,16 +1087,12 @@ pub(crate) fn draw_svg(tree: &usvg::Tree, width: u32) -> Option<RgbaImage> {
         tiny_skia::Transform::from_scale(scale, scale),
         &mut pixmap.as_mut(),
     );
-    let pixels = pixmap.pixels().iter().flat_map(|p| {
-        let c = p.demultiply();
-        [c.red(), c.green(), c.blue(), c.alpha()]
-    });
-    RgbaImage::from_raw(pixmap.width(), pixmap.height(), pixels.collect())
+    RgbaImage::from_raw(pixmap.width(), pixmap.height(), pixmap.take_demultiplied())
 }
 
 /// A raster image turned upright: a photo's EXIF orientation is a separate
 /// step the decoder leaves to the caller.
-fn oriented(bytes: &[u8]) -> Option<image::DynamicImage> {
+pub(crate) fn oriented(bytes: &[u8]) -> Option<image::DynamicImage> {
     use image::ImageDecoder;
     let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
@@ -1151,7 +1134,7 @@ fn poster(url: &str) -> Option<RgbaImage> {
             .ok()?;
         image::load_from_memory(&output.stdout)
             .ok()
-            .map(|image| image.to_rgba8())
+            .map(image::DynamicImage::into_rgba8)
     })
 }
 

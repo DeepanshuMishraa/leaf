@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Leaf ships a smaller binary and opens code without compiling its syntax highlighter. Large logs and source files load a page at a time instead of staying in memory. If a file changes during a search, Find retries after it reloads (#181).
+- Search results stay ready as you scroll. `leaf diff` pairs changed lines once. On macOS and Linux it skips unchanged patch files on refresh. Undo in CSV and TSV files keeps the changed cells, rows or columns instead of copying the sheet (#181).
+- Pictures reuse the first decode and scale a row at a time. SVGs without text skip looking up system fonts. Leaf asks the terminal for its colors in one round trip (#181).
+- Playing audio at a different speed takes less CPU. Reading aloud no longer stops on an integer overflow in debug builds (#181).
 - The outline moves in bigger steps: `ctrl+d` and `ctrl+u` page the selection half a screen of entries, rebindable as `half_screen_down` and `half_screen_up` under `[keys.outline]` (#179).
 - Click an entry in the outline sidebar to go to it, and scroll on the sidebar to step through entries one at a time, in the reader and the diff (#179).
 - Run `leaf docs neovim` from any folder to read the official help, `leaf docs neovim keymaps` to open a topic, or `leaf docs <url>` for a direct link. In Rex, **Leaf: Open Docs…** asks for the same name, topic or URL. Pick a manual when names overlap. `F` searches topics, `f` finds text on the page, and `@` sends the selection and source link to your agent (#180).

@@ -122,6 +122,7 @@ pub struct StoreFailed {
 /// without waiting on the disk. A crash still keeps it; a power cut may lose the last few.
 const SCHEMA: &str = "PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
+BEGIN;
 CREATE TABLE IF NOT EXISTS progress (
   key TEXT PRIMARY KEY,
   page INTEGER NOT NULL,
@@ -148,7 +149,8 @@ CREATE TABLE IF NOT EXISTS highlights (
   page INTEGER NOT NULL,
   start INTEGER NOT NULL,
   end INTEGER NOT NULL,
-  text TEXT NOT NULL
+  text TEXT NOT NULL,
+  hue TEXT NOT NULL DEFAULT 'yellow'
 );
 CREATE INDEX IF NOT EXISTS highlights_key ON highlights (key);
 CREATE TABLE IF NOT EXISTS strokes (
@@ -156,7 +158,8 @@ CREATE TABLE IF NOT EXISTS strokes (
   page INTEGER NOT NULL,
   anchor INTEGER NOT NULL,
   hue TEXT NOT NULL,
-  points BLOB NOT NULL
+  points BLOB NOT NULL,
+  trace TEXT NOT NULL DEFAULT 'freehand'
 );
 CREATE INDEX IF NOT EXISTS strokes_key ON strokes (key);
 CREATE TABLE IF NOT EXISTS bookmarks (
@@ -182,7 +185,8 @@ CREATE TABLE IF NOT EXISTS diff_comments (
   state TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS diff_comments_key ON diff_comments (key)";
+CREATE INDEX IF NOT EXISTS diff_comments_key ON diff_comments (key);
+COMMIT";
 
 /// A place the reader marked to come back to. `position` is a 0-based page
 /// or a text anchor, depending on whether the document has pages.
@@ -389,9 +393,8 @@ impl Store {
 
     fn setting(&self, key: &str) -> Result<Option<String>, StoreFailed> {
         self.db
-            .query_row("SELECT value FROM settings WHERE key = ?", [key], |r| {
-                r.get(0)
-            })
+            .prepare_cached("SELECT value FROM settings WHERE key = ?")
+            .and_then(|mut query| query.query_row([key], |r| r.get(0)))
             .optional()
             .map_err(self.failed(Operation::Read))
     }

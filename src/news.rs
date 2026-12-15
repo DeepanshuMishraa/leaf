@@ -33,8 +33,8 @@ impl News {
     /// They count as seen once returned, so a second leaf pane doesn't show
     /// them too. A store that can't be read or saved shows nothing: the notes
     /// aren't worth an error, and showing them on every start would be worse.
-    pub fn unseen() -> Option<Self> {
-        Self::due(&store()?, VERSION, CHANGELOG)
+    pub fn unseen(store: Option<&Store>) -> Option<Self> {
+        Self::due(store?, VERSION, CHANGELOG)
     }
 
     fn due(store: &Store, version: &'static str, changelog: &'static str) -> Option<Self> {
@@ -184,17 +184,6 @@ fn bullet(note: &str, width: usize) -> Vec<Line<'static>> {
         used += w;
     }
     lines.into_iter().map(Line::from).collect()
-}
-
-/// The settings store; tests never touch the real one.
-#[cfg(not(test))]
-fn store() -> Option<Store> {
-    Store::open(&crate::progress::default_path()).ok()
-}
-
-#[cfg(test)]
-fn store() -> Option<Store> {
-    None
 }
 
 #[cfg(test)]

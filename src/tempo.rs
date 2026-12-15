@@ -32,6 +32,8 @@ pub struct Stretch {
     /// Every this many samples are compared when lining frames up.
     stride: usize,
     window: Vec<f32>,
+    heading: Vec<f32>,
+    mixed: Vec<f32>,
     /// Where the next frame would be taken from at the current speed.
     nominal: f64,
     /// Where the last frame was taken from.
@@ -69,6 +71,8 @@ impl Stretch {
             reach: (REACH as f64 * scale).round() as usize,
             stride: ((STRIDE as f64 * scale).round() as usize).max(STRIDE),
             window,
+            heading: Vec::new(),
+            mixed: Vec::new(),
             nominal: 0.0,
             previous: None,
             tail: vec![0.0; hop * channels],
@@ -133,17 +137,9 @@ impl Stretch {
     /// Lays down one more hop of output.
     fn step(&mut self, clip: &[f32], speed: f32) {
         let channels = self.channels;
-        let at = |frame: isize, channel: usize| -> f32 {
-            if frame < 0 {
-                0.0
-            } else {
-                clip.get(frame as usize * channels + channel)
-                    .copied()
-                    .unwrap_or(0.0)
-            }
+        let at = |frame: usize, channel: usize| -> f32 {
+            clip.get(frame * channels + channel).copied().unwrap_or(0.0)
         };
-        // Lining up looks at all channels together.
-        let mixed = |frame: isize| -> f32 { (0..channels).map(|c| at(frame, c)).sum() };
         let (hop, reach) = (self.hop, self.reach);
         let nominal = self.nominal as usize;
         let start = match self.previous {
@@ -152,19 +148,26 @@ impl Stretch {
             Some(previous) if (speed - 1.0).abs() > f32::EPSILON => {
                 let stride = self.stride;
                 let natural = previous + hop;
-                let heading: Vec<f32> = (0..hop)
-                    .step_by(stride)
-                    .map(|i| mixed((natural + i) as isize))
-                    .collect();
+                let lowest = nominal.saturating_sub(reach);
+                let highest = nominal + reach;
+                let radius = stride * 2;
+                let base = lowest.saturating_sub(radius);
+                let mix = |frame| -> f32 { (0..channels).map(|c| at(frame, c)).sum() };
+                self.heading.clear();
+                self.heading
+                    .extend((natural..natural + hop).step_by(stride).map(mix));
+                self.mixed.clear();
+                self.mixed.extend((base..highest + radius + hop).map(mix));
                 let score = |candidate: usize| -> f32 {
-                    heading
+                    self.heading
                         .iter()
-                        .enumerate()
-                        .map(|(k, h)| h * mixed((candidate + k * stride) as isize))
+                        .zip(self.mixed[candidate - base..].iter().step_by(stride))
+                        .map(|(h, sample)| h * sample)
                         .sum()
                 };
-                let best_of = |candidates: &mut dyn Iterator<Item = usize>| {
+                let best_of = |candidates: std::ops::RangeInclusive<usize>, step| {
                     candidates
+                        .step_by(step)
                         .map(|c| (score(c), c))
                         .fold((f32::MIN, nominal), |best, next| {
                             if next.0 > best.0 { next } else { best }
@@ -174,10 +177,8 @@ impl Stretch {
                 // Every few positions first, then each one near the best of
                 // those: a fraction of the work of trying them all, which
                 // the audio thread can't afford at music's sample rates.
-                let lowest = nominal.saturating_sub(reach);
-                let highest = nominal + reach;
-                let coarse = best_of(&mut (lowest..=highest).step_by(stride * 2));
-                best_of(&mut (coarse.saturating_sub(stride * 2)..=coarse + stride * 2))
+                let coarse = best_of(lowest..=highest, radius);
+                best_of(coarse.saturating_sub(radius)..=coarse + radius, 1)
             }
             _ => nominal,
         };
@@ -187,8 +188,8 @@ impl Stretch {
             for c in 0..channels {
                 let t = i * channels + c;
                 self.ready
-                    .push(self.tail[t] + at((start + i) as isize, c) * self.window[i]);
-                self.tail[t] = at((start + hop + i) as isize, c) * self.window[hop + i];
+                    .push(self.tail[t] + at(start + i, c) * self.window[i]);
+                self.tail[t] = at(start + hop + i, c) * self.window[hop + i];
             }
         }
         self.previous = Some(start);
@@ -343,6 +344,19 @@ mod tests {
             }
         }
         assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn lining_up_stereo_reuses_samples_without_shifting_the_channels_apart() {
+        let mut stereo = Stretch::new(2, 24_000);
+        let mono = tone(10_001, 59.0);
+        let clip: Vec<_> = mono.iter().flat_map(|&x| [x, x]).collect();
+        let expected = play(&mono, 0.75);
+        let actual: Vec<_> = std::iter::from_fn(|| stereo.next(&clip, 0.75)).collect();
+        assert_eq!(actual.len(), expected.len() * 2);
+        for (pair, sample) in actual.as_chunks::<2>().0.iter().zip(expected) {
+            assert_eq!(*pair, [sample; 2]);
+        }
     }
 
     #[test]

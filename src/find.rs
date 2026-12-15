@@ -45,6 +45,24 @@ impl Query {
         &self.typed
     }
 
+    /// In plain ASCII code, every word must be present even before spaces,
+    /// tabs and line endings are normalized. Leave Unicode folding to `matches`.
+    pub fn may_match(&self, text: &[u8]) -> bool {
+        let Some(word) = self.typed.split_whitespace().max_by_key(|w| w.len()) else {
+            return true;
+        };
+        if !word.is_ascii() || !text.is_ascii() {
+            return true;
+        }
+        let fragment = &word.as_bytes()[word.len().saturating_sub(32)..];
+        let Some(ends) = text.get(fragment.len() - 1..) else {
+            return false;
+        };
+        let last = fragment[fragment.len() - 1];
+        memchr::memchr2_iter(last.to_ascii_lowercase(), last.to_ascii_uppercase(), ends)
+            .any(|at| text[at..at + fragment.len()].eq_ignore_ascii_case(fragment))
+    }
+
     /// Where a match starting at `start` ends, if one does.
     fn match_at(&self, text: &[char], start: usize) -> Option<usize> {
         let space = |i: usize| text.get(i).is_some_and(|c| c.is_whitespace());
@@ -121,6 +139,29 @@ mod tests {
     #[test]
     fn a_blank_query_is_none() {
         assert_eq!(Query::new("  \t "), None);
+    }
+
+    #[test]
+    fn the_code_prefilter_only_skips_impossible_matches() {
+        let query = Query::new("line  Number").unwrap();
+        assert!(query.may_match(b"LINE\r\n\tNumBER"));
+        assert!(!query.may_match(b"line counter"));
+        assert!(Query::new("don't").unwrap().may_match("don’t".as_bytes()));
+        assert!(Query::new("K").unwrap().may_match(b"K"));
+        assert!(Query::new("d–e").unwrap().may_match(b"d-e"));
+    }
+
+    #[test]
+    fn long_words_use_a_bounded_filter_but_still_match_in_full() {
+        let phrase = format!("z {}b", "a".repeat(8191));
+        let query = Query::new(&phrase).unwrap();
+        assert!(!query.may_match(&vec![b'a'; 1024 * 1024]));
+        let near = format!("z x{}b", "a".repeat(8190));
+        assert!(query.may_match(near.as_bytes()));
+        assert!(query.matches(&chars(&near)).is_empty());
+        let upper = phrase.to_ascii_uppercase();
+        assert!(query.may_match(upper.as_bytes()));
+        assert_eq!(query.matches(&chars(&upper)), [(0, phrase.len())]);
     }
 
     #[test]

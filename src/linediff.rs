@@ -165,6 +165,12 @@ fn side(parts: &[(Part, usize)], changed: Part) -> Vec<Range<usize>> {
     ranges
 }
 
+pub fn can_shift(old: usize, new: usize) -> bool {
+    let pairs = old.min(new);
+    let surplus = old.abs_diff(new);
+    pairs != 0 && surplus != 0 && pairs.saturating_mul(surplus + 1) <= MAX_ALIGNMENT_COMPARISONS
+}
+
 /// How far to shift the shorter side of a change block along the longer one
 /// so its lines pair with the lines most like them. `0` keeps positional
 /// pairing. With more added lines, added line `offset + i` pairs with
@@ -172,7 +178,7 @@ fn side(parts: &[(Part, usize)], changed: Part) -> Vec<Range<usize>> {
 pub fn alignment(old: &[&str], new: &[&str]) -> usize {
     let pairs = old.len().min(new.len());
     let surplus = old.len().abs_diff(new.len());
-    if pairs == 0 || surplus == 0 || pairs.saturating_mul(surplus + 1) > MAX_ALIGNMENT_COMPARISONS {
+    if !can_shift(old.len(), new.len()) {
         return 0;
     }
     if old.iter().chain(new).all(|line| line.is_ascii()) {

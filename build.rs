@@ -1,4 +1,5 @@
-//! Compiles Leaf's native pane helpers on macOS so they can be embedded in
+//! Compiles the Highlights lexers to Rust on every target, and Leaf's
+//! native pane helpers on macOS so they can be embedded in
 //! the leaf binary: the WebKit browser (src/browser.swift and its entry
 //! point, src/browser/main.swift), the iOS Simulator (src/simulator.swift
 //! and 3D model viewer (with the pane code in src/pane.swift), the audio player's captions
@@ -11,6 +12,8 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use flate2::{Compression, write::GzEncoder};
 
 /// A helper Leaf embeds.
 struct Helper {
@@ -77,6 +80,45 @@ const HELPERS: [Helper; 5] = [
 ];
 
 fn main() {
+    let options = wasm2rs::TranspileOptions::default()
+        .with_entry_exports(Some(vec!["highlight".into()]))
+        .with_named_exports(true)
+        .with_named_imports(true)
+        .with_reentrant_imports(true)
+        .with_call_depth_limit(Some(128));
+    wasm2rs::build::transpile_to_out_dir_with_options(
+        "vendor/highlights/highlights.wasm",
+        "highlights.rs",
+        &options,
+    )
+    .expect("compile the bundled Highlights lexers");
+
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
+    for (name, source) in [
+        ("pele.js.gz", "vendor/pele/pele.global.js"),
+        ("react-grab.js.gz", "vendor/react-grab/react-grab.js"),
+    ] {
+        println!("cargo:rerun-if-changed={source}");
+        pack(Path::new(source), &out.join(name)).expect("pack a bundled script");
+    }
+    native_helpers(&out);
+    for name in HELPERS.iter().map(|h| h.name).chain([DUO_HINGE]) {
+        pack(&out.join(name), &out.join(format!("{name}.gz"))).expect("pack a native helper");
+    }
+}
+
+fn pack(source: &Path, target: &Path) -> std::io::Result<()> {
+    let mut input = fs::File::open(source)?;
+    let output = fs::File::create(target)?;
+    if input.metadata()?.len() != 0 {
+        let mut encoder = GzEncoder::new(output, Compression::best());
+        std::io::copy(&mut input, &mut encoder)?;
+        encoder.finish()?;
+    }
+    Ok(())
+}
+
+fn native_helpers(out: &Path) {
     for helper in &HELPERS {
         for source in helper.sources {
             println!("cargo:rerun-if-changed={source}");
@@ -84,7 +126,6 @@ fn main() {
     }
     println!("cargo:rerun-if-changed={DUO_HINGE_SOURCE}");
     println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
-    let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
     let target = env::var("TARGET").expect("Cargo sets TARGET");
 
     let Some(arch) = target.strip_suffix("-apple-darwin") else {

@@ -110,16 +110,38 @@ impl File {
 /// one `Row` per line, and the path strings.
 pub struct Diff {
     patch: String,
+    patch_stamp: Option<crate::doc::Stamp>,
     rows: Vec<Row>,
     files: Vec<File>,
     max_line: u32,
 }
 
 impl Diff {
+    fn read_patch(path: &Path, file: std::fs::File) -> std::io::Result<Self> {
+        let stamp = || {
+            if !cfg!(unix) {
+                return None;
+            }
+            let meta = file.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            crate::doc::Stamp::from_metadata(&meta)
+        };
+        let before = stamp();
+        let mut bytes = Vec::new();
+        (&file).read_to_end(&mut bytes)?;
+        let mut diff = Self::parse(patch_text(bytes));
+        diff.patch_stamp =
+            before.filter(|&at| stamp() == Some(at) && crate::doc::stamp(path) == Some(at));
+        Ok(diff)
+    }
+
     pub fn parse(patch: String) -> Self {
         let (rows, files, max_line) = Builder::new(&patch).parse();
         Diff {
             patch,
+            patch_stamp: None,
             rows,
             files,
             max_line: max_line.max(1),
@@ -653,6 +675,10 @@ impl<'a> Builder<'a> {
     }
 }
 
+fn patch_text(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
 fn strip_eol(text: &str) -> &str {
     let text = text.strip_suffix('\n').unwrap_or(text);
     text.strip_suffix('\r').unwrap_or(text)
@@ -1134,8 +1160,7 @@ impl Repo {
                     cause: e.to_string(),
                 },
             })?;
-        Self::collect_child(child, command)
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        Self::collect_child(child, command).map(patch_text)
     }
 
     fn diff(&self, base: &[&str], paths: &[String]) -> Result<String, DiffFailed> {
@@ -1185,8 +1210,7 @@ impl Repo {
     }
 
     fn git_text(&self, args: &[&str]) -> Result<String, DiffFailed> {
-        self.git_bytes(args)
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        self.git_bytes(args).map(patch_text)
     }
 
     fn git_bytes(&self, args: &[&str]) -> Result<Vec<u8>, DiffFailed> {
@@ -1455,17 +1479,19 @@ impl Request {
                 Ok(self.github(fetched.patch, fetched.resource))
             }
             Origin::Patch { path } => {
-                let bytes = std::fs::read(path).map_err(|e| DiffFailed::Read {
-                    path: path.clone(),
-                    cause: e.to_string(),
-                })?;
+                let diff = std::fs::File::open(path)
+                    .and_then(|file| Diff::read_patch(path, file))
+                    .map_err(|e| DiffFailed::Read {
+                        path: path.clone(),
+                        cause: e.to_string(),
+                    })?;
                 let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
                 let label = path
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_else(|| path.display().to_string());
                 Ok(Loaded {
-                    diff: Diff::parse(String::from_utf8_lossy(&bytes).into_owned()),
+                    diff,
                     title: format!("leaf diff · {label}"),
                     key: format!("diff:patch:{}", canonical.display()),
                     label,
@@ -1530,9 +1556,38 @@ pub struct Loaded {
     pub branch: Option<String>,
 }
 
+impl Loaded {
+    pub fn patch_unchanged(&self) -> bool {
+        matches!(&self.request.origin, Origin::Patch { path }
+            if self.diff.patch_stamp.is_some() && self.diff.patch_stamp == crate::doc::stamp(path))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn a_patch_read_through_a_retargeted_symlink_cannot_suppress_the_next_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.patch");
+        let b = dir.path().join("b.patch");
+        let path = dir.path().join("current.patch");
+        std::fs::write(&a, "+aaa\n").unwrap();
+        std::fs::write(&b, "+bbb\n").unwrap();
+        std::os::unix::fs::symlink(&a, &path).unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&b, &path).unwrap();
+        let first = Diff::read_patch(&path, file).unwrap();
+        assert_eq!(first.patch, "+aaa\n");
+        assert_eq!(first.patch_stamp, None);
+        let next = Diff::read_patch(&path, std::fs::File::open(&path).unwrap()).unwrap();
+        assert_eq!(next.patch, "+bbb\n");
+        assert!(next.patch_stamp.is_some());
+        assert_eq!(next.patch_stamp, crate::doc::stamp(&b));
+    }
 
     struct TempRepo(Repo);
 

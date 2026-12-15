@@ -211,7 +211,7 @@ fn previous_previews<'a>(listed: &'a Value, pane: &str) -> Vec<&'a str> {
 }
 
 #[cfg(target_os = "macos")]
-const HELPER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/leaf-links"));
+const HELPER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/leaf-links.gz"));
 
 #[cfg(target_os = "macos")]
 const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
@@ -301,7 +301,7 @@ fn install_bundle(app: &Path, binary: &Path, fallback: &str) -> Result<(), Strin
         let work = staged_app.join("Contents");
         let executable = work.join("MacOS/leaf-links");
         fs::create_dir_all(work.join("MacOS"))?;
-        fs::write(&executable, HELPER)?;
+        crate::helper::write_gzip(&executable, HELPER)?;
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o755))?;
         fs::write(work.join("Info.plist"), plist)?;
         Ok((temporary, staged_app))
@@ -406,7 +406,7 @@ fn off() -> Result<String, String> {
     use std::os::unix::fs::PermissionsExt;
     let temporary = tempfile::tempdir().map_err(|e| format!("couldn't stage the helper: {e}"))?;
     let helper = temporary.path().join("leaf-links");
-    std::fs::write(&helper, HELPER)
+    crate::helper::write_gzip(&helper, HELPER)
         .and_then(|()| std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)))
         .map_err(|e| format!("couldn't stage the helper: {e}"))?;
     let restored = output(&helper, &["restore-handler", BUNDLE_ID, &fallback]).map_err(|e| {

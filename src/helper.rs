@@ -4,14 +4,28 @@
 //! reads beside it; nothing is installed in Applications.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// One file of an unpacked helper.
 pub struct Part<'a> {
     pub name: &'a str,
-    pub bytes: &'a [u8],
+    pub gzip: &'a [u8],
     pub mode: u32,
+}
+
+/// The gzip trailer holds the original file size. Missing helpers stay empty.
+fn unpacked_size(gzip: &[u8]) -> u64 {
+    gzip.last_chunk()
+        .map_or(0, |bytes| u32::from_le_bytes(*bytes) as u64)
+}
+
+pub fn write_gzip(path: &Path, gzip: &[u8]) -> std::io::Result<()> {
+    let mut file = fs::File::create(path)?;
+    if !gzip.is_empty() {
+        std::io::copy(&mut flate2::read::GzDecoder::new(gzip), &mut file)?;
+    }
+    Ok(())
 }
 
 /// FNV-1a, to name an unpacked helper after its contents.
@@ -28,13 +42,13 @@ pub fn unpack(prefix: &str, what: &str, parts: &[Part]) -> Result<PathBuf, Strin
     let home = std::env::var_os("HOME")
         .ok_or_else(|| format!("HOME is unset, so there's nowhere to keep the {what} helper"))?;
     let combined = parts.iter().enumerate().fold(0u64, |hash, (index, part)| {
-        hash ^ fingerprint(part.bytes).rotate_left(index as u32)
+        hash ^ fingerprint(part.gzip).rotate_left(index as u32)
     });
     let dir = PathBuf::from(home)
         .join("Library/Caches/leaf")
         .join(format!("{prefix}-{combined:016x}"));
     let unpacked = |part: &Part| {
-        fs::metadata(dir.join(part.name)).is_ok_and(|meta| meta.len() == part.bytes.len() as u64)
+        fs::metadata(dir.join(part.name)).is_ok_and(|meta| meta.len() == unpacked_size(part.gzip))
     };
     if parts.iter().all(unpacked) {
         mark_used(&dir);
@@ -47,7 +61,7 @@ pub fn unpack(prefix: &str, what: &str, parts: &[Part]) -> Result<PathBuf, Strin
         let target = dir.join(part.name);
         let partial = target.with_extension(format!("{}.part", std::process::id()));
         let placed = (|| {
-            fs::write(&partial, part.bytes)
+            write_gzip(&partial, part.gzip)
                 .map_err(|e| format!("couldn't write {}: {e}", partial.display()))?;
             #[cfg(unix)]
             {
@@ -141,6 +155,23 @@ pub fn parse_version(text: &str) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::{fingerprint, parse_version};
+
+    #[test]
+    fn packed_files_round_trip_and_missing_helpers_stay_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("script");
+        let gzip = include_bytes!(concat!(env!("OUT_DIR"), "/react-grab.js.gz"));
+        let original = include_bytes!("../vendor/react-grab/react-grab.js");
+        assert_eq!(super::unpacked_size(gzip), original.len() as u64);
+        super::write_gzip(&path, gzip).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), original.as_slice());
+        assert!(super::write_gzip(&path, &gzip[..gzip.len() - 4]).is_err());
+        super::write_gzip(&path, &[]).unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            super::unpacked_size(&[])
+        );
+    }
 
     #[test]
     fn macos_versions_parse() {

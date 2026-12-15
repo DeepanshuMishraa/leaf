@@ -1043,10 +1043,11 @@ pub fn run(
     // Asked once the terminal is raw, as the reader does.
     let gallery = Gallery::detect();
     let (tx, rx) = mpsc::channel();
+    let mut look = Look::detect();
     let mut app = App {
-        look: Look::detect(),
-        news: News::unseen(),
-        clock: usage::Clock::start(),
+        news: News::unseen(look.store().as_deref()),
+        clock: usage::Clock::recording(look.store()),
+        look,
         tx,
         rx,
         here,

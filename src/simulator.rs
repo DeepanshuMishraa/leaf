@@ -30,9 +30,9 @@ use crate::helper::{Part, macos_version};
 use crate::simmodels::Platform;
 use crate::simsnap::{Detail, Element, Key, Snapshot, Tree, Unresolved, parse_ref};
 
-const SIM_HOST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/leaf-sim-host"));
+const SIM_HOST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/leaf-sim-host.gz"));
 /// Runs inside the iPhone Duo's simulator to move its hinge (src/duo-hinge.m).
-const DUO_HINGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/leaf-duo-hinge"));
+const DUO_HINGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/leaf-duo-hinge.gz"));
 
 const USAGE: &str = "Usage: leaf sim install [--platform ios|android] [--yes]   download the selected platform’s models
        leaf sim list [--json]            installed iOS and Android simulators
@@ -1097,12 +1097,12 @@ fn helper() -> Result<PathBuf, String> {
         &[
             Part {
                 name: "leaf-sim-host",
-                bytes: SIM_HOST,
+                gzip: SIM_HOST,
                 mode: 0o755,
             },
             Part {
                 name: "leaf-duo-hinge",
-                bytes: DUO_HINGE,
+                gzip: DUO_HINGE,
                 mode: 0o755,
             },
         ],

@@ -6,7 +6,10 @@
 
 use std::sync::{LazyLock, Mutex};
 
-use wasmtime::{Caller, Config, Engine as WasmEngine, Linker, Module, OptLevel, Store, TypedFunc};
+#[allow(clippy::all, reason = "Generated from the bundled Highlights module")]
+mod highlights {
+    include!(concat!(env!("OUT_DIR"), "/highlights.rs"));
+}
 
 /// What a token is, for coloring. Identifiers stay plain so they use the
 /// terminal's text color.
@@ -28,7 +31,6 @@ pub enum Kind {
     Special,
 }
 
-const WASM: &[u8] = include_bytes!("../vendor/highlights/highlights.wasm");
 /// Input lives on the second page. Lexers read past the end, so leave slack.
 const INPUT: usize = 65_536;
 const SLACK: usize = 96;
@@ -37,13 +39,13 @@ const MAX_BYTES: usize = 200_000;
 
 /// One kind per character of `code`, or empty when the block stays plain.
 pub fn kinds(code: &str, hint: Option<&str>) -> Vec<Kind> {
+    if code.is_empty() || code.len() > MAX_BYTES {
+        return Vec::new();
+    }
     let Some((id, _)) = resolve(hint, code) else {
         return Vec::new();
     };
-    if code.len() > MAX_BYTES {
-        return Vec::new();
-    }
-    with_engine(|engine| engine.tokenize(id, code.as_bytes())).unwrap_or_default()
+    tokenize(id, code)
 }
 
 /// The language a block will be lexed as, when one is known.
@@ -404,158 +406,28 @@ fn has_word(code: &str, word: &str) -> bool {
     })
 }
 
-enum Slot {
-    Empty,
-    Ready(Highlighter),
-    Failed(String),
-}
+struct Unicode;
+type Lexer = highlights::Instance<Unicode>;
 
-struct Highlighter {
-    store: Store<()>,
-    memory: wasmtime::Memory,
-    highlight: TypedFunc<(), ()>,
-}
-
-static ENGINE: LazyLock<Mutex<Slot>> = LazyLock::new(|| Mutex::new(Slot::Empty));
-
-fn with_engine<T>(f: impl FnOnce(&mut Highlighter) -> Result<T, String>) -> Result<T, String> {
-    let mut guard = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
-    if matches!(*guard, Slot::Empty) {
-        *guard = match Highlighter::load() {
-            Ok(engine) => Slot::Ready(engine),
-            Err(e) => Slot::Failed(e),
-        };
+impl highlights::Imports for Unicode {
+    fn env_is_id_start(&mut self, lexer: &mut Lexer, ptr: i32, len: i32) -> i32 {
+        id_class(lexer.memory(), ptr, len, true)
     }
-    match &mut *guard {
-        Slot::Ready(engine) => f(engine),
-        Slot::Failed(e) => Err(e.clone()),
-        Slot::Empty => Err("syntax highlighter was not started".to_owned()),
+
+    fn env_is_id_continue(&mut self, lexer: &mut Lexer, ptr: i32, len: i32) -> i32 {
+        id_class(lexer.memory(), ptr, len, false)
     }
 }
 
-/// Compiles the lexers ahead of the first code block. Compiling is spread
-/// across cores (about a tenth of a second on one), and runs beside document
-/// loading so it stalls the first frame as little as it can. A failure is
-/// kept and comes back as plain code.
-pub fn warm() -> Result<(), String> {
-    with_engine(|_| Ok(()))
-}
-
-impl Highlighter {
-    fn load() -> Result<Self, String> {
-        let mut config = Config::new();
-        config.wasm_simd(true);
-        config.wasm_bulk_memory(true);
-        config.cranelift_opt_level(OptLevel::Speed);
-        let engine = WasmEngine::new(&config).map_err(|e| failed("start", &e))?;
-        let module = Module::new(&engine, WASM).map_err(|e| failed("compile", &e))?;
-        let mut linker = Linker::new(&engine);
-        linker
-            .func_wrap(
-                "env",
-                "is_id_start",
-                |caller: Caller<'_, ()>, ptr: i32, len: i32| id_class(caller, ptr, len, true),
-            )
-            .map_err(|e| failed("prepare", &e))?;
-        linker
-            .func_wrap(
-                "env",
-                "is_id_continue",
-                |caller: Caller<'_, ()>, ptr: i32, len: i32| id_class(caller, ptr, len, false),
-            )
-            .map_err(|e| failed("prepare", &e))?;
-        let mut store = Store::new(&engine, ());
-        let instance = linker
-            .instantiate(&mut store, &module)
-            .map_err(|e| failed("start", &e))?;
-        let memory = instance
-            .get_memory(&mut store, "memory")
-            .ok_or_else(|| failed("start", &"the module has no memory"))?;
-        let highlight = instance
-            .get_typed_func::<(), ()>(&mut store, "highlight")
-            .map_err(|e| failed("start", &e))?;
-        Ok(Highlighter {
-            store,
-            memory,
-            highlight,
-        })
-    }
-
-    /// Mode 3: `(end_utf16, token_id)` pairs. The terminator id marks a newline.
-    fn tokenize(&mut self, lang: u8, bytes: &[u8]) -> Result<Vec<Kind>, String> {
-        let needed = INPUT + bytes.len() + SLACK;
-        let have = self.memory.data_size(&self.store);
-        if needed > have {
-            let pages = (needed - have).div_ceil(INPUT);
-            self.memory
-                .grow(&mut self.store, pages as u64)
-                .map_err(|e| failed("grow", &e))?;
-        }
-        self.memory
-            .write(&mut self.store, INPUT, bytes)
-            .map_err(|e| failed("write", &e))?;
-        self.memory
-            .write(&mut self.store, INPUT + bytes.len(), &[0u8; SLACK])
-            .map_err(|e| failed("write", &e))?;
-        let mut head = [0u8; 22];
-        head[0] = lang;
-        head[1] = 3;
-        head[2..6].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
-        self.memory
-            .write(&mut self.store, 0, &head)
-            .map_err(|e| failed("write", &e))?;
-        self.highlight
-            .call(&mut self.store, ())
-            .map_err(|e| failed("lex", &e))?;
-
-        let mut meta = [0u8; 8];
-        self.memory
-            .read(&mut self.store, 6, &mut meta)
-            .map_err(|e| failed("read", &e))?;
-        let start = u32::from_le_bytes([meta[0], meta[1], meta[2], meta[3]]) as usize;
-        let len = u32::from_le_bytes([meta[4], meta[5], meta[6], meta[7]]) as usize;
-        if !len.is_multiple_of(8) || start.saturating_add(len) > self.memory.data_size(&self.store)
-        {
-            return Err(failed("read", &"token records were the wrong size"));
-        }
-        let mut raw = vec![0u8; len];
-        self.memory
-            .read(&mut self.store, start, &mut raw)
-            .map_err(|e| failed("read", &e))?;
-        let mut records = Vec::with_capacity(len / 8);
-        for chunk in raw.as_chunks::<8>().0 {
-            let [e0, e1, e2, e3, i0, i1, i2, i3] = *chunk;
-            let end = u32::from_le_bytes([e0, e1, e2, e3]);
-            let id = u32::from_le_bytes([i0, i1, i2, i3]);
-            records.push((end, id));
-        }
-        Ok(paint(bytes, &records))
-    }
-}
-
-fn failed(what: &str, cause: &dyn std::fmt::Display) -> String {
-    format!("Could not {what} the syntax highlighter ({cause}). Code stays uncolored.")
-}
-
-fn id_class(mut caller: Caller<'_, ()>, ptr: i32, len: i32, start: bool) -> i32 {
+fn id_class(memory: &[u8], ptr: i32, len: i32, start: bool) -> i32 {
     if ptr < 0 || !(1..=4).contains(&len) {
         return 0;
     }
-    let Some(memory) = caller
-        .get_export("memory")
-        .and_then(|export| export.into_memory())
+    let Some(ch) = memory
+        .get(ptr as usize..ptr as usize + len as usize)
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .and_then(|text| text.chars().next())
     else {
-        return 0;
-    };
-    let mut buf = [0u8; 4];
-    let len = len as usize;
-    if memory.read(&caller, ptr as usize, &mut buf[..len]).is_err() {
-        return 0;
-    }
-    let Ok(text) = std::str::from_utf8(&buf[..len]) else {
-        return 0;
-    };
-    let Some(ch) = text.chars().next() else {
         return 0;
     };
     let yes = if start {
@@ -566,26 +438,69 @@ fn id_class(mut caller: Caller<'_, ()>, ptr: i32, len: i32, start: bool) -> i32 
     i32::from(yes)
 }
 
-/// Records are UTF-16 ends. Characters take one unit, and a non-BMP character takes two.
-fn paint(bytes: &[u8], records: &[(u32, u32)]) -> Vec<Kind> {
-    let Ok(code) = std::str::from_utf8(bytes) else {
+static ENGINE: LazyLock<Mutex<Lexer>> = LazyLock::new(|| Mutex::new(Lexer::new(Unicode)));
+
+#[cfg(test)]
+fn warm() -> Result<(), ()> {
+    ENGINE.lock().map(drop).map_err(|_| ())
+}
+
+fn tokenize(lang: u8, code: &str) -> Vec<Kind> {
+    let mut lexer = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+    let memory = lexer.memory();
+    let end = INPUT + code.len();
+    if end + SLACK > memory.len() {
+        memory.resize((end + SLACK).next_multiple_of(INPUT), 0);
+    }
+    memory[INPUT..end].copy_from_slice(code.as_bytes());
+    memory[end..end + SLACK].fill(0);
+    memory[..22].fill(0);
+    memory[0] = lang;
+    memory[1] = 3;
+    memory[2..6].copy_from_slice(&(code.len() as u32).to_le_bytes());
+    if let Err(trap) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lexer.highlight()))
+    {
+        if !trap.is::<highlights::Wasm2RsTrap>() {
+            std::panic::resume_unwind(trap);
+        }
+        *lexer = Lexer::new(Unicode);
+        return Vec::new();
+    }
+
+    let memory = lexer.memory();
+    let field =
+        |i| u32::from_le_bytes([memory[i], memory[i + 1], memory[i + 2], memory[i + 3]]) as usize;
+    let (start, len) = (field(6), field(10));
+    let Some(records) = memory.get(start..start.saturating_add(len)) else {
         return Vec::new();
     };
-    let mut kinds = Vec::with_capacity(code.chars().count());
-    let mut at = 0u32;
-    let mut index = 0usize;
-    for ch in code.chars() {
-        while index < records.len() && records[index].0 <= at {
-            index += 1;
-        }
-        let id = records.get(index).map(|(_, id)| *id).unwrap_or(u32::MAX);
-        kinds.push(if id == u32::MAX {
-            Kind::Plain
-        } else {
-            kind_of(id)
-        });
-        at += ch.len_utf16() as u32;
+    let (records, rest) = records.as_chunks::<8>();
+    if !rest.is_empty() {
+        return Vec::new();
     }
+    paint(code, records)
+}
+
+/// Mode 3 gives (end in UTF-16 units, token id) pairs. A non-BMP character takes two units.
+fn paint(code: &str, records: &[[u8; 8]]) -> Vec<Kind> {
+    static KINDS: LazyLock<[Kind; TOKEN_NAMES.len()]> =
+        LazyLock::new(|| std::array::from_fn(|id| kind_of(id as u32)));
+    let mut kinds = Vec::with_capacity(code.chars().count());
+    let mut chars = code.chars();
+    let mut at = 0;
+    for &[e0, e1, e2, e3, i0, i1, i2, i3] in records {
+        let end = u32::from_le_bytes([e0, e1, e2, e3]);
+        let id = u32::from_le_bytes([i0, i1, i2, i3]);
+        let kind = KINDS.get(id as usize).copied().unwrap_or(Kind::Plain);
+        while at < end {
+            let Some(ch) = chars.next() else {
+                return kinds;
+            };
+            kinds.push(kind);
+            at += ch.len_utf16() as u32;
+        }
+    }
+    kinds.extend(chars.map(|_| Kind::Plain));
     kinds
 }
 
@@ -1020,6 +935,43 @@ mod tests {
 
     fn name(hint: Option<&str>, code: &str) -> Option<&'static str> {
         resolve(hint, code).map(|(_, name)| name)
+    }
+
+    #[test]
+    fn every_bundled_lexer_returns_one_kind_per_character() {
+        let code = "name = \"🌱 café\"; // 記事\n";
+        for id in 1..CANON.len() {
+            let &(alias, _) = ALIASES.iter().find(|&&(_, n)| n as usize == id).unwrap();
+            assert_eq!(
+                kinds(code, Some(alias)).len(),
+                code.chars().count(),
+                "{alias}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_large_block_can_grow_memory_without_leaking_tokens_into_the_next_block() {
+        let code = "let value = 42;\n".repeat(10_000);
+        let painted = kinds(&code, Some("rust"));
+        assert_eq!(painted.len(), code.len());
+        assert_eq!(painted[code.len() - 16], Kind::Keyword);
+        assert!(kinds(&"x".repeat(MAX_BYTES + 1), Some("rs")).is_empty());
+        assert_eq!(kinds("fn", Some("rs")), [Kind::Keyword; 2]);
+    }
+
+    #[test]
+    fn utf16_token_ends_and_newlines_map_back_to_character_offsets() {
+        let records = [
+            [2, 0, 0, 0, 1, 0, 0, 0],
+            [3, 0, 0, 0, 255, 255, 255, 255],
+            [4, 0, 0, 0, 1, 0, 0, 0],
+        ];
+        assert_eq!(
+            paint("🌱\nx!", &records),
+            [Kind::Attribute, Kind::Plain, Kind::Attribute, Kind::Plain]
+        );
+        assert_eq!(paint("a", &records), [Kind::Attribute]);
     }
 
     #[test]

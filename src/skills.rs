@@ -214,7 +214,7 @@ pub fn install(dirs: &[PathBuf]) -> Vec<Report> {
 /// Brings leaf's own installed skills up to this version. Quiet: a copy that
 /// can't be updated keeps working as it was.
 pub fn refresh() {
-    for dir in all_dirs() {
+    for dir in all_dirs().into_iter().filter(|dir| dir.is_dir()) {
         for skill in SKILLS {
             if found(&dir, skill) == (Found::Ours { current: false }) {
                 let _ = write(&path_of(&dir, skill), &skill.rendered());

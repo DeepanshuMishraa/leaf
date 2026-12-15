@@ -113,17 +113,9 @@ pub fn picture_size(bytes: &[u8]) -> Option<(u32, u32)> {
 
 /// A picture's pixels, scaled down to at most `width` pixels wide.
 pub fn picture_pixels(bytes: &[u8], width: u32) -> Option<image::RgbaImage> {
-    let pixels = crate::prmedia::decode(bytes)?;
-    let width = width.max(1);
-    if pixels.width() <= width {
-        return Some(pixels);
-    }
-    let height = (pixels.height() as u64 * width as u64 / pixels.width() as u64).max(1) as u32;
-    Some(image::imageops::resize(
-        &pixels,
+    Some(crate::scale::fit_width(
+        crate::prmedia::decode(bytes)?,
         width,
-        height,
-        image::imageops::FilterType::Triangle,
     ))
 }
 
