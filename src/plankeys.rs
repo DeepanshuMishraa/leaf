@@ -29,6 +29,8 @@ actions! {
         Clear = "clear" ["X"] "clear the block's notes",
         NextChange = "next_change" ["D"] "next block that changed since the last round",
         Notes = "notes" ["L"] "list the notes on blocks",
+        Diagrams = "diagrams" ["m"] "show diagrams drawn or as source",
+        OpenDiagram = "open_diagram" ["o"] "open the block's diagram in the reader, to zoom and pan",
         SendReview = "send_review" ["S"] "send the review with a verdict",
         Help = "help" ["?"] "list the keys",
         Escape = "escape" ["esc"] "drop the selection; quit when there is none",

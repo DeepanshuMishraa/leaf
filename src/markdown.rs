@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 
 use base64::Engine;
 use image::RgbaImage;
-use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, Parser, Tag};
 use regex::Regex;
 use url::Url;
 
@@ -184,24 +184,7 @@ fn diagrams(
     if !markdown.contains("```") && !markdown.contains("~~~") {
         return (Cow::Borrowed(markdown), Vec::new());
     }
-    let mut blocks: Vec<(Range<usize>, String)> = Vec::new();
-    let mut open: Option<(Range<usize>, String)> = None;
-    for (event, range) in Parser::new_ext(markdown, render::MARKDOWN).into_offset_iter() {
-        match event {
-            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))
-                if info.split_whitespace().next() == Some("mermaid") =>
-            {
-                open = Some((range, String::new()))
-            }
-            Event::Text(text) => {
-                if let Some((_, source)) = &mut open {
-                    source.push_str(&text);
-                }
-            }
-            Event::End(TagEnd::CodeBlock) => blocks.extend(open.take()),
-            _ => {}
-        }
-    }
+    let blocks = mermaid::blocks(markdown);
     if blocks.is_empty() {
         return (Cow::Borrowed(markdown), Vec::new());
     }
@@ -229,7 +212,7 @@ fn diagrams(
 }
 
 /// `markdown` with each range replaced by its text.
-fn splice(markdown: &str, edits: Vec<(Range<usize>, String)>) -> Cow<'_, str> {
+pub(crate) fn splice(markdown: &str, edits: Vec<(Range<usize>, String)>) -> Cow<'_, str> {
     if edits.is_empty() {
         return Cow::Borrowed(markdown);
     }

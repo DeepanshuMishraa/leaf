@@ -93,9 +93,9 @@ const FOOTER_ROWS: u16 = 3;
 /// Rows one turn of the mouse wheel scrolls.
 const WHEEL_STEP: isize = 3;
 /// Ink for painted images when the terminal doesn't report its text color.
-const FALLBACK_INK: Rgb = [220, 220, 220];
+pub(crate) const FALLBACK_INK: Rgb = [220, 220, 220];
 /// Paper under diagrams when the terminal doesn't report its background.
-const FALLBACK_PAPER: Rgb = [30, 30, 30];
+pub(crate) const FALLBACK_PAPER: Rgb = [30, 30, 30];
 /// Laid-out pages kept on each side of the one being read.
 const KEPT_PAGES: usize = 4;
 /// How much of a page's first line names its bookmark.
