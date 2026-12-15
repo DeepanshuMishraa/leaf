@@ -377,6 +377,14 @@ impl Fetched {
         let url = if link.host_str() == Some("github.com")
             && base.host_str() == Some("raw.githubusercontent.com")
         {
+            let parts: Vec<_> = base.path().trim_start_matches('/').splitn(3, '/').collect();
+            if let [owner, repo, file] = parts.as_slice() {
+                let path = format!("/{owner}/{repo}/blob/{file}");
+                if link.path() != path {
+                    link.set_path(&path);
+                    link.set_query(None);
+                }
+            }
             if base.fragment().is_some() {
                 link.set_fragment(base.fragment());
             }
@@ -708,6 +716,36 @@ mod tests {
         ] {
             assert!(guide.link(other).is_none());
         }
+    }
+
+    #[test]
+    fn a_forwarded_github_readme_links_to_sections_in_the_final_file() {
+        let link = Url::parse("https://github.com/team/pkg/blob/main/README.md#install").unwrap();
+        let raw =
+            Url::parse("https://raw.githubusercontent.com/team/pkg/main/docs/README.md#install")
+                .unwrap();
+        let page = Fetched::prepare(
+            link.clone(),
+            article::Download {
+                url: raw.clone(),
+                content: Content::Markdown("## Install\n\n## Usage\n".into()),
+            },
+        )
+        .unwrap();
+        let mut guide = Guide::new(link, Index::default(), None);
+        page.open(&mut guide).unwrap();
+        assert_eq!(guide.base, raw);
+        assert_eq!(
+            guide.url.as_str(),
+            "https://github.com/team/pkg/blob/main/docs/README.md#install"
+        );
+        let usage = guide.index.choices("Usage");
+        let topic = usage[0].target.resolve().unwrap();
+        assert_eq!(
+            topic.as_str(),
+            "https://github.com/team/pkg/blob/main/docs/README.md#usage"
+        );
+        assert_eq!(guide.link("#usage").unwrap(), topic);
     }
 
     #[test]

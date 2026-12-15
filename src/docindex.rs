@@ -728,6 +728,7 @@ pub fn markdown_links(text: &str, base: &Url, source: &Url) -> Vec<Entry> {
     let mut label = String::new();
     let mut target = None;
     let mut heading = None;
+    let mut image_depth = 0usize;
     let mut slugs = HeadingSlugs::default();
     for event in Parser::new(text) {
         if entries.len() == LIMIT {
@@ -737,6 +738,8 @@ pub fn markdown_links(text: &str, base: &Url, source: &Url) -> Vec<Entry> {
             Event::Start(Tag::Heading { .. }) if !base.path().ends_with("/llms.txt") => {
                 heading = Some(String::new());
             }
+            Event::Start(Tag::Image { .. }) => image_depth += 1,
+            Event::End(TagEnd::Image) => image_depth = image_depth.saturating_sub(1),
             Event::Start(Tag::Link { dest_url, .. }) => {
                 let page = if dest_url.starts_with('#') {
                     source
@@ -750,8 +753,15 @@ pub fn markdown_links(text: &str, base: &Url, source: &Url) -> Vec<Entry> {
                 if target.is_some() {
                     label.push_str(&part);
                 }
-                if let Some(title) = &mut heading {
+                if image_depth == 0
+                    && let Some(title) = &mut heading
+                {
                     title.push_str(&part);
+                }
+            }
+            Event::SoftBreak if image_depth == 0 => {
+                if let Some(title) = &mut heading {
+                    title.push(' ');
                 }
             }
             Event::End(TagEnd::Link) => {

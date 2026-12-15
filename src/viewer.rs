@@ -9826,6 +9826,29 @@ mod tests {
     }
 
     #[test]
+    fn indexed_multiline_and_image_headings_jump_to_the_rendered_rows() {
+        let text = format!(
+            "Set\nup\n---\n\nOne\n\n# ![Logo](x) Setup\n\nTwo\n\n## Setup\n\nThree\n\n{}",
+            "Later\n\n".repeat(24)
+        );
+        let page = |url: &str| docs::fixture(url, article::Content::Markdown(text.clone()));
+        let index = page("https://example.org/manual.md").guide.index;
+        for (i, name, occurrence, tag) in [
+            (0, "Set up", 0, "set-up"),
+            (1, "Setup", 0, "setup"),
+            (2, "Setup", 1, "setup-1"),
+        ] {
+            let entries = index.choices(name);
+            let url = entries[occurrence].target.resolve().unwrap();
+            assert_eq!(url.fragment(), Some(tag));
+            let mut s = docs_screen(page(url.as_str()));
+            let laid = s.app.laid(0);
+            assert_eq!(laid.headings[i].title, name);
+            assert_eq!(s.app.offset, s.app.prefix(0) + laid.headings[i].row);
+        }
+    }
+
+    #[test]
     fn a_docs_reflow_after_handing_off_the_guide_keeps_the_old_text_offsets() {
         let mut s = docs_screen(docs::fixture(
             "https://example.org/guide",
