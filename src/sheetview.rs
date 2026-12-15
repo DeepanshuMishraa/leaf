@@ -1802,7 +1802,7 @@ fn draw_grid(tab: &mut Tab, colors: &Colors, area: Rect, buf: &mut Buffer, g: &m
 }
 
 pub fn run(path: &Path, keys: Keymap<SheetAction>) -> Result<(), SheetViewFailed> {
-    let sheets = sheet::load(path)?;
+    let (sheets, file) = sheet::load_with_format(path)?;
     let title = path
         .file_name()
         .map_or_else(|| "sheet".into(), |n| n.to_string_lossy().into_owned());
@@ -1816,7 +1816,7 @@ pub fn run(path: &Path, keys: Keymap<SheetAction>) -> Result<(), SheetViewFailed
     // before, it arrived late and was read as typed keys.
     let colors = Colors::of(Theme::query());
     let mut app = App::new(title.clone(), sheets, keys, colors);
-    app.file = CsvFile::detect(path);
+    app.file = file;
     app.source = Some(
         std::fs::canonicalize(path)
             .unwrap_or_else(|_| path.to_owned())

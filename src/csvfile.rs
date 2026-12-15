@@ -2,6 +2,7 @@
 //! ending and byte order mark it was read with, so a save changes only the
 //! cells that were edited. Fields are quoted only when they must be.
 
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, thiserror::Error)]
@@ -21,25 +22,20 @@ pub struct CsvFile {
 }
 
 impl CsvFile {
-    /// The format of the CSV or TSV file at `path`; `None` for any other
-    /// spreadsheet, which leaf doesn't write.
-    pub fn detect(path: &Path) -> Option<CsvFile> {
-        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-        if ext != "csv" && ext != "tsv" {
-            return None;
-        }
-        let bytes = std::fs::read(path).ok()?;
-        let text = String::from_utf8_lossy(&bytes);
-        Some(CsvFile {
+    pub fn new(path: &Path, delimiter: char, text: &str) -> Self {
+        Self {
             path: path.to_owned(),
-            delimiter: if ext == "tsv" {
-                '\t'
-            } else {
-                crate::sheet::delimiter(&text)
-            },
+            delimiter,
             crlf: text.contains("\r\n"),
             bom: text.starts_with('\u{feff}'),
-        })
+        }
+    }
+
+    /// The format of the CSV or TSV file at `path`; `None` for any other
+    /// spreadsheet, which leaf doesn't write.
+    #[cfg(test)]
+    pub fn detect(path: &Path) -> Option<CsvFile> {
+        crate::sheet::load_with_format(path).ok()?.1
     }
 
     /// The file's name, for messages.
@@ -50,18 +46,29 @@ impl CsvFile {
         )
     }
 
-    /// `rows` as the file's text. `origin` puts back the empty rows and
-    /// columns the sheet was trimmed of at its top and left.
+    #[cfg(test)]
     pub fn text(&self, rows: &[Vec<String>], origin: (usize, usize)) -> String {
+        let mut bytes = Vec::new();
+        self.write(&mut bytes, rows, origin).unwrap();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    /// Write a row at a time, putting back empty rows and columns trimmed
+    /// from the top and left of the sheet.
+    fn write(
+        &self,
+        mut out: impl Write,
+        rows: &[Vec<String>],
+        origin: (usize, usize),
+    ) -> io::Result<()> {
         let newline = if self.crlf { "\r\n" } else { "\n" };
-        let mut out = String::new();
         if self.bom {
-            out.push('\u{feff}');
+            out.write_all("\u{feff}".as_bytes())?;
         }
         for _ in 0..origin.0 {
-            out.push_str(newline);
+            out.write_all(newline.as_bytes())?;
         }
-        let lead = std::iter::repeat_n(String::new(), origin.1);
+        let mut line = String::new();
         let quote_for_guess = origin.0 == 0
             && self
                 .path
@@ -76,23 +83,34 @@ impl CsvFile {
             } else {
                 &special
             };
-            let fields: Vec<String> = lead
-                .clone()
-                .chain(row.iter().map(|field| Self::field(field, quote_chars)))
-                .collect();
-            out.push_str(&fields.join(&self.delimiter.to_string()));
-            out.push_str(newline);
+            line.clear();
+            let fields = std::iter::repeat_n("", origin.1).chain(row.iter().map(String::as_str));
+            for (index, field) in fields.enumerate() {
+                if index > 0 {
+                    line.push(self.delimiter);
+                }
+                Self::field(&mut line, field, quote_chars);
+            }
+            line.push_str(newline);
+            out.write_all(line.as_bytes())?;
         }
-        out
+        out.flush()
     }
 
-    fn field(field: &str, quote_chars: &[char]) -> String {
+    fn field(line: &mut String, field: &str, quote_chars: &[char]) {
         let needs_quotes =
             field.contains(quote_chars) || field.starts_with(' ') || field.ends_with(' ');
         if needs_quotes {
-            format!("\"{}\"", field.replace('"', "\"\""))
+            line.push('"');
+            for part in field.split_inclusive('"') {
+                line.push_str(part);
+                if part.ends_with('"') {
+                    line.push('"');
+                }
+            }
+            line.push('"');
         } else {
-            field.to_owned()
+            line.push_str(field);
         }
     }
 
@@ -106,11 +124,13 @@ impl CsvFile {
         let mut beside = self.path.clone().into_os_string();
         beside.push(".leaf-saving");
         let beside = PathBuf::from(beside);
-        std::fs::write(&beside, self.text(rows, origin)).map_err(failed)?;
-        std::fs::rename(&beside, &self.path).map_err(|cause| {
-            let _ = std::fs::remove_file(&beside);
-            failed(cause)
-        })
+        let file = std::fs::File::create(&beside).map_err(failed)?;
+        self.write(BufWriter::new(file), rows, origin)
+            .and_then(|()| std::fs::rename(&beside, &self.path))
+            .map_err(|cause| {
+                let _ = std::fs::remove_file(&beside);
+                failed(cause)
+            })
     }
 }
 
@@ -131,6 +151,22 @@ mod tests {
             crlf,
             bom,
         }
+    }
+
+    #[test]
+    fn a_large_save_preserves_doubled_quotes_across_buffer_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.csv");
+        let original = "\u{feff}id;note\r\n1;example\r\n";
+        std::fs::write(&path, original).unwrap();
+        let (mut sheets, file) = crate::sheet::load_with_format(&path).unwrap();
+        let sheet = &mut sheets[0];
+        sheet.rows[1][1] = "é;\"a\"\n".repeat(20_000);
+        file.unwrap().save(&sheet.rows, sheet.origin).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.starts_with("\u{feff}id;note\r\n1;\"é;\"\"a\"\"\n"));
+        assert!(saved.ends_with("\"\r\n"));
+        assert_eq!(crate::sheet::load(&path).unwrap()[0].rows, sheet.rows);
     }
 
     #[test]
