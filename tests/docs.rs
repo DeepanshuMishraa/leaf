@@ -9,6 +9,7 @@ fn leaf(home: &std::path::Path) -> Command {
     command
         .current_dir(home)
         .env("HOME", home)
+        .env("NO_PROXY", "127.0.0.1,localhost")
         .env("XDG_DATA_HOME", home.join("data"))
         .env("XDG_CONFIG_HOME", home.join("config"));
     for name in ["REX_SESSION", "REX_BLOCK", "HERDR_ENV", "TMUX", "TMUX_PANE"] {
@@ -36,14 +37,15 @@ fn docs_is_discoverable_and_a_missing_name_or_non_web_url_is_not_a_file() {
     }
 }
 
-#[test]
-fn a_redirected_manual_searches_its_navigation_and_keeps_the_destination_fragment() {
-    let home = tempfile::tempdir().unwrap();
+fn manual(
+    requests: usize,
+    respond: fn(&str) -> (&'static str, &'static str, &'static str),
+) -> (String, std::thread::JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
         let mut paths = Vec::new();
-        for _ in 0..3 {
+        for _ in 0..requests {
             let (mut stream, _) = listener.accept().unwrap();
             let mut input = BufReader::new(&stream);
             let mut line = String::new();
@@ -55,23 +57,30 @@ fn a_redirected_manual_searches_its_navigation_and_keeps_the_destination_fragmen
                     break;
                 }
             }
-            let (status, headers, body) = match paths.last().unwrap().as_str() {
-                "/manual" => ("302 Found", "Location: /help/intro\r\n", ""),
-                "/help/intro" => (
-                    "200 OK",
-                    "Content-Type: text/html\r\n",
-                    "<nav><a href='guide.md#bindings'>Key bindings</a></nav><main><p>Intro</p></main>",
-                ),
-                "/help/guide.md" => (
-                    "200 OK",
-                    "Content-Type: text/markdown\r\n",
-                    "# Guide\n\n## Bindings\n\nUse a map.",
-                ),
-                _ => ("404 Not Found", "", ""),
-            };
+            let (status, headers, body) = respond(paths.last().unwrap());
             write!(stream, "HTTP/1.1 {status}\r\n{headers}Connection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
         }
         paths
+    });
+    (origin, server)
+}
+
+#[test]
+fn a_redirected_manual_searches_its_navigation_and_keeps_the_destination_fragment() {
+    let home = tempfile::tempdir().unwrap();
+    let (origin, server) = manual(3, |path| match path {
+        "/manual" => ("302 Found", "Location: /help/intro\r\n", ""),
+        "/help/intro" => (
+            "200 OK",
+            "Content-Type: text/html\r\n",
+            "<nav><a href='guide.md#bindings'>Key bindings</a></nav><main><p>Intro</p></main>",
+        ),
+        "/help/guide.md" => (
+            "200 OK",
+            "Content-Type: text/markdown\r\n",
+            "# Guide\n\n## Bindings\n\nUse a map.",
+        ),
+        _ => ("404 Not Found", "", ""),
     });
     let output = leaf(home.path())
         .args(["docs", &format!("{origin}/manual"), "key", "bindings"])
@@ -89,6 +98,53 @@ fn a_redirected_manual_searches_its_navigation_and_keeps_the_destination_fragmen
     assert_eq!(
         server.join().unwrap(),
         ["/manual", "/help/intro", "/help/guide.md"]
+    );
+}
+
+#[test]
+fn each_redirect_can_replace_clear_or_inherit_the_section() {
+    let home = tempfile::tempdir().unwrap();
+    let (origin, server) = manual(7, |path| match path {
+        "/start" => ("302 Found", "Location: /docs/intro#install\r\n", ""),
+        "/docs/intro" => ("307 Temporary Redirect", "Location: guide\r\n", ""),
+        "/clear" => ("301 Moved Permanently", "Location: /docs/guide#\r\n", ""),
+        "/docs/guide" => (
+            "200 OK",
+            "Content-Type: text/markdown\r\n",
+            "# Guide\n\n## Install",
+        ),
+        _ => ("404 Not Found", "", ""),
+    });
+    for (path, fragment) in [
+        ("/start#old", "#install"),
+        ("/docs/intro#original", "#original"),
+        ("/clear#old", "#"),
+    ] {
+        let output = leaf(home.path())
+            .args(["docs", &format!("{origin}{path}")])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            format!("{origin}/docs/guide{fragment}")
+        );
+    }
+    assert_eq!(
+        server.join().unwrap(),
+        [
+            "/start",
+            "/docs/intro",
+            "/docs/guide",
+            "/docs/intro",
+            "/docs/guide",
+            "/clear",
+            "/docs/guide"
+        ]
     );
 }
 

@@ -35,7 +35,7 @@ use crate::art;
 use crate::article;
 use crate::config::KeysConfig;
 use crate::doc::{Doc, ImageRef, WATCH_TICK, Watch};
-use crate::docindex::Target;
+use crate::docindex::{HeadingSlugs, Target};
 use crate::docs::{self, Guide, Jump};
 use crate::edge;
 use crate::find::Query;
@@ -808,6 +808,7 @@ impl Default for ViewerOptions {
 pub struct App {
     doc: Doc,
     options: ViewerOptions,
+    link_urls: render::LinkUrls,
     picker: Picker,
     reader_font: Option<String>,
     font_notice: Option<String>,
@@ -1029,6 +1030,13 @@ impl App {
             outline_columns: options.outline_width,
             beside: 0,
             doc,
+            link_urls: if options.docs.is_some() {
+                render::LinkUrls::LabelsOnly
+            } else if options.hide_link_urls {
+                render::LinkUrls::Hide
+            } else {
+                render::LinkUrls::Show
+            },
             options,
             picker,
             reader_font: None,
@@ -1285,13 +1293,6 @@ impl App {
         text: translate::PageText,
         source_images: Option<HashSet<String>>,
     ) -> PageLayout {
-        let link_urls = if self.options.docs.is_some() {
-            render::LinkUrls::LabelsOnly
-        } else if self.options.hide_link_urls {
-            render::LinkUrls::Hide
-        } else {
-            render::LinkUrls::Show
-        };
         let family = if self.image_controls() {
             None
         } else {
@@ -1319,7 +1320,7 @@ impl App {
             cell,
             &sizes,
             self.markdown_colors(),
-            link_urls,
+            self.link_urls,
             family,
             self.options.max_image_rows,
         ));
@@ -4581,8 +4582,14 @@ impl App {
     fn jump_to_topic(&mut self, jump: Jump) {
         match jump {
             Jump::Markdown(byte) => {
-                if let Some(&(offset, _)) = self
-                    .laid(0)
+                let laid = self.laid(0);
+                if let Some((_, index)) = laid
+                    .markdown_headings
+                    .iter()
+                    .find(|(span, _)| span.contains(&byte))
+                {
+                    self.show_heading(*index);
+                } else if let Some(&(offset, _)) = laid
                     .markdown_blocks
                     .iter()
                     .min_by_key(|(_, start)| start.abs_diff(byte))
@@ -4599,18 +4606,13 @@ impl App {
                     self.go_to_page(number.saturating_sub(1).min(self.last()), false);
                     return;
                 }
-                let slug = |text: &str| {
-                    text.to_lowercase()
-                        .chars()
-                        .filter(|c| c.is_alphanumeric())
-                        .collect::<String>()
-                };
-                let wanted = slug(&tag);
+                let wanted = HeadingSlugs::slug(&tag);
+                let mut slugs = HeadingSlugs::default();
                 if let Some(heading) = self
                     .laid(self.current)
                     .headings
                     .iter()
-                    .find(|h| slug(&h.title) == wanted)
+                    .find(|h| slugs.next(&h.title) == wanted)
                 {
                     self.show_heading(heading.index);
                 } else {
@@ -9741,6 +9743,109 @@ mod tests {
         let mut s = Screen::new(book(&["Alpha text"]), 120, 30, ViewerOptions::default());
         let frame = s.press(KeyCode::Char('@'));
         assert!(frame.contains("select some text, then ask"), "{frame}");
+    }
+
+    fn docs_screen(page: docs::Page) -> Screen {
+        Screen::new(
+            page.doc,
+            84,
+            14,
+            ViewerOptions {
+                docs: Some(page.guide),
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn protocol_relative_and_foreign_base_links_open_in_the_browser() {
+        let mut s = docs_screen(docs::fixture(
+            "https://example.org/guide/",
+            article::Content::Html(
+                r#"<base href="https://cdn.example.org/v2/"><main>
+                <p><a href="//other.example/help">Help</a> or <a href="next.html">Next</a></p>
+                </main>"#
+                    .into(),
+            ),
+        ));
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let log = opened.clone();
+        s.app.open_url = Box::new(move |url| {
+            log.borrow_mut().push(url.to_owned());
+            Ok(())
+        });
+        click_text(&mut s, "Help");
+        click_text(&mut s, "Next");
+        assert_eq!(
+            *opened.borrow(),
+            [
+                "https://other.example/help",
+                "https://cdn.example.org/v2/next.html"
+            ]
+        );
+        assert!(s.app.pending_docs.is_none());
+    }
+
+    #[test]
+    fn docs_jump_to_a_large_heading_even_when_it_has_no_selectable_text() {
+        let html = format!(
+            "<main><p>Before</p><h1 id='hi'>Hi</h1>{}</main>",
+            "<p>After</p>".repeat(25)
+        );
+        let mut s = docs_screen(docs::fixture(
+            "https://example.org/#hi",
+            article::Content::Html(html),
+        ));
+        let laid = s.app.laid(0);
+        assert_eq!(laid.big_headings.len(), 1);
+        assert_eq!(s.app.offset, s.app.prefix(0) + laid.headings[0].row);
+    }
+
+    #[test]
+    fn docs_jump_to_the_exact_markdown_heading_including_repeated_titles() {
+        let text = format!(
+            "## foo-bar\n\nFirst\n\n## foo_bar\n\nSecond\n\n## Setup\n\nThird\n\n## Setup\n\nFourth\n\n{}",
+            "Later\n\n".repeat(20)
+        );
+        for (tag, expected) in [("foo_bar", "Second"), ("setup-1", "Fourth")] {
+            let mut s = docs_screen(docs::fixture(
+                &format!("https://example.org/guide.md#{tag}"),
+                article::Content::Markdown(text.clone()),
+            ));
+            let frame = s.draw();
+            assert_eq!(
+                frame
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .nth(1),
+                Some(expected),
+                "{frame}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_docs_reflow_after_handing_off_the_guide_keeps_the_old_text_offsets() {
+        let mut s = docs_screen(docs::fixture(
+            "https://example.org/guide",
+            article::Content::Markdown(format!(
+                "Read [this](other.html).\n\n{}",
+                "More text.\n\n".repeat(30)
+            )),
+        ));
+        s.press(KeyCode::PageDown);
+        let before = s.app.laid(0);
+        let anchor = s.app.top_anchor();
+        let _guide = s.app.options.docs.take();
+        s.app
+            .fetched_tx
+            .send(("image".into(), Some(RgbaImage::new(1, 1))))
+            .unwrap();
+        assert!(s.app.receive_layout_updates());
+        s.draw();
+        assert_eq!(s.app.laid(0).text, before.text);
+        assert_eq!(s.app.top_anchor(), anchor);
     }
 
     #[test]

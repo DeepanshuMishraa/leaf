@@ -1,7 +1,7 @@
 //! `leaf docs`: open a publisher's manual in the reader. The topic index
 //! stays with the reader as it moves between pages of the same manual.
 
-use std::io::{self, IsTerminal};
+use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -12,7 +12,7 @@ use url::Url;
 
 use crate::article::{self, Content};
 use crate::doc::Doc;
-use crate::docindex::{self, Entry, Index, LookupFailed, Target, clean, web_url};
+use crate::docindex::{self, Entry, Index, LookupFailed, Target, clean};
 use crate::host::Host;
 use crate::popover::{self, Edit};
 use crate::textbox::TextBox;
@@ -33,7 +33,7 @@ pub enum DocsFailed {
     #[error(transparent)]
     Read(#[from] article::ArticleFailed),
     #[error(
-        "The documentation picker could not read the terminal ({0}). Run `leaf docs` in a terminal."
+        "The documentation picker could not read the terminal ({0}). Try `leaf docs neovim` in a terminal."
     )]
     Terminal(#[from] io::Error),
 }
@@ -50,24 +50,57 @@ pub fn command(args: &[String]) -> ExitCode {
     };
     let interactive = io::stdout().is_terminal() && io::stdin().is_terminal();
     let query = if split && words.is_empty() && interactive {
-        eprintln!("Open docs. Try `neovim keymaps`, `axum http handler` or a documentation URL.");
-        eprint!("Name and topic or URL (enter to cancel): ");
-        let mut line = String::new();
-        if let Err(error) = io::stdin().read_line(&mut line) {
-            eprintln!("leaf: {}", DocsFailed::Terminal(error));
-            return ExitCode::FAILURE;
-        }
-        if line.trim().is_empty() {
-            return ExitCode::SUCCESS;
-        }
-        line.trim().to_owned()
+        prompt_query(io::stdin().lock(), io::stderr().lock())
     } else {
-        words.join(" ")
+        Ok(Some(words.join(" ")))
     };
-    if query.trim().is_empty()
-        || query.trim_start().starts_with('-')
-        || query.chars().any(char::is_control)
-    {
+    let code = match query {
+        Ok(Some(query)) => open_query(query, here, interactive),
+        Ok(None) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("leaf: {error}");
+            ExitCode::FAILURE
+        }
+    };
+    if split && code != ExitCode::SUCCESS && interactive {
+        eprintln!("Press enter to close this pane.");
+        let _ = io::stdin().read_line(&mut String::new());
+    }
+    code
+}
+
+fn valid_query(query: &str) -> bool {
+    !query.trim().is_empty()
+        && !query.trim_start().starts_with('-')
+        && !query.chars().any(char::is_control)
+}
+
+fn prompt_query(
+    mut input: impl BufRead,
+    mut out: impl Write,
+) -> Result<Option<String>, DocsFailed> {
+    writeln!(
+        out,
+        "Open docs. Try `neovim keymaps`, `axum http handler` or a documentation URL."
+    )?;
+    loop {
+        write!(out, "Name and topic or URL (enter to cancel): ")?;
+        out.flush()?;
+        let mut line = String::new();
+        input.read_line(&mut line)?;
+        let query = line.trim();
+        if query.is_empty() {
+            return Ok(None);
+        }
+        if valid_query(query) {
+            return Ok(Some(query.to_owned()));
+        }
+        writeln!(out, "leaf: {}", LookupFailed::Invalid)?;
+    }
+}
+
+fn open_query(query: String, here: bool, interactive: bool) -> ExitCode {
+    if !valid_query(&query) {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     }
@@ -94,7 +127,7 @@ pub fn command(args: &[String]) -> ExitCode {
     if interactive {
         eprint!("\r\x1b[K");
     }
-    let code = match result {
+    match result {
         Ok(None) => ExitCode::SUCCESS,
         Ok(Some(page)) if interactive => crate::open_docs(page),
         Ok(Some(page)) => {
@@ -105,12 +138,7 @@ pub fn command(args: &[String]) -> ExitCode {
             eprintln!("leaf: {error}");
             ExitCode::FAILURE
         }
-    };
-    if split && code != ExitCode::SUCCESS && interactive {
-        eprintln!("Press enter to close this pane.");
-        let _ = io::stdin().read_line(&mut String::new());
     }
-    code
 }
 
 fn pick<'a>(
@@ -196,7 +224,7 @@ fn lookup(query: &str, interactive: bool) -> Result<Option<Page>, DocsFailed> {
     let mut index = Index::default();
     let mut provider = Some(source.target.clone());
     let mut landing = None;
-    if matches!(source.target, Target::Web(_)) {
+    if !matches!(source.target, Target::Manual { .. }) {
         let mut page = Fetched::load(&source.target)?;
         index.extend(std::mem::take(&mut page.links));
         provider = (!matches!(page.content, Body::File(Content::Pdf(_))))
@@ -344,11 +372,14 @@ impl Fetched {
         Self::prepare(link, page)
     }
 
-    fn prepare(link: Url, page: article::Download) -> Result<Self, DocsFailed> {
+    fn prepare(mut link: Url, page: article::Download) -> Result<Self, DocsFailed> {
         let base = page.url;
         let url = if link.host_str() == Some("github.com")
             && base.host_str() == Some("raw.githubusercontent.com")
         {
+            if base.fragment().is_some() {
+                link.set_fragment(base.fragment());
+            }
             link
         } else {
             base.clone()
@@ -361,7 +392,7 @@ impl Fetched {
         let mut links = Vec::new();
         let content = match page.content {
             Content::Html(html) => {
-                let doc = Document::from(html);
+                let doc = docindex::html_page(html, &base);
                 links = docindex::html_links(&doc, &base);
                 let (title, markdown, offset) = from_html(&doc, &base, tag.as_deref())?;
                 if let Some(byte) = offset {
@@ -370,7 +401,7 @@ impl Fetched {
                 Body::Html { title, markdown }
             }
             Content::Markdown(text) => {
-                links = docindex::markdown_links(&text, &base);
+                links = docindex::markdown_links(&text, &base, &url);
                 Body::File(Content::Markdown(text))
             }
             pdf => Body::File(pdf),
@@ -491,14 +522,6 @@ fn from_html(
     body.select("pre, code").strip_elements(&["a"]);
     body.select("h1.Sh").rename("h2");
     body.select("pre.rust > code").add_class("language-rust");
-    for img in body.select("img[src]").iter() {
-        if let Some(src) = img.attr("src")
-            && let Ok(url) = base.join(&src)
-            && web_url(url.as_str()).is_some()
-        {
-            img.set_attr("src", url.as_str());
-        }
-    }
     let mut markdown = crate::html::to_markdown(&body.html()).ok_or_else(|| {
         article::ArticleFailed::NotReadable {
             url: base.to_string(),
@@ -523,6 +546,85 @@ pub fn fixture(address: &str, content: Content) -> Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pane_prompt_accepts_a_query_and_cancels_on_blank_input_or_eof() {
+        for query in [
+            "neovim",
+            "axum http handler",
+            "https://example.org/?x=1#usage",
+        ] {
+            let input = format!("  {query}  \r\n");
+            assert_eq!(
+                prompt_query(input.as_bytes(), io::sink())
+                    .unwrap()
+                    .as_deref(),
+                Some(query)
+            );
+        }
+        for input in ["", "  \n"] {
+            assert!(
+                prompt_query(input.as_bytes(), io::sink())
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn the_pane_prompt_explains_invalid_input_before_asking_again() {
+        let mut out = Vec::new();
+        let query = prompt_query(&b"-h\nneovim keymaps\n"[..], &mut out).unwrap();
+        assert_eq!(query.as_deref(), Some("neovim keymaps"));
+        let output = String::from_utf8(out).unwrap();
+        let (before, after) = output.split_once("leaf: Give a project name").unwrap();
+        assert!(before.contains("enter to cancel") && after.contains("enter to cancel"));
+    }
+
+    #[test]
+    fn the_pane_prompt_reports_a_read_error_instead_of_cancelling() {
+        let error = prompt_query(&b"\xff\n"[..], io::sink()).unwrap_err();
+        assert!(matches!(error, DocsFailed::Terminal(e) if e.kind() == io::ErrorKind::InvalidData));
+    }
+
+    #[test]
+    fn html_uses_the_first_web_base_but_keeps_sections_on_the_source_page() {
+        let page = fixture(
+            "https://example.org/guide/index.html#intro",
+            Content::Html(
+                r##"<base href="file:///tmp/"><base href="../v2/"><base href="/unused/">
+            <main><h2 id="intro">Intro</h2><a href="next.html">Next</a>
+            <a href="#setup">Setup</a><img src="icon.png">
+            <a href="//other.example/help">External</a></main>"##
+                    .into(),
+            ),
+        );
+        let guide = page.guide;
+        assert_eq!(
+            guide.url.as_str(),
+            "https://example.org/guide/index.html#intro"
+        );
+        let text = page.doc.source.page(0);
+        assert!(text.contains("https://example.org/v2/icon.png"), "{text}");
+        assert!(text.contains("https://other.example/help"), "{text}");
+        assert!(guide.index.search("External").is_empty());
+        assert_eq!(
+            guide.index.search("Next")[0]
+                .target
+                .resolve()
+                .unwrap()
+                .path(),
+            "/v2/next.html"
+        );
+        assert_eq!(
+            guide.index.search("Setup")[0]
+                .target
+                .resolve()
+                .unwrap()
+                .as_str(),
+            "https://example.org/guide/index.html#setup"
+        );
+    }
 
     #[test]
     fn help_tags_jump_to_the_heading_and_navigation_is_searchable_but_not_read_aloud() {
@@ -591,6 +693,10 @@ mod tests {
         let mut guide = Guide::new(link.clone(), Index::default(), None);
         page.open(&mut guide).unwrap();
         assert_eq!(guide.url, link);
+        assert_eq!(
+            guide.index.search("Install")[0].target.resolve().unwrap(),
+            link
+        );
         assert_eq!(
             guide.link("../next.md").unwrap().as_str(),
             "https://raw.githubusercontent.com/team/pkg/main/next.md"

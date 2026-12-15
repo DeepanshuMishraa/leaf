@@ -1,7 +1,7 @@
 //! Manuals and topics for `leaf docs`. Indexes point to a publisher's page.
 //! The reader downloads that page, not a search result or a copy of the text.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use dom_query::Document;
@@ -43,6 +43,7 @@ pub enum LookupFailed {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Target {
     Web(Url),
+    Readme(String),
     Manual {
         slug: String,
         mtime: u64,
@@ -69,6 +70,31 @@ impl Entry {
         Ok(Self::web(label, url))
     }
 
+    fn readme(label: &str, repo: &str) -> Option<Self> {
+        let (owner, name) = repo.split_once('/')?;
+        [owner, name]
+            .into_iter()
+            .all(|s| {
+                !matches!(s, "" | "." | "..")
+                    && s.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+            })
+            .then(|| Self {
+                label: clean(label),
+                target: Target::Readme(repo.to_owned()),
+            })
+    }
+
+    fn package(label: &str, url: Url) -> Self {
+        if url.host_str() == Some("github.com")
+            && let Some(entry) =
+                Self::readme(label, url.path().trim_matches('/').trim_end_matches(".git"))
+        {
+            return entry;
+        }
+        Self::web(label, url)
+    }
+
     pub fn direct_match(&self, query: &str) -> bool {
         self.label == query || self.label.to_lowercase() == query
     }
@@ -84,13 +110,8 @@ pub fn clean(text: &str) -> String {
         .collect()
 }
 
-pub fn web_url(address: &str) -> Option<Url> {
-    let url = Url::parse(address).ok()?;
-    (matches!(url.scheme(), "http" | "https")
-        && url.has_host()
-        && url.username().is_empty()
-        && url.password().is_none())
-    .then_some(url)
+fn web_url(address: &str) -> Option<Url> {
+    Url::parse(address).ok().filter(crate::article::is_web_url)
 }
 
 fn published(address: &str) -> Option<Url> {
@@ -208,29 +229,8 @@ fn catalog(data: &Value, words: &[&str]) -> (Vec<Entry>, usize) {
     }
 }
 
-fn readme(repo: &str) -> Option<Url> {
-    let (owner, name) = repo.split_once('/')?;
-    if ![owner, name].into_iter().all(|s| {
-        !s.is_empty()
-            && s != "."
-            && s != ".."
-            && s.chars()
-                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
-    }) {
-        return None;
-    }
-    published(&format!("https://github.com/{repo}/blob/HEAD/README.md"))
-}
-
 fn package_link(address: &str) -> Option<Url> {
-    let url = published(address.strip_prefix("git+").unwrap_or(address))?;
-    if url.host_str() == Some("github.com") {
-        let repo = url.path().trim_matches('/').trim_end_matches(".git");
-        if let Some(link) = readme(repo) {
-            return Some(link);
-        }
-    }
-    Some(url)
+    published(address.strip_prefix("git+").unwrap_or(address))
 }
 
 fn package(data: &Value, name: &str) -> Option<Entry> {
@@ -244,7 +244,7 @@ fn package(data: &Value, name: &str) -> Option<Entry> {
             .and_then(package_link)
             .filter(|url| url.host_str() != Some("docs.rs"))
             .or_else(|| published(&format!("https://docs.rs/{id}/latest/")))?;
-        return Some(Entry::web(&format!("{id} · Rust"), url));
+        return Some(Entry::package(&format!("{id} · Rust"), url));
     }
     if let Some(info) = data.get("info") {
         let name = info["name"].as_str().filter(|n| key(n) == key(name))?;
@@ -255,7 +255,7 @@ fn package(data: &Value, name: &str) -> Option<Entry> {
                 let (_, address) = links.iter().find(|(k, _)| k.eq_ignore_ascii_case(label))?;
                 package_link(address.as_str()?)
             })?;
-        return Some(Entry::web(&format!("{name} · Python"), url));
+        return Some(Entry::package(&format!("{name} · Python"), url));
     }
     if data["deprecated"].is_string() {
         return None;
@@ -272,7 +272,7 @@ fn package(data: &Value, name: &str) -> Option<Entry> {
     .filter_map(Value::as_str)
     .filter_map(package_link)
     .find(|url| !matches!(url.host_str(), Some("www.npmjs.com" | "npmjs.com")))?;
-    Some(Entry::web(&format!("{name} · npm"), url))
+    Some(Entry::package(&format!("{name} · npm"), url))
 }
 
 fn command_manual(name: &str) -> Option<Entry> {
@@ -334,7 +334,7 @@ fn repositories(name: &str) -> Vec<Entry> {
                 return None;
             }
             let repo = item["full_name"].as_str()?;
-            Some(Entry::web(repo, readme(repo)?))
+            Entry::readme(repo, repo)
         })
         .take(3)
         .collect()
@@ -361,8 +361,8 @@ pub fn sources(query: &str) -> Result<(Vec<Entry>, String), LookupFailed> {
         return Ok((fixed, topic));
     }
     if first.contains('/') && !first.starts_with('@') {
-        let url = readme(first).ok_or(LookupFailed::Invalid)?;
-        return Ok((vec![Entry::web(first, url)], topic));
+        let entry = Entry::readme(first, first).ok_or(LookupFailed::Invalid)?;
+        return Ok((vec![entry], topic));
     }
     let valid = |s: &str| {
         !s.is_empty()
@@ -421,8 +421,34 @@ fn original(html: &str, fragment: Option<&str>) -> Option<Url> {
 
 impl Target {
     pub fn resolve(&self) -> Result<Url, LookupFailed> {
+        self.resolve_with(get)
+    }
+
+    fn resolve_with(
+        &self,
+        fetch: impl FnOnce(&str) -> Result<String, LookupFailed>,
+    ) -> Result<Url, LookupFailed> {
         match self {
             Self::Web(url) => Ok(url.clone()),
+            Self::Readme(repo) => {
+                let metadata = fetch(&format!("https://api.github.com/repos/{repo}/readme"))
+                    .ok()
+                    .and_then(|body| serde_json::from_str::<Value>(&body).ok());
+                metadata
+                    .as_ref()
+                    .and_then(|data| published(data["html_url"].as_str()?))
+                    .filter(|url| {
+                        url.host_str() == Some("github.com")
+                            && url
+                                .path()
+                                .to_ascii_lowercase()
+                                .starts_with(&format!("/{}/blob/", repo.to_ascii_lowercase()))
+                    })
+                    .or_else(|| {
+                        published(&format!("https://github.com/{repo}/blob/HEAD/README.md"))
+                    })
+                    .ok_or(LookupFailed::Invalid)
+            }
             Self::Manual { slug, mtime, path } => {
                 let (page, tag) = path
                     .split_once('#')
@@ -430,7 +456,7 @@ impl Target {
                 let page = if page.is_empty() { "index" } else { page };
                 let suffix = if page.ends_with(".html") { "" } else { ".html" };
                 let address = format!("{MANUALS}/{slug}/{page}{suffix}?{mtime}");
-                original(&get(&address)?, tag).ok_or_else(|| LookupFailed::NoSource(slug.clone()))
+                original(&fetch(&address)?, tag).ok_or_else(|| LookupFailed::NoSource(slug.clone()))
             }
         }
     }
@@ -438,6 +464,7 @@ impl Target {
     pub fn detail(&self) -> String {
         match self {
             Self::Web(url) => url[url::Position::BeforeHost..].to_owned(),
+            Self::Readme(repo) => format!("github.com/{repo}"),
             Self::Manual { slug, path, .. } if path == "index" => slug.clone(),
             Self::Manual { path, .. } => path.clone(),
         }
@@ -477,6 +504,7 @@ impl Target {
     pub fn topics(&self) -> Result<Vec<Entry>, LookupFailed> {
         let root = match self {
             Self::Web(url) => url,
+            Self::Readme(_) => return Ok(Vec::new()),
             Self::Manual { slug, mtime, .. } => {
                 let data = json(&format!("{MANUALS}/{slug}/index.json?{mtime}"))?;
                 return Ok(data["entries"]
@@ -505,11 +533,8 @@ impl Target {
             let parts: Vec<_> = root.path().trim_start_matches('/').split('/').collect();
             if parts.len() >= 3 {
                 let url = format!("https://docs.rs/{}/all.html", parts[..3].join("/"));
-                let doc = Document::from(get(&url)?);
-                return Ok(html_links(
-                    &doc,
-                    &web_url(&url).ok_or(LookupFailed::Invalid)?,
-                ));
+                let page = web_url(&url).ok_or(LookupFailed::Invalid)?;
+                return Ok(html_links(&html_page(get(&url)?, &page), &page));
             }
         }
         if matches!(
@@ -520,7 +545,7 @@ impl Target {
         }
         let index = root.join("/llms.txt").map_err(|_| LookupFailed::Invalid)?;
         if let Ok(text) = get(index.as_str()) {
-            let entries = markdown_links(&text, &index);
+            let entries = markdown_links(&text, &index, &index);
             if !entries.is_empty() {
                 return Ok(entries);
             }
@@ -594,10 +619,8 @@ pub fn same_site(base: &Url, href: &str) -> Option<Url> {
     let url = base.join(href).ok()?;
     if href.is_empty()
         || href == "#"
-        || !matches!(url.scheme(), "http" | "https")
+        || !crate::article::is_web_url(&url)
         || url.origin() != base.origin()
-        || !url.username().is_empty()
-        || url.password().is_some()
     {
         return None;
     }
@@ -621,6 +644,29 @@ pub fn related(base: &Url, href: &str) -> Option<Url> {
         return None;
     }
     Some(url)
+}
+
+pub fn html_page(html: String, page: &Url) -> Document {
+    let doc = Document::from(html);
+    let base = doc.select("base[href]").iter().find_map(|node| {
+        page.join(&node.attr("href")?)
+            .ok()
+            .filter(crate::article::is_web_url)
+    });
+    let base = base.as_ref().unwrap_or(page);
+    for (selector, attr) in [("a[href]", "href"), ("img[src]", "src")] {
+        for node in doc.select(selector).iter() {
+            if let Some(href) = node.attr(attr)
+                && !href.trim().is_empty()
+                && !href.trim_start().starts_with('#')
+                && let Ok(url) = base.join(&href)
+                && crate::article::is_web_url(&url)
+            {
+                node.set_attr(attr, url.as_str());
+            }
+        }
+    }
+    doc
 }
 
 pub fn html_links(doc: &Document, base: &Url) -> Vec<Entry> {
@@ -651,11 +697,38 @@ pub fn html_links(doc: &Document, base: &Url) -> Vec<Entry> {
     links
 }
 
-pub fn markdown_links(text: &str, base: &Url) -> Vec<Entry> {
+#[derive(Default)]
+pub struct HeadingSlugs(HashMap<String, usize>);
+
+impl HeadingSlugs {
+    pub fn slug(text: &str) -> String {
+        text.trim()
+            .to_lowercase()
+            .chars()
+            .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+            .map(|c| if c == ' ' { '-' } else { c })
+            .collect()
+    }
+
+    pub fn next(&mut self, title: &str) -> String {
+        let base = Self::slug(title);
+        let mut tag = base.clone();
+        while self.0.contains_key(&tag) {
+            let suffix = self.0.entry(base.clone()).or_default();
+            *suffix += 1;
+            tag = format!("{base}-{suffix}");
+        }
+        self.0.insert(tag.clone(), 0);
+        tag
+    }
+}
+
+pub fn markdown_links(text: &str, base: &Url, source: &Url) -> Vec<Entry> {
     let mut entries = Vec::new();
     let mut label = String::new();
     let mut target = None;
     let mut heading = None;
+    let mut slugs = HeadingSlugs::default();
     for event in Parser::new(text) {
         if entries.len() == LIMIT {
             break;
@@ -665,7 +738,12 @@ pub fn markdown_links(text: &str, base: &Url) -> Vec<Entry> {
                 heading = Some(String::new());
             }
             Event::Start(Tag::Link { dest_url, .. }) => {
-                target = related(base, &dest_url);
+                let page = if dest_url.starts_with('#') {
+                    source
+                } else {
+                    base
+                };
+                target = related(page, &dest_url);
                 label.clear();
             }
             Event::Text(part) | Event::Code(part) => {
@@ -683,13 +761,8 @@ pub fn markdown_links(text: &str, base: &Url) -> Vec<Entry> {
             }
             Event::End(TagEnd::Heading(_)) => {
                 if let Some(title) = heading.take() {
-                    let tag: String = title
-                        .to_lowercase()
-                        .chars()
-                        .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
-                        .collect();
-                    let mut url = base.clone();
-                    url.set_fragment(Some(&tag.replace(' ', "-")));
+                    let mut url = source.clone();
+                    url.set_fragment(Some(&slugs.next(&title)));
                     entries.push(Entry::web(&title, url));
                 }
             }
@@ -884,7 +957,14 @@ mod tests {
             ),
         ] {
             let entry = package(&data, name).unwrap();
-            assert_eq!(entry.target.resolve().unwrap().as_str(), expected);
+            let url = entry
+                .target
+                .resolve_with(|api| {
+                    assert_eq!(api, "https://api.github.com/repos/team/ui/readme");
+                    Err(LookupFailed::Missing("team/ui".into()))
+                })
+                .unwrap();
+            assert_eq!(url.as_str(), expected);
         }
         for home in [
             "javascript:alert(1)",
@@ -892,6 +972,32 @@ mod tests {
             "http://localhost/",
         ] {
             assert!(package(&json!({"name":"test", "homepage":home}), "test").is_none());
+        }
+    }
+
+    #[test]
+    fn repository_and_package_lookups_use_github_readme_case_and_path() {
+        let (entries, _) = sources("chalk/chalk").unwrap();
+        let from_package = package(
+            &json!({"name":"chalk", "homepage":"https://github.com/chalk/chalk#readme"}),
+            "chalk",
+        )
+        .unwrap();
+        assert_eq!(entries[0].target, from_package.target);
+        for path in ["readme.md", "README.md", "docs/Readme.md"] {
+            let published = format!("https://github.com/chalk/chalk/blob/main/{path}");
+            let url = from_package
+                .target
+                .resolve_with(|api| {
+                    assert_eq!(api, "https://api.github.com/repos/chalk/chalk/readme");
+                    Ok(json!({"path":path, "html_url":published}).to_string())
+                })
+                .unwrap();
+            assert_eq!(url.as_str(), published);
+            assert_eq!(
+                crate::article::raw_markdown_url(url.as_str()),
+                format!("https://raw.githubusercontent.com/chalk/chalk/main/{path}")
+            );
         }
     }
 
@@ -1014,10 +1120,28 @@ mod tests {
     }
 
     #[test]
+    fn repeated_markdown_headings_are_separate_choices_even_if_a_suffix_is_taken() {
+        let mut index = Index::default();
+        let page = url("https://example.org/doc.md");
+        index.extend(markdown_links(
+            "# Setup\n\n# Setup-1\n\n# Setup\n\n# Setup",
+            &page,
+            &page,
+        ));
+        let tags: Vec<_> = index
+            .choices("Setup")
+            .iter()
+            .map(|e| e.target.resolve().unwrap().fragment().unwrap().to_owned())
+            .collect();
+        assert_eq!(tags, ["setup", "setup-2", "setup-3"]);
+    }
+
+    #[test]
     fn site_indexes_resolve_relative_links_without_sending_the_reader_elsewhere() {
         let base = url("https://example.org/docs/");
         let links = markdown_links(
             "- [Use `Widgets`](widgets.md)\n- [Other](//elsewhere.org)",
+            &base,
             &base,
         );
         assert_eq!(links.len(), 1);
