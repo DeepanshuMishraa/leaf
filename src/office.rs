@@ -113,7 +113,7 @@ pub fn picture_size(bytes: &[u8]) -> Option<(u32, u32)> {
 
 /// A picture's pixels, scaled down to at most `width` pixels wide.
 pub fn picture_pixels(bytes: &[u8], width: u32) -> Option<image::RgbaImage> {
-    Some(crate::prmedia::fit_width(
+    Some(crate::scale::fit_width(
         crate::prmedia::decode(bytes)?,
         width,
     ))

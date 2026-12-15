@@ -13,7 +13,7 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
-use image::{Rgba, RgbaImage};
+use image::{GenericImageView, Rgba, RgbaImage};
 use ratatui::layout::Rect;
 use ratatui_image::picker::{Picker, ProtocolType};
 use regex::{Captures, Regex};
@@ -699,7 +699,7 @@ impl Gallery {
             let rows = u32::from(figure.rows.max(1));
             let y0 = h * u32::from(from) / rows;
             let y1 = (h * u32::from(to) / rows).max(y0 + 1).min(h);
-            let slice = image::imageops::crop_imm(pixels, 0, y0, w, y1 - y0).to_image();
+            let slice = image::imageops::crop_imm(pixels, 0, y0, w, y1 - y0);
             // Placements never scale up, so the slice is sized to fill its cells first.
             let (cw, ch) = (f32::from(self.cell.0), f32::from(self.cell.1));
             let (box_w, box_h) = (f32::from(figure.cols) * cw, f32::from(to - from) * ch);
@@ -708,16 +708,7 @@ impl Gallery {
                 ((slice.width() as f32 * scale) as u32).max(1),
                 ((slice.height() as f32 * scale) as u32).max(1),
             );
-            let slice = if fitted == slice.dimensions() {
-                slice
-            } else {
-                image::imageops::resize(
-                    &slice,
-                    fitted.0,
-                    fitted.1,
-                    image::imageops::FilterType::Triangle,
-                )
-            };
+            let slice = crate::scale::resize(&slice, fitted);
             let cells = |px: u32, cell: u16, max: u16| {
                 (px.div_ceil(u32::from(cell.max(1))) as u16).clamp(1, max)
             };
@@ -1075,20 +1066,6 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<RgbaImage> {
     let tree = svg(bytes)?;
     let size = tree.size();
     draw_svg(&tree, size.width().min(MAX_SVG_SIDE).ceil() as u32)
-}
-
-pub(crate) fn fit_width(pixels: RgbaImage, width: u32) -> RgbaImage {
-    let width = width.max(1);
-    if pixels.width() <= width {
-        return pixels;
-    }
-    let height = (pixels.height() as u64 * width as u64 / pixels.width() as u64).max(1) as u32;
-    image::imageops::resize(
-        &pixels,
-        width,
-        height,
-        image::imageops::FilterType::Triangle,
-    )
 }
 
 /// An SVG's drawing, or `None` when `bytes` aren't one.

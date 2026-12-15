@@ -113,6 +113,7 @@ mod render;
 mod review;
 mod rextheme;
 mod rst;
+mod scale;
 mod scheme;
 mod shape;
 mod sheet;

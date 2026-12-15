@@ -91,7 +91,7 @@ impl Source for Picture {
             Original::Vector(tree) => return crate::prmedia::draw_svg(&tree, width),
             Original::Raster(image) => image,
         };
-        Some(crate::prmedia::fit_width(pixels, width))
+        Some(crate::scale::fit_width(pixels, width))
     }
 }
 

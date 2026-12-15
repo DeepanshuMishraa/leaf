@@ -2704,16 +2704,7 @@ impl App {
                             ((slice.height() as f32 * scale) as u32).max(1),
                         )
                     };
-                    let slice = if fitted == (slice.width(), slice.height()) {
-                        slice.to_image()
-                    } else {
-                        image::imageops::resize(
-                            &*slice,
-                            fitted.0,
-                            fitted.1,
-                            image::imageops::FilterType::Triangle,
-                        )
-                    };
+                    let slice = crate::scale::resize(&slice, fitted);
                     let drawn = match &mut self.kitty {
                         Some(kitty) => {
                             let is_math = matches!(Doc::image_ref(&figure.href),
