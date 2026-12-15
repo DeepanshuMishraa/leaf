@@ -105,7 +105,9 @@ impl FileNotes {
         let Some(path) = diff.file(file).map(|f| f.path()) else {
             return false;
         };
-        self.viewed.get(path) == Some(&fingerprint(diff, file))
+        self.viewed
+            .get(path)
+            .is_some_and(|&saved| saved == fingerprint(diff, file))
     }
 
     /// Marks or unmarks file `file` as viewed; returns whether it now is.
