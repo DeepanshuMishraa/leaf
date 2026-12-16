@@ -17,7 +17,7 @@ mod kitty;
 #[cfg_attr(not(test), allow(dead_code))]
 #[path = "../../../extensions/builtin/models/model.rs"]
 mod model;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", all(test, target_os = "macos")))]
 #[path = "../../../extensions/builtin/models/modelrender.rs"]
 mod modelrender;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
