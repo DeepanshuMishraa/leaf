@@ -219,6 +219,7 @@ mod readerkeys;
 mod readertext;
 mod remote;
 mod render;
+mod resume;
 mod review;
 mod rextheme;
 #[path = "../extensions/builtin/reader/rst.rs"]
@@ -609,6 +610,7 @@ fn init() {
         unsafe { std::env::set_var("HOME", profile) };
     }
     memory::without_large_cache();
+    resume::init();
 }
 
 static HOST: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -630,6 +632,7 @@ pub fn provider(run: fn(&[String]) -> ExitCode) -> ExitCode {
         eprintln!("leaf: start this extension with the leaf command.");
         return ExitCode::from(2);
     }
+    let _resume = resume::start(&args, false);
     run(&args)
 }
 
@@ -711,6 +714,7 @@ pub fn launch(linked: Option<Dispatcher>) -> ExitCode {
     {
         let _ = links::prepare(false);
     }
+    let _resume = resume::start(&args, resumes(&args));
     let Some((command, rest)) = args.split_first() else {
         if std::io::stdout().is_terminal() {
             return pick_and_open(None);
@@ -822,6 +826,29 @@ pub fn launch(linked: Option<Dispatcher>) -> ExitCode {
         }
     }
 }
+/// Whether a terminal may start `leaf <args>` again after it restarts. Every
+/// command does by default, including community extensions; features opt
+/// their commands out in `Feature::resumes`. The commands here change
+/// settings or files, print and exit, or open somewhere else.
+fn resumes(args: &[String]) -> bool {
+    let Some((command, rest)) = args.split_first() else {
+        return true;
+    };
+    if let Some(feature) = builtin::command(command) {
+        return feature.resumes(args);
+    }
+    match command.as_str() {
+        "open" => !matches!(
+            rest.first().map(String::as_str),
+            Some("--beside" | "--list")
+        ),
+        "extension" => matches!(rest.first().map(String::as_str), Some("manage" | "run")),
+        "ui" | "config" | "rex" | "plugin" | "version" | "--version" | "-V" | "upgrade"
+        | "update" | "-h" | "--help" | "help" => false,
+        _ => true,
+    }
+}
+
 fn dispatch(feature: Feature, args: &[String]) -> ExitCode {
     dispatch_with(feature, args, builtin::linked(), Feature::require)
 }
@@ -845,6 +872,7 @@ fn dispatch_with(
         eprintln!("leaf: {why}");
         return ExitCode::FAILURE;
     }
+    resume::refine(args, feature.resumes(args));
     match linked {
         Some(run) if feature.linked() => run(feature, args),
         _ => match extstore::launch(feature, args) {
@@ -1162,6 +1190,31 @@ mod tests {
                 dispatch_with(Sim, &words(command), dispatcher, disabled),
                 ExitCode::FAILURE
             );
+        }
+    }
+
+    #[test]
+    fn reading_and_community_commands_resume_but_settings_and_upgrades_do_not() {
+        for line in [
+            "",
+            "notes.md",
+            "open notes.md",
+            "clock",
+            "extension manage",
+            "pr",
+        ] {
+            assert!(resumes(&words(line)), "{line:?}");
+        }
+        for line in [
+            "upgrade",
+            "config check",
+            "rex install",
+            "extension install clock",
+            "open --beside block",
+            "review",
+            "plan plan.md",
+        ] {
+            assert!(!resumes(&words(line)), "{line:?}");
         }
     }
 

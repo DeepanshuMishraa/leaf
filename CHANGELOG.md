@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Leaf panes come back after the Rex server restarts. Every view reports how to open it again with Program Resume (OSC 7577), including community commands, and quitting clears the report. `leaf review`, `leaf plan`, agent commands and commands that change something don't come back. `leaf rex install` adds Rex trust rules for the common commands (#190).
 - Installing a community extension adds a command and a Rex action, such as `leaf clock` and **Leaf: Clock**. Use `leaf open clock` for a file with the same name. `leaf open extensions` opens the manager (#188).
 - `leaf agent setup` installs the `leaf-extensions` skill. It shows coding agents how to write, test and submit a community command. `leaf agent skill leaf-extensions` prints it (#188).
 - `leaf extension manage` lets you search, disable and enable built-in tools. New installs include all supported tools by default. Set `LEAF_PROFILE=reader` for just the reader or `LEAF_PROFILE=custom` to start empty. You can remove separate tools without deleting your settings or documents (#187).

@@ -120,6 +120,7 @@ fn open_query(query: String, here: bool, interactive: bool) -> ExitCode {
             }
         }
     }
+    crate::resume::refine(&["docs".into(), "--here".into(), query.clone()], true);
     if interactive {
         eprint!("Looking up documentation…");
     }

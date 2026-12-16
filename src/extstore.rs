@@ -1604,6 +1604,7 @@ pub fn launch(feature: Feature, args: &[String]) -> Result<ExitCode, String> {
         command.args(args);
     }
     command.env("LEAF_HOST", crate::executable().map_err(|e| e.to_string())?);
+    crate::resume::pass_to(&mut command);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

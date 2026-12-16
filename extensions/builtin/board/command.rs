@@ -8,7 +8,15 @@ use std::process::ExitCode;
 pub fn board(args: &[String]) -> ExitCode {
     match &args[1..] {
         [] => match board::fresh_path(Path::new(".")) {
-            Ok(path) => board_command(&path),
+            Ok(path) => {
+                if let Some(path) = std::path::absolute(&path)
+                    .ok()
+                    .and_then(|path| path.to_str().map(str::to_owned))
+                {
+                    crate::resume::refine(&["board".into(), path], true);
+                }
+                board_command(&path)
+            }
             Err(e) => {
                 eprintln!("leaf: {e}");
                 ExitCode::FAILURE
