@@ -157,7 +157,7 @@ _leaf() {
           '(-y --yes)'{-y,--yes}'[write without asking]' \
           '(-n --dry-run)'{-n,--dry-run}'[show what would change without writing]'
       elif [[ $words[2] == skill ]]; then
-        _values 'skill' leaf leaf-plan leaf-review
+        _values 'skill' leaf leaf-plan leaf-review leaf-config leaf-sim leaf-design leaf-extensions
       fi
       ;;
     comments)

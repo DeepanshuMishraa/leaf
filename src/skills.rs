@@ -14,7 +14,7 @@ pub struct Skill {
     text: &'static str,
 }
 
-pub const SKILLS: [Skill; 6] = [
+pub const SKILLS: [Skill; 7] = [
     Skill {
         name: "leaf",
         text: include_str!("../skills/leaf/SKILL.md"),
@@ -38,6 +38,10 @@ pub const SKILLS: [Skill; 6] = [
     Skill {
         name: "leaf-design",
         text: include_str!("../skills/leaf-design/SKILL.md"),
+    },
+    Skill {
+        name: "leaf-extensions",
+        text: include_str!("../skills/leaf-extensions/SKILL.md"),
     },
 ];
 
@@ -271,6 +275,17 @@ mod tests {
             );
             assert!(skill.text.contains("\ndescription: "));
         }
+    }
+
+    #[test]
+    fn the_extension_skill_ships_a_valid_example_manifest() {
+        let guide = SKILLS.iter().find(|s| s.name == "leaf-extensions").unwrap();
+        let (_, example) = guide.text().split_once("```toml\n").unwrap();
+        let (text, _) = example.split_once("\n```").unwrap();
+        let manifest = crate::extmanifest::Manifest::parse(text).unwrap();
+        assert!(!crate::builtin::reserved(&manifest.id));
+        assert_eq!(manifest.id, "hello");
+        assert_eq!(manifest.resolve(None).unwrap()["name"], "world");
     }
 
     #[test]

@@ -4,6 +4,8 @@ An installed extension adds a command and a Rex action. For example, `hello` add
 
 The [Clock example](community/clock/) uses Python 3.9+ and the system time zone database. Check the interpreter it will use with `env PATH=/usr/bin:/bin python3 --version`. Clock isn't part of a default install. The [built-in extensions](builtin/) are different: they ship with Leaf, can open files and can use native views.
 
+Working with a coding agent? `leaf agent skill leaf-extensions` prints the [authoring guide](../skills/leaf-extensions/SKILL.md). `leaf agent setup` installs it with the other skills.
+
 ## Try a local command
 
 Create a folder named `hello` with these two files. `hello/extension.toml`:

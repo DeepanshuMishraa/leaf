@@ -93,6 +93,8 @@ leaf clock --timezone Asia/Kolkata
 
 If Leaf saves an install or removal but can't delete an old program, close any panes still using it and run `leaf extension cleanup`. This retries only pending deletions. It keeps the active and rollback copies.
 
+To build a command with a coding agent, run `leaf agent setup` to install the [leaf-extensions skill](skills/leaf-extensions/SKILL.md), or `leaf agent skill leaf-extensions` to print it. The skill walks through a working command, settings, local checks and a catalog submission.
+
 To contribute a command, see [Writing an extension](extensions/README.md). A pull request adds a folder under `extensions/community/`. Publication makes it discoverable, not preinstalled. A build without a catalog verification key still supports local folders and built-ins.
 
 ## Reading

@@ -411,7 +411,13 @@ fn tilde(path: &Path, home: &Path) -> String {
     }
 }
 
-const USAGE: &str = "Usage: leaf agent setup [--yes] [--dry-run] | skill <name>
+fn skill_names() -> String {
+    skills::SKILLS.map(|skill| skill.name).join(", ")
+}
+
+fn agent_usage() -> String {
+    format!(
+        "Usage: leaf agent setup [--yes] [--dry-run] | skill <name>
 
 Sets up the coding agents on this machine to hand you their plans and changes
 for review in leaf: Claude Code, Codex, Antigravity, Grok Build, Cursor, Pi
@@ -420,7 +426,10 @@ and OpenCode. Each gets the leaf skills, and a hook where it has one.
 setup      shows what will change, asks once, then does it
            (--yes doesn't ask, --dry-run only shows)
 skill      prints one skill to stdout, for agents that take a file:
-           leaf, leaf-plan, leaf-review, leaf-config, leaf-sim or leaf-design";
+           {}",
+        skill_names()
+    )
+}
 
 const HOOK_USAGE: &str = "Usage: leaf hook <agent>
 
@@ -432,18 +441,18 @@ Set the hooks up with `leaf agent setup`.";
 /// `leaf agent`.
 pub fn agent_command(args: &[String]) -> ExitCode {
     let Some((verb, rest)) = args.split_first() else {
-        eprintln!("{USAGE}");
+        eprintln!("{}", agent_usage());
         return ExitCode::from(2);
     };
     match verb.as_str() {
         "setup" => setup(rest),
         "skill" => skill(rest),
         "-h" | "--help" => {
-            println!("{USAGE}");
+            println!("{}", agent_usage());
             ExitCode::SUCCESS
         }
         _ => {
-            eprintln!("{USAGE}");
+            eprintln!("{}", agent_usage());
             ExitCode::from(2)
         }
     }
@@ -458,18 +467,15 @@ fn skill(args: &[String]) -> ExitCode {
                 ExitCode::SUCCESS
             }
             None => {
-                let names: Vec<&str> = skills::SKILLS.iter().map(|skill| skill.name).collect();
                 eprintln!(
                     "leaf: there's no skill called {name}. The skills are {}.",
-                    names.join(", ")
+                    skill_names()
                 );
                 ExitCode::from(2)
             }
         },
         _ => {
-            eprintln!(
-                "leaf: name the skill to print: leaf, leaf-plan, leaf-review, leaf-config, leaf-sim or leaf-design."
-            );
+            eprintln!("leaf: name the skill to print: {}.", skill_names());
             ExitCode::from(2)
         }
     }

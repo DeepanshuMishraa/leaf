@@ -18,7 +18,7 @@ def "nu-complete leaf font" [] {
 }
 
 def "nu-complete leaf skills" [] {
-  [leaf leaf-plan leaf-review]
+  [leaf leaf-plan leaf-review leaf-config leaf-sim leaf-design leaf-extensions]
 }
 
 def "nu-complete leaf extensions" [scope: string] {

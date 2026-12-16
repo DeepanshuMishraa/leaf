@@ -47,7 +47,7 @@ complete -c leaf -n __fish_use_subcommand -a agent -d 'Set up agents, skills and
 complete -c leaf -n '__leaf_command agent; and not __fish_seen_subcommand_from setup skill' -a 'setup skill' -d 'Agent setup'
 complete -c leaf -n '__leaf_command agent; and __fish_seen_subcommand_from setup' -l yes -s y -d 'Write without asking'
 complete -c leaf -n '__leaf_command agent; and __fish_seen_subcommand_from setup' -l dry-run -s n -d 'Show what would change without writing'
-complete -c leaf -n '__leaf_command agent; and __fish_seen_subcommand_from skill' -a 'leaf leaf-plan leaf-review' -d 'Skill'
+complete -c leaf -n '__leaf_command agent; and __fish_seen_subcommand_from skill' -a 'leaf leaf-plan leaf-review leaf-config leaf-sim leaf-design leaf-extensions' -d 'Skill'
 complete -c leaf -n __fish_use_subcommand -a browser -d 'Open Terminal Browser in this pane'
 complete -c leaf -n '__leaf_command browser' -l webkit -d 'Use the built-in WebKit browser on macOS'
 complete -c leaf -n '__leaf_command browser' -l overlay -d 'Float a WebKit window over the Rex pane instead'

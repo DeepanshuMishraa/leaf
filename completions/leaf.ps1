@@ -190,7 +190,7 @@ Register-ArgumentCompleter -Native -CommandName leaf -ScriptBlock {
                 [System.Management.Automation.CompletionResult]::new('--yes', '--yes', 'ParameterName', 'Write without asking')
                 [System.Management.Automation.CompletionResult]::new('--dry-run', '--dry-run', 'ParameterName', 'Show what would change without writing')
             } elseif ($rest[0] -eq 'skill' -and $rest.Count -eq 1) {
-                & $matching @('leaf', 'leaf-plan', 'leaf-review') | ForEach-Object { & $result $_ 'Skill' }
+                & $matching @('leaf', 'leaf-plan', 'leaf-review', 'leaf-config', 'leaf-sim', 'leaf-design', 'leaf-extensions') | ForEach-Object { & $result $_ 'Skill' }
             }
         }
         { $_ -in 'rex', 'plugin' } {
