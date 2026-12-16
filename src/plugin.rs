@@ -279,6 +279,21 @@ fn note_open_at(
     open: &str,
     reload: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
+    update_palette(config, open, false, reload)
+}
+
+pub(crate) fn notify_install(retry: bool) -> Result<(), String> {
+    update_palette(&config_path(), &crate::remote::state(), retry, || {
+        rex(&["config", "reload"])
+    })
+}
+
+fn update_palette(
+    config: &Path,
+    open: &str,
+    force_reload: bool,
+    reload: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
     let previous = match fs::read_to_string(config) {
         Ok(content) => content,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
@@ -300,7 +315,7 @@ fn note_open_at(
         Err(e) if e.kind() == ErrorKind::NotFound => false,
         Err(e) => return Err(format!("couldn't clear {}: {e}", pending.display())),
     };
-    if !changed && !retry {
+    if !changed && !retry && !force_reload {
         return Ok(());
     }
     if let Err(error) = reload() {
@@ -469,6 +484,21 @@ mod tests {
         assert!(retried);
         note_open_at(&config, state, || panic!("already reloaded")).unwrap();
         assert_eq!(fs::read_to_string(&config).unwrap(), edited);
+    }
+
+    #[test]
+    fn retrying_an_interrupted_install_reloads_even_if_the_palette_was_already_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("init.lua");
+        fs::write(&config, "-- leaf palette state: reader\n").unwrap();
+        let mut reloaded = false;
+        update_palette(&config, "reader", true, || {
+            reloaded = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(reloaded);
+        note_open_at(&config, "reader", || panic!("already reloaded")).unwrap();
     }
 
     #[test]

@@ -292,12 +292,66 @@ impl FileId {
 struct Swap {
     name: String,
     directory: FileId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous: Option<Previous>,
+    #[serde(default)]
+    refresh_already_queued: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+enum Previous {
+    Absent,
+    File(FileId),
+    Link(PathBuf),
+}
+
+impl Previous {
+    fn at(path: &Path) -> io::Result<Self> {
+        match path.symlink_metadata() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::Absent),
+            Err(e) => Err(e),
+            Ok(info) if info.is_symlink() => fs::read_link(path).map(Self::Link),
+            Ok(info) if info.is_file() => FileId::of(&File::open(path)?).map(Self::File),
+            Ok(_) => Err(io::ErrorKind::InvalidInput.into()),
+        }
+    }
 }
 
 impl Swap {
     fn valid_name(name: &str) -> bool {
         name.strip_prefix(".leaf-swap-").is_some_and(|suffix| {
             !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+    }
+
+    fn unpublished(&self, host: &Path, identity: &FileId) -> bool {
+        let dir = host.with_file_name(&self.name);
+        match FileId::directory(&dir) {
+            Ok(id) if id == self.directory => {
+                let staged = dir.join(PROGRAM);
+                match staged.symlink_metadata() {
+                    Ok(info) => {
+                        return info.is_file()
+                            && File::open(staged)
+                                .and_then(|f| FileId::of(&f))
+                                .as_ref()
+                                .ok()
+                                == Some(identity);
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(_) => return false,
+                }
+                if !matches!(Previous::at(&dir.join("previous")), Ok(Previous::Absent)) {
+                    return false;
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            _ => return false,
+        }
+        self.previous.as_ref().is_some_and(|previous| {
+            Previous::at(host)
+                .as_ref()
+                .is_ok_and(|current| current == previous)
         })
     }
 
@@ -483,10 +537,10 @@ pub struct Store {
 }
 
 pub fn read(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
-    read_file(path, limit).map(|(_, data)| data)
+    read_open(&open_file(path)?, path, limit)
 }
 
-fn read_file(path: &Path, limit: u64) -> Result<(File, Vec<u8>), String> {
+fn open_file(path: &Path) -> Result<File, String> {
     let problem = |e: io::Error| format!("couldn't read {} ({e}).", path.display());
     if !path.symlink_metadata().map_err(problem)?.is_file() {
         return Err(format!("{} must be a regular file.", path.display()));
@@ -504,7 +558,11 @@ fn read_file(path: &Path, limit: u64) -> Result<(File, Vec<u8>), String> {
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
         options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
-    let file = options.open(path).map_err(problem)?;
+    options.open(path).map_err(problem)
+}
+
+fn read_open(file: &File, path: &Path, limit: u64) -> Result<Vec<u8>, String> {
+    let problem = |e: io::Error| format!("couldn't read {} ({e}).", path.display());
     let info = file.metadata().map_err(problem)?;
     if !info.is_file() || !(1..=limit).contains(&info.len()) {
         return Err(format!(
@@ -513,8 +571,7 @@ fn read_file(path: &Path, limit: u64) -> Result<(File, Vec<u8>), String> {
         ));
     }
     let mut data = Vec::with_capacity(info.len() as usize);
-    (&file)
-        .take(limit + 1)
+    file.take(limit + 1)
         .read_to_end(&mut data)
         .map_err(problem)?;
     if data.len() as u64 != info.len() {
@@ -523,7 +580,7 @@ fn read_file(path: &Path, limit: u64) -> Result<(File, Vec<u8>), String> {
             path.display()
         ));
     }
-    Ok((file, data))
+    Ok(data)
 }
 
 pub fn write(path: &Path, data: &[u8]) -> Result<(), String> {
@@ -598,31 +655,46 @@ impl Store {
     }
 
     pub fn lock(&self) -> Result<File, String> {
-        self.lock_with(|| {
-            if !cfg!(test) {
-                crate::plugin::notify_extensions_changed();
+        self.lock_with(|retry| {
+            if cfg!(test) {
+                Ok(())
+            } else {
+                crate::plugin::notify_install(retry)
             }
         })
     }
 
-    fn lock_with(&self, notify: impl Fn()) -> Result<File, String> {
+    fn lock_with(&self, notify: impl Fn(bool) -> Result<(), String>) -> Result<File, String> {
+        let mut lock = self.acquire()?;
         loop {
-            let lock = self.acquire()?;
-            if !self.recover_swap()? {
+            self.recover_swap()?;
+            let Some((delivery, retry)) = self.claim_refresh()? else {
+                return Ok(lock);
+            };
+            lock.unlock().map_err(|e| {
+                format!(
+                    "couldn't unlock {} before refreshing Rex ({e}).",
+                    self.root.display()
+                )
+            })?;
+            drop(lock);
+            let result = notify(retry);
+            lock = self.acquire()?;
+            drop(delivery);
+            if let Err(why) = result {
+                eprintln!(
+                    "leaf: the extension changes are saved, but Rex's palette didn't update ({why}). Run `leaf version` to retry."
+                );
+                self.recover_swap()?;
                 return Ok(lock);
             }
-            drop(lock);
-            notify();
+            fs::remove_file(self.refreshing())
+                .map_err(|e| format!("couldn't finish the Rex refresh ({e})."))?;
         }
     }
 
     fn acquire(&self) -> Result<File, String> {
-        let fail = |e: io::Error| {
-            format!(
-                "couldn't lock {} ({e}). Nothing changed.",
-                self.root.display()
-            )
-        };
+        let fail = |e: io::Error| format!("couldn't lock {} ({e}).", self.root.display());
         self.check_folder(&self.root)?;
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
@@ -662,8 +734,12 @@ impl Store {
         self.root.join("refresh-rex")
     }
 
+    fn refreshing(&self) -> PathBuf {
+        self.root.join("refreshing-rex")
+    }
+
     pub fn resume_install(&self) -> Result<(), String> {
-        for path in [self.pending(), self.refresh_marker()] {
+        for path in [self.pending(), self.refresh_marker(), self.refreshing()] {
             match path.symlink_metadata() {
                 Ok(_) => {
                     drop(self.lock()?);
@@ -680,24 +756,54 @@ impl Store {
         Ok(())
     }
 
-    fn take_refresh(&self) -> Result<bool, String> {
+    fn claim_refresh(&self) -> Result<Option<(File, bool)>, String> {
+        let path = self.refreshing();
+        let fail = |e| format!("couldn't start the Rex refresh ({e}).");
+        let (delivery, retry) = if path.try_exists().map_err(fail)? {
+            (open_file(&path)?, true)
+        } else if self.refresh_marker().try_exists().map_err(fail)? {
+            (File::create_new(&path).map_err(fail)?, false)
+        } else {
+            return Ok(None);
+        };
+        match delivery.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(std::fs::TryLockError::Error(e)) => return Err(fail(e)),
+        }
+        self.clear_refresh()?;
+        Ok(Some((delivery, retry)))
+    }
+
+    fn clear_refresh(&self) -> Result<(), String> {
         match fs::remove_dir(self.refresh_marker()) {
-            Ok(()) => Ok(true),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(format!("couldn't clear the Rex refresh marker ({e}).")),
         }
     }
 
-    fn recover_swap(&self) -> Result<bool, String> {
+    fn discard_pending(&self, host: Option<&Host>) -> Result<(), String> {
+        if !host
+            .and_then(|h| h.swap.as_ref())
+            .is_some_and(|swap| swap.refresh_already_queued)
+        {
+            self.clear_refresh()?;
+        }
+        let pending = self.pending();
+        fs::remove_file(&pending)
+            .map_err(|e| format!("couldn't clear {} ({e}).", pending.display()))
+    }
+
+    fn recover_swap(&self) -> Result<(), String> {
         let pending = self.pending();
         let Some(next) = self.read_record(&pending)? else {
-            if !self.refresh_marker().exists() {
-                return Ok(false);
-            }
-            if let Some(host) = self.active()?.host {
+            if self.refresh_marker().exists()
+                && let Some(host) = self.active()?.host
+            {
                 host.cleanup_swap(true);
             }
-            return self.take_refresh();
+            return Ok(());
         };
         let host = next
             .host
@@ -707,10 +813,12 @@ impl Store {
         };
         let published = match host.path.symlink_metadata() {
             Ok(info) if info.is_file() => {
-                let (file, bytes) = read_file(&host.path, MAX_NATIVE)?;
+                let file = open_file(&host.path)?;
                 let id = FileId::of(&file)
                     .map_err(|e| format!("couldn't identify {} ({e}).", host.path.display()))?;
-                if &id == identity && digest(&bytes) != host.sha256 {
+                if &id == identity
+                    && digest(&read_open(&file, &host.path, MAX_NATIVE)?) != host.sha256
+                {
                     return Err(format!(
                         "{} changed during installation. The installer backup is unchanged.",
                         host.path.display()
@@ -730,29 +838,18 @@ impl Store {
         if published {
             self.commit_swap()?;
         } else {
-            if let Some(swap) = &host.swap {
-                let dir = host.path.with_file_name(&swap.name);
-                let staged = dir.join(PROGRAM);
-                if FileId::directory(&dir).ok().as_ref() != Some(&swap.directory)
-                    || !staged.symlink_metadata().is_ok_and(|info| info.is_file())
-                    || File::open(&staged)
-                        .and_then(|file| FileId::of(&file))
-                        .ok()
-                        .as_ref()
-                        != Some(identity)
-                {
-                    return Err(format!(
-                        "couldn't verify the staged or installed host. The backup in {} is unchanged.",
-                        dir.display()
-                    ));
-                }
+            if let Some(swap) = &host.swap
+                && !swap.unpublished(&host.path, identity)
+            {
+                return Err(format!(
+                    "couldn't verify the staged, installed or restored host. The backup in {} is unchanged.",
+                    host.path.with_file_name(&swap.name).display()
+                ));
             }
-            fs::remove_file(&pending)
-                .map_err(|e| format!("couldn't clear {} ({e}).", pending.display()))?;
+            self.discard_pending(Some(&host))?;
         }
         host.cleanup_swap(published);
-        let refresh = self.take_refresh()?;
-        Ok(published && refresh)
+        Ok(())
     }
 
     fn commit_swap(&self) -> Result<(), String> {
@@ -1178,14 +1275,20 @@ impl Store {
             }
         })?;
         if destination.is_some() {
-            return self.resume_install();
+            if let Err(why) = self.resume_install() {
+                eprintln!(
+                    "leaf: the host and profile are installed, but the Rex refresh is pending ({why}). Run `leaf version` to retry."
+                );
+            }
+        } else {
+            crate::plugin::notify_extensions_changed();
         }
-        crate::plugin::notify_extensions_changed();
         Ok(())
     }
 
     fn prepare_swap(&self, state: &mut State, next: &Path, dest: &Path) -> Result<(), String> {
-        let (file, bytes) = read_file(next, MAX_NATIVE)?;
+        let file = open_file(next)?;
+        let bytes = read_open(&file, next, MAX_NATIVE)?;
         let identity =
             FileId::of(&file).map_err(|e| format!("couldn't identify the staged host ({e})."))?;
         let swap = if let Some(dir) = next.parent()
@@ -1200,6 +1303,14 @@ impl Store {
                 name: name.into(),
                 directory: FileId::directory(dir)
                     .map_err(|e| format!("couldn't identify the installer folder ({e})."))?,
+                previous: Some(
+                    Previous::at(&dir.join("previous"))
+                        .map_err(|e| format!("couldn't identify the installer backup ({e})."))?,
+                ),
+                refresh_already_queued: self
+                    .refresh_marker()
+                    .try_exists()
+                    .map_err(|e| format!("couldn't check the previous Rex refresh ({e})."))?,
             })
         } else {
             None
@@ -1290,8 +1401,7 @@ impl Store {
                     backup.display()
                 ));
             }
-            fs::remove_file(self.pending()).map_err(fail)?;
-            self.take_refresh()?;
+            self.discard_pending(state.host.as_ref())?;
             return Err(error);
         }
         Ok(())
@@ -1594,7 +1704,8 @@ mod tests {
                 assert!(!store.pending().exists());
             }
             let notified = std::cell::Cell::new(0);
-            let recover = || {
+            let recover = |retry: bool| {
+                assert!(!retry);
                 let lock = File::options()
                     .read(true)
                     .write(true)
@@ -1602,8 +1713,11 @@ mod tests {
                     .unwrap();
                 lock.try_lock()
                     .expect("Rex must be able to read the selection during reload");
-                assert_eq!(store.active().unwrap().profile(), "reader");
+                drop(lock);
+                assert!(store.refreshing().is_file());
+                assert_eq!(store.load().unwrap().profile(), "reader");
                 notified.set(notified.get() + 1);
+                Ok(())
             };
             drop(store.lock_with(recover).unwrap());
             drop(store.lock_with(recover).unwrap());
@@ -1614,8 +1728,139 @@ mod tests {
             );
             assert!(!store.pending().exists());
             assert!(!store.refresh_marker().exists());
+            assert!(!store.refreshing().exists());
             assert!(!dir.exists());
             assert_eq!(fs::read(other.join("previous")).unwrap(), b"unrelated");
+        }
+    }
+
+    #[test]
+    fn an_interrupted_or_failed_notification_is_retried_after_unlock() {
+        let home = tempfile::tempdir().unwrap();
+        let store = store(home.path());
+        let lock = store.acquire().unwrap();
+        fs::create_dir(store.refresh_marker()).unwrap();
+        let (delivery, retry) = store.claim_refresh().unwrap().unwrap();
+        assert!(!retry);
+        drop(lock);
+        drop(delivery);
+        drop(
+            store
+                .lock_with(|retry| {
+                    assert!(retry);
+                    drop(store.lock_with(|_| panic!("recursive notification"))?);
+                    Err("Rex offline".into())
+                })
+                .unwrap(),
+        );
+        assert!(store.refreshing().is_file());
+        drop(
+            store
+                .lock_with(|retry| {
+                    assert!(retry);
+                    Ok(())
+                })
+                .unwrap(),
+        );
+        assert!(!store.refreshing().exists());
+        drop(store.lock_with(|_| panic!("already delivered")).unwrap());
+    }
+
+    #[test]
+    fn discarding_an_unpublished_swap_does_not_cancel_an_earlier_refresh() {
+        let home = tempfile::tempdir().unwrap();
+        let store = store(home.path());
+        let dir = home.path().join(".leaf-swap-cancelled");
+        let dest = home.path().join(PROGRAM);
+        let next = dir.join(PROGRAM);
+        fs::create_dir(&dir).unwrap();
+        fs::write(&next, b"staged").unwrap();
+        let mut state = State::default();
+        state.change_profile("standard").unwrap();
+        store.save(&state).unwrap();
+        fs::create_dir(store.refresh_marker()).unwrap();
+        state.change_profile("reader").unwrap();
+        store.prepare_swap(&mut state, &next, &dest).unwrap();
+        let notified = std::cell::Cell::new(0);
+        drop(
+            store
+                .lock_with(|_| {
+                    assert_eq!(store.active()?.profile(), "standard");
+                    notified.set(notified.get() + 1);
+                    Ok(())
+                })
+                .unwrap(),
+        );
+        assert_eq!(notified.get(), 1);
+        assert!(!store.pending().exists());
+        assert!(!store.refresh_marker().exists());
+    }
+
+    #[test]
+    fn recovery_accepts_an_empty_previous_host_but_not_an_empty_published_host() {
+        let home = tempfile::tempdir().unwrap();
+        let store = store(home.path());
+        let dest = home.path().join(PROGRAM);
+        let dir = home.path().join(".leaf-swap-empty");
+        let next = dir.join(PROGRAM);
+        let mut state = State::default();
+        state.change_profile("reader").unwrap();
+        fs::write(&dest, b"").unwrap();
+        for published in [false, true] {
+            fs::create_dir(&dir).unwrap();
+            fs::hard_link(&dest, dir.join("previous")).unwrap();
+            fs::write(&next, b"new").unwrap();
+            store.prepare_swap(&mut state, &next, &dest).unwrap();
+            if published {
+                fs::rename(&next, &dest).unwrap();
+                fs::write(&dest, b"").unwrap();
+            }
+            let result = store.lock_with(|_| panic!("not activated"));
+            assert_eq!(result.is_err(), published);
+            assert_eq!(store.pending().exists(), published);
+            assert_eq!(dir.join("previous").exists(), published);
+            assert!(!store.record().exists());
+        }
+    }
+
+    #[test]
+    fn recovery_recognizes_a_completed_rollback_but_not_an_unrelated_replacement() {
+        for existed in [true, false] {
+            let home = tempfile::tempdir().unwrap();
+            let store = store(home.path());
+            let dest = home.path().join(PROGRAM);
+            let dir = home.path().join(".leaf-swap-rollback");
+            let backup = dir.join("previous");
+            let next = dir.join(PROGRAM);
+            let mut state = State::default();
+            state.change_profile("standard").unwrap();
+            store.save(&state).unwrap();
+            state.change_profile("reader").unwrap();
+            fs::create_dir(&dir).unwrap();
+            if existed {
+                fs::write(&dest, b"old").unwrap();
+                fs::copy(&dest, &backup).unwrap();
+            }
+            fs::write(&next, b"new").unwrap();
+            store.prepare_swap(&mut state, &next, &dest).unwrap();
+            fs::rename(&next, &dest).unwrap();
+            fs::create_dir(store.refresh_marker()).unwrap();
+            fs::rename(&dest, home.path().join("unverified")).unwrap();
+            fs::write(&dest, b"old").unwrap();
+            assert!(store.lock_with(|_| panic!("unknown host")).is_err());
+            assert!(store.pending().is_file());
+            if existed {
+                assert_eq!(fs::read(&backup).unwrap(), b"old");
+                fs::rename(&backup, &dest).unwrap();
+            } else {
+                fs::remove_file(&dest).unwrap();
+            }
+            drop(store.lock_with(|_| panic!("rolled back")).unwrap());
+            assert_eq!(store.load().unwrap().profile(), "standard");
+            assert_eq!(dest.exists(), existed);
+            assert!(!store.pending().exists());
+            assert!(!store.refresh_marker().exists());
+            assert!(!dir.exists());
         }
     }
 
@@ -1635,12 +1880,12 @@ mod tests {
         store.prepare_swap(&mut state, &next, &dest).unwrap();
         fs::rename(&next, &dest).unwrap();
         fs::write(&dest, b"wrong").unwrap();
-        assert!(store.lock_with(|| panic!("not published")).is_err());
+        assert!(store.lock_with(|_| panic!("not published")).is_err());
         assert_eq!(fs::read(&backup).unwrap(), b"saved");
         assert!(store.pending().is_file());
         fs::write(&dest, b"valid").unwrap();
         fs::create_dir(store.record()).unwrap();
-        assert!(store.lock_with(|| panic!("not committed")).is_err());
+        assert!(store.lock_with(|_| panic!("not committed")).is_err());
         assert_eq!(fs::read(&backup).unwrap(), b"saved");
         assert!(store.pending().is_file());
         fs::remove_dir(store.record()).unwrap();

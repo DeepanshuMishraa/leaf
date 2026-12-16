@@ -582,8 +582,9 @@ pub fn remember(selection: &str, context: Option<&str>) {
 }
 
 fn remember_at(path: &Path, selection: &str, context: Option<&str>) {
-    let id = save_context(path, selection, context);
-    if publish_copy(path, id.as_deref()).is_err() && id.is_none() {
+    if let Some((_lock, id)) = save_context(path, selection, context) {
+        let _ = publish_copy(path, Some(&id));
+    } else if publish_copy(path, None).is_err() {
         let _ = std::fs::remove_file(path.with_extension("copy"));
     }
 }
@@ -595,7 +596,11 @@ fn publish_copy(path: &Path, id: Option<&str>) -> std::io::Result<()> {
     Ok(())
 }
 
-fn save_context(path: &Path, selection: &str, context: Option<&str>) -> Option<String> {
+fn save_context(
+    path: &Path,
+    selection: &str,
+    context: Option<&str>,
+) -> Option<(std::fs::File, String)> {
     let selection = selection.trim();
     if selection.is_empty() {
         return None;
@@ -603,7 +608,7 @@ fn save_context(path: &Path, selection: &str, context: Option<&str>) -> Option<S
     if context.is_some() {
         std::fs::create_dir_all(path.parent()?).ok()?;
     }
-    let _lock = context_lock(path)?;
+    let lock = context_lock(path)?;
     if let Some(context) = context {
         let nonce = ring::rand::generate::<[u8; 16]>(&ring::rand::SystemRandom::new())
             .ok()?
@@ -616,7 +621,7 @@ fn save_context(path: &Path, selection: &str, context: Option<&str>) -> Option<S
         })
         .to_string();
         if config::atomic_write(path, &text).is_ok() {
-            return Some(id);
+            return Some((lock, id));
         }
     }
     if recall_from(path, selection).is_some() {
@@ -1281,6 +1286,22 @@ mod tests {
         assert_eq!(
             recall_copy(&path, " yes\n").as_deref(),
             Some("Latest document")
+        );
+    }
+
+    #[test]
+    fn a_saved_copy_holds_the_writer_lock_until_its_marker_is_published() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ask.json");
+        let (lock, id) = save_context(&path, "yes", Some("First document")).unwrap();
+        assert!(save_context(&path, "yes", Some("Contending document")).is_none());
+        publish_copy(&path, Some(&id)).unwrap();
+        drop(lock);
+        assert_eq!(recall_copy(&path, "yes").as_deref(), Some("First document"));
+        remember_at(&path, "yes", Some("Second document"));
+        assert_eq!(
+            recall_copy(&path, "yes").as_deref(),
+            Some("Second document")
         );
     }
 
