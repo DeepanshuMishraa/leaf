@@ -2,8 +2,6 @@
 
 #[cfg(feature = "models")]
 use crate::model;
-#[cfg(all(feature = "models", target_os = "linux"))]
-use crate::modelrender;
 #[cfg(target_os = "macos")]
 use crate::simulator;
 use crate::{
