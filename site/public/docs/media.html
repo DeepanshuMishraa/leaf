@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Play audio and inspect 3D models | Leaf</title>
+<meta name="description" content="Play an interview, keep a track offline or inspect a model in wireframe.">
+<meta name="robots" content="max-image-preview:large">
+<link rel="canonical" href="https://leaf.dipxsy.app/docs/media">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1C1C1C" media="(prefers-color-scheme: dark)">
+<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/guide.css">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Leaf">
+<meta property="og:url" content="https://leaf.dipxsy.app/docs/media">
+<meta property="og:title" content="Play audio and inspect 3D models | Leaf">
+<meta property="og:description" content="Play an interview, keep a track offline or inspect a model in wireframe.">
+<meta property="og:image" content="https://leaf.dipxsy.app/shots/audio.webp">
+<meta property="og:image:type" content="image/webp">
+<meta property="og:image:width" content="1600">
+<meta property="og:image:height" content="1043">
+<meta property="og:image:alt" content="The waveform is a seek bar, with a spectrum above it.">
+<meta name="twitter:card" content="summary_large_image">
+<script src="/guide.js" defer></script>
+<script src="https://app.kobbe.io/tracker.js" data-token="da22ffbb.QpNyGDvQp5s9DpbSPnpWye6S95xF7Q7d" defer></script>
+</head>
+<body>
+  <nav class="mast" aria-label="Site">
+    <a class="brand" href="/" aria-label="Leaf home">leaf</a>
+    <div class="actions">
+      <button class="prompt" type="button" hidden data-tip="Copy this guide and a prompt to paste into your AI assistant">
+        <svg class="icon" aria-hidden="true"><use href="/art/icons.svg#copy"/></svg>
+        <span aria-live="polite">Copy prompt</span>
+      </button>
+      <a class="discord" href="/discord" aria-label="Discord"><svg class="icon"><use href="/art/icons.svg#discord"/></svg></a>
+    </div>
+  </nav>
+  <div id="manual-copy" hidden>
+    <label>Clipboard unavailable. Copy this prompt and paste it into your assistant.<textarea readonly></textarea></label>
+  </div>
+  <main>
+    <a class="other" href="/docs">← All guides</a>
+    <img class="decal" src="/art/guitar.webp" alt="">
+    <article>
+      <h1>Play audio and inspect 3D models</h1>
+
+      <p class="lede">Leaf picks the viewer from the file you open. Use the audio player to replay a passage in an interview or open a model to check its shape from several angles.</p>
+
+      <h2 id="audio">Start with a local track</h2>
+
+      <pre><code>leaf play interview.m4a
+leaf play song.mp3</code></pre>
+
+      <p>Use <kbd>Space</kbd> to pause and resume. <kbd>Left</kbd> and <kbd>Right</kbd> seek five seconds, <kbd>H</kbd> and <kbd>L</kbd> jump thirty seconds and <kbd>g</kbd> goes to the beginning. Adjust the volume with <kbd>Up</kbd> and <kbd>Down</kbd> or the scroll wheel.</p>
+
+      <p>Press <kbd>]</kbd> to cycle through normal speed, 1.5× and 2×. Use <kbd>[</kbd> and <kbd>&gt;</kbd> for finer changes between 0.5× and 4×. Press <kbd>=</kbd> to return to normal speed. The pitch stays the same.</p>
+
+      <figure>
+        <img src="/shots/audio.webp" width="1600" height="1043" loading="lazy" decoding="async" alt="The waveform is a seek bar, with a spectrum above it.">
+        <figcaption>The waveform is a seek bar, with a spectrum above it.</figcaption>
+      </figure>
+
+      <h2 id="library">Find a track online</h2>
+
+      <p>Install yt-dlp and ffmpeg to play supported web links or search by title. For example, <code>leaf play daft punk one more time</code> searches YouTube Music. A Spotify track link also looks up the title and artist on YouTube Music rather than playing a Spotify stream.</p>
+
+      <p>Leaf saves web tracks for offline playback by default. Press <kbd>t</kbd> to open the library, pick a saved track and press <kbd>Enter</kbd> to play it again. If you don’t want to keep a track, press <kbd>s</kbd> while it plays. Leaf removes it when you close the player or switch tracks.</p>
+
+      <h2 id="captions">Follow the words</h2>
+
+      <p>On macOS 26 or later, <kbd>c</kbd> toggles captions generated with on-device speech recognition. The first use may download a language model. If you meant to hear text from a document, use <a href="/terminal-document-reader#aloud">read aloud</a> instead.</p>
+
+      <h2 id="models">Inspect a model</h2>
+
+      <pre><code>leaf open model.glb</code></pre>
+
+      <p>On Linux and macOS 13 or later, use a Kitty graphics terminal such as Ghostty or kitty, outside tmux. On macOS a local Rex pane works too. Keep textures and other sidecar files next to the model.</p>
+
+      <p>Drag or use the arrow keys to orbit. Shift-drag pans. Scroll or use <kbd>+</kbd> and <kbd>-</kbd> to zoom. Press <kbd>0</kbd> to fit the model and <kbd>w</kbd> to switch between solid surfaces and wireframe. <kbd>Esc</kbd> returns to your shell.</p>
+
+      <figure>
+        <img src="/shots/model.webp" width="1600" height="1048" loading="lazy" decoding="async" alt="A robotic arm in the model viewer.">
+        <figcaption>A robotic arm in the model viewer.</figcaption>
+      </figure>
+
+      <p>GLB, glTF, FBX, OBJ, STL, PLY and 3MF are supported. macOS can also use system importers for formats such as USDZ and Alembic. For an ambiguous file type, use <code>leaf open --model FILE</code>.</p>
+    </article>
+  </main>
+</body>
+</html>

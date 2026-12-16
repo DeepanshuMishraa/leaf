@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Make a focused commit with leaf git | Leaf</title>
+<meta name="description" content="Stage individual lines, commit changes and review another revision.">
+<meta name="robots" content="max-image-preview:large">
+<link rel="canonical" href="https://leaf.dipxsy.app/docs/git-workspace">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1C1C1C" media="(prefers-color-scheme: dark)">
+<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/guide.css">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Leaf">
+<meta property="og:url" content="https://leaf.dipxsy.app/docs/git-workspace">
+<meta property="og:title" content="Make a focused commit with leaf git | Leaf">
+<meta property="og:description" content="Stage individual lines, commit changes and review another revision.">
+<meta property="og:image" content="https://leaf.dipxsy.app/og-leaf.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Leaf. Your terminal, in full bloom.">
+<meta name="twitter:card" content="summary_large_image">
+<script src="/guide.js" defer></script>
+<script src="https://app.kobbe.io/tracker.js" data-token="da22ffbb.QpNyGDvQp5s9DpbSPnpWye6S95xF7Q7d" defer></script>
+</head>
+<body>
+  <nav class="mast" aria-label="Site">
+    <a class="brand" href="/" aria-label="Leaf home">leaf</a>
+    <div class="actions">
+      <button class="prompt" type="button" hidden data-tip="Copy this guide and a prompt to paste into your AI assistant">
+        <svg class="icon" aria-hidden="true"><use href="/art/icons.svg#copy"/></svg>
+        <span aria-live="polite">Copy prompt</span>
+      </button>
+      <a class="discord" href="/discord" aria-label="Discord"><svg class="icon"><use href="/art/icons.svg#discord"/></svg></a>
+    </div>
+  </nav>
+  <div id="manual-copy" hidden>
+    <label>Clipboard unavailable. Copy this prompt and paste it into your assistant.<textarea readonly></textarea></label>
+  </div>
+  <main>
+    <a class="other" href="/docs">← All guides</a>
+    <img class="decal" src="/art/disk.webp" alt="">
+    <article>
+      <h1>Make a focused commit with leaf git</h1>
+
+      <p class="lede">Suppose you fixed a retry bug and tidied a few unrelated lines in the same file. Use the Git workspace to inspect the patch, stage just the fix and see what the next commit will contain before you write a message.</p>
+
+      <h2 id="open">Start in the right checkout</h2>
+
+      <pre><code>leaf git
+leaf git path/to/worktree
+leaf git status</code></pre>
+
+      <p>The first two commands open the workspace. The last prints a text summary. In Rex, choose <strong>Leaf: Git Workspace</strong>. Check the repository and branch in the toolbar before acting. Local work uses Git directly and needs no hosting account.</p>
+
+      <h2 id="changes">Read the changes list</h2>
+
+      <p>Press <kbd>1</kbd> for Changes. Untracked files are new to Git. Unstaged edits are local changes you haven’t picked. Staged changes are the proposed commit. One file can appear twice if you staged part of it.</p>
+
+      <p>Move with <kbd>j</kbd> or <kbd>k</kbd>. Press <kbd>Enter</kbd> to inspect the patch and <kbd>Tab</kbd> to move between list and patch. Use <kbd>i</kbd> for inline or split view and <kbd>W</kbd> for wrapping. The keys at the bottom follow your selection. Press <kbd>?</kbd> for all of them.</p>
+
+      <h2 id="staging">Stage exactly the lines you need</h2>
+
+      <ol>
+        <li>Select a file. Pressing <kbd>Space</kbd> here acts on the whole file, so open its patch instead.</li>
+        <li>Move to a hunk with <kbd>{</kbd> or <kbd>}</kbd>. Press <kbd>Space</kbd> in the patch to stage that hunk.</li>
+        <li>For part of a modified text file, press <kbd>v</kbd>, extend the selection with <kbd>j</kbd> or <kbd>k</kbd>, then press <kbd>Space</kbd>.</li>
+        <li>Inspect the staged entry. Use the same action there to unstage something you picked by mistake.</li>
+      </ol>
+
+      <p>Unstaging leaves the working edit intact. Discarding with <kbd>d</kbd> removes working edits after confirmation. Don’t use discard to take a line out of the next commit.</p>
+
+      <h2 id="commit">Check the patch and commit</h2>
+
+      <p>Press <kbd>c</kbd>. Leaf shows the full staged patch alongside what you’re leaving out. Type the message and press <kbd>Enter</kbd> to commit. <kbd>Esc</kbd> keeps the draft for this session. Git still runs your hooks and signing settings.</p>
+
+      <p>In Changes, <kbd>f</kbd> fetches, <kbd>p</kbd> pulls by fast-forward and <kbd>P</kbd> pushes. Check the upstream before pushing. If you only want to compare a branch without staging anything, use <a href="/docs/diffs">diffs and patches</a>.</p>
+
+      <h2 id="history">Find an earlier change</h2>
+
+      <p>Press <kbd>2</kbd> for History, <kbd>3</kbd> for Branches, <kbd>4</kbd> for Worktrees and <kbd>5</kbd> for Stashes. In History, press <kbd>=</kbd> on one commit and choose a second to compare them. <kbd>Esc</kbd> cancels. On a changed file, <kbd>L</kbd> shows its history and <kbd>b</kbd> opens blame. Use <kbd>:</kbd> to find actions for the current selection.</p>
+
+      <h2 id="revisions">Review another round</h2>
+
+      <p>Press <kbd>m</kbd> to leave a note and <kbd>M</kbd> to read notes. Use <kbd>B</kbd> to record a checkpoint or <kbd>S</kbd> to send a review and record one. When the work changes, <kbd>R</kbd> shows the differences since that point, including reversions. Staging alone doesn’t count as a new revision. Checkpoints live in memory and a branch or HEAD change requires a fresh review.</p>
+
+      <p>An agent can suggest a commit split. Press <kbd>6</kbd> to inspect proposed groups and unassigned changes. Staging a group requires confirmation and keeps what was already staged.</p>
+    </article>
+  </main>
+</body>
+</html>

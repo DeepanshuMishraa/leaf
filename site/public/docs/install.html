@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install Leaf and open your first file | Leaf</title>
+<meta name="description" content="Choose a package for macOS, Linux or Windows, then check your setup.">
+<meta name="robots" content="max-image-preview:large">
+<link rel="canonical" href="https://leaf.dipxsy.app/docs/install">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1C1C1C" media="(prefers-color-scheme: dark)">
+<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/guide.css">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Leaf">
+<meta property="og:url" content="https://leaf.dipxsy.app/docs/install">
+<meta property="og:title" content="Install Leaf and open your first file | Leaf">
+<meta property="og:description" content="Choose a package for macOS, Linux or Windows, then check your setup.">
+<meta property="og:image" content="https://leaf.dipxsy.app/og-leaf.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Leaf. Your terminal, in full bloom.">
+<meta name="twitter:card" content="summary_large_image">
+<script src="/guide.js" defer></script>
+<script src="https://app.kobbe.io/tracker.js" data-token="da22ffbb.QpNyGDvQp5s9DpbSPnpWye6S95xF7Q7d" defer></script>
+</head>
+<body>
+  <nav class="mast" aria-label="Site">
+    <a class="brand" href="/" aria-label="Leaf home">leaf</a>
+    <div class="actions">
+      <button class="prompt" type="button" hidden data-tip="Copy this guide and a prompt to paste into your AI assistant">
+        <svg class="icon" aria-hidden="true"><use href="/art/icons.svg#copy"/></svg>
+        <span aria-live="polite">Copy prompt</span>
+      </button>
+      <a class="discord" href="/discord" aria-label="Discord"><svg class="icon"><use href="/art/icons.svg#discord"/></svg></a>
+    </div>
+  </nav>
+  <div id="manual-copy" hidden>
+    <label>Clipboard unavailable. Copy this prompt and paste it into your assistant.<textarea readonly></textarea></label>
+  </div>
+  <main>
+    <a class="other" href="/docs">← All guides</a>
+    <img class="decal" src="/art/terminal.webp" alt="">
+    <article>
+      <h1>Install Leaf and open your first file</h1>
+
+      <p class="lede">Choose one installation method. You only need a terminal and a document to start reading. Git, coding agents and device simulators can wait until you need those tools.</p>
+
+      <h2 id="shell">macOS or Linux</h2>
+
+      <p>Run the installer as the person who will use Leaf, without <code>sudo</code>. It picks a prebuilt binary for your operating system and CPU, verifies its SHA-256 checksum and installs it in <code>~/.local/bin</code> by default.</p>
+
+      <pre><code>curl -fsSL https://leaf.dipxsy.app | sh</code></pre>
+
+      <p>Use macOS 11 or later, or Linux with glibc 2.35 or later, on arm64 or x86_64. Linux also needs the ALSA runtime, usually <code>libasound2t64</code> or <code>libasound2</code>. If your terminal cannot find Leaf, open a new shell and check whether <code>~/.local/bin</code> is on your <code>PATH</code>.</p>
+
+      <h2 id="windows">Windows</h2>
+
+      <p>On Windows 10 or later, paste this into PowerShell. It downloads the Windows executable, verifies the checksum and adds its folder to your user path.</p>
+
+      <pre><code>irm https://leaf.dipxsy.app/install.ps1 | iex</code></pre>
+
+      <p>Open a new PowerShell window to pick up the change. The default location is <code>%LOCALAPPDATA%\Programs\leaf</code>. If it will not start, check that the Microsoft Visual C++ runtime is installed. The simulator requires a Mac, and the 3D viewer runs on macOS and Linux.</p>
+
+      <h2 id="packages">Prefer a package manager?</h2>
+
+      <p>With Homebrew, install the formula from the Leaf tap:</p>
+
+      <pre><code>brew install deepanshumishraa/tap/leaf</code></pre>
+
+      <p>To compile with Rust, use <code>cargo install leaf-reader</code>. On macOS you need CMake and Xcode Command Line Tools. On Linux you also need a C/C++ toolchain, CMake, pkg-config, libclang and development headers for ALSA, Fontconfig and zlib. On Windows the prebuilt package avoids the extra native build steps.</p>
+
+      <h2 id="check">Check which copy starts</h2>
+
+      <pre><code>leaf version
+leaf --help
+leaf open README.md</code></pre>
+
+      <p>Use a file that exists in your folder or just run <code>leaf</code> to pick one. If you see an older version than expected, use <code>which -a leaf</code> on macOS or Linux, or <code>Get-Command leaf -All</code> in PowerShell. The first match wins.</p>
+
+      <h2 id="upgrades">Update with the same method</h2>
+
+      <p>Use <code>leaf upgrade</code> for the shell install, <code>brew upgrade deepanshumishraa/tap/leaf</code> for Homebrew, or rerun the PowerShell installer on Windows. To pick a release or folder, set <code>LEAF_VERSION</code> or <code>LEAF_INSTALL_DIR</code> in the installer’s environment.</p>
+
+      <p>When the reader opens, press <kbd>?</kbd> for its keys. Start with <a href="/terminal-document-reader">reading documents</a> or <a href="/docs/lookup">finding a manual</a>.</p>
+    </article>
+  </main>
+</body>
+</html>

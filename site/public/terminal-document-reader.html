@@ -3,67 +3,100 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>How to Read PDFs and Markdown in the Terminal | leaf</title>
-<meta name="description" content="Open PDFs, Markdown, EPUBs and arXiv papers in the terminal on macOS or Linux. Install leaf, open a file or URL, and learn the keys for search and highlights.">
+<title>Read PDFs and Markdown in the terminal | Leaf</title>
+<meta name="description" content="Open PDFs, Markdown, EPUBs and articles. Save notes and listen to a page.">
 <meta name="robots" content="max-image-preview:large">
 <link rel="canonical" href="https://leaf.dipxsy.app/terminal-document-reader">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1C1C1C" media="(prefers-color-scheme: dark)">
+<link rel="stylesheet" href="/site.css">
 <link rel="stylesheet" href="/guide.css">
 <meta property="og:type" content="article">
-<meta property="og:site_name" content="leaf">
+<meta property="og:site_name" content="Leaf">
 <meta property="og:url" content="https://leaf.dipxsy.app/terminal-document-reader">
-<meta property="og:title" content="How to Read PDFs and Markdown in the Terminal | leaf">
-<meta property="og:description" content="Open PDFs, Markdown, EPUBs and arXiv papers in the terminal on macOS or Linux. Install leaf, open a file or URL, and learn the keys for search and highlights.">
+<meta property="og:title" content="Read PDFs and Markdown in the terminal | Leaf">
+<meta property="og:description" content="Open PDFs, Markdown, EPUBs and articles. Save notes and listen to a page.">
 <meta property="og:image" content="https://leaf.dipxsy.app/shots/read.webp">
 <meta property="og:image:type" content="image/webp">
 <meta property="og:image:width" content="1600">
 <meta property="og:image:height" content="1137">
-<meta property="og:image:alt" content="An arXiv paper with its Transformer diagram rendered in leaf.">
+<meta property="og:image:alt" content="Page 3 of Attention Is All You Need, with the Transformer diagram in place.">
 <meta name="twitter:card" content="summary_large_image">
+<script src="/guide.js" defer></script>
 <script src="https://app.kobbe.io/tracker.js" data-token="da22ffbb.QpNyGDvQp5s9DpbSPnpWye6S95xF7Q7d" defer></script>
 </head>
 <body>
-  <nav aria-label="Site">
-    <a class="brand" href="/">leaf</a>
-    <a href="/review-coding-agent-plans">Coding agent review</a>
-    <a href="/#install">Install leaf</a>
+  <nav class="mast" aria-label="Site">
+    <a class="brand" href="/" aria-label="Leaf home">leaf</a>
+    <div class="actions">
+      <button class="prompt" type="button" hidden data-tip="Copy this guide and a prompt to paste into your AI assistant">
+        <svg class="icon" aria-hidden="true"><use href="/art/icons.svg#copy"/></svg>
+        <span aria-live="polite">Copy prompt</span>
+      </button>
+      <a class="discord" href="/discord" aria-label="Discord"><svg class="icon"><use href="/art/icons.svg#discord"/></svg></a>
+    </div>
   </nav>
+  <div id="manual-copy" hidden>
+    <label>Clipboard unavailable. Copy this prompt and paste it into your assistant.<textarea readonly></textarea></label>
+  </div>
   <main>
-    <h1>Read PDFs and Markdown in the terminal</h1>
-    <p class="lede">Run <code>leaf open paper.pdf</code> to read a PDF or <code>leaf open README.md</code> to view rendered Markdown. leaf is a free, open-source document reader for macOS and Linux that also opens EPUBs, arXiv papers and web articles.</p>
+    <a class="other" href="/docs">← All guides</a>
+    <img class="decal" src="/art/folder.webp" alt="">
+    <article>
+      <h1>Read PDFs and Markdown in the terminal</h1>
 
-    <h2 id="install">Install the leaf reader</h2>
-    <p>The installer downloads a release for macOS 11+ or Linux with glibc 2.35+, on Apple silicon, ARM64 Linux or x86-64. It checks the download's SHA-256 and installs <code>leaf</code> in <code>~/.local/bin</code> by default.</p>
-    <pre><code>curl -fsSL https://leaf.dipxsy.app | sh</code></pre>
-    <p>On Linux, install the ALSA sound library (<code>libasound2t64</code> or <code>libasound2</code>) for your distribution. See the <a href="https://github.com/DeepanshuMishraa/leaf#install">installation documentation</a> for Homebrew, Cargo and version overrides.</p>
+      <p class="lede">Open a file beside your editor, jump to the section you need and mark a passage for later. Leaf remembers your place, so you can close a long paper today and pick it up tomorrow.</p>
 
-    <h2 id="pdf">Open a PDF or arXiv paper</h2>
-    <pre><code>leaf open paper.pdf
-leaf open https://arxiv.org/abs/1706.03762</code></pre>
-    <p>Use <kbd>Left</kbd> and <kbd>Right</kbd> to turn pages, <kbd>f</kbd> to find text and <kbd>t</kbd> to open the outline. Images use Kitty graphics, iTerm2 or Sixel when supported, with terminal half blocks as a fallback.</p>
-    <figure>
-      <img src="/shots/read.webp" width="1600" height="1137" loading="lazy" decoding="async" alt="leaf displaying the Transformer architecture figure on page 3 of Attention Is All You Need.">
-      <figcaption>The arXiv command above opens <cite>Attention Is All You Need</cite> directly in leaf.</figcaption>
-    </figure>
+      <h2 id="install">Start with a file</h2>
 
-    <h2 id="markdown">Preview Markdown with tables, math and diagrams</h2>
-    <pre><code>leaf open README.md
+      <p>Once you’ve <a href="/docs/install">installed Leaf</a>, run <code>leaf</code> without arguments to pick a recent or nearby document. If you already know the path, open it directly. Quote paths that contain spaces.</p>
+
+      <pre><code>leaf open paper.pdf
+leaf open README.md
+leaf open "Field notes.epub"</code></pre>
+
+      <h2 id="pdf">Read a paper or an arXiv link</h2>
+
+      <p>Give Leaf the abstract URL. You don’t need to download and rename a PDF first. For example, open the paper below and press <kbd>:</kbd> to go to page 3.</p>
+
+      <pre><code>leaf open https://arxiv.org/abs/1706.03762</code></pre>
+
+      <figure>
+        <img src="/shots/read.webp" width="1600" height="1137" loading="lazy" decoding="async" alt="Page 3 of Attention Is All You Need, with the Transformer diagram in place.">
+        <figcaption>Page 3 of Attention Is All You Need, with the Transformer diagram in place.</figcaption>
+      </figure>
+
+      <p>Use <kbd>Left</kbd> and <kbd>Right</kbd> to turn pages, <kbd>j</kbd> and <kbd>k</kbd> to scroll, and <kbd>g</kbd> or <kbd>G</kbd> for the beginning or end. Press <kbd>t</kbd> to browse the outline beside the text or <kbd>T</kbd> to put it over the page in a narrow pane. Press <kbd>f</kbd> to find a phrase, then <kbd>n</kbd> for the next match.</p>
+
+      <h2 id="markdown">Keep Markdown open as you write</h2>
+
+      <pre><code>leaf open README.md
 leaf --type md NOTES</code></pre>
-    <p>leaf renders Markdown and MDX with highlighted code, tables and Mermaid diagrams. It renders TeX equations offline. Use <code>--type md</code> for files without a Markdown extension. Local files refresh as you save them, so you can keep the preview open beside your editor.</p>
 
-    <h2 id="formats">What else can leaf open?</h2>
-    <ul>
-      <li>EPUB books and web articles. Use <code>leaf open book.epub</code> or give <code>leaf open</code> an article URL.</li>
-      <li>Word documents, PowerPoint presentations, Excel and ODS spreadsheets, CSV and TSV.</li>
-      <li>Saved HTML, reStructuredText, images and source files.</li>
-    </ul>
+      <p>The second command treats a file without an extension as Markdown. Leaf renders highlighted code, tables, Mermaid diagrams and TeX math. Local files refresh on save, so leave the reader open while you edit the source. Press <kbd>&lt;</kbd> or <kbd>&gt;</kbd> to change the column width.</p>
 
-    <h2 id="highlights">Where are highlights and bookmarks saved?</h2>
-    <p>leaf remembers your place and saves highlights and drawings locally. Drag to select text, then press <kbd>y</kbd> to highlight or <kbd>m</kbd> to bookmark your place. Use <kbd>?</kbd> to see all reader keys.</p>
+      <h2 id="pictures">Inspect an image or a slide</h2>
+
+      <p>Open an SVG, JPEG, PNG or WebP with <code>leaf open diagram.svg</code>. A picture starts fitted to the pane. Zoom with <kbd>+</kbd> and <kbd>-</kbd>, pan with <kbd>alt+Left</kbd> and <kbd>alt+Right</kbd>, and reset with <kbd>0</kbd>. The zoom controls also work on original-layout Office pages. In a folder of pictures, the arrow keys move between files.</p>
+
+      <p>Leaf uses Kitty graphics, iTerm2 or Sixel where supported. If the terminal only supports text, it uses half blocks. In a document, <kbd>i</kbd> toggles painted images.</p>
+
+      <h2 id="highlights">Keep a passage or ask about it</h2>
+
+      <p>Drag over text to select and copy it. Press <kbd>y</kbd> to highlight, <kbd>d</kbd> to draw or <kbd>m</kbd> to bookmark your place. Open bookmarks with <kbd>'</kbd>. Your reading position, highlights and drawings stay in Leaf’s local database, normally <code>~/.local/share/leaf/leaf.db</code>.</p>
+
+      <p>With a selection active, press <kbd>@</kbd> to ask <a href="/docs/rex#agents">your chosen agent</a> about that passage. Press <kbd>Esc</kbd> to release a selection or close a search.</p>
+
+      <h2 id="aloud">Listen or translate</h2>
+
+      <p>Press <kbd>s</kbd> to choose a Microsoft Edge online voice and <kbd>a</kbd> to read aloud. Reading aloud uses a network service. Translation is separate: <a href="/docs/configuration#translation">configure a translation engine</a>, then use <kbd>w</kbd> to switch views.</p>
+
+      <h2 id="formats">Open other formats</h2>
+
+      <p>The same command accepts article URLs, saved HTML, reStructuredText, source files, Word documents and PowerPoint slides. For rows and columns, see <a href="/docs/data">spreadsheets and databases</a>. Press <kbd>?</kbd> for the current view’s shortcuts and <kbd>q</kbd> to quit.</p>
+    </article>
   </main>
-  <footer>
-    <a href="https://github.com/DeepanshuMishraa/leaf#reading">Reader reference on GitHub</a>
-    <a href="https://crates.io/crates/leaf-reader">leaf-reader on crates.io</a>
-  </footer>
 </body>
 </html>

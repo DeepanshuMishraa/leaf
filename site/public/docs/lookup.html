@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Find a manual with leaf docs | Leaf</title>
+<meta name="description" content="Find a manual, search its topics and ask about a passage with leaf docs.">
+<meta name="robots" content="max-image-preview:large">
+<link rel="canonical" href="https://leaf.dipxsy.app/docs/lookup">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1C1C1C" media="(prefers-color-scheme: dark)">
+<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/guide.css">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Leaf">
+<meta property="og:url" content="https://leaf.dipxsy.app/docs/lookup">
+<meta property="og:title" content="Find a manual with leaf docs | Leaf">
+<meta property="og:description" content="Find a manual, search its topics and ask about a passage with leaf docs.">
+<meta property="og:image" content="https://leaf.dipxsy.app/og-leaf.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Leaf. Your terminal, in full bloom.">
+<meta name="twitter:card" content="summary_large_image">
+<script src="/guide.js" defer></script>
+<script src="https://app.kobbe.io/tracker.js" data-token="da22ffbb.QpNyGDvQp5s9DpbSPnpWye6S95xF7Q7d" defer></script>
+</head>
+<body>
+  <nav class="mast" aria-label="Site">
+    <a class="brand" href="/" aria-label="Leaf home">leaf</a>
+    <div class="actions">
+      <button class="prompt" type="button" hidden data-tip="Copy this guide and a prompt to paste into your AI assistant">
+        <svg class="icon" aria-hidden="true"><use href="/art/icons.svg#copy"/></svg>
+        <span aria-live="polite">Copy prompt</span>
+      </button>
+      <a class="discord" href="/discord" aria-label="Discord"><svg class="icon"><use href="/art/icons.svg#discord"/></svg></a>
+    </div>
+  </nav>
+  <div id="manual-copy" hidden>
+    <label>Clipboard unavailable. Copy this prompt and paste it into your assistant.<textarea readonly></textarea></label>
+  </div>
+  <main>
+    <a class="other" href="/docs">← All guides</a>
+    <img class="decal" src="/art/sun.webp" alt="">
+    <article>
+      <h1>Find a manual with leaf docs</h1>
+
+      <p class="lede">A teammate used <code>vim.keymap.set</code> in your Neovim configuration. You want to know what its options do. Start with the project name, narrow the search to keymaps and ask about the paragraph that matters.</p>
+
+      <h2 id="projects">Start from any folder</h2>
+
+      <pre><code>leaf docs neovim
+leaf docs neovim keymaps
+leaf docs axum http handler
+leaf docs react useEffect</code></pre>
+
+      <p>The first word identifies the project. Everything after it is the topic. Leaf opens the publisher’s documentation in its reader. You can run this from your home directory: Leaf doesn’t need to scan a checkout or its dependencies.</p>
+
+      <p>If a name matches several projects, use <kbd>Up</kbd> and <kbd>Down</kbd> to choose, <kbd>Enter</kbd> to open one, or <kbd>Esc</kbd> to cancel. You can also give a repository as <code>owner/repo</code>. Leaf searches sources including DevDocs, npm, PyPI, crates.io, Debian command manuals and GitHub.</p>
+
+      <h2 id="pane">Choose where to read</h2>
+
+      <p>In Rex, tmux or Herdr, Leaf opens the manual on the right. To keep it in a pane you already prepared, use:</p>
+
+      <pre><code>leaf docs --here neovim</code></pre>
+
+      <p>When there’s no terminal attached, <code>--here</code> prints matching source links instead. In Rex you can also open the palette with <kbd>cmd+shift+p</kbd> or <kbd>ctrl+shift+p</kbd> on Windows, choose <strong>Leaf: Open Docs…</strong> and enter the same project and topic.</p>
+
+      <h2 id="search">Search a topic or just this page</h2>
+
+      <ul>
+        <li>Press <kbd>F</kbd> to search the manual’s topics. This is useful when you don’t know which page describes a function.</li>
+        <li>Use <kbd>f</kbd> to find text within the current page. Try a parameter name from the code you’re reading.</li>
+        <li>Click a same-site link to follow it. Use <kbd>H</kbd> to go back and <kbd>L</kbd> to go forward.</li>
+      </ul>
+
+      <h2 id="ask">Ask a question with its source</h2>
+
+      <p>Select the paragraph and press <kbd>@</kbd>. Ask “When should I set the buffer option here?” and press <kbd>Enter</kbd>. Your agent receives the selection, nearby lines and the source link. Use <code>leaf agents</code> to <a href="/docs/rex#agents">choose the destination</a>.</p>
+
+      <h2 id="links">When a lookup misses</h2>
+
+      <p>Topic coverage depends on each manual’s index and links. Leaf doesn’t infer the version in your lockfile. If you need a particular release, give the exact documentation URL, Markdown file or PDF.</p>
+
+      <pre><code>leaf docs https://neovim.io/doc/user/lua-guide/#lua-guide-mappings</code></pre>
+
+      <p>A page that needs a sign-in or JavaScript may open better in <a href="/docs/browser">the browser</a>.</p>
+    </article>
+  </main>
+</body>
+</html>

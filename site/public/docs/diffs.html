@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Read a Git diff in the terminal | Leaf</title>
+<meta name="description" content="Compare revisions, search a patch and leave line or file comments.">
+<meta name="robots" content="max-image-preview:large">
+<link rel="canonical" href="https://leaf.dipxsy.app/docs/diffs">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1C1C1C" media="(prefers-color-scheme: dark)">
+<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/guide.css">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Leaf">
+<meta property="og:url" content="https://leaf.dipxsy.app/docs/diffs">
+<meta property="og:title" content="Read a Git diff in the terminal | Leaf">
+<meta property="og:description" content="Compare revisions, search a patch and leave line or file comments.">
+<meta property="og:image" content="https://leaf.dipxsy.app/shots/diff.webp">
+<meta property="og:image:type" content="image/webp">
+<meta property="og:image:width" content="1600">
+<meta property="og:image:height" content="1137">
+<meta property="og:image:alt" content="A split diff keeps removed lines on the left and the new version on the right.">
+<meta name="twitter:card" content="summary_large_image">
+<script src="/guide.js" defer></script>
+<script src="https://app.kobbe.io/tracker.js" data-token="da22ffbb.QpNyGDvQp5s9DpbSPnpWye6S95xF7Q7d" defer></script>
+</head>
+<body>
+  <nav class="mast" aria-label="Site">
+    <a class="brand" href="/" aria-label="Leaf home">leaf</a>
+    <div class="actions">
+      <button class="prompt" type="button" hidden data-tip="Copy this guide and a prompt to paste into your AI assistant">
+        <svg class="icon" aria-hidden="true"><use href="/art/icons.svg#copy"/></svg>
+        <span aria-live="polite">Copy prompt</span>
+      </button>
+      <a class="discord" href="/discord" aria-label="Discord"><svg class="icon"><use href="/art/icons.svg#discord"/></svg></a>
+    </div>
+  </nav>
+  <div id="manual-copy" hidden>
+    <label>Clipboard unavailable. Copy this prompt and paste it into your assistant.<textarea readonly></textarea></label>
+  </div>
+  <main>
+    <a class="other" href="/docs">← All guides</a>
+    <img class="decal" src="/art/folder.webp" alt="">
+    <article>
+      <h1>Read a Git diff in the terminal</h1>
+
+      <p class="lede">Use <code>leaf diff</code> to see how a change fits together. You can compare a branch, search across files and leave notes on specific lines. If you want to stage those lines instead, open the <a href="/docs/git-workspace">Git workspace</a>.</p>
+
+      <h2 id="compare">Pick the comparison</h2>
+
+      <pre><code>leaf diff
+leaf diff --staged
+leaf diff --branch
+leaf diff main...HEAD
+leaf diff changes.patch</code></pre>
+
+      <ul>
+        <li><strong>Working tree:</strong> the first command compares against HEAD, including untracked files.</li>
+        <li><strong>Staged:</strong> check only what the next commit contains.</li>
+        <li><strong>Branch:</strong> compare the current working tree with the merge base. This includes work you haven’t committed.</li>
+        <li><strong>Range:</strong> use <code>main...HEAD</code> for the committed branch changes since the common ancestor.</li>
+        <li><strong>Patch:</strong> pass a file to read a diff someone sent you.</li>
+      </ul>
+
+      <figure>
+        <img src="/shots/diff.webp" width="1600" height="1137" loading="lazy" decoding="async" alt="A split diff keeps removed lines on the left and the new version on the right.">
+        <figcaption>A split diff keeps removed lines on the left and the new version on the right.</figcaption>
+      </figure>
+
+      <h2 id="navigation">Move across a large patch</h2>
+
+      <p>Press <kbd>f</kbd> for the file picker or <kbd>t</kbd> for a persistent outline. <kbd>T</kbd> puts it over the diff. Use <kbd>[</kbd> and <kbd>]</kbd> to move between files. Fold a file with <kbd>h</kbd> and reopen it with <kbd>l</kbd>. Press <kbd>w</kbd> to mark a file viewed and fold it.</p>
+
+      <p>Use <kbd>i</kbd> to switch between split and inline layouts. Press <kbd>W</kbd> to wrap long lines. With wrapping off, <kbd>H</kbd> and <kbd>L</kbd> scroll horizontally.</p>
+
+      <h2 id="search">Find every use of a changed name</h2>
+
+      <p>Press <kbd>/</kbd>, type a symbol and press <kbd>Enter</kbd>. Search covers added, removed and unchanged context lines, even in folded files. <kbd>n</kbd> and <kbd>N</kbd> move forward and backward through matches. Press <kbd>Esc</kbd> to clear the search. With the outline focused, <kbd>/</kbd> filters its entries instead.</p>
+
+      <h2 id="comments">Leave a note or ask a question</h2>
+
+      <p>Move to a line and press <kbd>c</kbd>, or press <kbd>v</kbd> and extend a range before commenting. <kbd>F</kbd> attaches a note to a file and <kbd>M</kbd> to the whole change. Use <kbd>@</kbd> for a question about the selection. <kbd>m</kbd> opens the comment list. You can copy all comments with <kbd>Y</kbd> or export saved notes:</p>
+
+      <pre><code>leaf comments --json</code></pre>
+
+      <p>For a file-by-file handoff, run <code>leaf review --branch</code> and press <kbd>S</kbd> when you’re ready to <a href="/review-coding-agent-plans#diffs">send the review</a>. A local note isn’t automatically posted to a pull request.</p>
+
+      <h2 id="editing">Edit without losing your place</h2>
+
+      <p>Press <kbd>e</kbd> on a local line. Leaf uses <code>$EDITOR</code>, then <code>$VISUAL</code>. It opens the working file, even in a staged diff. On a removed line, it chooses a nearby surviving line. Deleted files, standalone patches and remote reviews aren’t editable here.</p>
+
+      <p>Leaf reloads local changes automatically unless configured otherwise. <kbd>r</kbd> requests a refresh. If you’ve saved line comments, Leaf keeps the reviewed snapshot of that file until those comments are cleared.</p>
+    </article>
+  </main>
+</body>
+</html>

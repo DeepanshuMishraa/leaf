@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Open a browser beside your code | Leaf</title>
+<meta name="description" content="Open a website and ask your agent about a specific element.">
+<meta name="robots" content="max-image-preview:large">
+<link rel="canonical" href="https://leaf.dipxsy.app/docs/browser">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1C1C1C" media="(prefers-color-scheme: dark)">
+<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/guide.css">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Leaf">
+<meta property="og:url" content="https://leaf.dipxsy.app/docs/browser">
+<meta property="og:title" content="Open a browser beside your code | Leaf">
+<meta property="og:description" content="Open a website and ask your agent about a specific element.">
+<meta property="og:image" content="https://leaf.dipxsy.app/shots/browser.webp">
+<meta property="og:image:type" content="image/webp">
+<meta property="og:image:width" content="1600">
+<meta property="og:image:height" content="1020">
+<meta property="og:image:alt" content="A coding agent and a browser share a Rex session.">
+<meta name="twitter:card" content="summary_large_image">
+<script src="/guide.js" defer></script>
+<script src="https://app.kobbe.io/tracker.js" data-token="da22ffbb.QpNyGDvQp5s9DpbSPnpWye6S95xF7Q7d" defer></script>
+</head>
+<body>
+  <nav class="mast" aria-label="Site">
+    <a class="brand" href="/" aria-label="Leaf home">leaf</a>
+    <div class="actions">
+      <button class="prompt" type="button" hidden data-tip="Copy this guide and a prompt to paste into your AI assistant">
+        <svg class="icon" aria-hidden="true"><use href="/art/icons.svg#copy"/></svg>
+        <span aria-live="polite">Copy prompt</span>
+      </button>
+      <a class="discord" href="/discord" aria-label="Discord"><svg class="icon"><use href="/art/icons.svg#discord"/></svg></a>
+    </div>
+  </nav>
+  <div id="manual-copy" hidden>
+    <label>Clipboard unavailable. Copy this prompt and paste it into your assistant.<textarea readonly></textarea></label>
+  </div>
+  <main>
+    <a class="other" href="/docs">← All guides</a>
+    <img class="decal" src="/art/terminal.webp" alt="">
+    <article>
+      <h1>Open a browser beside your code</h1>
+
+      <p class="lede">Start your development server, open its URL in Leaf and pick a page element to ask your agent about it. You can send the element’s context rather than describing its position in a screenshot.</p>
+
+      <h2 id="engine">Choose a browser</h2>
+
+      <pre><code>leaf browser http://localhost:3000
+leaf browser setup</code></pre>
+
+      <p>Replace the port with the one your server prints. The first command opens Terminal Browser if it’s installed. In Rex, the browser opens beside the focused pane. From a shell, it opens in the current pane. The second command starts setup on supported platforms. On Windows, Terminal Browser must already be on your path.</p>
+
+      <p>On macOS 13 or later, you can use Leaf’s built-in WebKit browser directly. Leaf also falls back to WebKit there if Terminal Browser is missing.</p>
+
+      <pre><code>leaf browser --webkit http://localhost:3000</code></pre>
+
+      <figure>
+        <img src="/shots/browser.webp" width="1600" height="1020" loading="lazy" decoding="async" alt="A coding agent and a browser share a Rex session.">
+        <figcaption>A coding agent and a browser share a Rex session.</figcaption>
+      </figure>
+
+      <h2 id="pick">Ask about an element</h2>
+
+      <p>First <a href="/docs/rex#agents">choose your agent</a> with <code>leaf agents</code>. In Terminal Browser opened by Leaf in Rex, press <kbd>ctrl+g</kbd> or choose <strong>Send to agent</strong>. In WebKit, press <kbd>alt+p</kbd> or use the pointer button.</p>
+
+      <p>Hover to see what will be selected. Pick a button or label and ask a concrete question, such as “Which style sets this gap?” React Grab can include the HTML, React component and source location when available. Check the selection before sending page content. Press <kbd>Enter</kbd> to send or <kbd>Esc</kbd> to cancel.</p>
+
+      <h2 id="controls">Navigate in WebKit</h2>
+
+      <ul>
+        <li><kbd>ctrl+l</kbd> focuses the address field. Enter a URL, localhost address or search.</li>
+        <li><kbd>alt+Left</kbd> and <kbd>alt+Right</kbd> move through history.</li>
+        <li><kbd>ctrl+r</kbd> reloads. <kbd>ctrl+f</kbd> finds text on the page.</li>
+        <li><kbd>ctrl+q</kbd> closes the browser.</li>
+      </ul>
+
+      <p>WebKit works in Rex and in graphics terminals such as Ghostty, kitty and WezTerm outside tmux. Its start page lists local servers. If a page is blank, check the server address and graphics support before debugging the app itself. For a static reference page, <a href="/docs/lookup">leaf docs</a> may be all you need.</p>
+    </article>
+  </main>
+</body>
+</html>

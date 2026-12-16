@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Review pull requests and issues | Leaf</title>
+<meta name="description" content="Read a discussion, inspect checks and review code on GitHub or Forgejo.">
+<meta name="robots" content="max-image-preview:large">
+<link rel="canonical" href="https://leaf.dipxsy.app/docs/pull-requests">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1C1C1C" media="(prefers-color-scheme: dark)">
+<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/guide.css">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Leaf">
+<meta property="og:url" content="https://leaf.dipxsy.app/docs/pull-requests">
+<meta property="og:title" content="Review pull requests and issues | Leaf">
+<meta property="og:description" content="Read a discussion, inspect checks and review code on GitHub or Forgejo.">
+<meta property="og:image" content="https://leaf.dipxsy.app/shots/pr.webp">
+<meta property="og:image:type" content="image/webp">
+<meta property="og:image:width" content="1600">
+<meta property="og:image:height" content="1137">
+<meta property="og:image:alt" content="The Summary tab shows the description, status and checks for a pull request.">
+<meta name="twitter:card" content="summary_large_image">
+<script src="/guide.js" defer></script>
+<script src="https://app.kobbe.io/tracker.js" data-token="da22ffbb.QpNyGDvQp5s9DpbSPnpWye6S95xF7Q7d" defer></script>
+</head>
+<body>
+  <nav class="mast" aria-label="Site">
+    <a class="brand" href="/" aria-label="Leaf home">leaf</a>
+    <div class="actions">
+      <button class="prompt" type="button" hidden data-tip="Copy this guide and a prompt to paste into your AI assistant">
+        <svg class="icon" aria-hidden="true"><use href="/art/icons.svg#copy"/></svg>
+        <span aria-live="polite">Copy prompt</span>
+      </button>
+      <a class="discord" href="/discord" aria-label="Discord"><svg class="icon"><use href="/art/icons.svg#discord"/></svg></a>
+    </div>
+  </nav>
+  <div id="manual-copy" hidden>
+    <label>Clipboard unavailable. Copy this prompt and paste it into your assistant.<textarea readonly></textarea></label>
+  </div>
+  <main>
+    <a class="other" href="/docs">← All guides</a>
+    <img class="decal" src="/art/heart.webp" alt="">
+    <article>
+      <h1>Review pull requests and issues</h1>
+
+      <p class="lede">Check the discussion, code and jobs before deciding whether to approve a change. Leaf uses the GitHub CLI for GitHub reviews and can also read pull requests and issues from Forgejo hosts.</p>
+
+      <h2 id="inbox">Open the queue</h2>
+
+      <p>For GitHub, install <code>gh</code> and check the active account with <code>gh auth status</code>. If it isn’t signed in, complete <code>gh auth login</code> in your terminal. Then run:</p>
+
+      <pre><code>leaf pr
+leaf pr 12
+leaf pr owner/repo#12</code></pre>
+
+      <p>The first command opens your queue. Press <kbd>Tab</kbd> to switch between open and completed items. Use a number in a checkout or a full repository reference from another folder. Replace the sample owner, repository and number with your own.</p>
+
+      <figure>
+        <img src="/shots/pr.webp" width="1600" height="1137" loading="lazy" decoding="async" alt="The Summary tab shows the description, status and checks for a pull request.">
+        <figcaption>The Summary tab shows the description, status and checks for a pull request.</figcaption>
+      </figure>
+
+      <h2 id="tabs">Follow a change from summary to checks</h2>
+
+      <ol>
+        <li>Press <kbd>1</kbd> for Summary. Check the repository, author, base and purpose of the change.</li>
+        <li>Use <kbd>2</kbd> for Timeline and <kbd>3</kbd> for Comments. Press <kbd>Enter</kbd> on a comment to reply.</li>
+        <li>Press <kbd>4</kbd> for Code. Use <a href="/docs/diffs#navigation">diff navigation</a> to move between files, inspect a hunk and attach comments.</li>
+        <li>Press <kbd>5</kbd> for Checks. Pick a job with <kbd>j</kbd> or <kbd>k</kbd> and press <kbd>Enter</kbd> to open its log. Press <kbd>Esc</kbd> to return.</li>
+      </ol>
+
+      <p>An issue has a discussion but no code patch to approve. Use <kbd>Y</kbd> for a link when you want to share the item instead of acting on it.</p>
+
+      <h2 id="actions">Keep local notes separate</h2>
+
+      <p>A note in Leaf is not an approval. Check the destination before sending feedback. On GitHub, <kbd>c</kbd> starts a comment, <kbd>a</kbd> approves and <kbd>m</kbd> offers merge methods when the action is available. Rerunning jobs from Checks uses <kbd>r</kbd>. Only perform these actions when you mean to change the remote item.</p>
+
+      <h2 id="forgejo">Read a Forgejo repository</h2>
+
+      <p>In a Forgejo checkout, <code>leaf pr</code> lists that repository’s items. From elsewhere pass an HTTPS URL ending in <code>/pulls/12</code> or <code>/issues/7</code>. Codeberg works without configuration. For another host, set <code>FORGEJO_HOST</code> to its HTTPS origin, including the port if needed.</p>
+
+      <p>Forgejo support is read-only and does not load checks. Press <kbd>o</kbd> to continue in a browser. Private repositories need a <code>FORGEJO_TOKEN</code> with repository and issue read access. Keep the token outside your project files.</p>
+    </article>
+  </main>
+</body>
+</html>

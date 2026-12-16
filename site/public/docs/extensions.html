@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Manage Leaf extensions | Leaf</title>
+<meta name="description" content="Use leaf extension manage to choose built-ins and install community commands. Try Clock as an optional example extension.">
+<meta name="robots" content="max-image-preview:large">
+<link rel="canonical" href="https://leaf.dipxsy.app/docs/extensions">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1C1C1C" media="(prefers-color-scheme: dark)">
+<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/guide.css">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Leaf">
+<meta property="og:url" content="https://leaf.dipxsy.app/docs/extensions">
+<meta property="og:title" content="Manage Leaf extensions | Leaf">
+<meta property="og:description" content="Use leaf extension manage to choose built-ins and install community commands. Try Clock as an optional example extension.">
+<meta property="og:image" content="https://leaf.dipxsy.app/og-leaf.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Leaf. Your terminal, in full bloom.">
+<meta name="twitter:card" content="summary_large_image">
+<script src="/guide.js" defer></script>
+<script src="https://app.kobbe.io/tracker.js" data-token="da22ffbb.QpNyGDvQp5s9DpbSPnpWye6S95xF7Q7d" defer></script>
+</head>
+<body>
+  <nav class="mast" aria-label="Site">
+    <a class="brand" href="/" aria-label="Leaf home">leaf</a>
+    <div class="actions">
+      <button class="prompt" type="button" hidden data-tip="Copy this guide and a prompt to paste into your AI assistant">
+        <svg class="icon" aria-hidden="true"><use href="/art/icons.svg#copy"/></svg>
+        <span aria-live="polite">Copy prompt</span>
+      </button>
+      <a class="discord" href="/discord" aria-label="Discord"><svg class="icon"><use href="/art/icons.svg#discord"/></svg></a>
+    </div>
+  </nav>
+  <div id="manual-copy" hidden>
+    <label>Clipboard unavailable. Copy this prompt and paste it into your assistant.<textarea readonly></textarea></label>
+  </div>
+  <main>
+    <a class="other" href="/docs">← All guides</a> <span class="beta">Beta</span>
+    <img class="decal" src="/art/puzzle.webp" alt="">
+    <article>
+      <h1>Manage Leaf extensions</h1>
+
+      <p class="lede">Use <code>leaf extension manage</code> to choose which tools appear in Leaf. Built-ins open documents, review code and draw native views. A community extension adds its own command and a matching Rex action.</p>
+
+      <h2 id="beta">Before you start</h2>
+
+      <p>Extensions are in beta. Check <code>leaf version</code> and look for <code>extension</code> in <code>leaf --help</code>. If it’s there, skip to <a href="#manager">the manager</a>.</p>
+
+      <p>Otherwise, you can build the portable version on macOS or Linux. You’ll need Git, Rust and the <a href="/docs/install#packages">native build tools</a>. If you already have a checkout, run the last two commands from its root.</p>
+
+      <pre><code>git clone https://github.com/DeepanshuMishraa/leaf.git
+cd leaf
+cargo build --locked --bin leaf
+./target/debug/leaf extension manage</code></pre>
+
+      <p>The rest of this guide uses <code>leaf</code> for that binary. Use its full path if your shell still finds an older copy first. You don’t need a catalog key to manage built-ins or try local commands.</p>
+
+      <h2 id="manager">Open the extension manager</h2>
+
+      <pre><code>leaf extension manage</code></pre>
+
+      <p><code>leaf open extensions</code> opens the same manager. In <a href="/docs/rex">Rex</a>, choose <strong>Leaf: Manage Extensions…</strong> from the command palette.</p>
+
+      <p>Type a name, author or status to filter the list. Move with the arrows and press <kbd>Enter</kbd> to install, enable, disable or remove a tool. <kbd>Esc</kbd> goes back and <kbd>ctrl+r</kbd> refreshes the catalog.</p>
+
+      <p>For a text list that includes disabled tools, use <code>leaf extension list --installed</code>. Inspect a single tool with <code>leaf extension info board</code>.</p>
+
+      <p>Try <code>leaf extension disable board</code> to hide the whiteboard command. A board that’s already open stays open. Bring it back with <code>leaf extension enable board</code>. Upgrades respect your choices.</p>
+
+      <h2 id="profiles">Choose a starting set</h2>
+
+      <ul>
+        <li><strong>Standard</strong> includes all built-ins for your platform.</li>
+        <li><strong>Reader</strong> starts with text, code, Markdown, HTML, reStructuredText, PDF and EPUB.</li>
+        <li><strong>Custom</strong> starts with no viewers. Add only the ones you need.</li>
+      </ul>
+
+      <p>Run <code>leaf extension profile</code> to see your install type. Applying a preset such as <code>leaf extension profile reader</code> changes which installed built-ins are enabled. It doesn’t fetch absent tools or delete files. With a modular build, <code>leaf extension install models</code> adds a missing viewer. A linked build, such as Homebrew or Cargo, lets you disable built-ins but cannot delete their code individually.</p>
+
+      <h2 id="community">Check a community command</h2>
+
+      <p>A build with a verification key can read the signed catalog with <code>leaf extension list</code>. <code>--offline</code> uses the last verified copy. Check a listing’s author, source, platforms and settings with <code>leaf extension info &lt;id&gt;</code>.</p>
+
+      <p>A signature checks the listing and download, not what the program does. Community commands run with your file and network permissions. Read the source before confirming <code>leaf extension install &lt;id&gt;</code>. Without a catalog, you can still install a local folder.</p>
+
+      <h2 id="clock">Try the Clock example extension</h2>
+
+      <p>Clock is an optional example, not a built-in. The source folder shows how a community command can update a text view every second. You don’t need Clock to use the manager or write your own extension.</p>
+
+      <p>On macOS or Linux, Clock needs time zone data and Python 3.9 or newer on <code>/usr/bin:/bin</code>. Leaf doesn’t use your shell’s virtual environment. From the Leaf source folder, inspect <code>extensions/community/clock/clock.py</code> and run:</p>
+
+      <pre><code>leaf extension check ./extensions/community/clock
+leaf extension install ./extensions/community/clock
+leaf clock --timezone Asia/Kolkata</code></pre>
+
+      <p>The first command validates the manifest and executable without running it. Installation asks for confirmation. The last command starts a live text clock. Press <kbd>q</kbd> to close it. With the <a href="/docs/rex">Rex plugin</a>, you can also choose <strong>Leaf: Clock</strong>. To read a file named clock instead, use <code>leaf open clock</code>.</p>
+
+      <h2 id="settings">Save defaults for the example</h2>
+
+      <p>Open the file printed by <code>leaf config path</code>. Add these defaults, run <code>leaf config check</code> and open <code>leaf clock</code> again.</p>
+
+      <pre><code>[extensions.clock]
+timezone = "Europe/London"
+format = "24h"
+show_seconds = false</code></pre>
+
+      <p>Explicit Clock arguments override these defaults. <code>leaf extension info clock --offline</code> shows the available settings.</p>
+
+      <h2 id="updates">Update or remove a command</h2>
+
+      <p>For a local change, reinstall the folder. For a catalog command, use <code>leaf extension update &lt;id&gt;</code>. Roll back to the previous installed copy with <code>leaf extension rollback &lt;id&gt;</code>. To remove the example, run <code>leaf extension remove clock</code>. Leaf leaves your source folder and settings alone.</p>
+
+      <p>Have a command in mind? <a href="/docs/write-an-extension">Build a working extension in two files</a>.</p>
+    </article>
+  </main>
+</body>
+</html>
