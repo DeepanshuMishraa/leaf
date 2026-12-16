@@ -133,7 +133,7 @@ fn report(owner: u32, args: &[String]) {
     };
     let cwd = std::env::current_dir().ok();
     let argv: Vec<String> = std::iter::once(program)
-        .chain(args.iter().map(|arg| absolute(arg, cwd.as_deref())))
+        .chain(rooted(args, cwd.as_deref()))
         .collect();
     let cwd = cwd.as_deref().and_then(Path::to_str);
     if send(owner, &Report::Command { argv: &argv, cwd }) {
@@ -141,18 +141,48 @@ fn report(owner: u32, args: &[String]) {
     }
 }
 
-/// Spells a `./` or `../` path that exists from the root, so the terminal's
-/// trust rules, which take bare names and absolute paths, can match it.
-/// Anything else, including `./name` that doesn't exist, stays as typed.
-fn absolute(arg: &str, cwd: Option<&Path>) -> String {
-    let relative = ["./", "../"].iter().any(|prefix| arg.starts_with(prefix));
-    let Some(cwd) = cwd.filter(|_| relative) else {
-        return arg.to_owned();
+/// The arguments with the file in `leaf <file>` and `leaf open|git|board
+/// <file>` spelled from the root, the shapes the trust rules cover. Other
+/// arguments, such as a docs query, stay as typed.
+fn rooted(args: &[String], cwd: Option<&Path>) -> Vec<String> {
+    let file = match args {
+        [_] => Some(0),
+        [command, _] if matches!(command.as_str(), "open" | "git" | "board") => Some(1),
+        _ => None,
     };
-    std::fs::canonicalize(cwd.join(arg))
-        .ok()
-        .and_then(|path| path.to_str().map(str::to_owned))
-        .unwrap_or_else(|| arg.to_owned())
+    args.iter()
+        .enumerate()
+        .map(|(i, arg)| match (file == Some(i), cwd) {
+            (true, Some(cwd)) => absolute(arg, cwd),
+            _ => arg.clone(),
+        })
+        .collect()
+}
+
+/// Spells a `./` or `../` path that exists from the root, so the terminal's
+/// trust rules, which take bare names and absolute paths, can match it. It
+/// keeps symlinks, since the reader follows relative links from the path as
+/// given. Anything else, including `./name` that doesn't exist, stays as typed.
+fn absolute(arg: &str, cwd: &Path) -> String {
+    if !["./", "../"].iter().any(|prefix| arg.starts_with(prefix)) {
+        return arg.to_owned();
+    }
+    let given = cwd.join(arg);
+    let mut path = std::path::PathBuf::new();
+    for part in given.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                path.pop();
+            }
+            part => path.push(part),
+        }
+    }
+    let same = same_file::is_same_file(&path, &given).unwrap_or(false);
+    match path.to_str() {
+        Some(path) if same => path.to_owned(),
+        _ => arg.to_owned(),
+    }
 }
 
 fn interactive() -> bool {
@@ -374,19 +404,43 @@ mod tests {
     }
 
     #[test]
-    fn dot_relative_paths_that_exist_are_reported_from_the_root() {
+    fn dot_relative_paths_that_exist_are_reported_from_the_root_keeping_symlinks() {
         let dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
         let docs = root.join("docs");
         std::fs::create_dir_all(&docs).unwrap();
         std::fs::write(root.join("README.md"), "# leaf").unwrap();
         let readme = root.join("README.md").to_str().unwrap().to_owned();
-        assert_eq!(absolute("./README.md", Some(&root)), readme);
-        assert_eq!(absolute("../README.md", Some(&docs)), readme);
-        assert_eq!(absolute("README.md", Some(&root)), "README.md");
-        assert_eq!(absolute("./missing.md", Some(&root)), "./missing.md");
-        assert_eq!(absolute("./README.md", None), "./README.md");
-        assert_eq!(absolute("--type", Some(&root)), "--type");
+        assert_eq!(absolute("./README.md", &root), readme);
+        assert_eq!(absolute("../README.md", &docs), readme);
+        assert_eq!(absolute("README.md", &root), "README.md");
+        assert_eq!(absolute("./missing.md", &root), "./missing.md");
+        assert_eq!(absolute("--type", &root), "--type");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("README.md"), docs.join("link.md")).unwrap();
+            let link = docs.join("link.md").to_str().unwrap().to_owned();
+            assert_eq!(absolute("./link.md", &docs), link);
+        }
+    }
+
+    #[test]
+    fn only_the_file_a_trust_rule_covers_is_reported_from_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::write(root.join("README.md"), "# leaf").unwrap();
+        let readme = root.join("README.md").to_str().unwrap().to_owned();
+        for line in ["./README.md", "open ./README.md", "board ./README.md"] {
+            let reported = rooted(&words(line), Some(&root));
+            assert_eq!(reported.last(), Some(&readme), "{line}");
+        }
+        for line in [
+            "docs --here neovim ./README.md",
+            "diff ./README.md ./README.md",
+        ] {
+            assert_eq!(rooted(&words(line), Some(&root)), words(line), "{line}");
+        }
+        assert_eq!(rooted(&words("./README.md"), None), words("./README.md"));
     }
 
     #[test]
