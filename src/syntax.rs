@@ -6,10 +6,7 @@
 
 use std::sync::{LazyLock, Mutex};
 
-#[allow(clippy::all, reason = "Generated from the bundled Highlights module")]
-mod highlights {
-    include!(concat!(env!("OUT_DIR"), "/highlights.rs"));
-}
+use leaf_highlights as highlights;
 
 /// What a token is, for coloring. Identifiers stay plain so they use the
 /// terminal's text color.

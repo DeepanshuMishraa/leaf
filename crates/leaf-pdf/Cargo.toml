@@ -1,0 +1,17 @@
+[package]
+name = "leaf-pdf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff", "tga", "pnm", "qoi", "hdr", "exr", "dds", "ff"] }
+leaf-app = { path = "../leaf-app" }
+mupdf = { version = "0.8", default-features = false, features = ["base14-fonts", "system-fonts", "epub", "svg"] }
+regex = "1"
+
+# Load fontconfig at run time instead of linking it, so building on Linux
+# doesn't need its development package (libfontconfig1-dev).
+[target.'cfg(not(any(target_family = "windows", target_os = "macos", target_os = "ios", target_arch = "wasm32", target_env = "ohos")))'.dependencies]
+font-kit = { version = "0.14", default-features = false, features = ["source-fontconfig-dlopen"] }

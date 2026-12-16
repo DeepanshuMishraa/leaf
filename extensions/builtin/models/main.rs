@@ -4,26 +4,6 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
 
-#[cfg(target_os = "macos")]
-#[path = "../../../src/rexenv.rs"]
-mod agent;
-#[cfg(target_os = "macos")]
-#[path = "../../../src/helper.rs"]
-mod helper;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[cfg_attr(not(test), allow(dead_code))]
-#[path = "../../../src/kitty.rs"]
-mod kitty;
-#[cfg_attr(not(test), allow(dead_code))]
-mod model;
-#[cfg(target_os = "linux")]
-mod modelrender;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-mod modelview;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[path = "../../../src/terminalquery.rs"]
-mod viewer;
-
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     run(&args)
@@ -38,7 +18,7 @@ fn run(args: &[OsString]) -> ExitCode {
                 && Path::new(path).is_absolute()
                 && terminal == "--terminal" =>
         {
-            return modelrender::run(Path::new(path));
+            return leaf_models::render(Path::new(path));
         }
         _ => {
             eprintln!(
@@ -47,7 +27,7 @@ fn run(args: &[OsString]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match model::open(path) {
+    match leaf_models::open(path) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("leaf: {error}");

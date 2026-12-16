@@ -20,8 +20,8 @@ use std::process::{Command, ExitCode, Stdio};
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
-const WEBKIT_HOST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/leaf-webkit-host.gz"));
-const REACT_GRAB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/react-grab.js.gz"));
+const WEBKIT_HOST: &[u8] = leaf_assets::WEBKIT_HOST;
+const REACT_GRAB: &[u8] = leaf_assets::REACT_GRAB;
 
 /// Longest a single picked element may be in a prompt, in characters.
 const ELEMENT_LIMIT: usize = 4000;

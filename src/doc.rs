@@ -425,9 +425,26 @@ mod tests {
 
     #[test]
     fn paged_reloads_commit_only_successful_current_versions() {
+        crate::pdf::register_backend(crate::pdf::Backend {
+            open: |path| {
+                let bytes = std::fs::read(path).map_err(|e| crate::pdf::PdfOpenFailed {
+                    message: e.to_string(),
+                })?;
+                if !bytes.starts_with(b"PK") {
+                    return Err(crate::pdf::PdfOpenFailed {
+                        message: "invalid epub".into(),
+                    });
+                }
+                Ok(Doc::whole("Test Book", "Chapter One"))
+            },
+            from_bytes: |_, _, title| Ok(Doc::whole(title, "")),
+        });
         let path =
             std::env::temp_dir().join(format!("leaf-watch-paged-{}.epub", std::process::id()));
-        let sample = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/sample.epub"));
+        let sample = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/sample.epub"
+        ));
         std::fs::copy(sample, &path).unwrap();
         let mut watch = Watch::new(path.clone());
         let original = watch.loaded;

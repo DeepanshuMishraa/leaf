@@ -256,7 +256,7 @@ mod mac {
     use std::process::Command;
 
     const HOST_NAME: &str = "leaf-model-host";
-    const HOST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/leaf-model-host.gz"));
+    const HOST: &[u8] = leaf_assets::MODEL_HOST;
 
     pub(super) fn open(path: &Path) -> Result<(), String> {
         let source = std::path::absolute(path).map_err(|error| error.to_string())?;

@@ -5,39 +5,31 @@ use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use prost::Message;
-use tonic::client::Grpc;
-use tonic::metadata::MetadataValue;
-use tonic::transport::Endpoint;
-use tonic::{Request, codegen::http::uri::PathAndQuery};
-use tonic_prost::ProstCodec;
+use bytes::Bytes;
+use tokio::net::TcpStream;
 
 // Subset of the SDK's emulator_controller.proto. Tags match the wire format.
-#[derive(Clone, Message)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct ImageFormat {
-    #[prost(int32, tag = "1")]
     format: i32,
-    #[prost(uint32, tag = "3")]
     width: u32,
-    #[prost(uint32, tag = "4")]
     height: u32,
 }
 
-#[derive(Clone, Message)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Image {
-    #[prost(message, optional, tag = "1")]
     format: Option<ImageFormat>,
-    #[prost(uint32, tag = "2")]
     width: u32,
-    #[prost(uint32, tag = "3")]
     height: u32,
-    #[prost(bytes = "bytes", tag = "4")]
-    pixels: prost::bytes::Bytes,
+    pixels: Vec<u8>,
 }
 
 const RGBA8888: i32 = 1;
 const MAX_FRAME: usize = 64 * 1024 * 1024;
 const STREAM_SCREENSHOT: &str = "/android.emulation.control.EmulatorController/streamScreenshot";
+/// gRPC length-prefixed frame for `ImageFormat { format: RGBA8888, width: 0, height: 0 }`:
+/// flag=0 (uncompressed), length=2, field 1 varint = 1 (`0x08 0x01`).
+const REQUEST_FRAME: [u8; 7] = [0, 0, 0, 0, 2, 0x08, RGBA8888 as u8];
 
 struct Service {
     port: u16,
@@ -86,44 +78,200 @@ impl Service {
     }
 
     async fn stream(self) -> Result<(), Box<dyn std::error::Error>> {
-        let dial = Endpoint::from_shared(format!("http://127.0.0.1:{}", self.port))?
-            .connect_timeout(Duration::from_secs(2))
-            .http2_adaptive_window(true);
-        let mut grpc = Grpc::new(dial.connect().await?).max_decoding_message_size(MAX_FRAME + 4096);
-        let mut request = Request::new(ImageFormat {
-            format: RGBA8888,
-            width: 0,
-            height: 0,
-        });
-        let mut authorization = MetadataValue::try_from(format!("Bearer {}", self.token))?;
-        authorization.set_sensitive(true);
-        request
-            .metadata_mut()
-            .insert("authorization", authorization);
-        let path = PathAndQuery::from_static(STREAM_SCREENSHOT);
-        let mut frames = tokio::time::timeout(Duration::from_secs(3), async {
-            grpc.ready().await?;
-            grpc.server_streaming(request, path, ProstCodec::<ImageFormat, Image>::default())
-                .await
-                .map_err(Box::<dyn std::error::Error>::from)
-        })
-        .await??
-        .into_inner();
+        let tcp = tokio::time::timeout(
+            Duration::from_secs(2),
+            TcpStream::connect(("127.0.0.1", self.port)),
+        )
+        .await??;
+        let _ = tcp.set_nodelay(true);
 
+        let (client, connection) = h2::client::Builder::new()
+            .initial_window_size(16 * 1024 * 1024)
+            .initial_connection_window_size(32 * 1024 * 1024)
+            .handshake::<_, Bytes>(tcp)
+            .await?;
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+
+        let mut client = client.ready().await?;
+        let request = http::Request::builder()
+            .method(http::Method::POST)
+            .uri(format!("http://127.0.0.1:{}{STREAM_SCREENSHOT}", self.port))
+            .header("content-type", "application/grpc")
+            .header("te", "trailers")
+            .header("authorization", format!("Bearer {}", self.token))
+            .body(())?;
+
+        let (response, mut send_stream) = client.send_request(request, false)?;
+        send_stream.send_data(Bytes::from_static(&REQUEST_FRAME), true)?;
+
+        let response = tokio::time::timeout(Duration::from_secs(3), response).await??;
+        if response.status() != http::StatusCode::OK {
+            return Err(format!("gRPC returned HTTP {}", response.status()).into());
+        }
+
+        let mut body = response.into_body();
+        let mut buffer = Vec::new();
         let mut output = io::stdout().lock();
-        while let Some(frame) = frames.message().await? {
-            if let Err(error) = frame.write(&mut output) {
-                if error.kind() == io::ErrorKind::BrokenPipe {
-                    return Ok(());
+
+        while let Some(chunk) = body.data().await {
+            let chunk = chunk?;
+            let _ = body.flow_control().release_capacity(chunk.len());
+            buffer.extend_from_slice(&chunk);
+
+            while let Some(payload) = take_grpc_frame(&mut buffer)? {
+                let frame = Image::decode(&payload)?;
+                if let Err(error) = frame.write(&mut output) {
+                    if error.kind() == io::ErrorKind::BrokenPipe {
+                        return Ok(());
+                    }
+                    return Err(error.into());
                 }
-                return Err(error.into());
             }
         }
         Ok(())
     }
 }
 
+fn take_grpc_frame(buffer: &mut Vec<u8>) -> io::Result<Option<Vec<u8>>> {
+    if buffer.len() < 5 {
+        return Ok(None);
+    }
+    let compressed = buffer[0];
+    if compressed != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "compressed gRPC frames are unsupported",
+        ));
+    }
+    let len = u32::from_be_bytes([buffer[1], buffer[2], buffer[3], buffer[4]]) as usize;
+    if len > MAX_FRAME + 4096 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "gRPC frame exceeds maximum size",
+        ));
+    }
+    if buffer.len() < 5 + len {
+        return Ok(None);
+    }
+    let payload = buffer[5..5 + len].to_vec();
+    buffer.drain(..5 + len);
+    Ok(Some(payload))
+}
+
+fn read_varint(bytes: &mut &[u8]) -> io::Result<u64> {
+    let mut value = 0u64;
+    let mut shift = 0u32;
+    while let Some((&byte, rest)) = bytes.split_first() {
+        *bytes = rest;
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Ok(value);
+        }
+        shift += 7;
+        if shift >= 64 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "varint overflow",
+            ));
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::UnexpectedEof,
+        "truncated varint",
+    ))
+}
+
+fn read_bytes<'a>(bytes: &mut &'a [u8]) -> io::Result<&'a [u8]> {
+    let len = read_varint(bytes)? as usize;
+    if bytes.len() < len {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "truncated length-delimited field",
+        ));
+    }
+    let (head, rest) = bytes.split_at(len);
+    *bytes = rest;
+    Ok(head)
+}
+
+fn skip_field(wire_type: u64, bytes: &mut &[u8]) -> io::Result<()> {
+    match wire_type {
+        0 => {
+            read_varint(bytes)?;
+            Ok(())
+        }
+        1 => {
+            if bytes.len() < 8 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "truncated fixed64",
+                ));
+            }
+            *bytes = &bytes[8..];
+            Ok(())
+        }
+        2 => {
+            read_bytes(bytes)?;
+            Ok(())
+        }
+        5 => {
+            if bytes.len() < 4 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "truncated fixed32",
+                ));
+            }
+            *bytes = &bytes[4..];
+            Ok(())
+        }
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unsupported protobuf wire type",
+        )),
+    }
+}
+
+impl ImageFormat {
+    fn decode(mut bytes: &[u8]) -> io::Result<Self> {
+        let mut out = Self::default();
+        while !bytes.is_empty() {
+            let tag = read_varint(&mut bytes)?;
+            let field = tag >> 3;
+            let wire_type = tag & 0x7;
+            match (field, wire_type) {
+                (1, 0) => out.format = read_varint(&mut bytes)? as i32,
+                (3, 0) => out.width = read_varint(&mut bytes)? as u32,
+                (4, 0) => out.height = read_varint(&mut bytes)? as u32,
+                _ => skip_field(wire_type, &mut bytes)?,
+            }
+        }
+        Ok(out)
+    }
+}
+
 impl Image {
+    fn decode(mut bytes: &[u8]) -> io::Result<Self> {
+        let mut out = Self::default();
+        while !bytes.is_empty() {
+            let tag = read_varint(&mut bytes)?;
+            let field = tag >> 3;
+            let wire_type = tag & 0x7;
+            match (field, wire_type) {
+                (1, 2) => {
+                    let nested = read_bytes(&mut bytes)?;
+                    out.format = Some(ImageFormat::decode(nested)?);
+                }
+                (2, 0) => out.width = read_varint(&mut bytes)? as u32,
+                (3, 0) => out.height = read_varint(&mut bytes)? as u32,
+                (4, 2) => out.pixels = read_bytes(&mut bytes)?.to_vec(),
+                _ => skip_field(wire_type, &mut bytes)?,
+            }
+        }
+        Ok(out)
+    }
+
     fn write(&self, output: &mut impl Write) -> io::Result<()> {
         if self.pixels.is_empty() {
             return Ok(());
@@ -203,7 +351,7 @@ mod tests {
                 width: 2,
                 height: 1,
             }),
-            pixels: prost::bytes::Bytes::from_static(&[1, 2, 3, 255, 4, 5, 6, 255]),
+            pixels: vec![1, 2, 3, 255, 4, 5, 6, 255],
             ..Image::default()
         };
         let mut bytes = Vec::new();
@@ -211,5 +359,42 @@ mod tests {
         assert_eq!(bytes, [2, 0, 0, 0, 1, 0, 0, 0, 1, 2, 3, 255, 4, 5, 6, 255]);
         frame.format.as_mut().unwrap().width = 9;
         assert!(frame.write(&mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn decodes_protobuf_image_and_grpc_frame() {
+        // ImageFormat { format: 1, width: 2, height: 1 } -> 08 01 18 02 20 01
+        // Image { format: ..., pixels: [1,2,3,255, 4,5,6,255] }
+        let fmt = [0x08, 0x01, 0x18, 0x02, 0x20, 0x01];
+        let pixels = [1, 2, 3, 255, 4, 5, 6, 255];
+        let mut msg = Vec::new();
+        msg.push(0x0a); // field 1, length-delimited
+        msg.push(fmt.len() as u8);
+        msg.extend_from_slice(&fmt);
+        msg.push(0x22); // field 4, length-delimited
+        msg.push(pixels.len() as u8);
+        msg.extend_from_slice(&pixels);
+
+        let mut wire = Vec::new();
+        wire.push(0);
+        wire.extend_from_slice(&(msg.len() as u32).to_be_bytes());
+        wire.extend_from_slice(&msg);
+
+        let payload = take_grpc_frame(&mut wire).unwrap().unwrap();
+        assert!(wire.is_empty());
+        let decoded = Image::decode(&payload).unwrap();
+        assert_eq!(
+            decoded,
+            Image {
+                format: Some(ImageFormat {
+                    format: RGBA8888,
+                    width: 2,
+                    height: 1,
+                }),
+                width: 0,
+                height: 0,
+                pixels: pixels.to_vec(),
+            }
+        );
     }
 }

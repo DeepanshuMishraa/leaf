@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use crate::extmanifest::Manifest;
 use crate::{builtin, extstore, upgrade::Version};
 
-pub const TARGET: &str = env!("LEAF_TARGET");
+pub const TARGET: &str = leaf_assets::TARGET;
 pub const MAX_PROGRAM: u64 = 64 * 1024 * 1024;
 const MAX_INDEX: u64 = 4 * 1024 * 1024;
 const INDEX: &str =
