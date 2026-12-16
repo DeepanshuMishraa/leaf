@@ -3,63 +3,97 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>How to Review AI Coding Agent Plans and Git Diffs | leaf</title>
-<meta name="description" content="Review Claude Code and Codex plans before implementation. Use leaf to comment on Markdown plans and Git diffs in your terminal and send feedback to your agent.">
+<title>Review an agent’s plan before it writes code | Leaf</title>
+<meta name="description" content="Annotate a plan before coding and return one review after the changes.">
 <meta name="robots" content="max-image-preview:large">
 <link rel="canonical" href="https://leaf.dipxsy.app/review-coding-agent-plans">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1C1C1C" media="(prefers-color-scheme: dark)">
+<link rel="stylesheet" href="/site.css">
 <link rel="stylesheet" href="/guide.css">
 <meta property="og:type" content="article">
-<meta property="og:site_name" content="leaf">
+<meta property="og:site_name" content="Leaf">
 <meta property="og:url" content="https://leaf.dipxsy.app/review-coding-agent-plans">
-<meta property="og:title" content="How to Review AI Coding Agent Plans and Git Diffs | leaf">
-<meta property="og:description" content="Review Claude Code and Codex plans before implementation. Use leaf to comment on Markdown plans and Git diffs in your terminal and send feedback to your agent.">
+<meta property="og:title" content="Review an agent’s plan before it writes code | Leaf">
+<meta property="og:description" content="Annotate a plan before coding and return one review after the changes.">
 <meta property="og:image" content="https://leaf.dipxsy.app/shots/diff.webp">
 <meta property="og:image:type" content="image/webp">
 <meta property="og:image:width" content="1600">
 <meta property="og:image:height" content="1137">
-<meta property="og:image:alt" content="A side-by-side Git diff with additions and deletions highlighted in leaf.">
+<meta property="og:image:alt" content="Compare the resulting patch with the plan you approved.">
 <meta name="twitter:card" content="summary_large_image">
+<script src="/guide.js" defer></script>
 <script src="https://app.kobbe.io/tracker.js" data-token="da22ffbb.QpNyGDvQp5s9DpbSPnpWye6S95xF7Q7d" defer></script>
 </head>
 <body>
-  <nav aria-label="Site">
-    <a class="brand" href="/">leaf</a>
-    <a href="/terminal-document-reader">Terminal document reader</a>
-    <a href="/#install">Install leaf</a>
+  <nav class="mast" aria-label="Site">
+    <a class="brand" href="/" aria-label="Leaf home">leaf</a>
+    <div class="actions">
+      <button class="prompt" type="button" hidden data-tip="Copy this guide and a prompt to paste into your AI assistant">
+        <svg class="icon" aria-hidden="true"><use href="/art/icons.svg#copy"/></svg>
+        <span aria-live="polite">Copy prompt</span>
+      </button>
+      <a class="discord" href="/discord" aria-label="Discord"><svg class="icon"><use href="/art/icons.svg#discord"/></svg></a>
+    </div>
   </nav>
+  <div id="manual-copy" hidden>
+    <label>Clipboard unavailable. Copy this prompt and paste it into your assistant.<textarea readonly></textarea></label>
+  </div>
   <main>
-    <h1>Review AI coding agent plans and Git diffs in the terminal</h1>
-    <p class="lede">Open a Markdown plan with <code>leaf plan plan.md</code> to comment on specific lines or sections before your coding agent implements it. Afterward, use <code>leaf review --branch</code> to review the changes file by file and send one set of notes back.</p>
+    <a class="other" href="/docs">← All guides</a>
+    <img class="decal" src="/art/disk.webp" alt="">
+    <article>
+      <h1>Review an agent’s plan before it writes code</h1>
 
-    <h2 id="setup">Set up leaf for Claude Code, Codex or another agent</h2>
-    <p><a href="/#install">Install leaf</a>, then run:</p>
-    <pre><code>leaf agent setup</code></pre>
-    <p>Setup installs skills and plan hooks for supported agents it finds. leaf has hooks for Claude Code, Codex, Cursor, Grok Build, Antigravity and Pi. OpenCode uses the skills. In Rex, tmux or Herdr, a review started by your agent can open beside its pane.</p>
+      <p class="lede">A plan is easier to review when your feedback stays beside the line it refers to. Use Leaf to mark the parts that need work, return one decision and check the resulting Git changes in the same session.</p>
 
-    <h2 id="plans">Approve a plan or request changes</h2>
-    <ol>
-      <li>Ask your agent to save its plan as Markdown. Open it with <code>leaf plan plan.md</code>, or have the agent open it through its leaf integration.</li>
-      <li>Leave notes on a block, a line or a range. You can also mark text for removal or replacement.</li>
-      <li>Choose approve, approve with notes or request changes. In an integrated session, leaf sends the verdict and notes back to the agent. When the plan is reopened after revision, leaf shows the changed blocks.</li>
-    </ol>
+      <h2 id="setup">Connect your coding agent</h2>
 
-    <h2 id="diffs">Review Git changes after implementation</h2>
-    <p>Run <code>leaf diff --branch</code> for a side-by-side comparison with the branch's base, or <code>leaf review --branch</code> to start in the file overview.</p>
-    <pre><code>leaf diff --staged
-leaf review --branch</code></pre>
-    <p>From the file overview, select a file and press <kbd>Enter</kbd> to open its diff. In the diff, press <kbd>c</kbd> to comment on a line, <kbd>F</kbd> to leave a file note, or <kbd>@</kbd> to ask the agent about a selection. Press <kbd>S</kbd> to send the whole review from an integrated session.</p>
-    <figure>
-      <img src="/shots/diff.webp" width="1600" height="1137" loading="lazy" decoding="async" alt="A Rust file reviewed in leaf with removals on the left and additions on the right.">
-      <figcaption>The split diff shows the old and new versions of a file at the same time.</figcaption>
-    </figure>
+      <p><a href="/docs/install">Install Leaf</a>. To see what setup would change, preview it before installing the integrations:</p>
 
-    <h2 id="pull-requests">Review a GitHub pull request from the terminal</h2>
-    <p>With GitHub CLI (<code>gh</code>) signed in, run <code>leaf pr</code> to browse pull requests or <code>leaf pr owner/repo#12</code> to open one directly. Read the diff and check results, then comment, approve or merge from leaf.</p>
+      <pre><code>leaf agent setup --dry-run
+leaf agent setup</code></pre>
+
+      <p>Setup installs skills and plan hooks for supported agents it finds. Claude Code, Codex, Cursor, Grok Build, Antigravity and Pi have plan hooks. OpenCode uses the skills. In Rex, tmux or Herdr, a review opened by the agent can appear in the neighboring pane.</p>
+
+      <h2 id="plans">Open a plan you can annotate</h2>
+
+      <p>Ask your agent to write Markdown with a heading for each phase. For example, a database change might have separate sections for creating a column, filling existing rows and switching reads. Keep the file path stable between rounds.</p>
+
+      <pre><code>leaf plan plan.md</code></pre>
+
+      <p>Move between blocks with <kbd>]</kbd> and <kbd>[</kbd>. A heading and the lines below it form a block. Use <kbd>c</kbd> to comment on a line, or <kbd>v</kbd> to select several lines first. Press <kbd>B</kbd> for a block note or <kbd>C</kbd> for a note on the whole plan.</p>
+
+      <h2 id="feedback">Be specific about what should change</h2>
+
+      <p>A note such as “Fill records in batches of 500; let me stop between batches” belongs on the backfill step. To propose exact wording, select the text and press <kbd>r</kbd>. Press <kbd>x</kbd> to mark a removal. With a Mermaid diagram, <kbd>m</kbd> switches between drawing and source so you can comment on one connection.</p>
+
+      <p>Press <kbd>L</kbd> to inspect your notes. <kbd>J</kbd> and <kbd>K</kbd> jump between blocks with feedback.</p>
+
+      <h2 id="verdict">Send a decision</h2>
+
+      <p>Press <kbd>S</kbd> to choose a verdict. Approve if the plan can proceed as written. Approve with notes if the changes can be applied during implementation. Request changes if you want another plan review first.</p>
+
+      <p>In an integrated session, the agent receives the decision and numbered notes. When the revised file reopens, <kbd>D</kbd> jumps to the next changed block. For a script, <code>leaf plan --wait plan.md</code> waits and prints the review to standard output instead.</p>
+
+      <h2 id="diffs">Check what the agent actually changed</h2>
+
+      <pre><code>leaf review --branch
+leaf diff --staged</code></pre>
+
+      <p>The review starts with a file overview. Press <kbd>Enter</kbd> to inspect a file, <kbd>c</kbd> to comment, <kbd>F</kbd> for a file note and <kbd>w</kbd> when you’ve reviewed it. Press <kbd>S</kbd> to send the collected feedback. Use the second command to check a staged commit before it lands.</p>
+
+      <figure>
+        <img src="/shots/diff.webp" width="1600" height="1137" loading="lazy" decoding="async" alt="Compare the resulting patch with the plan you approved.">
+        <figcaption>Compare the resulting patch with the plan you approved.</figcaption>
+      </figure>
+
+      <h2 id="pull-requests">Continue on a pull request</h2>
+
+      <p>An agent review and a public review have different destinations. To approve or comment on GitHub, open <a href="/docs/pull-requests">pull requests and issues</a>. For <a href="/docs/diffs">diff navigation and search</a>, use the same keys in the Code tab.</p>
+    </article>
   </main>
-  <footer>
-    <a href="https://github.com/DeepanshuMishraa/leaf#margin-review-your-agents-plans-and-changes">Margin reference on GitHub</a>
-    <a href="https://github.com/DeepanshuMishraa/leaf#pull-requests-and-issues">Pull request reference</a>
-  </footer>
 </body>
 </html>

@@ -1,6 +1,21 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url><loc>https://leaf.dipxsy.app/</loc></url>
+  <url><loc>https://leaf.dipxsy.app/docs</loc></url>
+  <url><loc>https://leaf.dipxsy.app/docs/install</loc></url>
+  <url><loc>https://leaf.dipxsy.app/docs/lookup</loc></url>
+  <url><loc>https://leaf.dipxsy.app/docs/configuration</loc></url>
+  <url><loc>https://leaf.dipxsy.app/docs/extensions</loc></url>
+  <url><loc>https://leaf.dipxsy.app/docs/write-an-extension</loc></url>
+  <url><loc>https://leaf.dipxsy.app/docs/rex</loc></url>
+  <url><loc>https://leaf.dipxsy.app/docs/design</loc></url>
+  <url><loc>https://leaf.dipxsy.app/docs/git-workspace</loc></url>
+  <url><loc>https://leaf.dipxsy.app/docs/diffs</loc></url>
+  <url><loc>https://leaf.dipxsy.app/docs/pull-requests</loc></url>
+  <url><loc>https://leaf.dipxsy.app/docs/browser</loc></url>
+  <url><loc>https://leaf.dipxsy.app/docs/simulators</loc></url>
+  <url><loc>https://leaf.dipxsy.app/docs/data</loc></url>
+  <url><loc>https://leaf.dipxsy.app/docs/media</loc></url>
   <url><loc>https://leaf.dipxsy.app/terminal-document-reader</loc></url>
   <url><loc>https://leaf.dipxsy.app/review-coding-agent-plans</loc></url>
   <url><loc>https://leaf.dipxsy.app/sponsor</loc></url>

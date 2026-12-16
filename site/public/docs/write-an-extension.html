@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Write your first Leaf extension | Leaf</title>
+<meta name="description" content="Turn a program into a Leaf command and Rex action with two files.">
+<meta name="robots" content="max-image-preview:large">
+<link rel="canonical" href="https://leaf.dipxsy.app/docs/write-an-extension">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1C1C1C" media="(prefers-color-scheme: dark)">
+<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/guide.css">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Leaf">
+<meta property="og:url" content="https://leaf.dipxsy.app/docs/write-an-extension">
+<meta property="og:title" content="Write your first Leaf extension | Leaf">
+<meta property="og:description" content="Turn a program into a Leaf command and Rex action with two files.">
+<meta property="og:image" content="https://leaf.dipxsy.app/og-leaf.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Leaf. Your terminal, in full bloom.">
+<meta name="twitter:card" content="summary_large_image">
+<script src="/guide.js" defer></script>
+<script src="https://app.kobbe.io/tracker.js" data-token="da22ffbb.QpNyGDvQp5s9DpbSPnpWye6S95xF7Q7d" defer></script>
+</head>
+<body>
+  <nav class="mast" aria-label="Site">
+    <a class="brand" href="/" aria-label="Leaf home">leaf</a>
+    <div class="actions">
+      <button class="prompt" type="button" hidden data-tip="Copy this guide and a prompt to paste into your AI assistant">
+        <svg class="icon" aria-hidden="true"><use href="/art/icons.svg#copy"/></svg>
+        <span aria-live="polite">Copy prompt</span>
+      </button>
+      <a class="discord" href="/discord" aria-label="Discord"><svg class="icon"><use href="/art/icons.svg#discord"/></svg></a>
+    </div>
+  </nav>
+  <div id="manual-copy" hidden>
+    <label>Clipboard unavailable. Copy this prompt and paste it into your assistant.<textarea readonly></textarea></label>
+  </div>
+  <main>
+    <a class="other" href="/docs">← All guides</a> <span class="beta">Beta</span>
+    <img class="decal" src="/art/clock.webp" alt="">
+    <article>
+      <h1>Write your first Leaf extension</h1>
+
+      <p class="lede">Build a command called <code>leaf hello</code>. It will greet a person by name and appear as <strong>Leaf: Hello</strong> in Rex. You need two files, an extension-enabled Leaf build and a program that can read and write JSON. You don’t need to change Leaf itself.</p>
+
+      <h2 id="start">Choose a command</h2>
+
+      <p>This beta example uses macOS or Linux with Python 3 on <code>/usr/bin:/bin</code>. Check <a href="/docs/extensions#beta">how to run an extension-enabled build</a> first. Look at <code>leaf extension list --offline</code> to avoid an existing name. Work in a new folder named <code>hello</code>.</p>
+
+      <p>A community command can print one report or keep replacing a live text view. Leaf handles scrolling and quitting. Community programs cannot register file associations, custom keys or graphical views.</p>
+
+      <h2 id="manifest">Describe it in extension.toml</h2>
+
+      <p>Save this as <code>hello/extension.toml</code>. The folder name and ID match. The executable field is a filename, not a shell command. Replace the example author with your name.</p>
+
+      <pre><code>id = "hello"
+version = "1.0.0"
+api = 1
+author = "Example team"
+description = "Greet someone by name. Needs Python 3."
+executable = "hello.py"
+
+[settings.name]
+type = "string"
+default = "world"
+description = "Who to greet when no name is given."</code></pre>
+
+      <h2 id="program">Read a request and send a result</h2>
+
+      <p>Save this as <code>hello/hello.py</code>. Leaf sends one JSON line on standard input. Read arguments from <code>args</code>, not the process argument list. The settings already include defaults and the person’s overrides.</p>
+
+      <pre><code>#!/usr/bin/env python3
+import json
+import sys
+
+request = json.loads(sys.stdin.readline())
+name = " ".join(request["args"]) or request["settings"]["name"]
+print(json.dumps({"text": f"Hello, {name}!"}), flush=True)</code></pre>
+
+      <p>Leaf displays the <code>text</code> value. To report a failure, return a single object like <code>{"error":"Choose a name."}</code>. Keep each JSON object on its own line. Don’t send logs or ANSI control sequences to standard output.</p>
+
+      <h2 id="local">Check, install and try it</h2>
+
+      <p>From the parent of <code>hello</code>, mark the script executable. Check the manifest, review the checksum and then install your own copy.</p>
+
+      <pre><code>chmod +x hello/hello.py
+leaf extension check ./hello
+leaf extension install ./hello
+leaf hello
+leaf hello Ada</code></pre>
+
+      <p>Expect “Hello, world!” and then “Hello, Ada!”. The Rex action supplies no arguments, so give the command a useful default. Installation copies only the executable. Repeat the folder install after editing it. Use <code>leaf extension rollback hello</code> to return to the prior copy.</p>
+
+      <h2 id="live">Turn a report into a live view</h2>
+
+      <p>Send another complete <code>text</code> line whenever the data changes and flush it. Each update replaces the whole view. Send the first within five seconds and keep every line within 64 KiB. When output is piped, Leaf prints only the first snapshot. The <a href="/docs/extensions#clock">Clock example extension</a> uses this pattern once per second.</p>
+
+      <h2 id="share">Share a command</h2>
+
+      <p>For a private tool, the folder is enough. For the catalog, submit a folder under <code>extensions/community/hello</code> with the manifest and a <code>listing.toml</code> pointing to your source, support page and license. Include a single executable Unix script or describe versioned, checksummed release binaries. Increment the version for updates.</p>
+
+      <p>A listing doesn’t install anything. Tell people which files and network services the program accesses. Programs run as the current user. Never store credentials in settings.</p>
+
+      <p>Working with an agent? <code>leaf agent skill leaf-extensions</code> prints the authoring instructions, and <code>leaf agent setup</code> installs the skill.</p>
+    </article>
+  </main>
+</body>
+</html>

@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sketch a flow and compare screen designs | Leaf</title>
+<meta name="description" content="Sketch an idea together, compare artboards and pin feedback to layers.">
+<meta name="robots" content="max-image-preview:large">
+<link rel="canonical" href="https://leaf.dipxsy.app/docs/design">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1C1C1C" media="(prefers-color-scheme: dark)">
+<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/guide.css">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Leaf">
+<meta property="og:url" content="https://leaf.dipxsy.app/docs/design">
+<meta property="og:title" content="Sketch a flow and compare screen designs | Leaf">
+<meta property="og:description" content="Sketch an idea together, compare artboards and pin feedback to layers.">
+<meta property="og:image" content="https://leaf.dipxsy.app/shots/board.webp">
+<meta property="og:image:type" content="image/webp">
+<meta property="og:image:width" content="1598">
+<meta property="og:image:height" content="1080">
+<meta property="og:image:alt" content="Follow a notification from its producer through delivery on the whiteboard.">
+<meta name="twitter:card" content="summary_large_image">
+<script src="/guide.js" defer></script>
+<script src="https://app.kobbe.io/tracker.js" data-token="da22ffbb.QpNyGDvQp5s9DpbSPnpWye6S95xF7Q7d" defer></script>
+</head>
+<body>
+  <nav class="mast" aria-label="Site">
+    <a class="brand" href="/" aria-label="Leaf home">leaf</a>
+    <div class="actions">
+      <button class="prompt" type="button" hidden data-tip="Copy this guide and a prompt to paste into your AI assistant">
+        <svg class="icon" aria-hidden="true"><use href="/art/icons.svg#copy"/></svg>
+        <span aria-live="polite">Copy prompt</span>
+      </button>
+      <a class="discord" href="/discord" aria-label="Discord"><svg class="icon"><use href="/art/icons.svg#discord"/></svg></a>
+    </div>
+  </nav>
+  <div id="manual-copy" hidden>
+    <label>Clipboard unavailable. Copy this prompt and paste it into your assistant.<textarea readonly></textarea></label>
+  </div>
+  <main>
+    <a class="other" href="/docs">← All guides</a>
+    <img class="decal" src="/art/sun.webp" alt="">
+    <article>
+      <h1>Sketch a flow and compare screen designs</h1>
+
+      <p class="lede">Use the whiteboard when the question is how a system fits together. Use the design canvas when you need to compare actual HTML and CSS screens, inspect a layer or send feedback on a particular button.</p>
+
+      <h2 id="board">Draw on a whiteboard</h2>
+
+      <pre><code>leaf board</code></pre>
+
+      <p>Leaf creates an Excalidraw file in the current folder. To reopen a board, pass its path, for example <code>leaf board checkout.excalidraw</code>. The file is ordinary Excalidraw JSON. Keep it with your project if you want to review changes to the diagram.</p>
+
+      <p>Use <kbd>Tab</kbd> to cycle tools. Try <kbd>d</kbd> for a decision diamond, <kbd>o</kbd> for an ellipse and <kbd>a</kbd> for an arrow. Drag to draw, then press <kbd>Esc</kbd> to return to selection. Press <kbd>Enter</kbd> on a selected shape to add its label. Use <kbd>u</kbd> and <kbd>U</kbd> to undo and redo. Press <kbd>f</kbd> to fit the board and <kbd>E</kbd> to export SVG and PNG.</p>
+
+      <figure>
+        <img src="/shots/board.webp" width="1598" height="1080" loading="lazy" decoding="async" alt="Follow a notification from its producer through delivery on the whiteboard.">
+        <figcaption>Follow a notification from its producer through delivery on the whiteboard.</figcaption>
+      </figure>
+
+      <h2 id="collaborate">Edit the same drawing with an agent</h2>
+
+      <p>Choose an agent with <code>leaf agents</code>. Press <kbd>@</kbd> on the board and ask it to add a retry path without moving the existing nodes. Its edits to the file appear in the open view. If a disk change conflicts with your own edit, Leaf keeps the file and switches your work to a separate draft. Check the path shown when you quit.</p>
+
+      <h2 id="canvas">Start a design canvas on macOS</h2>
+
+      <pre><code>leaf design new login.leaf
+leaf design check login.leaf
+leaf design login.leaf</code></pre>
+
+      <p>The first command makes two starter artboards and a set of tokens. A <code>.leaf</code> file is HTML and CSS. Each <code>&lt;leaf-artboard&gt;</code> has an ID, width and height. Artboards with the same group sit in a row. Save the file to refresh the canvas. Scripts in the file do not run.</p>
+
+      <figure>
+        <img src="/shots/design.webp" width="1600" height="1144" loading="lazy" decoding="async" alt="Three login screens open alongside a coding agent, with notes attached to layers.">
+        <figcaption>Three login screens open alongside a coding agent, with notes attached to layers.</figcaption>
+      </figure>
+
+      <h2 id="inspect">Turn a visual comment into a precise request</h2>
+
+      <p>Click a layer to see its size, spacing, colors and tokens. Press <kbd>i</kbd> for CSS rules. Use <kbd>Esc</kbd> to move up to the parent, <kbd>Enter</kbd> for the first child and <kbd>Tab</kbd> for a sibling. Press <kbd>c</kbd> to write a note and <kbd>Enter</kbd> to save it.</p>
+
+      <p>Press <kbd>S</kbd> to send the new comments together with selectors, HTML and styles. To inspect the file later, use <code>leaf design tree login.leaf</code> or <code>leaf design comments login.leaf</code>. On macOS, <code>leaf design shot login.leaf</code> exports a PNG for each artboard.</p>
+    </article>
+  </main>
+</body>
+</html>

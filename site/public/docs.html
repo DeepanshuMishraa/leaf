@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Leaf documentation</title>
+<meta name="description" content="Explore Leaf guides for documents, Git, extensions, coding agents, the browser, simulators and more.">
+<meta name="robots" content="max-image-preview:large">
+<link rel="canonical" href="https://leaf.dipxsy.app/docs">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1C1C1C" media="(prefers-color-scheme: dark)">
+<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/guide.css">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Leaf">
+<meta property="og:url" content="https://leaf.dipxsy.app/docs">
+<meta property="og:title" content="Leaf documentation">
+<meta property="og:description" content="Explore Leaf guides for documents, Git, extensions, coding agents, the browser, simulators and more.">
+<meta property="og:image" content="https://leaf.dipxsy.app/og-leaf.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Leaf. Your terminal, in full bloom.">
+<meta name="twitter:card" content="summary_large_image">
+<script src="/guide.js" defer></script>
+<script src="https://app.kobbe.io/tracker.js" data-token="da22ffbb.QpNyGDvQp5s9DpbSPnpWye6S95xF7Q7d" defer></script>
+</head>
+<body>
+  <nav class="mast" aria-label="Site">
+    <a class="brand" href="/" aria-label="Leaf home">leaf</a>
+    <div class="actions">
+      <button class="prompt" type="button" hidden data-tip="Copy the guide index and a prompt to paste into your AI assistant">
+        <svg class="icon" aria-hidden="true"><use href="/art/icons.svg#copy"/></svg>
+        <span aria-live="polite">Copy prompt</span>
+      </button>
+      <a class="discord" href="/discord" aria-label="Discord"><svg class="icon"><use href="/art/icons.svg#discord"/></svg></a>
+    </div>
+  </nav>
+  <div id="manual-copy" hidden>
+    <label>Clipboard unavailable. Copy this prompt and paste it into your assistant.<textarea readonly></textarea></label>
+  </div>
+  <main class="library">
+    <h1>Leaf guides.</h1>
+    <p class="lede">Find a command, learn its keys or walk through a task from start to finish.</p>
+    <label class="guide-search" hidden>
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg>
+      <input type="search" aria-label="Search guides" placeholder="Search guides and commands" autocomplete="off">
+    </label>
+    <p id="empty" role="status" hidden>No matching guides. Try “diff”, “extensions” or “PDF”.</p>
+    <div class="topics">
+      <section>
+        <h2><img src="/art/folder.webp" alt="">Start here</h2>
+        <a class="topic" href="/docs/install" data-keywords="curl homebrew cargo powershell path upgrade terminal install open version --help shell">
+          <strong>Install and update Leaf</strong>
+          <span>Choose a package for macOS, Linux or Windows, then check your setup.</span>
+        </a>
+        <a class="topic" href="/terminal-document-reader" data-keywords="reader arxiv highlights picture audio bookmarks html docx open --type">
+          <strong>Read documents</strong>
+          <span>Open PDFs, Markdown, EPUBs and articles. Save notes and listen to a page.</span>
+        </a>
+        <a class="topic" href="/docs/lookup" data-keywords="documentation library neovim axum react api devdocs lookup docs --here agents">
+          <strong>Look up documentation</strong>
+          <span>Find a manual, search its topics and ask about a passage with leaf docs.</span>
+        </a>
+        <a class="topic" href="/docs/configuration" data-keywords="configure config translation reader settings keymap font path pick reset --pick keys">
+          <strong>Settings and keyboard shortcuts</strong>
+          <span>Find config.toml, change fonts, rebind keys and check your changes.</span>
+        </a>
+      </section>
+      <section>
+        <h2><img src="/art/puzzle.webp" alt="">Extensions and agents</h2>
+        <a class="topic" href="/docs/extensions" data-keywords="extension manager community catalog install disable enable rollback clock rex beta standard reader custom open check info list remove update --offline --installed version --timezone settings profile">
+          <strong>Manage extensions <span class="beta">Beta</span></strong>
+          <span>Run leaf extension manage, choose a profile and try the optional Clock example.</span>
+        </a>
+        <a class="topic" href="/docs/write-an-extension" data-keywords="extensions community author manifest python JSON hello beta settings create build custom agent setup skill check install list rollback">
+          <strong>Write your own command <span class="beta">Beta</span></strong>
+          <span>Turn a program into a Leaf command and Rex action with two files.</span>
+        </a>
+        <a class="topic" href="/docs/rex" data-keywords="claude code codex plugin tmux herdr agent setup ask rex install links agents">
+          <strong>Rex plugin and coding agents</strong>
+          <span>Open a neighboring pane and send a selection to the right agent.</span>
+        </a>
+        <a class="topic" href="/docs/design" data-keywords="board excalidraw design html css canvas png diagrams agent agents new check comments shot tree">
+          <strong>Whiteboard and design canvas</strong>
+          <span>Sketch an idea together, compare artboards and pin feedback to layers.</span>
+        </a>
+      </section>
+      <section>
+        <h2><img src="/art/disk.webp" alt="">Git and reviews</h2>
+        <a class="topic" href="/docs/git-workspace" data-keywords="git checkout worktrees branch history conflict stash handoff checkpoint status commit blame stage">
+          <strong>Git workspace</strong>
+          <span>Stage individual lines, commit changes and review another revision.</span>
+        </a>
+        <a class="topic" href="/docs/diffs" data-keywords="git diff staged branch inline split review notes github --staged --branch comments --json">
+          <strong>Diffs and patches</strong>
+          <span>Compare revisions, search a patch and leave line or file comments.</span>
+        </a>
+        <a class="topic" href="/review-coding-agent-plans" data-keywords="coding agent plans AI claude code codex margin plan git review setup diff --branch --staged --dry-run">
+          <strong>Review agent plans</strong>
+          <span>Annotate a plan before coding and return one review after the changes.</span>
+        </a>
+        <a class="topic" href="/docs/pull-requests" data-keywords="gh pr git merge ci comments codeberg github forgejo issue">
+          <strong>Pull requests and issues</strong>
+          <span>Read a discussion, inspect checks and review code on GitHub or Forgejo.</span>
+        </a>
+      </section>
+      <section>
+        <h2><img src="/art/guitar.webp" alt="">More tools</h2>
+        <a class="topic" href="/docs/browser" data-keywords="webkit browser terminal react grab rex localhost html web agents setup --webkit">
+          <strong>Browse and inspect pages</strong>
+          <span>Open a website and ask your agent about a specific element.</span>
+        </a>
+        <a class="topic" href="/docs/simulators" data-keywords="sim simulator android emulator iphone xcode scrcpy adb install list open snapshot tap fill wait help">
+          <strong>iOS and Android</strong>
+          <span>Set up a device, read its screen and test an app from a terminal.</span>
+        </a>
+        <a class="topic" href="/docs/data" data-keywords="csv tsv xlsx ods tables grid sql postgres data db open --database-url">
+          <strong>Spreadsheets and databases</strong>
+          <span>Edit a CSV, filter an Excel sheet and query SQLite or PostgreSQL.</span>
+        </a>
+        <a class="topic" href="/docs/media" data-keywords="player play captions mp3 music 3d model glb gltf obj stl audio open --model">
+          <strong>Audio and 3D models</strong>
+          <span>Play an interview, keep a track offline or inspect a model in wireframe.</span>
+        </a>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

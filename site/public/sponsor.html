@@ -12,315 +12,67 @@
 <meta property="og:title" content="Sponsor leaf">
 <meta property="og:description" content="A one-time sponsor membership. You get a seat and the sponsor role in the leaf Discord, previews of the next release there, and your name on the homepage.">
 <meta property="og:image" content="https://leaf.dipxsy.app/og-sponsor.jpg">
-<meta property="og:image:width" content="1600">
-<meta property="og:image:height" content="900">
-<meta property="og:image:alt" content="Become a sponsor, with a red heart, on a soft pink and sage background.">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Sponsor Leaf. Keep Leaf free and open source.">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Sponsor leaf">
 <meta name="twitter:description" content="A one-time sponsor membership. You get a seat and the sponsor role in the leaf Discord, previews of the next release there, and your name on the homepage.">
 <meta name="twitter:image" content="https://leaf.dipxsy.app/og-sponsor.jpg">
-<meta name="twitter:image:alt" content="Become a sponsor, with a red heart, on a soft pink and sage background.">
-<link rel="icon" href="favicon.ico" sizes="any">
-<link rel="icon" href="favicon-32.png" type="image/png" sizes="32x32">
-<link rel="apple-touch-icon" href="apple-touch-icon.png">
-<meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap">
-<style>
-  /* The same tokens as the homepage (index.html). */
-  :root {
-    --bg: #f7f7f5;
-    --ink: #17171a;
-    --muted: #6b6b72;
-    --faint: #a3a3a9;
-    --paper: #d93d42;
-    --sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    --ease: cubic-bezier(.2, .7, .2, 1);
-    --raise:
-      inset 0 1px 0 rgba(255, 255, 255, .9),
-      0 0 0 1px rgba(17, 17, 26, .06),
-      0 1px 1px rgba(17, 17, 26, .04),
-      0 3px 6px -2px rgba(17, 17, 26, .06),
-      0 12px 24px -8px rgba(17, 17, 26, .10);
-    --tint: 17, 17, 26;
-    --surface: #ffffff;
-    --surface-2: #fbfbfa;
-    --well: #f3f3f1;
-    --glass: rgba(255, 255, 255, .78);
-    color-scheme: light;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #111113;
-      --ink: #ededf0;
-      --muted: #9d9da6;
-      --faint: #6a6a73;
-      --paper: #f0595e;
-      --raise:
-        inset 0 1px 0 rgba(255, 255, 255, .06),
-        0 0 0 1px rgba(255, 255, 255, .07),
-        0 1px 1px rgba(0, 0, 0, .3),
-        0 3px 6px -2px rgba(0, 0, 0, .35),
-        0 12px 24px -8px rgba(0, 0, 0, .45);
-      --tint: 255, 255, 255;
-      --surface: #1d1d21;
-      --surface-2: #19191c;
-      --well: #151518;
-      --glass: rgba(29, 29, 33, .72);
-      color-scheme: dark;
-    }
-  }
-
-  * { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; }
-  body {
-    margin: 0;
-    min-height: 100dvh;
-    display: flex; flex-direction: column;
-    background: var(--bg);
-    color: var(--ink);
-    font: 400 16px/1.55 var(--sans);
-    letter-spacing: -.012em;
-    -webkit-font-smoothing: antialiased;
-    padding-left: max(16px, env(safe-area-inset-left, 0px));
-    padding-right: max(16px, env(safe-area-inset-right, 0px));
-  }
-  ::selection { background: #ffe58f; color: #17171a; }
-  a { color: inherit; text-decoration: none; }
-  a:focus-visible, button:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
-
-  nav {
-    width: fit-content; max-width: 100%;
-    margin: 14px auto 0;
-    display: flex; align-items: center; gap: 2px;
-    padding: 6px;
-    border-radius: 12px;
-    background: var(--glass);
-    -webkit-backdrop-filter: saturate(1.6) blur(16px); backdrop-filter: saturate(1.6) blur(16px);
-    box-shadow: var(--raise);
-    font-size: 14px;
-  }
-  nav .name { padding: 0 14px 0 12px; font-weight: 700; font-size: 16px; letter-spacing: -.04em; flex: none; }
-  nav .opt { padding: 7px 12px; border-radius: 8px; color: var(--muted); transition: color .2s var(--ease), background-color .2s var(--ease); white-space: nowrap; }
-  .nav-discord {
-    position: relative;
-    display: inline-flex; align-items: center; justify-content: center; flex: none;
-    width: 34px; height: 34px; margin-left: 4px;
-    border-radius: 8px; color: #5865F2;
-    transition: background-color .2s var(--ease), transform .2s var(--ease);
-  }
-  .nav-discord svg { width: 18px; height: 14px; display: block; }
-  .nav-discord:hover { background: rgba(88, 101, 242, .12); transform: translateY(-1px); }
-  .nav-discord::after {
-    content: "Discord";
-    position: absolute; top: calc(100% + 8px); left: 50%; z-index: 2;
-    padding: 4px 8px; border-radius: 8px;
-    font: 500 12px/1.2 var(--sans); letter-spacing: -.01em; white-space: nowrap; color: var(--ink);
-    background: var(--surface); box-shadow: var(--raise);
-    opacity: 0; transform: translate(-50%, -4px) scale(.96);
-    pointer-events: none;
-    transition: opacity .18s var(--ease), transform .18s var(--ease);
-  }
-  .nav-discord:hover::after, .nav-discord:focus-visible::after { opacity: 1; transform: translate(-50%, 0) scale(1); }
-  nav .opt:hover { color: var(--ink); background: rgba(var(--tint), .045); }
-
-  main { width: 100%; max-width: 420px; margin: 0 auto; padding: clamp(56px, 10vh, 104px) 0 0; flex: 1; }
-  h1 { margin: 0; font-size: 32px; line-height: 1.15; font-weight: 600; letter-spacing: -.04em; }
-  .backed { margin: 8px 0 0; font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
-  .backed[hidden] { display: none; }
-  .backed .count {
-    padding: 0 4px; border-radius: 5px;
-    font-weight: 600; letter-spacing: -.02em; color: #217a4b;
-    background: color-mix(in oklab, #2a9160 16%, transparent);
-  }
-  .sub { margin: 10px 0 0; color: var(--muted); font-size: 15.5px; line-height: 1.55; }
-  .gets {
-    margin: 22px 0 0; padding: 4px 0; list-style: none;
-    border-radius: 16px;
-    background: var(--surface);
-    box-shadow: var(--raise);
-  }
-  .gets li { padding: 13px 16px; font-size: 14.5px; line-height: 1.5; color: var(--muted); }
-  .gets li + li { box-shadow: inset 0 1px 0 rgba(var(--tint), .08); }
-  .gets b { display: block; font-weight: 600; color: var(--ink); letter-spacing: -.02em; }
-  .discord-mark {
-    position: relative; display: inline-block;
-    width: 1.2em; height: .94em; margin: 0 1px;
-    vertical-align: -.12em; cursor: default;
-    transition: transform .2s var(--ease);
-  }
-  .discord-mark:hover { transform: translateY(-1px) scale(1.08); }
-  .discord-mark:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; border-radius: 4px; }
-  .discord-mark svg { display: block; width: 100%; height: 100%; }
-  .discord-mark::after {
-    content: attr(data-name);
-    position: absolute; bottom: calc(100% + 8px); left: 50%; z-index: 2;
-    padding: 4px 8px; border-radius: 8px;
-    font: 500 12px/1.2 var(--sans); letter-spacing: -.01em; white-space: nowrap; color: var(--ink);
-    background: var(--surface); box-shadow: var(--raise);
-    opacity: 0; transform: translate(-50%, 4px) scale(.96);
-    pointer-events: none;
-    transition: opacity .18s var(--ease), transform .18s var(--ease);
-  }
-  .discord-mark:hover::after, .discord-mark:focus-visible::after { opacity: 1; transform: translate(-50%, 0) scale(1); }
-  .x-handle {
-    display: inline-flex; align-items: center; gap: 5px;
-    vertical-align: bottom;
-    color: var(--ink); font-weight: 500; text-decoration: none;
-    transition: opacity .2s var(--ease);
-  }
-  .x-handle:hover { opacity: .75; }
-  .x-handle:hover .x-mark { transform: translateY(-1px) scale(1.08); }
-  .x-mark {
-    display: inline-grid; place-items: center;
-    width: 1.25em; height: 1.25em; border-radius: .34em;
-    color: #fff;
-    background: linear-gradient(180deg, #3a3a3e 0%, #0b0b0c 55%, #000 100%);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .28), inset 0 -1px 0 rgba(0, 0, 0, .6), 0 1px 2px rgba(0, 0, 0, .25);
-    transition: transform .2s var(--ease);
-  }
-  .x-mark svg { display: block; width: 58%; height: 58%; }
-  .role {
-    padding: 0 4px; border-radius: 5px;
-    font-weight: 600; letter-spacing: -.02em; color: #d63384;
-    background: color-mix(in oklab, #eb459e 16%, transparent);
-  }
-  @media (prefers-color-scheme: dark) {
-    .role { color: #ff8dc7; background: color-mix(in oklab, #eb459e 28%, transparent); }
-    .backed .count { color: #8ed69b; background: color-mix(in oklab, #2a9160 28%, transparent); }
-  }
-
-  form { display: grid; gap: 20px; margin-top: 32px; }
-  label, fieldset { display: grid; gap: 7px; margin: 0; padding: 0; border: 0; min-width: 0; }
-  .lab, legend { padding: 0; font-size: 13px; font-weight: 500; color: var(--muted); }
-  legend { margin-bottom: 7px; }
-  .lab em { font-style: normal; color: var(--faint); }
-
-  .field-in {
-    display: flex; align-items: center; gap: 8px;
-    height: 44px; padding: 0 12px;
-    border-radius: 12px;
-    background: var(--surface);
-    box-shadow: inset 0 0 0 1px rgba(var(--tint), .1), inset 0 1px 2px rgba(17, 17, 26, .04);
-    transition: box-shadow .2s var(--ease);
-  }
-  .field-in:focus-within { box-shadow: inset 0 0 0 1.5px var(--ink), 0 0 0 4px rgba(var(--tint), .06); }
-  .field-in input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: none; font: 400 15px var(--sans); letter-spacing: -.01em; color: var(--ink); }
-  .field-in input::placeholder { color: var(--faint); }
-  .field-in .pre { color: var(--faint); font-size: 15px; }
-  .field-in img { width: 24px; height: 24px; flex: none; border-radius: 50%; background: var(--well); opacity: 0; transform: scale(.7); transition: opacity .25s var(--ease), transform .3s var(--ease); }
-  .field-in img.on { opacity: 1; transform: none; }
-
-  /* The amount switcher: one raised thumb glides to the picked amount, and fades out for a custom one. */
-  .amounts { position: relative; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; padding: 4px; border-radius: 14px; background: rgba(var(--tint), .05); box-shadow: inset 0 1px 2px rgba(17, 17, 26, .06); }
-  .amounts label { position: relative; z-index: 1; }
-  .amounts input { position: absolute; opacity: 0; pointer-events: none; }
-  .amounts span {
-    display: grid; place-items: center; height: 38px; border-radius: 10px;
-    font: 500 15px var(--sans); font-variant-numeric: tabular-nums; color: var(--muted); cursor: pointer;
-    user-select: none; -webkit-tap-highlight-color: transparent;
-    transition: color .2s var(--ease), scale .15s var(--ease);
-  }
-  .amounts span:hover { color: var(--ink); }
-  .amounts span:active { scale: .94; }
-  .amounts input:checked + span { color: var(--ink); }
-  .amounts input:focus-visible + span { outline: 2px solid var(--ink); outline-offset: 1px; }
-  .thumb {
-    --i: 2;
-    position: absolute; top: 4px; left: 4px;
-    width: calc((100% - 24px) / 5); height: 38px; border-radius: 10px;
-    background: var(--surface);
-    box-shadow: 0 0 0 1px rgba(var(--tint), .06), 0 1px 2px rgba(17, 17, 26, .08), 0 2px 6px -2px rgba(17, 17, 26, .12);
-    translate: calc(var(--i) * (100% + 4px)) 0;
-    transition: translate .42s cubic-bezier(.3, 1.25, .5, 1), opacity .2s var(--ease), scale .2s var(--ease);
-  }
-  .amounts:has([value="5"]:checked) .thumb { --i: 0; }
-  .amounts:has([value="10"]:checked) .thumb { --i: 1; }
-  .amounts:has([value="25"]:checked) .thumb { --i: 2; }
-  .amounts:has([value="50"]:checked) .thumb { --i: 3; }
-  .amounts:has([value="100"]:checked) .thumb { --i: 4; }
-  .amounts:not(:has(:checked)) .thumb { opacity: 0; scale: .9; }
-  /* Individual or company: the same switcher with two spots. */
-  .who { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 26px; }
-  .who .thumb { --i: 0; width: calc((100% - 12px) / 2); }
-  .who:has([value="company"]:checked) .thumb { --i: 1; }
-  /* Each view shows only its own parts. */
-  main:has(#who-company:checked) [data-for="person"],
-  main:not(:has(#who-company:checked)) [data-for="company"] { display: none; }
-
-  .field-in img.icon { border-radius: 6px; background: none; }
-
-  .btn .label { display: inline-block; }
-  .custom { margin-top: 6px; }
-
-  .err { margin: 0; padding: 10px 12px; border-radius: 10px; font-size: 13.5px; line-height: 1.45; color: var(--paper); background: color-mix(in oklab, var(--paper) 9%, transparent); }
-  .err[hidden] { display: none; }
-
-  .btn {
-    display: inline-flex; align-items: center; justify-content: center;
-    width: 100%; height: 46px; margin-top: 4px; border: 0; border-radius: 999px;
-    font: 500 15px var(--sans); letter-spacing: -.01em; font-variant-numeric: tabular-nums; color: #1a2e05;
-    background: linear-gradient(180deg, #d4f94a, #a8e01c);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .45), 0 1px 2px rgba(40, 70, 0, .25), 0 6px 14px -4px rgba(90, 150, 0, .45);
-    cursor: pointer;
-    transition: transform .2s var(--ease), opacity .2s var(--ease);
-  }
-  .btn:hover { transform: translateY(-1px); }
-  .btn:active { transform: scale(.98); }
-  .btn:disabled { opacity: .6; cursor: progress; transform: none; }
-
-  .pay { display: grid; gap: 10px; justify-items: center; }
-  .pay .btn { margin-top: 4px; }
-  .secure {
-    display: flex; align-items: center; gap: 6px;
-    margin: 0; font-size: 12.5px; line-height: 1; color: var(--faint);
-  }
-  .secure svg { width: 15px; height: 15px; flex: none; display: block; }
-
-  footer { padding: 64px 0 40px; text-align: center; font-size: 13px; color: var(--faint); }
-  footer a { color: var(--muted); transition: color .2s var(--ease); }
-  footer a:hover { color: var(--ink); }
-
-  @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after { transition: none !important; }
-  }
-</style>
+<meta name="twitter:image:alt" content="Sponsor Leaf. Keep Leaf free and open source.">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/art/touch-icon.png">
+<link rel="preload" href="/fonts/allo.woff2" as="font" type="font/woff2" crossorigin>
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1C1C1C" media="(prefers-color-scheme: dark)">
+<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/sponsor.css">
 <script src="https://app.kobbe.io/tracker.js" data-token="da22ffbb.QpNyGDvQp5s9DpbSPnpWye6S95xF7Q7d" defer></script>
 </head>
 <body>
-<nav>
-  <a class="name" href="/">leaf</a>
-  <a class="opt" href="/#sponsors">Sponsors</a>
-  <a class="opt" href="https://github.com/DeepanshuMishraa/leaf">GitHub</a>
-  <a class="nav-discord" href="/discord" aria-label="Discord">
-    <svg viewBox="0 0 256 199" aria-hidden="true"><path fill="currentColor" d="M216.856 16.597A208.502 208.502 0 0 0 164.042 0c-2.275 4.113-4.933 9.645-6.766 14.046-19.692-2.961-39.203-2.961-58.533 0-1.832-4.4-4.55-9.933-6.846-14.046a207.809 207.809 0 0 0-52.855 16.638C5.618 67.147-3.443 116.4 1.087 164.956c22.169 16.555 43.653 26.612 64.775 33.193A161.094 161.094 0 0 0 79.735 175.3a136.413 136.413 0 0 1-21.846-10.632 108.636 108.636 0 0 0 5.356-4.237c42.122 19.702 87.89 19.702 129.51 0a131.66 131.66 0 0 0 5.355 4.237 136.07 136.07 0 0 1-21.886 10.653c4.006 8.02 8.638 15.67 13.873 22.848 21.142-6.58 42.646-16.637 64.815-33.213 5.316-56.288-9.08-105.09-38.056-148.36ZM85.474 135.095c-12.645 0-23.015-11.805-23.015-26.18s10.149-26.2 23.015-26.2c12.867 0 23.236 11.804 23.015 26.2.02 14.375-10.148 26.18-23.015 26.18Zm85.051 0c-12.645 0-23.014-11.805-23.014-26.18s10.148-26.2 23.014-26.2c12.867 0 23.236 11.804 23.015 26.2 0 14.375-10.148 26.18-23.015 26.18Z"/></svg>
-  </a>
-</nav>
-
+<header class="mast">
+  <a class="brand" href="/" aria-label="Leaf home">leaf</a>
+  <div class="actions">
+    <a href="/#sponsors">Meet the sponsors</a>
+    <a class="social" href="https://x.com/dipxsyy" aria-label="Deepanshu on X" data-tip="@dipxsyy"><svg class="icon"><use href="/art/icons.svg#x"/></svg></a>
+    <a class="discord" href="/discord" aria-label="Discord" data-tip="Join the Discord"><svg class="icon"><use href="/art/icons.svg#discord"/></svg></a>
+  </div>
+</header>
 <main>
-  <h1>Sponsor leaf</h1>
-  <p class="backed" id="backed" hidden></p>
-  <p class="sub">A one-time sponsor membership. <span data-for="person">You choose the amount.</span><span data-for="company">Companies pay $29.</span> leaf stays free, and the membership is what you are buying.</p>
+  <section>
+    <h1>Sponsor <span>Leaf.</span></h1>
+    <p class="intro">Leaf is free. A one-time sponsor membership helps fund development.</p>
+    <div class="pass" aria-label="Membership preview">
+      <div class="stub">
+        <span class="brand">leaf</span>
+        <span id="pass-name">Your name</span>
+        <span class="role">@sponsor</span>
+      </div>
+      <div class="value">
+        <img class="decal" src="/art/heart.webp" alt="" width="111" height="110">
+        <span id="pass-amount">$25</span>
+      </div>
+    </div>
+    <ul class="perks">
+      <li>Join the <a class="discord social" href="/discord"><svg class="icon"><use href="/art/icons.svg#discord"/></svg>Leaf Discord</a> with the <b class="role">@sponsor</b> role.</li>
+      <li data-for="person">Get early previews of upcoming releases and suggest features.</li>
+      <li data-for="person">See your name on the homepage, with your GitHub avatar if you add one.</li>
+      <li data-for="company">Get your name, logo and website link at the top of the homepage and in the companies section.</li>
+      <li data-for="company">Get a shoutout from <a class="social" href="https://x.com/dipxsyy"><svg class="icon"><use href="/art/icons.svg#x"/></svg>@dipxsyy</a>.</li>
+    </ul>
+    <a class="backed" href="/#sponsors" id="backed" hidden></a>
+  </section>
+  <div class="checkout">
   <div class="amounts who" role="radiogroup" aria-label="Sponsor as">
-    <i class="thumb" aria-hidden="true"></i>
     <label><input type="radio" name="who" value="person" id="who-person" checked><span>Individual</span></label>
     <label><input type="radio" name="who" value="company" id="who-company"><span>Company</span></label>
   </div>
-  <ul class="gets">
-    <li><b>Discord</b> You'll get an invite to <span class="discord-mark" data-name="Discord" tabindex="0" role="img" aria-label="Discord"><svg viewBox="0 0 256 199" aria-hidden="true"><path fill="#5865F2" d="M216.856 16.597A208.502 208.502 0 0 0 164.042 0c-2.275 4.113-4.933 9.645-6.766 14.046-19.692-2.961-39.203-2.961-58.533 0-1.832-4.4-4.55-9.933-6.846-14.046a207.809 207.809 0 0 0-52.855 16.638C5.618 67.147-3.443 116.4 1.087 164.956c22.169 16.555 43.653 26.612 64.775 33.193A161.094 161.094 0 0 0 79.735 175.3a136.413 136.413 0 0 1-21.846-10.632 108.636 108.636 0 0 0 5.356-4.237c42.122 19.702 87.89 19.702 129.51 0a131.66 131.66 0 0 0 5.355 4.237 136.07 136.07 0 0 1-21.886 10.653c4.006 8.02 8.638 15.67 13.873 22.848 21.142-6.58 42.646-16.637 64.815-33.213 5.316-56.288-9.08-105.09-38.056-148.36ZM85.474 135.095c-12.645 0-23.015-11.805-23.015-26.18s10.149-26.2 23.015-26.2c12.867 0 23.236 11.804 23.015 26.2.02 14.375-10.148 26.18-23.015 26.18Zm85.051 0c-12.645 0-23.014-11.805-23.014-26.18s10.148-26.2 23.014-26.2c12.867 0 23.236 11.804 23.015 26.2 0 14.375-10.148 26.18-23.015 26.18Z"/></svg></span> and the <span class="role">@sponsor</span> role, which only sponsors have.</li>
-    <li data-for="person"><b>Early looks.</b> In that server you see previews of the next leaf release, and of other work, before they are public. You can send feature requests there.</li>
-    <li data-for="person"><b>Your name.</b> It goes on the homepage, with your GitHub avatar if you add one.</li>
-    <li data-for="company"><b>A shoutout on X.</b> I post about your company and what it makes on <a class="x-handle" href="https://x.com/dipxsyy"><span class="x-mark" aria-hidden="true"><svg viewBox="0 0 1200 1227"><path fill="currentColor" d="M714.163 519.284 1160.89 0h-105.86L667.137 450.887 357.328 0H0l468.492 681.821L0 1226.37h105.866l409.625-476.152 327.181 476.152H1200L714.137 519.284h.026ZM569.165 687.828l-47.468-67.894-377.686-540.24h162.604l304.797 435.991 47.468 67.894 396.2 566.721H892.476L569.165 687.854v-.026Z"/></svg></span>@dipxsyy</a>.</li>
-    <li data-for="company"><b>Your company.</b> Its icon and name go at the top of the homepage and in its Companies section, linked to your site.</li>
-  </ul>
-
+  <p class="price" data-for="company">Company membership is <b>$29</b>, paid once.</p>
   <form id="sp-form" novalidate>
     <fieldset data-for="person">
       <legend>Amount</legend>
       <div class="amounts">
-        <i class="thumb" aria-hidden="true"></i>
         <label><input type="radio" name="preset" value="5"><span>$5</span></label>
         <label><input type="radio" name="preset" value="10"><span>$10</span></label>
         <label><input type="radio" name="preset" value="25" checked><span>$25</span></label>
@@ -347,7 +99,7 @@
     </label>
     <p class="err" id="sp-err" role="alert" hidden></p>
     <div class="pay">
-      <button class="btn" type="submit" id="sp-go"><span class="label">Sponsor $25</span></button>
+      <button class="button" type="submit" id="sp-go"><svg class="icon"><use href="/art/icons.svg#heart"/></svg><span class="label">Sponsor $25</span></button>
       <p class="secure">
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 121 121" fill="none" aria-hidden="true">
           <path fill="#c6fe1e" d="M60.5.5C27.364.5.5 27.364.5 60.5s26.864 60 60 60 60-26.864 60-60-26.864-60-60-60"/>
@@ -363,10 +115,8 @@
       </p>
     </div>
   </form>
+  </div>
 </main>
-
-<footer><a href="/">leaf</a> · MIT licensed</footer>
-
 <script>
   // Starts a Dodo checkout through POST /api/sponsor. Checkout returns to the
   // homepage (/?sponsor=done), which thanks them and shows their face.
@@ -386,7 +136,7 @@
         const count = document.createElement("span");
         count.className = "count";
         count.textContent = `${n} ${n === 1 ? "sponsor" : "sponsors"}`;
-        backed.replaceChildren("Backed by ", count);
+        backed.replaceChildren("Meet the ", count);
         backed.hidden = false;
       })
       .catch(() => {});
@@ -418,20 +168,19 @@
       return Number(whole) * 100 + Number(frac.padEnd(2, "0"));
     };
     const usd = (cents) => (cents / 100).toLocaleString("en", { minimumFractionDigits: cents % 100 ? 2 : 0, maximumFractionDigits: 2 });
-    // The button's amount rises into place when it changes.
     const label = go.querySelector(".label");
-    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
     const setLabel = (text) => {
-      if (label.textContent === text) return;
       label.textContent = text;
-      if (!still) label.animate(
-        [{ transform: "translateY(6px)", opacity: 0, filter: "blur(2px)" }, { transform: "none", opacity: 1, filter: "blur(0)" }],
-        { duration: 240, easing: "cubic-bezier(.2, .7, .2, 1)" },
-      );
     };
+    const previewName = () => {
+      $("pass-name").textContent = nameInput.value.trim() || (asCompany.checked ? "Your company" : "Your name");
+    };
+    nameInput.addEventListener("input", previewName);
     const relabel = () => {
       const cents = amount();
-      setLabel(Number.isSafeInteger(cents) && cents >= 0 ? `Sponsor $${usd(cents)}` : "Sponsor leaf");
+      const total = Number.isSafeInteger(cents) && cents >= 100 ? `$${usd(cents)}` : "";
+      $("pass-amount").textContent = total;
+      if (!go.disabled) setLabel(total ? `Sponsor ${total}` : "Sponsor Leaf");
     };
     form.custom.addEventListener("input", () => {
       form.custom.value = form.custom.value
@@ -451,13 +200,14 @@
       nameInput.placeholder = company ? "Acme" : "Ada Lovelace";
       nameInput.autocomplete = company ? "organization" : "name";
       err.hidden = true;
+      previewName();
       relabel();
     };
     for (const r of document.querySelectorAll("[name=who]")) r.addEventListener("change", switchWho);
     if (new URLSearchParams(location.search).get("as") === "company") {
       asCompany.checked = true;
-      switchWho();
     }
+    switchWho();
 
     // The site's icon shows up beside the field once the address is real.
     let iconLookup;

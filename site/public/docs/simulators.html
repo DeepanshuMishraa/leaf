@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Test an iPhone or Android app in Leaf | Leaf</title>
+<meta name="description" content="Set up a device, read its screen and test an app from a terminal.">
+<meta name="robots" content="max-image-preview:large">
+<link rel="canonical" href="https://leaf.dipxsy.app/docs/simulators">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1C1C1C" media="(prefers-color-scheme: dark)">
+<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/guide.css">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Leaf">
+<meta property="og:url" content="https://leaf.dipxsy.app/docs/simulators">
+<meta property="og:title" content="Test an iPhone or Android app in Leaf | Leaf">
+<meta property="og:description" content="Set up a device, read its screen and test an app from a terminal.">
+<meta property="og:image" content="https://leaf.dipxsy.app/shots/simulator.webp">
+<meta property="og:image:type" content="image/webp">
+<meta property="og:image:width" content="1600">
+<meta property="og:image:height" content="1058">
+<meta property="og:image:alt" content="An iPhone simulator in a Rex pane beside a coding agent.">
+<meta name="twitter:card" content="summary_large_image">
+<script src="/guide.js" defer></script>
+<script src="https://app.kobbe.io/tracker.js" data-token="da22ffbb.QpNyGDvQp5s9DpbSPnpWye6S95xF7Q7d" defer></script>
+</head>
+<body>
+  <nav class="mast" aria-label="Site">
+    <a class="brand" href="/" aria-label="Leaf home">leaf</a>
+    <div class="actions">
+      <button class="prompt" type="button" hidden data-tip="Copy this guide and a prompt to paste into your AI assistant">
+        <svg class="icon" aria-hidden="true"><use href="/art/icons.svg#copy"/></svg>
+        <span aria-live="polite">Copy prompt</span>
+      </button>
+      <a class="discord" href="/discord" aria-label="Discord"><svg class="icon"><use href="/art/icons.svg#discord"/></svg></a>
+    </div>
+  </nav>
+  <div id="manual-copy" hidden>
+    <label>Clipboard unavailable. Copy this prompt and paste it into your assistant.<textarea readonly></textarea></label>
+  </div>
+  <main>
+    <a class="other" href="/docs">← All guides</a>
+    <img class="decal" src="/art/puzzle.webp" alt="">
+    <article>
+      <h1>Test an iPhone or Android app in Leaf</h1>
+
+      <p class="lede">Leaf runs the simulator on a Mac and shows the screen in a Rex pane. You can interact with the device directly or give an agent short accessibility snapshots instead of a screenshot for every step.</p>
+
+      <h2 id="ios">Prepare an iPhone</h2>
+
+      <p>Install Xcode and an iOS Simulator runtime. Leaf supports the iPhone Duo, iPhone 18 Pro Max and iPhone 17 Pro Max. Use the installer to choose phone models, then list the devices that are actually available.</p>
+
+      <pre><code>leaf sim install
+leaf sim list</code></pre>
+
+      <p>In Rex, choose <strong>Leaf: Open Simulator…</strong> and pick a device. From a Rex pane, run <code>leaf sim open &lt;id&gt;</code> with an ID from the list. For a flat display without 3D models, use <code>flat = true</code> in the <code>[simulator]</code> section of <a href="/docs/configuration">config.toml</a>.</p>
+
+      <figure>
+        <img src="/shots/simulator.webp" width="1600" height="1058" loading="lazy" decoding="async" alt="An iPhone simulator in a Rex pane beside a coding agent.">
+        <figcaption>An iPhone simulator in a Rex pane beside a coding agent.</figcaption>
+      </figure>
+
+      <h2 id="android">Prepare an Android emulator</h2>
+
+      <p>Install Android Emulator and SDK Platform-Tools in Android Studio’s SDK Manager. Create a virtual phone in Device Manager. Set <code>ANDROID_HOME</code> if Leaf can’t find a custom SDK location.</p>
+
+      <pre><code>leaf sim list
+leaf sim open android-Pixel_8</code></pre>
+
+      <p>Use the Android ID from your list instead of the example. Leaf starts the emulator without a separate window. Closing the pane stops that emulator, even if it was already running. To mirror a connected Android device, install scrcpy on the Mac.</p>
+
+      <figure>
+        <img src="/shots/android.webp" width="1600" height="1048" loading="lazy" decoding="async" alt="An Android home screen shown next to the agent.">
+        <figcaption>An Android home screen shown next to the agent.</figcaption>
+      </figure>
+
+      <h2 id="snapshot">Read the screen and act on a reference</h2>
+
+      <p>Wait until the device has finished booting and the app is ready. Start with the interactive elements:</p>
+
+      <pre><code>leaf sim snapshot -i</code></pre>
+
+      <p>Each actionable element has a reference. If the button you want is currently <code>@e3</code>, tap it and check what changed:</p>
+
+      <pre><code>leaf sim tap @e3
+leaf sim snapshot -i --diff</code></pre>
+
+      <p>The reference is an example, not a fixed address. After navigation, read the new snapshot rather than guessing the next number. Use <code>leaf sim fill @e5 "hello"</code> for an editable field, or <code>leaf sim wait "Welcome" 15</code> to wait for a label.</p>
+
+      <h2 id="headless">When you don’t need a pane</h2>
+
+      <p>The agent commands can work with a booted simulator outside Rex. Touch actions on an iPhone Duo need an open Leaf simulator pane. Use <code>leaf sim help</code> for the commands supported by your build.</p>
+    </article>
+  </main>
+</body>
+</html>

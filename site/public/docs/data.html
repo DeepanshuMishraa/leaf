@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Work with spreadsheets and databases | Leaf</title>
+<meta name="description" content="Edit a CSV, filter an Excel sheet and query SQLite or PostgreSQL.">
+<meta name="robots" content="max-image-preview:large">
+<link rel="canonical" href="https://leaf.dipxsy.app/docs/data">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1C1C1C" media="(prefers-color-scheme: dark)">
+<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/guide.css">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Leaf">
+<meta property="og:url" content="https://leaf.dipxsy.app/docs/data">
+<meta property="og:title" content="Work with spreadsheets and databases | Leaf">
+<meta property="og:description" content="Edit a CSV, filter an Excel sheet and query SQLite or PostgreSQL.">
+<meta property="og:image" content="https://leaf.dipxsy.app/shots/sheet.webp">
+<meta property="og:image:type" content="image/webp">
+<meta property="og:image:width" content="1600">
+<meta property="og:image:height" content="1051">
+<meta property="og:image:alt" content="Select a range in the Total column to check its summary.">
+<meta name="twitter:card" content="summary_large_image">
+<script src="/guide.js" defer></script>
+<script src="https://app.kobbe.io/tracker.js" data-token="da22ffbb.QpNyGDvQp5s9DpbSPnpWye6S95xF7Q7d" defer></script>
+</head>
+<body>
+  <nav class="mast" aria-label="Site">
+    <a class="brand" href="/" aria-label="Leaf home">leaf</a>
+    <div class="actions">
+      <button class="prompt" type="button" hidden data-tip="Copy this guide and a prompt to paste into your AI assistant">
+        <svg class="icon" aria-hidden="true"><use href="/art/icons.svg#copy"/></svg>
+        <span aria-live="polite">Copy prompt</span>
+      </button>
+      <a class="discord" href="/discord" aria-label="Discord"><svg class="icon"><use href="/art/icons.svg#discord"/></svg></a>
+    </div>
+  </nav>
+  <div id="manual-copy" hidden>
+    <label>Clipboard unavailable. Copy this prompt and paste it into your assistant.<textarea readonly></textarea></label>
+  </div>
+  <main>
+    <a class="other" href="/docs">← All guides</a>
+    <img class="decal" src="/art/folder.webp" alt="">
+    <article>
+      <h1>Work with spreadsheets and databases</h1>
+
+      <p class="lede">Start with a CSV, check a few values and compare them with the source database. Leaf edits delimited text files locally. SQL queries in the database viewer are read-only.</p>
+
+      <h2 id="sheets">Find and filter rows</h2>
+
+      <pre><code>leaf open sales.csv
+leaf open forecast.xlsx</code></pre>
+
+      <p>Use the arrow keys or <kbd>h</kbd>, <kbd>j</kbd>, <kbd>k</kbd> and <kbd>l</kbd> to move. Press <kbd>:</kbd> and enter a cell such as <code>B12</code>. <kbd>/</kbd> finds text, <kbd>s</kbd> sorts by the current column and <kbd>F</kbd> filters it. Sort and filter change the view, not the original file. In a workbook, use <kbd>[</kbd> and <kbd>]</kbd> to change sheets.</p>
+
+      <p>Drag across a range or hold <kbd>Shift</kbd> as you move. The bottom line shows the count, sum and average. Press <kbd>y</kbd> to copy the selection as tab-separated text or <kbd>@</kbd> to ask <a href="/docs/rex#selection">your agent</a> about the selected cells and headers.</p>
+
+      <figure>
+        <img src="/shots/sheet.webp" width="1600" height="1051" loading="lazy" decoding="async" alt="Select a range in the Total column to check its summary.">
+        <figcaption>Select a range in the Total column to check its summary.</figcaption>
+      </figure>
+
+      <h2 id="edit">Correct a CSV or TSV</h2>
+
+      <p>Press <kbd>e</kbd> or <kbd>F2</kbd> to edit a cell and <kbd>Enter</kbd> to keep the change. <kbd>o</kbd> adds a row below and <kbd>O</kbd> adds one above. <kbd>u</kbd> undoes and <kbd>U</kbd> redoes. Press <kbd>ctrl+s</kbd> to save. Leaf preserves the delimiter, quoting and line endings. Excel and ODS files are for browsing, not editing.</p>
+
+      <h2 id="sqlite">Inspect a SQLite database</h2>
+
+      <pre><code>leaf open bookshop.db</code></pre>
+
+      <p>Use the sidebar to pick a table or view. Press <kbd>Tab</kbd> to move between the sidebar and grid, <kbd>i</kbd> for column types and keys, and <kbd>-</kbd> or <kbd>+</kbd> for another batch of 200 rows. Search with <kbd>/</kbd> in the loaded batch.</p>
+
+      <p>Press <kbd>x</kbd> for a query based on the current table, or <kbd>X</kbd> to start empty. Try this example to list tables in SQLite:</p>
+
+      <pre><code>SELECT name
+FROM sqlite_schema
+WHERE type = 'table'
+ORDER BY name;</code></pre>
+
+      <p>Use <kbd>Tab</kbd> to accept a suggestion and <kbd>ctrl+r</kbd> to run a single read-only statement. Press <kbd>Esc</kbd> to return to the table.</p>
+
+      <figure>
+        <img src="/shots/db.webp" width="1600" height="1051" loading="lazy" decoding="async" alt="A query result in the database grid beside its table list.">
+        <figcaption>A query result in the database grid beside its table list.</figcaption>
+      </figure>
+
+      <h2 id="postgres">Connect to PostgreSQL</h2>
+
+      <p>Leaf accepts a <code>postgres://</code> or <code>postgresql://</code> URL. Set <code>DATABASE_URL</code> outside your command history, then run:</p>
+
+      <pre><code>leaf open --database-url</code></pre>
+
+      <p>TLS certificate and hostname verification are on by default. Use <code>PGSSLROOTCERT</code> for a private certificate authority. Choose a read-only database role for shared data. Press <kbd>r</kbd> to refresh the schema and view. Remote polling starts paused; <kbd>L</kbd> toggles five-second polling.</p>
+    </article>
+  </main>
+</body>
+</html>

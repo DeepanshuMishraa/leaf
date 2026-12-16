@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Make Leaf fit your terminal | Leaf</title>
+<meta name="description" content="Find config.toml, change fonts, rebind keys and check your changes.">
+<meta name="robots" content="max-image-preview:large">
+<link rel="canonical" href="https://leaf.dipxsy.app/docs/configuration">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1C1C1C" media="(prefers-color-scheme: dark)">
+<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/guide.css">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Leaf">
+<meta property="og:url" content="https://leaf.dipxsy.app/docs/configuration">
+<meta property="og:title" content="Make Leaf fit your terminal | Leaf">
+<meta property="og:description" content="Find config.toml, change fonts, rebind keys and check your changes.">
+<meta property="og:image" content="https://leaf.dipxsy.app/og-leaf.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Leaf. Your terminal, in full bloom.">
+<meta name="twitter:card" content="summary_large_image">
+<script src="/guide.js" defer></script>
+<script src="https://app.kobbe.io/tracker.js" data-token="da22ffbb.QpNyGDvQp5s9DpbSPnpWye6S95xF7Q7d" defer></script>
+</head>
+<body>
+  <nav class="mast" aria-label="Site">
+    <a class="brand" href="/" aria-label="Leaf home">leaf</a>
+    <div class="actions">
+      <button class="prompt" type="button" hidden data-tip="Copy this guide and a prompt to paste into your AI assistant">
+        <svg class="icon" aria-hidden="true"><use href="/art/icons.svg#copy"/></svg>
+        <span aria-live="polite">Copy prompt</span>
+      </button>
+      <a class="discord" href="/discord" aria-label="Discord"><svg class="icon"><use href="/art/icons.svg#discord"/></svg></a>
+    </div>
+  </nav>
+  <div id="manual-copy" hidden>
+    <label>Clipboard unavailable. Copy this prompt and paste it into your assistant.<textarea readonly></textarea></label>
+  </div>
+  <main>
+    <a class="other" href="/docs">← All guides</a>
+    <img class="decal" src="/art/disk.webp" alt="">
+    <article>
+      <h1>Make Leaf fit your terminal</h1>
+
+      <p class="lede">Leaf reads one TOML file when a view starts. Set a readable column width, change how diffs open or move one shortcut without replacing the whole keymap.</p>
+
+      <h2 id="location">Find the active file</h2>
+
+      <pre><code>leaf config path
+leaf config keys
+leaf config check</code></pre>
+
+      <p>The first command prints the path, normally <code>~/.config/leaf/config.toml</code> or <code>$XDG_CONFIG_HOME/leaf/config.toml</code>. Create it if needed. If a section already exists, edit the keys in it rather than adding the section a second time.</p>
+
+      <h2 id="reading">Change the reading layout</h2>
+
+      <pre><code>[reader]
+max_width = 90
+max_image_rows = 45
+colorful_markdown = true
+
+[outline]
+width = 36</code></pre>
+
+      <p>The reader normally uses 76 columns. With a wider column, long technical names wrap less often. The outline accepts widths from 20 through 80. To try a different reading font, run <code>leaf font --pick</code>. Press <kbd>Enter</kbd> to keep a font or <kbd>Esc</kbd> to cancel. <code>leaf font reset</code> returns to the terminal font.</p>
+
+      <p>Custom fonts work in reflowable text with direct Kitty graphics. If graphics or the selected font are unavailable, Leaf falls back to the terminal font.</p>
+
+      <h2 id="shortcuts">Rebind one action</h2>
+
+      <pre><code>[keys.reader]
+quit = ["q", "ctrl+q"]
+
+[keys.diff]
+reload = "R"</code></pre>
+
+      <p>A string sets a single key, a list sets alternatives, and an empty list unbinds the action. Keys you omit keep their defaults. Assigning a key to a new action can take it away from an existing one, so check <code>leaf config keys</code> first. In a view, <kbd>?</kbd> shows your current bindings.</p>
+
+      <h2 id="diffs">Choose a diff layout</h2>
+
+      <pre><code>[diff]
+layout = "inline"
+wrap = true
+auto_refresh = false</code></pre>
+
+      <p>Use <code>"split"</code> for two columns. Leave out <code>layout</code> to remember the previous choice. With automatic refresh off, reload with the key you set above.</p>
+
+      <h2 id="translation">Translate a page</h2>
+
+      <p>If you already have the <code>trans</code> command installed, this example sends the current page to it for translation into Spanish:</p>
+
+      <pre><code>[translate]
+to = "es"
+command = ["trans", "-b", ":{to}"]</code></pre>
+
+      <p>Press <kbd>w</kbd> to switch between translated text, both languages and the original. On first use, Leaf explains where the page will go. Check that destination before sending a private document.</p>
+
+      <h2 id="validation">Check your changes</h2>
+
+      <p>Run <code>leaf config check</code> after editing, then reopen the view. Fix the setting named by an error. In the <a href="/docs/extensions#settings">extensions beta</a>, the same check validates installed extension settings without running their programs.</p>
+    </article>
+  </main>
+</body>
+</html>

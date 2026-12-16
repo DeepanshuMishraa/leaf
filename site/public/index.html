@@ -12,11 +12,11 @@
 <meta property="og:url" content="https://leaf.dipxsy.app/">
 <meta property="og:title" content="Leaf | A visual workspace for your terminal">
 <meta property="og:description" content="Open designs, query databases, read documents and review code in your terminal. Work with your coding agent in Leaf, with a native plugin for Rex.">
-<meta property="og:image" content="https://leaf.dipxsy.app/shots/design.webp">
-<meta property="og:image:type" content="image/webp">
-<meta property="og:image:width" content="1600">
-<meta property="og:image:height" content="1144">
-<meta property="og:image:alt" content="Claude Code alongside Leaf’s design canvas in Rex, with feedback pinned to three login screens.">
+<meta property="og:image" content="https://leaf.dipxsy.app/og-leaf.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Leaf. Your terminal, in full bloom.">
 <meta name="twitter:card" content="summary_large_image">
 <script type="application/ld+json">
 {
@@ -56,1824 +56,421 @@
   ]
 }
 </script>
-<link rel="icon" href="favicon.ico" sizes="any">
-<link rel="icon" href="favicon-32.png" type="image/png" sizes="32x32">
-<link rel="apple-touch-icon" href="apple-touch-icon.png">
-<meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)">
-<link rel="preload" href="/fonts/stack-sans-headline.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&family=Caveat:wght@500;600&display=swap">
-<style>
-  @font-face {
-    font-family: "Stack Sans Headline";
-    src: url("/fonts/stack-sans-headline.woff2") format("woff2");
-    font-weight: 400 700;
-    font-display: swap;
-  }
-
-  :root {
-    --bg: #f7f7f5;
-    --ink: #17171a;
-    --muted: #6b6b72;
-    --faint: #a3a3a9;
-
-    /* View icons and Leaf’s highlighter colors. */
-    --paper: #d93d42;
-    --book: #e2620f;
-    --docs: #0a7fd9;
-    --diff: #8445bc;
-    --pr: #2a9160;
-    --web: #12907e;
-    --gold: #f5b70a;
-
-    --sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
-    --hand: "Caveat", "Bradley Hand", cursive;
-
-    /* leaf's own highlighter colors. */
-    --hl-yellow: rgba(243, 211, 95, .6);
-    --hl-green: rgba(142, 214, 155, .55);
-    --hl-blue: rgba(132, 182, 246, .5);
-    --hl-pink: rgba(244, 157, 201, .5);
-    --hl-purple: rgba(185, 161, 246, .5);
-    --ease: cubic-bezier(.2, .7, .2, 1);
-
-    /* A raised surface: a top highlight, a hairline, then shadows that soften as they spread. */
-    --raise:
-      inset 0 1px 0 rgba(255, 255, 255, .9),
-      0 0 0 1px rgba(17, 17, 26, .06),
-      0 1px 1px rgba(17, 17, 26, .04),
-      0 3px 6px -2px rgba(17, 17, 26, .06),
-      0 12px 24px -8px rgba(17, 17, 26, .10);
-    --raise-hi:
-      inset 0 1px 0 rgba(255, 255, 255, .9),
-      0 0 0 1px rgba(17, 17, 26, .07),
-      0 2px 2px rgba(17, 17, 26, .04),
-      0 8px 14px -4px rgba(17, 17, 26, .08),
-      0 28px 44px -14px rgba(17, 17, 26, .16);
-
-    /* Surfaces and lines. Hairlines and tints are --tint at low alpha. */
-    --tint: 17, 17, 26;
-    --surface: #ffffff;
-    --surface-2: #fbfbfa;
-    --stage-end: #f1f1ef;
-    --well: #f3f3f1;
-    --well-ink: #3b3b42;
-    --pen: #4a4a52;
-    --glass: rgba(255, 255, 255, .78);
-    --top-light: #fff;
-    --btn-top: #3a3a40;
-    --btn-end: #17171a;
-    color-scheme: light;
-  }
-
-  /* Dark follows the device setting, and switches live when it changes. */
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #111113;
-      --ink: #ededf0;
-      --muted: #9d9da6;
-      --faint: #6a6a73;
-
-      --paper: #f0595e;
-      --book: #f27d2e;
-      --docs: #3d9df0;
-      --diff: #a777de;
-      --pr: #41b57e;
-      --web: #2db6a1;
-
-      --hl-yellow: rgba(243, 211, 95, .34);
-      --hl-green: rgba(142, 214, 155, .3);
-      --hl-blue: rgba(132, 182, 246, .32);
-      --hl-pink: rgba(244, 157, 201, .3);
-      --hl-purple: rgba(185, 161, 246, .32);
-
-      --raise:
-        inset 0 1px 0 rgba(255, 255, 255, .06),
-        0 0 0 1px rgba(255, 255, 255, .07),
-        0 1px 1px rgba(0, 0, 0, .3),
-        0 3px 6px -2px rgba(0, 0, 0, .35),
-        0 12px 24px -8px rgba(0, 0, 0, .45);
-      --raise-hi:
-        inset 0 1px 0 rgba(255, 255, 255, .07),
-        0 0 0 1px rgba(255, 255, 255, .09),
-        0 2px 2px rgba(0, 0, 0, .3),
-        0 8px 14px -4px rgba(0, 0, 0, .4),
-        0 28px 44px -14px rgba(0, 0, 0, .55);
-
-      --tint: 255, 255, 255;
-      --surface: #1d1d21;
-      --surface-2: #19191c;
-      --stage-end: #151518;
-      --well: #151518;
-      --well-ink: #cbcbd2;
-      --pen: #b5b5bd;
-      --glass: rgba(29, 29, 33, .72);
-      --top-light: rgba(255, 255, 255, .08);
-      --btn-top: #3c3c44;
-      --btn-end: #26262c;
-      color-scheme: dark;
-    }
-    .peek mark, .peek .now { color: #17171a; }
-  }
-
-  * { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; scroll-padding-top: 96px; }
-  body {
-    margin: 0;
-    background: var(--bg);
-    color: var(--ink);
-    font: 400 17px/1.55 var(--sans);
-    letter-spacing: -.012em;
-    -webkit-font-smoothing: antialiased;
-    padding-left: max(16px, env(safe-area-inset-left, 0px));
-    padding-right: max(16px, env(safe-area-inset-right, 0px));
-    overflow-x: hidden;
-  }
-  ::selection { background: #ffe58f; color: #17171a; }
-  a { color: inherit; text-decoration: none; }
-  a:focus-visible, button:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
-  code { font: .9em var(--mono); letter-spacing: 0; }
-
-  .page { position: relative; max-width: 1120px; margin: 0 auto; }
-  .card { background: linear-gradient(180deg, var(--surface), var(--surface-2)); box-shadow: var(--raise); border-radius: 18px; }
-
-  /* Nav: a floating bar, rounded-xl rather than a pill. */
-  nav {
-    position: sticky; top: 14px; z-index: 10;
-    width: fit-content; max-width: 100%;
-    margin: 14px auto 0;
-    display: flex; align-items: center; gap: 2px;
-    padding: 6px;
-    border-radius: 12px;
-    background: var(--glass);
-    -webkit-backdrop-filter: saturate(1.6) blur(16px); backdrop-filter: saturate(1.6) blur(16px);
-    box-shadow: var(--raise);
-    font-size: 14px;
-  }
-  nav .name { padding: 0 14px 0 12px; font-weight: 700; font-size: 16px; letter-spacing: -.04em; flex: none; }
-  nav .opt { padding: 7px 12px; border-radius: 8px; color: var(--muted); transition: color .2s var(--ease), background-color .2s var(--ease); white-space: nowrap; }
-  nav .opt:hover { color: var(--ink); background: rgba(var(--tint), .045); }
-  .nav-discord {
-    position: relative;
-    display: inline-flex; align-items: center; justify-content: center; flex: none;
-    width: 34px; height: 34px; margin-left: 4px;
-    border-radius: 8px; color: #5865F2;
-    transition: background-color .2s var(--ease), transform .2s var(--ease);
-  }
-  .nav-discord svg { width: 18px; height: 14px; display: block; }
-  .nav-discord:hover { background: rgba(88, 101, 242, .12); transform: translateY(-1px); }
-  .nav-discord::after {
-    content: "Discord";
-    position: absolute; top: calc(100% + 8px); left: 50%; z-index: 2;
-    padding: 4px 8px; border-radius: 8px;
-    font: 500 12px/1.2 var(--sans); letter-spacing: -.01em; white-space: nowrap; color: var(--ink);
-    background: var(--surface); box-shadow: var(--raise);
-    opacity: 0; transform: translate(-50%, -4px) scale(.96);
-    pointer-events: none;
-    transition: opacity .18s var(--ease), transform .18s var(--ease);
-  }
-  .nav-discord:hover::after, .nav-discord:focus-visible::after { opacity: 1; transform: translate(-50%, 0) scale(1); }
-  /* Features: one button opens every section as a two-column menu, so the bar stays short. */
-  .menu-btn { display: inline-flex; align-items: center; gap: 5px; border: 0; background: none; font: inherit; letter-spacing: inherit; cursor: pointer; }
-  .menu-btn svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; transition: transform .25s var(--ease); }
-  .menu-btn[aria-expanded="true"] { color: var(--ink); background: rgba(var(--tint), .045); }
-  .menu-btn[aria-expanded="true"] svg { transform: rotate(180deg); }
-  .menu {
-    position: absolute; top: calc(100% + 8px); left: 50%;
-    width: min(540px, calc(100vw - 32px)); max-height: calc(100dvh - 90px); overflow-y: auto;
-    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px;
-    padding: 6px; border-radius: 16px;
-    background: var(--surface); box-shadow: var(--raise-hi);
-    transform: translateX(-50%);
-    animation: menu-in .2s var(--ease);
-  }
-  .menu[hidden] { display: none; }
-  @keyframes menu-in { from { opacity: 0; transform: translate(-50%, -4px) scale(.98); } }
-  .menu a { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; transition: background-color .15s var(--ease); }
-  .menu a:hover, .menu a:focus-visible { background: rgba(var(--tint), .045); outline: none; }
-  .menu a.wide { grid-column: 1 / -1; box-shadow: 0 -1px 0 rgba(var(--tint), .06); border-radius: 0 0 10px 10px; }
-  .menu .tile { width: 26px; height: 26px; border-radius: 7px; font-size: 26px; }
-  .menu img { width: 26px; height: 26px; flex: none; border-radius: 7px; box-shadow: 0 1px 3px rgba(17, 17, 26, .2); }
-  .menu span { display: grid; min-width: 0; font-size: 13px; line-height: 1.35; color: var(--muted); }
-  .menu b { display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 500; color: var(--ink); }
-  @media (max-width: 520px) {
-    .menu { grid-template-columns: minmax(0, 1fr); }
-    .menu a.wide { grid-column: auto; }
-  }
-  @media (max-width: 520px) {
-    nav .opt.heart span { display: none; }
-    nav .opt.heart { padding: 7px 10px; }
-  }
-
-  /* GitHub link: the star count rolls up, then the star fills and throws off a few copies. */
-  .gh-stars {
-    display: inline-flex; align-items: center; gap: .45rem;
-    margin-left: 2px; padding: 7px 14px;
-    border-radius: 8px; flex: none;
-    color: #fff; background: linear-gradient(180deg, var(--btn-top), var(--btn-end));
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .18), 0 1px 2px rgba(0, 0, 0, .2), 0 4px 10px -3px rgba(0, 0, 0, .3);
-    font-weight: 500;
-    transition: transform .2s var(--ease);
-  }
-  .gh-stars:hover { transform: translateY(-1px); }
-  @media (max-width: 389px) {
-    nav { gap: 0; }
-    nav .name, nav .opt, nav .opt.heart, .gh-stars { padding-inline: clamp(4px, 12vw - 34px, 10px); }
-  }
-  .gh-logo { width: 15px; height: 15px; flex: none; }
-  .gh-count { position: relative; display: inline-flex; align-items: center; gap: .35rem; font-variant-numeric: tabular-nums; }
-  .gh-particles { position: relative; display: inline-grid; width: 14px; height: 14px; }
-  .gh-particles svg { grid-area: 1 / 1; width: 14px; height: 14px; fill: transparent; stroke: currentColor; transition: fill .3s var(--ease), color .3s var(--ease); }
-  .gh-stars.full .gh-star { fill: var(--gold); color: #c99a12; }
-  .gh-spark { pointer-events: none; fill: var(--gold) !important; color: #c99a12; animation: gh-spark .8s var(--ease) forwards; }
-  @keyframes gh-spark {
-    from { transform: translate(0, 0) scale(.9); opacity: 1; }
-    to { transform: translate(var(--x), var(--y)) scale(.3); opacity: 0; }
-  }
-
-  .site-analytics {
-    display: flex; align-items: center; gap: 6px; min-height: 24px;
-    font-size: 12.5px; color: var(--muted); transition: color .2s var(--ease);
-  }
-  .site-analytics:hover { color: var(--ink); }
-  .site-analytics span {
-    display: inline-flex; align-items: center; gap: 4px;
-    font-size: 14px; font-weight: 600; letter-spacing: -.035em; color: var(--ink);
-  }
-  .site-analytics svg { height: .8em; width: auto; }
-  @media (min-width: 1001px) {
-    .site-analytics { position: absolute; top: 12px; right: 0; }
-  }
-
-  /* Hero */
-  .hero {
-    display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center;
-    text-align: center; padding-top: clamp(43px, 4.5vw, 68px);
-  }
-  .pill .gh-logo { width: 14px; height: 14px; color: var(--ink); }
-  a.pill { display: inline-flex; align-items: center; gap: 8px; transition: color .2s var(--ease); }
-  a.pill:hover { color: var(--ink); }
-  .pill { display: inline-block; padding: 6px 14px; border-radius: 999px; font-size: 13px; font-weight: 500; color: var(--muted); background: var(--surface); box-shadow: var(--raise); }
-  h1 {
-    margin: 0;
-    font: 510 clamp(19px, 6vw, 54px)/1.43 "Stack Sans Headline", var(--sans);
-    letter-spacing: -.025em;
-  }
-  h1 .line { display: block; }
-  h1 .line:last-child { color: var(--muted); }
-  h1 .amp { font: 500 .94em/1 var(--hand); color: var(--muted); }
-  h1 .chip {
-    font: inherit; font-weight: 535; line-height: 1.12; letter-spacing: inherit;
-    padding: .04em .26em .075em .12em; border: 0; cursor: pointer;
-  }
-  h1 .tile { width: .8em; height: .8em; }
-  h1 .chip:hover, h1 .chip:focus-visible { transform: translateY(-.07em) rotate(0deg); box-shadow: var(--raise-hi); }
-  h1 .chip:active { transform: translateY(.02em) scale(.96); }
-  @media (max-width: 600px) {
-    h1 { line-height: 1.62; letter-spacing: -.031em; }
-    h1 .chip { padding: .1em .24em .13em .14em; gap: .15em; }
-    h1 .line:last-child { font-size: 1.1em; }
-  }
-  .compat {
-    display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px 16px;
-    margin-top: 14px; font-size: 14px; color: var(--muted);
-  }
-  .compat .rexlink { margin: 0; }
-  .compat .rexlink::before { content: ""; height: 14px; margin-right: 8px; border-left: 1px solid rgba(var(--tint), .18); }
-  @media (max-width: 420px) {
-    .compat { flex-direction: column; }
-    .compat .rexlink::before { display: none; }
-  }
-
-  /* The same view icons appear in the menu and command lists. */
-  .chip {
-    display: inline-block;
-    padding: .02em .3em .08em;
-    margin: .05em .04em;
-    border-radius: .26em;
-    color: var(--c);
-    background: linear-gradient(180deg, var(--surface), var(--surface-2));
-    box-shadow: var(--raise);
-    white-space: nowrap;
-    transform: rotate(var(--r, 0deg));
-    transition: transform .35s var(--ease);
-  }
-  .chip:hover { transform: rotate(0deg) translateY(-2px); }
-  .chip { display: inline-flex; align-items: center; gap: .2em; padding-left: .14em; vertical-align: .02em; }
-  .tile {
-    flex: none;
-    width: .78em; height: .78em;
-    display: grid; place-items: center;
-    border-radius: .2em;
-    color: #fff;
-    background: linear-gradient(180deg, color-mix(in oklab, var(--c) 72%, white), var(--c) 70%);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .45), inset 0 -1px 0 rgba(0, 0, 0, .14), 0 4px 10px -3px color-mix(in oklab, var(--c) 55%, transparent);
-  }
-  .tile svg { width: 58%; height: 58%; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
-
-  /* A highlighter swipe, drawn in when it scrolls into view. */
-  .hl {
-    padding: 0 .1em; margin: 0 -.06em;
-    border-radius: .18em .5em .3em .42em;
-    background: linear-gradient(var(--hl), var(--hl)) no-repeat 0 60% / 0% 78%;
-    -webkit-box-decoration-break: clone; box-decoration-break: clone;
-    transition: background-size 1s cubic-bezier(.6, .1, .3, 1) .15s;
-  }
-  .hl.in { background-size: 100% 78%; }
-
-  /* A pen stroke, as leaf's pen draws one. */
-  .ink { position: relative; display: inline-block; margin-right: .025em; }
-  .ink svg { position: absolute; left: -1%; width: 103%; height: .22em; bottom: -.12em; overflow: visible; }
-  .ink path, .scribble path { fill: none; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1; stroke-dashoffset: 1; transition: stroke-dashoffset .9s cubic-bezier(.6, .1, .3, 1) .4s; }
-  .ink path { stroke: var(--pr); stroke-width: 3.6; transition-delay: .1s; }
-  .ink .sprout { stroke-width: 3.1; transition-duration: .45s; transition-delay: .8s; }
-  @media (max-width: 500px) { .ink path { stroke-width: 4; } }
-  .ink.in path, .scribble.in path { stroke-dashoffset: 0; }
-
-  /* Handwritten notes in the margin. */
-  .scribble {
-    position: absolute; z-index: 2;
-    font: 600 23px/1.1 var(--hand); letter-spacing: 0; color: var(--pen);
-    white-space: nowrap;
-    transform: rotate(var(--r, -4deg));
-    opacity: 0; transition: opacity .5s var(--ease);
-  }
-  .scribble.in { opacity: 1; }
-  .scribble svg { display: block; overflow: visible; }
-  .scribble path { stroke: var(--pen); stroke-width: 1.8; transition-delay: .2s; }
-  @media (max-width: 820px) { .scribble { display: none; } }
-
-  .lede {
-    margin: 23px 0 0; max-width: 61ch; font-size: clamp(16px, 1.5vw, 19px);
-    line-height: 1.5; letter-spacing: -.02em; color: var(--muted); text-wrap: balance;
-  }
-
-  .install {
-    display: inline-flex; align-items: center; gap: 6px;
-    max-width: 100%;
-    min-width: 0; margin-top: 27px;
-    padding: 6px;
-    border-radius: 16px;
-    background: linear-gradient(180deg, var(--surface), var(--surface-2));
-    box-shadow: var(--raise-hi);
-    font: 14.5px/1 var(--mono); letter-spacing: 0;
-  }
-  .via { display: flex; flex: none; padding: 3px; border-radius: 11px; background: rgba(var(--tint), .05); box-shadow: inset 0 1px 2px rgba(17, 17, 26, .06); }
-  .via button {
-    padding: 7px 12px; border: 0; border-radius: 8px; background: none;
-    font: 500 13px var(--sans); color: var(--muted); cursor: pointer;
-    transition: color .2s var(--ease);
-  }
-  .via button[aria-selected="true"] { color: var(--ink); background: var(--surface); box-shadow: 0 0 0 1px rgba(var(--tint), .06), 0 1px 2px rgba(17, 17, 26, .08), 0 2px 6px -2px rgba(17, 17, 26, .12); }
-  .install .cmd { padding: 0 8px 0 10px; white-space: nowrap; overflow-x: auto; scrollbar-width: none; min-width: 0; }
-  .install .cmd::before { content: "$ "; color: var(--faint); }
-  .install[data-via="windows"] .cmd::before { content: "PS> "; }
-  .via .win {
-    width: 13px; height: 13px; margin: -2px 6px 0 0; vertical-align: middle;
-    filter: drop-shadow(0 1px 1.5px rgba(0, 103, 192, .35)) saturate(.55) opacity(.75);
-    transition: filter .2s var(--ease);
-  }
-  .via button:hover .win, .via button[aria-selected="true"] .win { filter: drop-shadow(0 1px 1.5px rgba(0, 103, 192, .35)); }
-  .copy {
-    position: relative; flex: none;
-    width: 38px; height: 38px;
-    display: grid; place-items: center;
-    border: 0; border-radius: 11px; cursor: pointer;
-    color: var(--muted);
-    background: linear-gradient(180deg, var(--surface), var(--surface-2));
-    box-shadow: 0 0 0 1px rgba(var(--tint), .07), 0 1px 2px rgba(17, 17, 26, .06), inset 0 1px 0 var(--top-light);
-    transition: color .2s var(--ease), transform .15s var(--ease);
-  }
-  .copy:hover { color: var(--ink); }
-  .copy:active { transform: scale(.94); }
-  .copy svg { position: absolute; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; transition: opacity .2s var(--ease), transform .3s var(--ease); }
-  .copy .tick { opacity: 0; transform: scale(.6); }
-  .copy.ok .sheet { opacity: 0; transform: scale(.6); }
-  .copy.ok .tick { opacity: 1; transform: none; }
-  .note { margin: 16px 0 0; font-size: 14px; color: var(--faint); }
-  /* A copyable command outside the hero, in the install box's shape. */
-  .setup {
-    display: inline-flex; align-items: center; gap: 6px;
-    max-width: 100%; margin-top: 22px; padding: 6px;
-    border-radius: 16px;
-    background: linear-gradient(180deg, var(--surface), var(--surface-2));
-    box-shadow: var(--raise);
-    font: 14.5px/1 var(--mono); letter-spacing: 0;
-  }
-  .setup .cmd { padding: 0 8px 0 12px; white-space: nowrap; overflow-x: auto; scrollbar-width: none; min-width: 0; }
-  .setup .cmd::before { content: "$ "; color: var(--faint); }
-
-  /* Keep the neighboring previews visible without scrolling the page sideways. */
-  .tour { margin: clamp(24px, 2.25vw, 36px) 0 0; width: min(1200px, 100vw - 72px); }
-  @media (max-height: 835px) and (min-width: 980px) {
-    .hero { padding-top: 36px; }
-    h1 { font-size: clamp(46px, 6.25vh, 52px); }
-    .hero .install { margin-top: 20px; }
-    .tour { margin-top: 20px; }
-  }
-  .shots {
-    display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr);
-    place-items: center; position: relative; isolation: isolate;
-    aspect-ratio: 2.1; touch-action: pan-y pinch-zoom; user-select: none; -webkit-user-select: none;
-  }
-  .shot {
-    grid-area: 1 / 1; width: 59%; border-radius: clamp(6px, 1vw, 16px);
-    box-shadow: 0 0 0 1px rgba(var(--tint), .06), 0 4px 14px -4px #17171d17, 0 32px 64px -20px #17171d45;
-    opacity: 0; visibility: hidden; transform: translateY(8%) scale(.8);
-    transition: transform .46s var(--ease), opacity .3s ease, visibility 0s .46s;
-  }
-  .shot img, .shot video { display: block; width: 100%; height: auto; border-radius: inherit; }
-  .shot img, .shot:not([data-place="front"]) video { pointer-events: none; }
-  .shot:not([data-place]) { pointer-events: none; }
-  .shot:has(video) { cursor: pointer; }
-  .shot:has(.card) { container-type: inline-size; }
-  .shot .card { margin: 0; max-width: none; }
-  @container (max-width: 600px) { .shot .card { zoom: .75; } }
-  @container (max-width: 455px) { .shot .card { zoom: .56; } }
-  @container (max-width: 335px) { .shot .card { zoom: .4; } }
-  .shot[data-place] { opacity: 1; visibility: visible; transition-delay: 0s; }
-  .shot[data-place="front"] { z-index: 2; transform: none; }
-  .shot[data-place="left"] { --side: -1; }
-  .shot[data-place="right"] { --side: 1; }
-  .shot:is([data-place="left"], [data-place="right"]) {
-    z-index: 1;
-    transform: translate(calc(var(--side) * 36%), 8%) rotate(calc(var(--side) * 5deg)) scale(.9);
-  }
-  @media (hover: hover) and (pointer: fine) {
-    .shot:is([data-place="left"], [data-place="right"]):hover {
-      transform: translate(calc(var(--side) * 38%), 5%) rotate(calc(var(--side) * 4deg)) scale(.91);
-    }
-  }
-  .tour figcaption { display: flex; align-items: center; justify-content: center; gap: 8px; }
-  .demo-picker {
-    position: relative; display: inline-flex; align-items: center; justify-content: center;
-    gap: 10px; min-width: 230px; padding: 12px; font-size: 15px; font-weight: 500;
-    border-radius: 12px; transition: background-color .2s var(--ease);
-  }
-  #position { color: var(--muted); font: 12px var(--mono); font-variant-numeric: tabular-nums; }
-  .demo-picker svg { width: 14px; height: 14px; transform: rotate(90deg); fill: none; stroke: currentColor; stroke-width: 1.6; }
-  .demo-picker select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
-  .demo-picker:hover { background: rgba(var(--tint), .04); }
-  .demo-picker:has(:focus-visible) { outline: 2px solid var(--ink); }
-  .tour button {
-    display: grid; place-items: center; width: 40px; height: 40px;
-    border: 0; border-radius: 50%; background: transparent; color: var(--muted); cursor: pointer;
-    transition: transform .16s var(--ease), background-color .2s var(--ease);
-  }
-  .tour button:hover { background: rgba(var(--tint), .09); }
-  .tour button:active { transform: scale(.92); }
-  .tour button svg { width: 16px; height: 16px; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; fill: none; }
-  .tour button:first-child svg { transform: rotate(180deg); }
-  @media (max-width: 720px) {
-    .tour { width: 100%; margin-top: 24px; }
-    .shots { aspect-ratio: 1.68; }
-    .shot { width: 78%; }
-    .shot:is([data-place="left"], [data-place="right"]) { transform: translate(calc(var(--side) * 20%), 5%) rotate(calc(var(--side) * 6deg)) scale(.87); }
-    .tour figcaption { margin-bottom: 9px; gap: 4px; }
-    .demo-picker { min-width: 0; width: min(220px, 100% - 88px); padding-inline: 0; gap: 6px; font-size: 14px; }
-    #position { font-size: 11px; }
-  }
-
-  /* Sections */
-  section { padding-top: clamp(96px, 14vw, 160px); display: grid; justify-items: center; text-align: center; }
-  h2 { margin: 22px 0 0; max-width: 760px; font-size: clamp(30px, 4.4vw, 46px); line-height: 1.1; font-weight: 600; letter-spacing: -.035em; text-wrap: balance; }
-  .sub { margin: 18px 0 0; max-width: 580px; color: var(--muted); font-size: 18px; text-wrap: balance; }
-  .sub code, .sub a { color: var(--ink); }
-  .run { margin-top: 22px; padding: 9px 14px; border-radius: 12px; font: 14px var(--mono); letter-spacing: 0; background: var(--surface); box-shadow: var(--raise); }
-  .run::before { content: "$ "; color: var(--faint); }
-
-  /* Commands and keys for each view. */
-  .kinds { width: 100%; max-width: 900px; margin-top: 48px; padding: 8px; border-radius: 22px; text-align: left; }
-  .kinds ul { margin: 0; padding: 0; list-style: none; }
-  .kinds li { display: grid; grid-template-columns: 180px minmax(0, 1fr) auto; align-items: center; gap: 24px; padding: 16px 18px; border-radius: 14px; transition: background-color .2s var(--ease); }
-  .kinds li + li { box-shadow: 0 -1px 0 rgba(var(--tint), .06); }
-  .kinds li:hover { background: rgba(var(--tint), .025); }
-  .kinds .chip { font-size: 19px; font-weight: 600; letter-spacing: -.02em; justify-self: start; }
-  .kinds p { margin: 0; color: var(--muted); font-size: 16px; }
-  .kinds code { font-size: 13px; color: var(--muted); padding: 6px 10px; border-radius: 8px; background: rgba(var(--tint), .04); box-shadow: inset 0 1px 1px rgba(17, 17, 26, .05); white-space: nowrap; }
-  .kinds code::before { content: "$ "; color: var(--faint); }
-  /* A key rather than a command, and keys named inside the text. */
-  .kinds code.key::before, .kinds p code::before { content: none; }
-  .kinds p code { padding: 1px 5px; border-radius: 5px; font-size: .85em; color: var(--ink); }
-
-  /* A plan under review, drawn as leaf draws it: blocks on a rail, notes in
-     the margin's colors, the verdict at the bottom. */
-  .plan { width: 100%; max-width: 720px; margin-top: 48px; padding: 10px; border-radius: 22px; text-align: left; }
-  .plan .screen {
-    padding: 18px 22px; border-radius: 14px;
-    background: var(--well);
-    box-shadow: inset 0 1px 2px rgba(17, 17, 26, .07), inset 0 0 0 1px rgba(var(--tint), .04);
-    font: 13.5px/1.75 var(--mono); letter-spacing: 0; color: var(--well-ink);
-  }
-  .plan .bar { display: flex; justify-content: space-between; gap: 16px; padding-bottom: 10px; margin-bottom: 12px; border-bottom: 1px solid rgba(var(--tint), .08); }
-  .plan .bar b { font-weight: 500; color: var(--ink); }
-  .plan .dim { color: var(--faint); }
-  .plan .blk { padding-left: 14px; border-left: 2px solid rgba(var(--tint), .1); margin: 0 0 10px; }
-  .plan .blk.new { border-left-color: var(--pr); }
-  .plan .blk.cut { border-left-color: var(--paper); text-decoration: line-through; text-decoration-color: var(--paper); color: var(--faint); }
-  .plan .h { color: var(--ink); font-weight: 500; }
-  .plan .note { display: block; margin: 4px 0 2px; padding: 2px 10px; border-radius: 6px; background: var(--hl-yellow); color: var(--ink); text-decoration: none; }
-  .plan .verdict { display: flex; flex-wrap: wrap; gap: 6px 18px; padding-top: 10px; margin-top: 4px; border-top: 1px solid rgba(var(--tint), .08); }
-  .plan .verdict b { font-weight: 500; color: var(--ink); }
-  @media (max-width: 560px) { .plan .screen { font-size: 12px; padding: 14px; } .plan .bar .dim { display: none; } }
-  @media (max-width: 760px) {
-    .kinds li { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 18px 14px; }
-    .kinds code { justify-self: start; }
-  }
-
-  /* The details: each card shows the feature, drawn small. */
-  .grid { width: 100%; margin-top: 48px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; text-align: left; }
-  .item { padding: 10px 10px 22px; display: grid; gap: 6px; align-content: start; transition: transform .3s var(--ease), box-shadow .3s var(--ease); }
-  .item:hover { transform: translateY(-3px); box-shadow: var(--raise-hi); }
-  .item h3 { margin: 12px 14px 0; font-size: 17px; font-weight: 600; letter-spacing: -.02em; }
-  .item p { margin: 0 14px; color: var(--muted); font-size: 15px; line-height: 1.5; }
-  .peek {
-    position: relative; height: 150px; overflow: hidden;
-    padding: 16px 18px;
-    border-radius: 12px;
-    background: var(--well);
-    box-shadow: inset 0 1px 2px rgba(17, 17, 26, .07), inset 0 0 0 1px rgba(var(--tint), .04);
-    font: 13px/1.65 var(--mono); letter-spacing: 0; color: var(--well-ink);
-  }
-  .peek .dim { color: var(--faint); }
-  .peek .foot { position: absolute; left: 18px; right: 18px; bottom: 12px; font-size: 11.5px; color: var(--faint); }
-  .peek mark { color: inherit; border-radius: 2px; padding: 0 1px; }
-  .peek .y { background: rgba(243, 211, 95, .75); }
-  .peek .p { background: rgba(244, 157, 201, .6); }
-  .peek .g { background: rgba(142, 214, 155, .7); }
-  .peek .o { background: #f8cf9f; }
-  .peek .o.cur { background: #f0a24f; }
-  .peek .now { background: rgba(132, 182, 246, .7); border-radius: 2px; }
-  .peek .ring { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
-  .peek .ring path { fill: none; stroke: #5b84d6; stroke-width: 1.8; stroke-linecap: round; }
-  .peek .box { display: inline-block; padding: 1px 8px; border: 1.5px solid currentColor; border-radius: 5px; }
-  .peek .row { padding: 3px 10px; margin: 0 -10px; border-radius: 6px; }
-  .peek .row.on { background: var(--surface); box-shadow: 0 0 0 1px rgba(var(--tint), .06), 0 1px 3px rgba(17, 17, 26, .08); }
-  .peek .q { padding-bottom: 6px; margin-bottom: 6px; border-bottom: 1px solid rgba(var(--tint), .08); }
-  .peek .k { color: var(--diff); }
-  .peek .f { color: var(--docs); }
-  .peek .s { color: var(--pr); }
-  @media (max-width: 860px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-  @media (max-width: 560px) { .grid { grid-template-columns: minmax(0, 1fr); } }
-
-  /* A raised plate with the real screenshot rising out of it. */
-  .stage {
-    position: relative;
-    width: 100%; margin-top: 48px;
-    padding: clamp(24px, 6vw, 64px) clamp(16px, 6vw, 72px) 0;
-    border-radius: 28px;
-    overflow: hidden;
-    background: linear-gradient(180deg, var(--surface), var(--stage-end));
-    box-shadow: var(--raise);
-  }
-  .stage img {
-    display: block; width: 100%; height: auto;
-    margin-bottom: -6%;
-    filter: drop-shadow(0 0 .5px rgba(0, 0, 0, .3)) drop-shadow(0 24px 44px rgba(17, 17, 26, .14));
-  }
-  .stage.short img { margin-bottom: clamp(24px, 6vw, 64px); }
-
-  /* A shot that brings its own backdrop, so it sits on the page as a card. */
-  .framed { position: relative; width: 100%; margin-top: 48px; }
-  .framed img { display: block; width: 100%; height: auto; border-radius: 28px; box-shadow: var(--raise); }
-  #read .framed { max-width: 880px; }
-
-  /* Rex */
-  .rexmark { width: 96px; height: 96px; display: block; border-radius: 22px; box-shadow: 0 0 0 1px rgba(17, 17, 26, .06), 0 2px 4px rgba(17, 17, 26, .06), 0 18px 36px -10px rgba(17, 17, 26, .28); }
-  #rex h2 { margin-top: 28px; }
-  .palette { width: 100%; max-width: 640px; margin-top: 48px; padding: 8px; border-radius: 20px; text-align: left; }
-  .palette .field { display: flex; align-items: center; gap: 10px; padding: 12px 14px 14px; font-size: 17px; border-bottom: 1px solid rgba(var(--tint), .07); margin-bottom: 6px; }
-  .palette .field kbd { margin-left: auto; font: 500 12px var(--sans); color: var(--faint); padding: 3px 7px; border-radius: 6px; box-shadow: inset 0 0 0 1px rgba(var(--tint), .1); }
-  .palette .caret { width: 1.5px; height: 1.1em; background: var(--ink); animation: blink 1.1s steps(1) infinite; }
-  @keyframes blink { 50% { opacity: 0; } }
-  .palette ul { margin: 0; padding: 0; list-style: none; }
-  .palette li { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 10px 14px; border-radius: 12px; font-size: 15px; transition: background-color .3s var(--ease), box-shadow .3s var(--ease); }
-  .palette li em { font-style: normal; font-size: 13px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .palette li.on { background: var(--surface); box-shadow: 0 0 0 1px rgba(var(--tint), .07), 0 1px 2px rgba(17, 17, 26, .06), 0 6px 14px -6px rgba(17, 17, 26, .14); }
-  @media (max-width: 560px) { .palette li em { display: none; } }
-  .rexlink { display: inline-flex; align-items: center; gap: 8px; margin-top: 14px; font-size: 14px; color: var(--muted); transition: color .2s var(--ease); }
-  .rexlink:hover { color: var(--ink); }
-  .rexlink img { width: 20px; height: 20px; border-radius: 5px; box-shadow: 0 1px 3px rgba(17, 17, 26, .2); }
-
-  /* Contributors: a quiet row of avatars fetched from GitHub on each visit. */
-  section[hidden] { display: none; }
-  .people { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; max-width: 640px; margin: 36px 0 0; padding: 0; list-style: none; }
-  .people a { position: relative; display: block; border-radius: 50%; transition: transform .2s var(--ease); }
-  .people a:hover, .people a:focus-visible { transform: translateY(-3px); z-index: 1; }
-  .people img { display: block; width: 52px; height: 52px; border-radius: 50%; background: var(--surface); box-shadow: var(--raise); }
-  /* The handle floats above the avatar on hover. */
-  .people a::after {
-    content: "@" attr(data-login);
-    position: absolute; bottom: calc(100% + 10px); left: 50%;
-    padding: 5px 10px; border-radius: 9px;
-    font: 500 13px/1.2 var(--sans); letter-spacing: -.01em; white-space: nowrap; color: var(--ink);
-    background: var(--surface); box-shadow: var(--raise-hi);
-    opacity: 0; transform: translate(-50%, 4px) scale(.96);
-    pointer-events: none;
-    transition: opacity .18s var(--ease), transform .18s var(--ease);
-  }
-  .people a:hover::after, .people a:focus-visible::after { opacity: 1; transform: translate(-50%, 0) scale(1); }
-  .join { margin: 28px 0 0; font-size: 15px; color: var(--muted); transition: color .2s var(--ease); }
-  .join:hover { color: var(--ink); }
-
-  /* Sponsors: faces in the hero and a wall of names; giving happens on /sponsor. */
-  nav .opt.heart { display: inline-flex; align-items: center; gap: 6px; }
-  nav .opt.heart svg { width: 13px; height: 13px; fill: var(--paper); transition: transform .3s var(--ease); }
-  nav .opt.heart:hover svg { transform: scale(1.18); }
-
-  /* The sponsor's name floats above their face on hover. */
-  [data-name]::after {
-    content: attr(data-name);
-    position: absolute; bottom: calc(100% + 10px); left: 50%;
-    padding: 5px 10px; border-radius: 9px;
-    font: 500 13px/1.2 var(--sans); letter-spacing: -.01em; white-space: nowrap; color: var(--ink);
-    background: var(--surface); box-shadow: var(--raise-hi);
-    opacity: 0; transform: translate(-50%, 4px) scale(.96);
-    pointer-events: none;
-    transition: opacity .18s var(--ease), transform .18s var(--ease);
-  }
-  [data-name]:hover::after, [data-name]:focus-visible::after { opacity: 1; transform: translate(-50%, 0) scale(1); }
-
-  .plus { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
-  .initial { width: 52px; height: 52px; display: grid; place-items: center; border-radius: 50%; font-style: normal; font-weight: 600; color: #fff; background: linear-gradient(180deg, color-mix(in oklab, var(--c, var(--paper)) 72%, white), var(--c, var(--paper))); }
-
-  /* Company sponsors: one $29 price. Each shows in the hero line and as a tile in
-     #companies, linked to its site. Its initial stands in when the site has no icon. */
-  .co-icon { width: 28px; height: 28px; border-radius: 7px; flex: none; object-fit: contain; font-size: 13px; }
-  .co-hero {
-    display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px 18px;
-    max-width: min(640px, 100%); min-height: 20px; margin: 12px 0 0;
-    font-size: 13px; color: var(--faint);
-  }
-  .co-hero a { position: relative; display: inline-flex; align-items: center; gap: 7px; font-weight: 500; color: var(--muted); transition: color .2s var(--ease); }
-  .co-hero a:hover { color: var(--ink); }
-  .co-hero .co-icon { width: 20px; height: 20px; border-radius: 5px; font-size: 11px; }
-  .co-hero .co-join { gap: 5px; color: var(--faint); }
-  .co-hero .co-join svg { width: 12px; height: 12px; transition: transform .35s var(--ease); }
-  .co-hero .co-join:hover svg { color: var(--paper); transform: rotate(90deg); }
-  @media (max-width: 520px) {
-    .co-hero { gap: 8px 12px; }
-    .co-hero .co-label { flex-basis: 100%; }
-  }
-
-  .co-grid { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; width: 100%; max-width: 760px; margin: 44px 0 0; padding: 0; list-style: none; }
-  .co-grid li { width: 172px; }
-  .co-grid li > * {
-    position: relative; display: grid; place-items: center; align-content: center; gap: 10px;
-    height: 112px; padding: 0 14px; border-radius: 18px;
-    font-size: 14px; font-weight: 500; letter-spacing: -.01em; text-align: center;
-    background: var(--surface); box-shadow: inset 0 0 0 1px rgba(var(--tint), .07);
-    transition: transform .25s var(--ease), box-shadow .25s var(--ease), color .2s var(--ease);
-  }
-  .co-grid a:hover { transform: translateY(-2px); box-shadow: inset 0 0 0 1px rgba(var(--tint), .07), var(--raise); }
-  .co-grid .name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .co-grid .ghost > * { color: var(--faint); background: none; box-shadow: inset 0 0 0 1.5px rgba(var(--tint), .12); }
-  .co-grid .ghost > :hover { color: var(--ink); box-shadow: inset 0 0 0 1.5px rgba(var(--tint), .24); }
-  .co-grid .ghost svg { width: 14px; height: 14px; transition: transform .35s var(--ease); }
-  .co-grid .ghost > :hover svg { color: var(--paper); transform: rotate(90deg); }
-  @media (max-width: 420px) { .co-grid li { width: calc(50% - 5px); } }
-  #companies .fine a { color: var(--muted); transition: color .2s var(--ease); }
-  #companies .fine a:hover { color: var(--ink); }
-
-  /* Individual sponsors frame the headline like little photo prints. */
-  .hero-top { position: relative; width: 100%; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; }
-  .supporters {
-    --gutter: clamp(110px, 50vw - 450px, 274px);
-    --size: clamp(53px, 5.05vw, 76px);
-    position: absolute; inset: -20px auto -5px 50%; translate: -50% 0; z-index: 2;
-    width: min(100vw - 32px, 1440px); pointer-events: none;
-  }
-  .supporters a { pointer-events: auto; }
-  #portraits { display: contents; }
-  .portrait, .sponsor-heart {
-    position: absolute; top: var(--y); left: calc(var(--gutter) * var(--x)); translate: -50% -50%;
-    width: calc(var(--size) * var(--scale, 1)); aspect-ratio: 1; border-radius: 20%;
-  }
-  .portrait:nth-child(even), .sponsor-heart { left: calc(100% - var(--gutter) * var(--x)); }
-  .portrait:nth-child(1) { --x: .72; --y: 12%; --tilt: -10deg; --scale: 1.08; --tape: #ffdf81c9; }
-  .portrait:nth-child(2) { --x: .65; --y: 11%; --tilt: 9deg; --scale: 1.08; }
-  .portrait:nth-child(3) { --x: .31; --y: 25%; --tilt: 8deg; --scale: .88; }
-  .portrait:nth-child(4) { --x: .27; --y: 27%; --tilt: -7deg; --scale: .88; }
-  .portrait:nth-child(5) { --x: .51; --y: 48%; --tilt: 8deg; }
-  .portrait:nth-child(6) { --x: .54; --y: 49%; --tilt: -11deg; --scale: .9; }
-  .portrait:nth-child(7) { --x: .28; --y: 72%; --tilt: -9deg; --scale: .9; }
-  .portrait:nth-child(8) { --x: .3; --y: 74%; --tilt: 10deg; --tape: #8ed6afbf; }
-  .portrait:nth-child(9) { --x: .57; --y: 86%; --tilt: 10deg; }
-  .print {
-    position: relative; display: block; width: 100%; height: 100%; padding: clamp(2px, .3vw, 4px);
-    background: #fff; border-radius: inherit; transform: rotate(var(--tilt));
-    box-shadow: 0 0 0 1px #17171a12, 0 2px 3px #17171a0a, 0 6px 9px -5px #17171a22, 0 16px 24px -12px #17171a42;
-    transition: transform .3s cubic-bezier(.2, .85, .3, 1.3);
-  }
-  .print::before {
-    content: ""; position: absolute; width: 54%; height: 16%; left: 23%; top: -5%;
-    background: var(--tape, transparent); transform: rotate(-6deg);
-  }
-  .portrait:nth-child(8) .print::before { transform: rotate(5deg); }
-  .print img, .print .initial { width: 100%; height: 100%; object-fit: cover; border-radius: 16%; font-size: calc(var(--size) * .4); }
-  .print img { display: block; }
-  .portrait:is(:hover, :focus-visible) { z-index: 3; }
-  .portrait:is(:hover, :focus-visible) .print { transform: translateY(-9%) scale(1.13); }
-  .supporters [data-name]::after {
-    inset: calc(100% + 4px) auto auto 0; width: max-content; max-width: min(40vw, 160px);
-    white-space: normal; overflow-wrap: anywhere; transform: none;
-  }
-  .thanks {
-    display: none; position: absolute; top: 77%; left: calc(var(--gutter) * .57 + var(--size) * .7);
-    font: 500 20px/1 var(--hand); color: var(--muted); transform: rotate(-5deg);
-  }
-  .thanks svg { display: block; width: 54px; margin: 2px 0 0 -8px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; }
-  .thanks:hover { color: var(--ink); }
-  .sponsor-heart {
-    --x: .58; --y: 86%; display: grid; place-items: center; color: var(--paper);
-    font: 600 16px var(--sans);
-  }
-  .sponsor-heart svg {
-    width: 82%; transform: rotate(-8deg); stroke: currentColor; fill: transparent;
-    stroke-width: 3; stroke-linecap: round; stroke-linejoin: round;
-    transition: transform .25s var(--ease), fill .2s;
-  }
-  .sponsor-heart:is(:hover, :focus-visible) svg { transform: rotate(4deg) scale(1.13); fill: var(--hl-pink); }
-  .supporters .sponsor-heart::after { left: auto; right: 0; }
-  @media (min-width: 1101px) {
-    #portraits:has(:nth-child(9)) + .thanks { display: block; }
-    .portrait:nth-child(even)::after { left: auto; right: 0; }
-  }
-  @media (max-width: 1100px) {
-    .hero { padding-top: 33px; }
-    .supporters {
-      --size: clamp(32px, 9.7vw, 50px);
-      position: relative; inset: auto; translate: none; width: 100%; height: calc(var(--size) + 32px);
-      display: flex; justify-content: center; align-items: flex-start;
-    }
-    .portrait:nth-child(n), .sponsor-heart {
-      position: relative; inset: auto; width: var(--size); margin-inline: calc(-.09 * var(--size));
-      translate: 0 var(--rise, 0);
-    }
-    .portrait:is(:nth-child(1), :nth-child(9)) { --rise: 13%; }
-    .portrait:is(:nth-child(2), :nth-child(8)) { --rise: 5%; }
-    .portrait:is(:nth-child(4), :nth-child(6)) { --rise: -5%; }
-    .portrait:nth-child(5) { --rise: -9%; }
-    .portrait:nth-child(n+5)::after { left: auto; right: 0; }
-    .sponsor-heart { margin-left: 3px; font-size: 13px; }
-  }
-
-  /* The wall: every sponsor by name, with an open spot at the end. */
-  .wall { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; max-width: 820px; margin: 44px 0 0; padding: 0; list-style: none; }
-  .wall li > * {
-    position: relative; display: inline-flex; align-items: center; gap: 10px;
-    padding: 5px 16px 5px 5px; border-radius: 999px;
-    font-size: 15px; font-weight: 500; letter-spacing: -.01em;
-    background: linear-gradient(180deg, var(--surface), var(--surface-2)); box-shadow: var(--raise);
-    transition: transform .25s var(--ease), box-shadow .25s var(--ease), color .2s var(--ease);
-  }
-  .wall a:hover { transform: translateY(-2px); box-shadow: var(--raise-hi); }
-  .wall img, .wall .initial, .wall .ring-plus { width: 32px; height: 32px; border-radius: 50%; font-size: 14px; flex: none; }
-  .wall img { background: var(--well); }
-  .wall .ghost > * { color: var(--faint); background: none; box-shadow: inset 0 0 0 1.5px rgba(var(--tint), .14); }
-  .wall .ghost > :hover { color: var(--ink); }
-  .wall .ring-plus { display: grid; place-items: center; background: rgba(var(--tint), .05); transition: transform .35s var(--ease), color .2s var(--ease); }
-  .wall .ring-plus svg { width: 13px; height: 13px; }
-  .wall .ghost > :hover .ring-plus { color: var(--paper); transform: rotate(90deg); }
-
-  .btn {
-    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-    padding: 12px 20px; border: 0; border-radius: 999px;
-    font: 500 15px var(--sans); letter-spacing: -.01em; color: #fff;
-    background: linear-gradient(180deg, var(--btn-top), var(--btn-end));
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .18), 0 1px 2px rgba(0, 0, 0, .2), 0 6px 14px -4px rgba(0, 0, 0, .35);
-    cursor: pointer;
-    transition: transform .2s var(--ease), opacity .2s var(--ease);
-  }
-  .btn:hover { transform: translateY(-1px); }
-  .btn:active { transform: scale(.98); }
-  .btn:disabled { opacity: .6; cursor: progress; transform: none; }
-  .btn svg { width: 15px; height: 15px; fill: #ff6b81; }
-  #sponsors .btn, #companies .btn { margin-top: 36px; }
-  #sponsors .role, #companies .role {
-    padding: 0 4px; border-radius: 5px;
-    font-weight: 600; letter-spacing: -.02em; color: #d63384;
-    background: color-mix(in oklab, #eb459e 16%, transparent);
-  }
-  @media (prefers-color-scheme: dark) {
-    #sponsors .role, #companies .role { color: #ff8dc7; background: color-mix(in oklab, #eb459e 28%, transparent); }
-  }
-  .fine { margin: 14px 0 0; font-size: 13px; color: var(--faint); }
-  /* A thank-you note after checkout. */
-  .toast {
-    position: fixed; left: 50%; bottom: max(24px, env(safe-area-inset-bottom)); z-index: 20;
-    display: flex; align-items: center; gap: 10px;
-    max-width: calc(100vw - 32px); padding: 12px 18px 12px 12px;
-    border-radius: 999px; font-size: 14.5px;
-    background: var(--glass); -webkit-backdrop-filter: saturate(1.6) blur(16px); backdrop-filter: saturate(1.6) blur(16px);
-    box-shadow: var(--raise-hi);
-    transform: translate(-50%, 0); transition: opacity .4s var(--ease), transform .4s var(--ease);
-  }
-  @starting-style { .toast { opacity: 0; transform: translate(-50%, 16px); } }
-  .toast.out { opacity: 0; transform: translate(-50%, 16px); }
-  .toast .tile { --c: var(--paper); width: 28px; height: 28px; border-radius: 50%; font-size: 28px; }
-  .toast .tile svg { fill: currentColor; stroke: none; }
-  .toast.bad .tile { --c: var(--faint); }
-
-  /* Closing */
-  .end { width: 100%; margin-top: clamp(96px, 14vw, 160px); padding: clamp(48px, 8vw, 80px) 20px; display: grid; justify-items: center; text-align: center; border-radius: 28px; }
-  .end h2 { margin-top: 0; }
-
-  footer { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 28px; padding: 40px 0 48px; font-size: 14px; color: var(--faint); }
-  footer a { color: var(--muted); transition: color .2s var(--ease); }
-  footer a:hover { color: var(--ink); }
-
-  @media (max-width: 740px) {
-    .install { flex-wrap: wrap; justify-content: center; }
-    .install .cmd { order: 3; width: 100%; padding: 8px; font-size: 13px; line-height: 1.6; white-space: normal; overflow-wrap: anywhere; }
-  }
-  @media (max-width: 560px) {
-    .lede { max-width: 36ch; font-size: clamp(15px, 4.1vw, 16px); }
-    .stage { border-radius: 20px; }
-    .end { padding-inline: 10px; grid-template-columns: minmax(0, 1fr); }
-  }
-  @media (max-width: 360px) {
-    .via button { padding-inline: 8px; }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    html { scroll-behavior: auto; }
-    *, *::before, *::after { animation: none !important; transition: none !important; }
-  }
-</style>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/art/touch-icon.png">
+<link rel="preload" href="/fonts/allo.woff2" as="font" type="font/woff2" crossorigin>
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1C1C1C" media="(prefers-color-scheme: dark)">
+<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/demo.css">
+<script type="module" src="/home.js"></script>
+<script type="module" src="/demo.js"></script>
+<script type="module" src="/community.js"></script>
 <script src="https://app.kobbe.io/tracker.js" data-token="da22ffbb.QpNyGDvQp5s9DpbSPnpWye6S95xF7Q7d" defer></script>
 </head>
-<body>
-<svg width="0" height="0" style="position:absolute" aria-hidden="true">
-  <defs>
-    <linearGradient id="win-fill" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#5fd4ff"/>
-      <stop offset=".55" stop-color="#00a4ef"/>
-      <stop offset="1" stop-color="#0067c0"/>
-    </linearGradient>
-    <linearGradient id="win-gloss" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#fff" stop-opacity=".6"/>
-      <stop offset=".5" stop-color="#fff" stop-opacity=".08"/>
-      <stop offset=".5" stop-color="#fff" stop-opacity="0"/>
-    </linearGradient>
-  </defs>
-  <symbol id="i-windows" viewBox="0 0 88 88"><g stroke="none"><path fill="url(#win-fill)" d="m0 12.402 35.687-4.86.016 34.423-35.67.203zm35.67 33.529.028 34.453L.028 75.48.026 45.7zm4.326-39.025L87.314 0v41.527l-47.318.376zm47.329 39.349-.011 41.34-47.318-6.678-.066-34.739z"/><path fill="url(#win-gloss)" d="m0 12.402 35.687-4.86.016 34.423-35.67.203zm35.67 33.529.028 34.453L.028 75.48.026 45.7zm4.326-39.025L87.314 0v41.527l-47.318.376zm47.329 39.349-.011 41.34-47.318-6.678-.066-34.739z"/></g></symbol>
-  <symbol id="i-paper" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></symbol>
-  <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 19V5a2 2 0 0 1 2-2h13v15H6a2 2 0 0 0-2 2v0a2 2 0 0 0 2 2h13"/></symbol>
-  <symbol id="i-docs" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 15V9l2.5 3L12 9v6M16.5 9v6M14.5 13l2 2 2-2"/></symbol>
-  <symbol id="i-diff" viewBox="0 0 24 24"><path d="M12 4v8M8 8h8M8 18h8"/></symbol>
-  <symbol id="i-web" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3Z"/></symbol>
-  <symbol id="i-pic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 16-5-5-9 9"/></symbol>
-  <symbol id="i-plan" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18h2"/></symbol>
-  <symbol id="i-skill" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/></symbol>
-  <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20.5s-7.5-4.6-9.3-9.4C1.5 7.9 3.6 4.5 7 4.5c2 0 3.5 1.1 5 3 1.5-1.9 3-3 5-3 3.4 0 5.5 3.4 4.3 6.6-1.8 4.8-9.3 9.4-9.3 9.4Z"/></symbol>
-  <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2.5" width="12" height="19" rx="3"/><path d="M10.5 5.5h3"/></symbol>
-  <symbol id="i-cube" viewBox="0 0 24 24"><path d="M12 2.5 20.5 7v10L12 21.5 3.5 17V7zM3.5 7 12 11.5 20.5 7M12 11.5v10"/></symbol>
-  <symbol id="i-board" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/></symbol>
-  <symbol id="i-db" viewBox="0 0 24 24"><ellipse cx="12" cy="5.5" rx="7.5" ry="3"/><path d="M4.5 5.5v13c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3v-13M4.5 12c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3"/></symbol>
-  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9.5h18M3 15h18M9 4v16"/></symbol>
-  <symbol id="i-audio" viewBox="0 0 24 24"><path d="M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4"/></symbol>
-  <symbol id="i-arrow" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5"/></symbol>
-  <symbol id="i-plus" viewBox="0 0 16 16"><path class="plus" d="M8 3v10M3 8h10"/></symbol>
-  <symbol id="i-pr" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5v7M18 15.5V10a3 3 0 0 0-3-3h-4M13 4.5 10.5 7 13 9.5"/></symbol>
-</svg>
-<div class="page">
-  <nav>
-    <a class="name" href="#">leaf</a>
-    <button class="opt menu-btn" id="menu-btn" type="button" aria-expanded="false" aria-controls="menu">Features<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5"/></svg></button>
-    <div class="menu" id="menu" hidden>
-      <a href="#design" style="--c: var(--pr)"><i class="tile"><svg><use href="#i-board"/></svg></i><span><b>Design canvas</b>Compare screens side by side</span></a>
-      <a href="#read" style="--c: var(--book)"><i class="tile"><svg><use href="#i-book"/></svg></i><span><b>Read</b>Papers, books, docs and the web</span></a>
-      <a href="#review" style="--c: var(--diff)"><i class="tile"><svg><use href="#i-diff"/></svg></i><span><b>Review</b>Diffs before you push</span></a>
-      <a href="#agent" style="--c: var(--paper)"><i class="tile"><svg><use href="#i-skill"/></svg></i><span><b>Agents</b>Ask about what you select</span></a>
-      <a href="#plans" style="--c: var(--pr)"><i class="tile"><svg><use href="#i-plan"/></svg></i><span><b>Plans</b>Approve before it builds</span></a>
-      <a href="#prs" style="--c: var(--pr)"><i class="tile"><svg><use href="#i-pr"/></svg></i><span><b>Pull requests</b>Your GitHub review queue</span></a>
-      <a href="#board" style="--c: var(--gold)"><i class="tile"><svg><use href="#i-board"/></svg></i><span><b>Whiteboard</b>Sketch with your agent</span></a>
-      <a href="#browser" style="--c: var(--web)"><i class="tile"><svg><use href="#i-web"/></svg></i><span><b>Browser</b>Point at a page, ask</span></a>
-      <a href="#simulator" style="--c: var(--docs)"><i class="tile"><svg><use href="#i-phone"/></svg></i><span><b>Simulator</b>iPhone and Android apps beside your agent</span></a>
-      <a href="#data" style="--c: var(--diff)"><i class="tile"><svg><use href="#i-db"/></svg></i><span><b>Databases</b>SQLite and Postgres tables</span></a>
-      <a href="#sheets" style="--c: var(--gold)"><i class="tile"><svg><use href="#i-grid"/></svg></i><span><b>Spreadsheets</b>CSV and Excel in a grid</span></a>
-      <a href="#models" style="--c: var(--web)"><i class="tile"><svg><use href="#i-cube"/></svg></i><span><b>3D models</b>GLB, FBX, OBJ and USDZ</span></a>
-      <a href="#audio" style="--c: var(--diff)"><i class="tile"><svg><use href="#i-audio"/></svg></i><span><b>Audio</b>Files and music from the web</span></a>
-      <a href="#rex" class="wide"><img src="rex.png" width="26" height="26" alt=""><span><b>Rex</b>Every action in the command palette</span></a>
-    </div>
-    <a class="opt heart" href="/sponsor" aria-label="Sponsor"><svg aria-hidden="true"><use href="#i-heart"/></svg><span>Sponsor</span></a>
-    <a class="nav-discord" href="/discord" aria-label="Discord">
-      <svg viewBox="0 0 256 199" aria-hidden="true"><path fill="currentColor" d="M216.856 16.597A208.502 208.502 0 0 0 164.042 0c-2.275 4.113-4.933 9.645-6.766 14.046-19.692-2.961-39.203-2.961-58.533 0-1.832-4.4-4.55-9.933-6.846-14.046a207.809 207.809 0 0 0-52.855 16.638C5.618 67.147-3.443 116.4 1.087 164.956c22.169 16.555 43.653 26.612 64.775 33.193A161.094 161.094 0 0 0 79.735 175.3a136.413 136.413 0 0 1-21.846-10.632 108.636 108.636 0 0 0 5.356-4.237c42.122 19.702 87.89 19.702 129.51 0a131.66 131.66 0 0 0 5.355 4.237 136.07 136.07 0 0 1-21.886 10.653c4.006 8.02 8.638 15.67 13.873 22.848 21.142-6.58 42.646-16.637 64.815-33.213 5.316-56.288-9.08-105.09-38.056-148.36ZM85.474 135.095c-12.645 0-23.015-11.805-23.015-26.18s10.149-26.2 23.015-26.2c12.867 0 23.236 11.804 23.015 26.2.02 14.375-10.148 26.18-23.015 26.18Zm85.051 0c-12.645 0-23.014-11.805-23.014-26.18s10.148-26.2 23.014-26.2c12.867 0 23.236 11.804 23.015 26.2 0 14.375-10.148 26.18-23.015 26.18Z"/></svg>
-    </a>
-    <a class="gh-stars" id="gh-stars" href="https://github.com/DeepanshuMishraa/leaf" aria-label="leaf on GitHub">
-      <svg class="gh-logo" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 .5C5.65.5.5 5.65.5 12a11.5 11.5 0 0 0 7.86 10.92c.58.1.79-.25.79-.56v-2c-3.2.7-3.87-1.37-3.87-1.37-.53-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.42-2.69 5.39-5.25 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
-      <span class="gh-count"><span class="gh-number">GitHub</span><span class="gh-particles" aria-hidden="true"><svg class="gh-star" viewBox="0 0 24 24" stroke-width="2" stroke-linejoin="round"><path d="M12 2.5l2.9 6.1 6.6.9-4.8 4.6 1.2 6.6L12 17.5l-5.9 3.2 1.2-6.6L2.5 9.5l6.6-.9z"/></svg></span></span>
-    </a>
-  </nav>
-  <main>
-  <header class="hero">
-    <div class="hero-top">
-    <aside class="supporters" aria-label="Individual sponsors">
-      <div id="portraits"></div>
-      <a class="thanks" href="#sponsors" aria-label="Meet Leaf’s sponsors">thank you!
-        <svg viewBox="0 0 90 49" aria-hidden="true"><path d="M84 3C81 20 58 34 44 31C30 27 49 12 53 26C57 40 27 46 5 35M12 45L4 35L15 30"/></svg>
-      </a>
-      <a class="sponsor-heart" id="sponsor-heart" href="/sponsor" aria-label="Sponsor Leaf" data-name="Sponsor Leaf">
-        <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M31 52C25 45 5 30 10 19C15 8 26 9 32 23C38 7 54 4 56 18C58 30 38 44 31 52Z M16 22Q16 17 21 17"/></svg>
-      </a>
-    </aside>
-    <h1>
-      <span class="line">Design <button class="chip" type="button" data-demo="design" style="--c: var(--pr); --r: -2deg"><i class="tile"><svg aria-hidden="true"><use href="#i-board"/></svg></i>screens</button> <span class="amp">&amp;</span> test <button class="chip" type="button" data-demo="simulator" style="--c: var(--docs); --r: 1.5deg"><i class="tile"><svg aria-hidden="true"><use href="#i-phone"/></svg></i>apps</button></span>
-      <span class="line">Explore <button class="chip" type="button" data-demo="data" style="--c: var(--book); --r: 1.5deg"><i class="tile"><svg aria-hidden="true"><use href="#i-db"/></svg></i>data</button> <span class="amp">&amp;</span> review <button class="chip" type="button" data-demo="review" style="--c: var(--diff); --r: -1.5deg"><i class="tile"><svg aria-hidden="true"><use href="#i-diff"/></svg></i>code</button></span>
-      <span class="line">All in your <span class="ink">terminal<svg viewBox="0 0 300 17" preserveAspectRatio="none" aria-hidden="true">
-        <path pathLength="1" d="M4 14C77 2 198 -1 282 9 C302 11 326 15 336 -3"/>
-        <path class="sprout" pathLength="1" d="M328 6C318 -3 320 -14 323 -21 C332 -16 337 -2 328 6ZM332 3C339 -10 349 -11 360 -8 C356 4 345 9 332 3Z"/>
-      </svg></span>.</span>
-    </h1>
-    <p class="lede">Leaf is an open-source visual workspace for you and your coding agent. Open a PDF, run SQL or point to a button in your app and ask for a change.</p>
-
-    <div class="install">
-      <div class="via" role="tablist" aria-label="Install with">
-        <button type="button" role="tab" aria-selected="true" data-via="curl">curl</button>
-        <button type="button" role="tab" aria-selected="false" data-via="brew">brew</button>
-        <button type="button" role="tab" aria-selected="false" data-via="windows"><svg class="win" aria-hidden="true"><use href="#i-windows"/></svg>Windows</button>
-      </div>
-      <code class="cmd">curl -fsSL https://leaf.dipxsy.app | sh</code>
-      <button class="copy" type="button" aria-label="Copy install command">
-        <svg class="sheet" viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.8"/><path d="M10.5 5V3.8A1.8 1.8 0 0 0 8.7 2H3.8A1.8 1.8 0 0 0 2 3.8v4.9a1.8 1.8 0 0 0 1.8 1.8H5"/></svg>
-        <svg class="tick" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>
-      </button>
-    </div>
-    <div class="compat">
-      macOS, Linux and Windows
-      <a class="rexlink" href="#rex"><img src="rex.png" width="20" height="20" alt="">Native Rex plugin →</a>
-    </div>
-    <p class="co-hero" id="co-hero"><a class="co-join" href="/sponsor?as=company"><svg aria-hidden="true"><use href="#i-plus"/></svg>Your company here</a></p>
-    </div>
-
-    <figure class="tour" aria-label="Leaf workspace demos">
-      <figcaption>
-        <button type="button" id="previous" aria-label="Previous demo"><svg aria-hidden="true"><use href="#i-arrow"/></svg></button>
-        <label class="demo-picker">
-          <span id="current-demo" aria-live="polite" aria-atomic="true">Design canvas</span>
-          <span id="position" aria-hidden="true"></span>
-          <svg aria-hidden="true"><use href="#i-arrow"/></svg>
-          <select id="demos" aria-label="Choose a workspace demo"></select>
-        </label>
-        <button type="button" id="next" aria-label="Next demo"><svg aria-hidden="true"><use href="#i-arrow"/></svg></button>
-      </figcaption>
-      <div class="shots" id="shots">
-        <a class="shot" data-place="front" data-title="Design canvas" href="#design">
-          <img src="shots/design.webp" width="1600" height="1144" fetchpriority="high" alt="Claude Code beside Leaf’s design canvas in Rex, with feedback pinned to three login screens.">
-        </a>
-        <a class="shot" data-place="right" data-title="iOS Simulator" href="#simulator">
-          <img src="shots/simulator.webp" width="1600" height="1058" alt="An iPhone simulator running beside Claude Code in Rex.">
-        </a>
-        <a class="shot" data-title="Android Emulator" href="#android"></a>
-        <a class="shot" data-title="Browser" href="#browser"></a>
-        <a class="shot" data-title="Databases" href="#data"></a>
-        <a class="shot" data-title="Spreadsheets" href="#sheets"></a>
-        <a class="shot" data-title="Git diffs" href="#review"></a>
-        <a class="shot" data-title="Pull requests" href="#prs"></a>
-        <a class="shot" data-title="Ask your agent" href="#agent"></a>
-        <a class="shot" data-title="Plan review" href="#plans"></a>
-        <a class="shot" data-title="Documents" href="#read"></a>
-        <div class="shot" data-title="Reader video">
-          <video width="1412" height="958" playsinline muted preload="none" data-poster="demo-poster.jpg" src="demo.mp4" aria-label="Reading demo. Open a book, jump to a page and highlight a passage in Leaf."></video>
-        </div>
-        <a class="shot" data-title="3D models" href="#models"></a>
-        <a class="shot" data-title="Audio player" href="#audio"></a>
-        <a class="shot" data-title="Rex plugin" href="#rex"></a>
-        <a class="shot" data-place="left" data-title="Whiteboard" href="#board">
-          <img src="shots/board.webp" width="1598" height="1080" alt="An architecture diagram drawn on Leaf’s whiteboard.">
-        </a>
-      </div>
-    </figure>
-  </header>
-
-  <section id="read">
-    <span class="pill">Read</span>
-    <h2>Read PDFs, Markdown and EPUBs <span class="hl" style="--hl: var(--hl-yellow)">in the terminal</span>.</h2>
-    <p class="sub">Open a local file or a link. Search the text, highlight passages and pick up where you stopped.</p>
-    <div class="framed">
-      <img src="shots/read.webp" width="1600" height="1137" loading="lazy" alt="The Transformer diagram rendered in a paper opened from arXiv.">
-    </div>
-    <div class="kinds card">
-      <ul>
-        <li><span class="chip" style="--c: var(--paper)"><i class="tile"><svg><use href="#i-paper"/></svg></i>Papers</span><p>PDFs and arXiv links, with headings and figures in place.</p><code>leaf open paper.pdf</code></li>
-        <li><span class="chip" style="--c: var(--book)"><i class="tile"><svg><use href="#i-book"/></svg></i>Books</span><p>EPUBs laid out into pages, with bookmarks.</p><code>leaf open book.epub</code></li>
-        <li><span class="chip" style="--c: var(--docs)"><i class="tile"><svg><use href="#i-docs"/></svg></i>Docs</span><p>Markdown with tables, alerts, colored code and diagrams.</p><code>leaf open README.md</code></li>
-        <li><span class="chip" style="--c: var(--web)"><i class="tile"><svg><use href="#i-web"/></svg></i>The web</span><p>Articles without the menus, banners and sidebar.</p><code>leaf open https://…</code></li>
-        <li><span class="chip" style="--c: var(--gold)"><i class="tile"><svg><use href="#i-pic"/></svg></i>Pictures</span><p>PNG, JPEG, WebP, SVG, and HEIC on macOS, turned upright.</p><code>leaf photo.heic</code></li>
-        <li><span class="chip" style="--c: var(--diff)"><i class="tile"><svg><use href="#i-diff"/></svg></i>Diffs</span><p>Your working tree, a branch, any range or a patch.</p><code>leaf diff</code></li>
-        <li><span class="chip" style="--c: var(--pr)"><i class="tile"><svg><use href="#i-pr"/></svg></i>Pull requests</span><p>Everything on GitHub that concerns you, open or done.</p><code>leaf pr</code></li>
-      </ul>
-    </div>
-    <a class="join" href="/terminal-document-reader">Read the terminal document guide →</a>
-  </section>
-
-  <section id="review">
-    <span class="pill">Review</span>
-    <h2>Review <span class="hl" style="--hl: var(--hl-green)">Git diffs</span> before you push.</h2>
-    <p class="sub">Compare old and new code side by side. Comment on a line or range and send the note to your coding agent or post it to a GitHub pull request.</p>
-    <code class="run">leaf diff --branch</code>
-    <div class="stage">
-      <img src="shots/diff.webp" width="1600" height="1137" loading="lazy" alt="leaf showing a side by side diff of a Rust file, with removed lines in red on the left and added lines in green on the right.">
-    </div>
-  </section>
-
-  <section id="agent">
-    <span class="pill">Agents</span>
-    <h2>Ask your agent about the <span class="hl" style="--hl: var(--hl-pink)">lines in front of you</span>.</h2>
-    <p class="sub">Select some lines and press <code>@</code>. Your question goes to Claude Code, Codex or opencode with the file, line numbers and the code around it.</p>
-    <div class="stage short">
-      <span class="scribble" style="top: 14px; right: 7%; --r: -3deg">goes straight to Claude</span>
-      <img src="shots/ask.webp" width="1600" height="603" loading="lazy" alt="leaf with lines 36 to 42 of a diff selected and a prompt at the bottom asking the agent whether a function is safe to delete.">
-    </div>
-  </section>
-
-  <section id="plans">
-    <span class="pill">Plans</span>
-    <h2>Review your agent's <span class="hl" style="--hl: var(--hl-green)">plan</span> before it builds.</h2>
-    <p class="sub">Comment on any line, cut or rewrite a block, then approve or send it back. The verdict arrives as your agent's next message, and a revised plan shows what changed.</p>
-    <div class="plan card" aria-label="A plan under review in leaf">
-      <div class="screen">
-        <div class="bar"><b>Review plan · auth.md · round 2</b><span class="dim">2 changed · D next</span></div>
-        <div class="blk"><span class="h"># Move sessions to tokens</span><br>Keep cookies working until every client has moved.</div>
-        <div class="blk new"><span class="h">## Phase 1</span><br>Add the tokens table and backfill it in batches of 500.<span class="note">Use a migration, not a script.</span></div>
-        <div class="blk cut">Drop the sessions table on day one.</div>
-        <div class="verdict"><span><b>a</b> <span class="dim">approve</span></span><span><b>n</b> <span class="dim">approve with notes</span></span><span><b>c</b> <span class="dim">request changes</span></span></div>
-      </div>
-    </div>
-    <div class="kinds card">
-      <ul>
-        <li><span class="chip" style="--c: var(--pr)"><i class="tile"><svg><use href="#i-plan"/></svg></i>Plans</span><p>Claude Code, Codex, Cursor, Pi, Antigravity and Grok Build hand you their plans first.</p><code>leaf agent setup</code></li>
-        <li><span class="chip" style="--c: var(--diff)"><i class="tile"><svg><use href="#i-diff"/></svg></i>Changes</span><p>File by file from an overview: note lines or whole files, mark them viewed, send one review.</p><code>leaf review</code></li>
-        <li><span class="chip" style="--c: var(--docs)"><i class="tile"><svg><use href="#i-skill"/></svg></i>Skills</span><p>Teach every agent here to open, review and ask with leaf.</p><code>leaf agent setup</code></li>
-      </ul>
-    </div>
-    <a class="join" href="/review-coding-agent-plans">Read the coding-agent review guide →</a>
-  </section>
-
-  <section id="prs">
-    <span class="pill">Pull requests</span>
-    <h2>Review <span class="hl" style="--hl: var(--hl-blue)">GitHub pull requests</span> in the terminal.</h2>
-    <p class="sub">See checks, the description, the timeline and every comment, read the code, then approve, reply or merge. <code>tab</code> shows what's merged and closed. No browser tab needed.</p>
-    <code class="run">leaf pr</code>
-    <div class="stage">
-      <span class="scribble" style="top: 16px; left: 7%; --r: -4deg">all green, ready to merge</span>
-      <img src="shots/pr.webp" width="1600" height="1137" loading="lazy" alt="leaf showing pull request 22 of the leaf repository: open, ready to merge, all checks passed, with its description and a table.">
-    </div>
-  </section>
-
-  <section id="board">
-    <span class="pill">Whiteboard</span>
-    <h2>Sketch it out with your agent, <span class="hl" style="--hl: var(--hl-yellow)">in the terminal</span>.</h2>
-    <p class="sub">A hand-drawn whiteboard you share with your agent. Draw boxes and arrows, press <code>@</code> to ask, and watch its edits land as it writes them. Boards are plain Excalidraw files, so they open on excalidraw.com too.</p>
-    <code class="run">leaf board</code>
-    <div class="framed">
-      <span class="scribble" style="top: 14%; left: 12%; --r: -3deg">just a .excalidraw file</span>
-      <img src="shots/board.webp" width="1598" height="1080" loading="lazy" alt="leaf's whiteboard showing a hand-drawn system design for a notification service, with producers, an API gateway, Kafka topics, workers and delivery providers connected by arrows.">
-    </div>
-  </section>
-
-  <section id="design">
-    <span class="pill">Design canvas</span>
-    <h2>Design screens with your agent, <span class="hl" style="--hl: var(--hl-pink)">take by take</span>.</h2>
-    <p class="sub">Your agent writes HTML and CSS into a <code>.leaf</code> file and opens it on a canvas in the pane beside you, several takes side by side. Click a layer to see its spacing, colors and tokens, press <code>c</code> to comment on it, and <code>S</code> sends every comment back. The canvas reloads as each save lands.</p>
-    <div class="setup">
-      <code class="cmd">leaf agent setup</code>
-      <button class="copy" type="button" aria-label="Copy setup command">
-        <svg class="sheet" viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.8"/><path d="M10.5 5V3.8A1.8 1.8 0 0 0 8.7 2H3.8A1.8 1.8 0 0 0 2 3.8v4.9a1.8 1.8 0 0 0 1.8 1.8H5"/></svg>
-        <svg class="tick" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>
-      </button>
-    </div>
-    <p class="note">Installs the <code>leaf-design</code> skill in your coding agents. The canvas runs in Rex on macOS.</p>
-    <div class="stage">
-      <span class="scribble" style="top: 16px; right: 7%; --r: 3deg">three takes, one comment each</span>
-      <img src="shots/design.webp" width="1600" height="1144" loading="lazy" alt="Rex split in two: Claude Code on the left, describing its edits, and leaf's design canvas on the right with three numbered login page takes: a centered card, a split screen and a minimal magic link.">
-    </div>
-  </section>
-
-  <section id="browser">
-    <span class="pill">Browser</span>
-    <h2>Point at the page. <span class="hl" style="--hl: var(--hl-blue)">Ask your agent</span>.</h2>
-    <p class="sub">A WebKit browser in the Rex pane beside you. Press the pointer, click any element, and <a href="https://github.com/aidenybai/react-grab">React Grab</a> sends its HTML, the React component and source file behind it, and your question to your agent.</p>
-    <code class="run">leaf browser localhost:3000</code>
-    <div class="stage">
-      <span class="scribble" style="top: 16px; right: 7%; --r: 3deg">your dev server, one pane over</span>
-      <img src="shots/browser.webp" width="1600" height="1020" loading="lazy" alt="Rex split in two: Claude Code on the left and leaf's browser on the right, showing the leaf website.">
-    </div>
-  </section>
-
-  <section id="simulator">
-    <span class="pill">Simulator</span>
-    <h2>Your phone app, <span class="hl" style="--hl: var(--hl-blue)">one pane from your agent</span>.</h2>
-    <p class="sub">An iOS Simulator or Android Emulator on a 3D phone in the Rex pane beside you. Tap, drag and type on it yourself, or let your agent drive it with <code>leaf sim</code>. Mark part of the screen and press <code>shift+cmd+a</code> to ask about it.</p>
-    <code class="run">leaf sim install</code>
-    <div class="stage">
-      <span class="scribble" style="top: 16px; left: 7%; --r: -3deg">Claude reads the screen, no screenshots</span>
-      <img src="shots/simulator.webp" width="1600" height="1058" loading="lazy" alt="Rex split in two: Claude Code on the left, and an iPhone 18 Pro simulator drawn on a 3D iPhone on the right.">
-    </div>
-    <div class="stage" id="android">
-      <span class="scribble" style="top: 16px; left: 7%; --r: 3deg">or Android, with the same commands</span>
-      <img src="shots/android.webp" width="1600" height="1048" loading="lazy" alt="Rex split in two: Claude Code on the left, and a Pixel 9 emulator on Android 15 drawn on a 3D phone on the right.">
-    </div>
-    <div class="kinds card">
-      <ul>
-        <li><span class="chip" style="--c: var(--docs)"><i class="tile"><svg><use href="#i-phone"/></svg></i>Open</span><p>Pick iOS or Android in Rex's palette, then a device. Drag beside it to turn it, pinch to zoom.</p><code>leaf sim open</code></li>
-        <li><span class="chip" style="--c: var(--diff)"><i class="tile"><svg><use href="#i-docs"/></svg></i>See</span><p>The screen's elements from accessibility, one short line each. No screenshots.</p><code>leaf sim snapshot -i</code></li>
-        <li><span class="chip" style="--c: var(--pr)"><i class="tile"><svg><use href="#i-skill"/></svg></i>Act</span><p>Tap, fill, scroll, type and launch apps by ref, such as @e3.</p><code>leaf sim tap @e3</code></li>
-      </ul>
-    </div>
-    <p class="note">macOS 13 or later, with Xcode for iPhone or Android Studio's emulator for Android. <code>leaf agent setup</code> teaches your agent the rest.</p>
-  </section>
-
-  <section id="data">
-    <span class="pill">Databases</span>
-    <h2>Your tables, <span class="hl" style="--hl: var(--hl-green)">without leaving the terminal</span>.</h2>
-    <p class="sub">Open a SQLite file or a PostgreSQL URL. Browse tables and views in a grid, check a table's columns, and run read-only SQL with suggestions as you type. The view refreshes when another process writes.</p>
-    <code class="run">leaf data.db</code>
-    <div class="stage">
-      <span class="scribble" style="top: 16px; right: 7%; --r: 3deg">read-only, so nothing breaks</span>
-      <img src="shots/db.webp" width="1600" height="1051" loading="lazy" alt="leaf showing bookshop.db: tables and views in a sidebar, and the results of a SQL query that ranks books by copies sold, with the query in a drawer below.">
-    </div>
-    <div class="kinds card">
-      <ul>
-        <li><span class="chip" style="--c: var(--diff)"><i class="tile"><svg><use href="#i-db"/></svg></i>SQLite</span><p>Tables and views in a grid. Press <code>i</code> for a table's columns.</p><code>leaf data.db</code></li>
-        <li><span class="chip" style="--c: var(--web)"><i class="tile"><svg><use href="#i-db"/></svg></i>Postgres</span><p>The same viewer over a URL, with TLS verified by default.</p><code>leaf postgres://…</code></li>
-        <li><span class="chip" style="--c: var(--pr)"><i class="tile"><svg><use href="#i-docs"/></svg></i>SQL</span><p>Press <code>x</code> to query. Tables and columns are suggested as you type.</p><code class="key">ctrl+r</code></li>
-      </ul>
-    </div>
-  </section>
-
-  <section id="sheets">
-    <span class="pill">Spreadsheets</span>
-    <h2>CSV and Excel, <span class="hl" style="--hl: var(--hl-yellow)">in a real grid</span>.</h2>
-    <p class="sub">Spreadsheets open in cells, with the header row pinned and numbers lined up. Select a range to see its count, sum and average. Edit CSV and TSV files in place and save them with their delimiter kept.</p>
-    <code class="run">leaf sales.csv</code>
-    <div class="stage">
-      <span class="scribble" style="top: 16px; left: 7%; --r: -3deg">select a range, get the sum</span>
-      <img src="shots/sheet.webp" width="1600" height="1051" loading="lazy" alt="leaf showing sales.csv in a grid with column letters and row numbers. Twelve cells in the Total column are selected, and the bottom line shows their count, sum and average.">
-    </div>
-    <div class="kinds card">
-      <ul>
-        <li><span class="chip" style="--c: var(--gold)"><i class="tile"><svg><use href="#i-grid"/></svg></i>Browse</span><p>Find with <code>/</code>, sort with <code>s</code>, filter with <code>F</code>, go to a cell with <code>:</code>.</p><code>leaf budget.xlsx</code></li>
-        <li><span class="chip" style="--c: var(--diff)"><i class="tile"><svg><use href="#i-board"/></svg></i>Edit</span><p>CSV and TSV cells, rows and columns, with undo. <code>ctrl+s</code> saves.</p><code class="key">e</code></li>
-        <li><span class="chip" style="--c: var(--paper)"><i class="tile"><svg><use href="#i-skill"/></svg></i>Ask</span><p>Send the selected cells and the header row to your agent with a question.</p><code class="key">@</code></li>
-      </ul>
-    </div>
-  </section>
-
-  <section id="models">
-    <span class="pill">3D models · New</span>
-    <h2>Turn a 3D model <span class="hl" style="--hl: var(--hl-blue)">in the terminal</span>.</h2>
-    <p class="sub">Open GLB, glTF, FBX, OBJ, STL and USDZ files with materials and textures. Drag to orbit, shift-drag to pan and scroll to zoom. Works in Ghostty and other Kitty graphics terminals, and in Rex on macOS.</p>
-    <code class="run">leaf open arm.usdz</code>
-    <div class="stage">
-      <span class="scribble" style="top: 16px; right: 7%; --r: 3deg">drag it around, it's real 3D</span>
-      <img src="shots/model.webp" width="1600" height="1048" loading="lazy" alt="leaf showing Black Honey Robotic Arm.usdz, a black and orange robotic arm in 3D, with drag to orbit, shift-drag to pan and scroll to zoom along the bottom.">
-    </div>
-    <div class="kinds card">
-      <ul>
-        <li><span class="chip" style="--c: var(--web)"><i class="tile"><svg><use href="#i-cube"/></svg></i>Formats</span><p>GLB, glTF, FBX, OBJ, STL, PLY and 3MF everywhere. USDZ and Alembic on macOS too.</p><code>leaf open model.glb</code></li>
-        <li><span class="chip" style="--c: var(--gold)"><i class="tile"><svg><use href="#i-pic"/></svg></i>Fit</span><p>Bring the whole model back into view after you zoom or pan.</p><code class="key">0</code></li>
-        <li><span class="chip" style="--c: var(--diff)"><i class="tile"><svg><use href="#i-grid"/></svg></i>Wireframe</span><p>Show the model's triangles instead of its surfaces.</p><code class="key">w</code></li>
-      </ul>
-    </div>
-    <p class="note">Linux and macOS 13 or later. Keep textures next to the model file.</p>
-  </section>
-
-  <section id="audio">
-    <span class="pill">Audio</span>
-    <h2>Your music, <span class="hl" style="--hl: var(--hl-purple)">playing in the terminal</span>.</h2>
-    <p class="sub">Play an audio file, a YouTube, SoundCloud or Bandcamp link, or a few words to search YouTube Music for. A live spectrum moves with the sound, and the track's waveform is the seek bar: click or drag it to jump.</p>
-    <code class="run">leaf play daft punk one more time</code>
-    <div class="stage">
-      <span class="scribble" style="top: 16px; right: 7%; --r: 3deg">the waveform is the seek bar</span>
-      <img src="shots/audio.webp" width="1600" height="1043" loading="lazy" alt="leaf playing Outside by Calvin Harris and Ellie Goulding: a purple spectrum of bars, the track's waveform as a seek bar at 0:06, and the keys along the bottom.">
-    </div>
-    <div class="kinds card">
-      <ul>
-        <li><span class="chip" style="--c: var(--diff)"><i class="tile"><svg><use href="#i-audio"/></svg></i>Files</span><p>MP3, AAC, ALAC, FLAC, WAV, AIFF and Ogg, with title and artist from the tags.</p><code>leaf play song.mp3</code></li>
-        <li><span class="chip" style="--c: var(--web)"><i class="tile"><svg><use href="#i-web"/></svg></i>The web</span><p>Links and searches through yt-dlp. Kept tracks play again offline from the library.</p><code class="key">t</code></li>
-        <li><span class="chip" style="--c: var(--docs)"><i class="tile"><svg><use href="#i-docs"/></svg></i>Captions</span><p>What's being said, with the spoken word marked. Transcribed on the device, macOS 26 and later.</p><code class="key">c</code></li>
-      </ul>
-    </div>
-    <p class="note">Speed from 0.5× to 4× without changing the pitch. Links need <code>yt-dlp</code> and <code>ffmpeg</code>.</p>
-  </section>
-
-  <section id="rex">
-    <img class="rexmark" src="rex.png" width="96" height="96" alt="Rex">
-    <h2>Built into <span class="hl" style="--hl: var(--hl-purple)">Rex</span>.</h2>
-    <p class="sub">leaf ships as a native Rex plugin. Every action shows up in the command palette, documents and diffs open in the pane beside you, and questions go to the agent already running in your session.</p>
-    <code class="run">leaf rex install</code>
-    <div class="palette card" aria-label="Rex command palette with leaf's actions">
-      <div class="field"><span class="dim">›</span> leaf<span class="caret"></span><kbd>⇧⌘P</kbd></div>
-      <ul id="palette">
-        <li class="on"><span>Leaf: Open Document…</span><em>PDF, EPUB, markdown or a link</em></li>
-        <li><span>Leaf: Review This Branch</span><em>this branch against its base</em></li>
-        <li><span>Leaf: Pull Requests &amp; Issues</span><em>open, merged and closed</em></li>
-        <li><span>Leaf: Open Simulator…</span><em>an iPhone on a 3D phone</em></li>
-        <li><span>Leaf: Ask Agent About Selection</span><em>⇧⌘A</em></li>
-        <li><span>Leaf: Choose Agent…</span><em>claude, codex, opencode…</em></li>
-        <li><span>Leaf: Read Aloud / Pause</span><em>from the selection</em></li>
-      </ul>
-    </div>
-  </section>
-
-  <section>
-    <span class="pill">Details</span>
-    <h2>The <span class="hl" style="--hl: var(--hl-purple)">small things</span>.</h2>
-    <div class="grid">
-      <div class="item card">
-        <div class="peek" aria-hidden="true">The <span id="ring-word">mass</span> of men lead lives of <mark class="y">quiet desperation</mark>. What is called <mark class="p">resignation</mark> is <mark class="g">confirmed</mark> desperation.<svg class="ring" id="ring"><path d=""/></svg><span class="foot">pen · 1–6 colors · e eraser</span></div>
-        <h3>Highlight and draw</h3><p>Six colors. A rough circle comes out clean.</p>
-      </div>
-      <div class="item card">
-        <div class="peek" aria-hidden="true"><span id="aloud">Some have asked what I got to eat; if I did not feel lonesome; if I was not afraid; and the like.</span><span class="foot">▶ Emma · 1.25×</span></div>
-        <h3>Read aloud</h3><p>Hundreds of voices, from half speed to 4×.</p>
-      </div>
-      <div class="item card">
-        <div class="peek" aria-hidden="true"><div class="q"><span class="dim">find</span> lived<span class="dim">▏</span></div>When I wrote the following pages I <mark class="o cur">lived</mark> alone, in the woods. I <mark class="o">lived</mark> there two years and two months.<span class="foot">"lived" · n next · N previous</span></div>
-        <h3>Find anything</h3><p>A phrase still matches when it breaks across lines.</p>
-      </div>
-      <div class="item card">
-        <div class="peek" aria-hidden="true"><span class="k">fn</span> <span class="f">open</span>(path: &amp;<span class="k">str</span>) {<br>&nbsp;&nbsp;<span class="f">read</span>(<span class="s">"paper.pdf"</span>);<br>}<br><br><span class="box">leaf open</span> <span class="dim">──▶</span> <span class="box">a page</span></div>
-        <h3>Code and diagrams</h3><p>Syntax colors, and mermaid blocks drawn as diagrams.</p>
-      </div>
-      <div class="item card">
-        <div class="peek" aria-hidden="true"><div class="q"><span class="dim">recent</span></div><div class="row on">walden.pdf <span class="dim" style="float:right">214 / 613</span></div><div class="row">README.md <span class="dim" style="float:right">line 88</span></div><div class="row">arxiv.org/abs/1706… <span class="dim" style="float:right">3 / 15</span></div></div>
-        <h3>Back where you stopped</h3><p>Every document reopens at your page or line.</p>
-      </div>
-      <div class="item card">
-        <div class="peek" aria-hidden="true"><span class="dim">~/.local/share/leaf/</span><br>leaf.db<br>&nbsp;&nbsp;<span class="dim">├</span> reading places<br>&nbsp;&nbsp;<span class="dim">├</span> highlights and ink<br>&nbsp;&nbsp;<span class="dim">└</span> review comments</div>
-        <h3>Stays local</h3><p>One file on your machine. No account, no sync.</p>
-      </div>
-    </div>
-  </section>
-
-  <section id="companies">
-    <span class="pill">Companies</span>
-    <h2>Companies that <span class="hl" style="--hl: var(--hl-blue)">back leaf</span>.</h2>
-    <p class="sub">Your company's icon and name go at the top of this page and here, linked to your site. I give your company a shoutout on X, and you get the <span class="role">@sponsor</span> role in the leaf Discord.</p>
-    <ul class="co-grid" id="co-grid">
-      <li class="ghost"><a href="/sponsor?as=company"><svg aria-hidden="true"><use href="#i-plus"/></svg>Your company</a></li>
-    </ul>
-    <p class="fine">One-time. $29.</p>
-  </section>
-
-  <section id="sponsors">
-    <span class="pill">Sponsors</span>
-    <h2>Backed by <span class="hl" style="--hl: var(--hl-pink)">people like you</span>.</h2>
-    <p class="sub">A sponsor membership includes a seat in the leaf Discord with the <span class="role">@sponsor</span> role. In that server you see previews of the next leaf release, and of other work, before they are public, and you can send feature requests. Your name goes on this page. leaf stays free.</p>
-    <ul class="wall" id="wall">
-      <li class="ghost"><a href="/sponsor"><i class="ring-plus"><svg><use href="#i-plus"/></svg></i>Your name here</a></li>
-    </ul>
-    <a class="btn" href="/sponsor"><svg aria-hidden="true"><use href="#i-heart"/></svg>Sponsor leaf</a>
-    <p class="fine">One-time. You choose the amount.</p>
-  </section>
-
-  <section id="contributors" hidden>
-    <h2><span class="hl" style="--hl: var(--hl-pink)">Thank you</span> to everyone who helps build leaf.</h2>
-    <p class="sub">Every fix, feature and idea from these people made it better.</p>
-    <ul class="people" id="people"></ul>
-    <a class="join" href="https://github.com/DeepanshuMishraa/leaf/pulls">Want to help? Open a pull request →</a>
-  </section>
-
-  <div class="end card" id="install">
-    <h2>Install <span class="hl" style="--hl: var(--hl-yellow)">leaf</span> on macOS, Linux or Windows.</h2>
-    <div class="install">
-      <div class="via" role="tablist" aria-label="Install with">
-        <button type="button" role="tab" aria-selected="true" data-via="curl">curl</button>
-        <button type="button" role="tab" aria-selected="false" data-via="brew">brew</button>
-        <button type="button" role="tab" aria-selected="false" data-via="windows"><svg class="win" aria-hidden="true"><use href="#i-windows"/></svg>Windows</button>
-      </div>
-      <code class="cmd">curl -fsSL https://leaf.dipxsy.app | sh</code>
-      <button class="copy" type="button" aria-label="Copy install command">
-        <svg class="sheet" viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.8"/><path d="M10.5 5V3.8A1.8 1.8 0 0 0 8.7 2H3.8A1.8 1.8 0 0 0 2 3.8v4.9a1.8 1.8 0 0 0 1.8 1.8H5"/></svg>
-        <svg class="tick" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>
-      </button>
-    </div>
-    <p class="note">Or with Rust: <code>cargo install leaf-reader</code></p>
+<body id="top">
+<a href="#demos" class="skip">Skip to screenshots</a>
+<header class="mast">
+  <div class="identity">
+    <a class="brand" href="/" aria-label="Leaf home">leaf</a>
+    <a class="ver" href="https://github.com/DeepanshuMishraa/leaf/releases/latest">v0.21.3</a>
   </div>
-  </main>
-
-  <footer>
-    <a href="https://github.com/DeepanshuMishraa/leaf">GitHub</a>
-    <a href="https://github.com/DeepanshuMishraa/leaf/releases">Releases</a>
-    <a href="https://crates.io/crates/leaf-reader">crates.io</a>
-    <span>MIT licensed · Built in Rust</span>
-    <a class="site-analytics" href="https://kobbe.io/">
-      Site analytics powered by
-      <span><svg viewBox="10 10 100 101" fill="currentColor" aria-hidden="true"><path d="M10 10H48V45L83 12L108 37L74 71.5H28Q10 71.5 10 53.5Z M10 71H110V111H64L49 96V111H10Z"/></svg>Kobbe</span>
+  <nav id="nav" aria-label="Main">
+    <a href="#features">Features</a>
+    <a href="#rex">Rex</a>
+    <a href="#extensions">Extensions</a>
+    <details class="guides">
+      <summary>Docs <svg class="icon"><use href="/art/icons.svg#down"/></svg></summary>
+      <div>
+        <a href="/docs">All guides</a>
+        <a href="/docs/rex">Rex plugin</a>
+        <a href="/docs/extensions">Extensions <span class="beta">Beta</span></a>
+        <a href="/terminal-document-reader">Reading documents</a>
+        <a href="/docs/lookup">The leaf docs command</a>
+        <a href="/review-coding-agent-plans">Agent plans</a>
+        <a href="/docs/diffs">Diffs &amp; patches</a>
+        <a href="/docs/git-workspace">Git workspace</a>
+      </div>
+    </details>
+    <a href="#sponsors">Sponsors</a>
+  </nav>
+  <div class="actions">
+    <a class="discord" href="/discord" aria-label="Discord" data-tip="Join the Discord"><svg class="icon"><use href="/art/icons.svg#discord"/></svg></a>
+    <a id="github" href="https://github.com/DeepanshuMishraa/leaf" aria-label="Leaf on GitHub" data-tip="Star Leaf on GitHub">
+      <svg class="icon"><use href="/art/icons.svg#github"/></svg>
+      <span>GitHub</span>
+      <svg class="icon star" hidden><use href="/art/icons.svg#star"/></svg>
     </a>
-  </footer>
-</div>
-
-<script>
-  const $ = (id) => document.getElementById(id);
-  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-  // GitHub stars: fetch the count, roll it up from zero, then fill the star and burst.
-  {
-    const link = $("gh-stars");
-    const number = link.querySelector(".gh-number");
-    const particles = link.querySelector(".gh-particles");
-    const star = particles.querySelector(".gh-star");
-    const [, owner, repo] = new URL(link.href).pathname.split("/");
-    const fmt = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
-
-    const burst = () => {
-      if (still) return;
-      for (let i = 0; i < 6; i++) {
-        const spark = star.cloneNode(true);
-        const angle = (i / 6) * Math.PI * 2 + Math.random() * .6;
-        const dist = 14 + Math.random() * 8;
-        spark.classList.replace("gh-star", "gh-spark");
-        spark.style.setProperty("--x", `${Math.cos(angle) * dist}px`);
-        spark.style.setProperty("--y", `${Math.sin(angle) * dist}px`);
-        spark.addEventListener("animationend", () => spark.remove());
-        particles.append(spark);
-      }
-    };
-
-    const roll = (stars) => {
-      const done = () => { number.textContent = fmt.format(stars); link.classList.add("full"); burst(); };
-      if (still) return done();
-      const start = performance.now();
-      const step = (now) => {
-        const t = Math.min((now - start) / 1200, 1);
-        number.textContent = fmt.format(Math.round(stars * (1 - (1 - t) ** 3)));
-        t < 1 ? requestAnimationFrame(step) : done();
-      };
-      requestAnimationFrame(step);
-    };
-
-    fetch(`https://api.github.com/repos/${owner}/${repo}`)
-      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`GitHub API ${res.status}`))))
-      .then((data) => {
-        if (typeof data.stargazers_count !== "number") throw new Error("GitHub API: no stargazers_count");
-        link.setAttribute("aria-label", `leaf on GitHub, ${data.stargazers_count} stars`);
-        roll(data.stargazers_count);
-        link.addEventListener("mouseenter", burst);
-      })
-      .catch((err) => console.warn("Star count unavailable; the link still shows 'GitHub'.", err));
-
-    // Contributors, fetched live so new ones appear without a deploy. Leaves out
-    // the owner, bots and Claude. The section stays hidden if nobody is left.
-    // GitHub caches /contributors and can lag a merge by days, so authors of
-    // recent commits are merged in after it.
-    const skip = (person) =>
-      person.type !== "User" || person.login.toLowerCase() === owner.toLowerCase() || /claude/i.test(person.login);
-    const api = (path) =>
-      fetch(`https://api.github.com/repos/${owner}/${repo}/${path}`)
-        .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`GitHub API ${path}: ${res.status}`))))
-        .then((data) => (Array.isArray(data) ? data : Promise.reject(new Error(`GitHub API ${path}: not a list`))));
-    // Each answer is shown as it lands, so one stalled request can't hide
-    // the other's people.
-    const seen = new Set();
-    const list = $("people");
-    const show = (people) => {
-      for (const person of people) {
-        if (typeof person.login !== "string" || skip(person)) continue;
-        const key = person.login.toLowerCase();
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const li = document.createElement("li");
-        const a = document.createElement("a");
-        a.href = `https://github.com/${person.login}`;
-        a.dataset.login = person.login;
-        a.setAttribute("aria-label", `@${person.login} on GitHub`);
-        const img = document.createElement("img");
-        img.src = `https://avatars.githubusercontent.com/${encodeURIComponent(person.login)}?s=104`;
-        img.width = img.height = 52;
-        img.loading = "lazy";
-        img.alt = person.login;
-        a.append(img);
-        li.append(a);
-        list.append(li);
-      }
-      if (list.children.length) $("contributors").hidden = false;
-    };
-    const warn = (err) => console.warn("Some contributors unavailable; any found still show.", err);
-    api("contributors?per_page=100").then(show).catch(warn);
-    api("commits?per_page=100")
-      .then((commits) => show(commits.map((c) => c.author).filter(Boolean)))
-      .catch(warn);
-  }
-
-  // curl, brew or Windows: every install box follows the last pick.
-  const installs = {
-    curl: "curl -fsSL https://leaf.dipxsy.app | sh",
-    brew: "brew install deepanshumishraa/tap/leaf",
-    windows: "irm https://leaf.dipxsy.app/install.ps1 | iex",
-  };
-  const pickInstall = (via) => {
-    for (const tab of document.querySelectorAll(".via button")) {
-      const selected = tab.dataset.via === via;
-      tab.setAttribute("aria-selected", String(selected));
-      tab.tabIndex = selected ? 0 : -1;
-    }
-    for (const box of document.querySelectorAll(".install")) {
-      box.dataset.via = via;
-      const cmd = box.querySelector(".cmd");
-      if (cmd) cmd.textContent = installs[via];
-    }
-  };
-  for (const list of document.querySelectorAll(".via")) {
-    const tabs = [...list.children];
-    tabs.forEach((tab, index) => {
-      tab.addEventListener("click", () => pickInstall(tab.dataset.via));
-      tab.addEventListener("keydown", (event) => {
-        const offset = { ArrowLeft: -1, ArrowRight: 1, Home: -index, End: tabs.length - 1 - index }[event.key];
-        if (offset === undefined) return;
-        event.preventDefault();
-        const next = tabs[(index + offset + tabs.length) % tabs.length];
-        next.focus();
-        pickInstall(next.dataset.via);
-      });
-    });
-  }
-  pickInstall(/Windows/.test(navigator.userAgent) ? "windows" : "curl");
-
-  // Copy buttons
-  for (const btn of document.querySelectorAll(".copy")) {
-    let timer;
-    btn.addEventListener("click", async () => {
-      const cmd = btn.parentElement.querySelector(".cmd");
-      try {
-        await navigator.clipboard.writeText(cmd.textContent);
-      } catch {
-        const range = document.createRange();
-        range.selectNodeContents(cmd);
-        getSelection().removeAllRanges();
-        getSelection().addRange(range);
-        return;
-      }
-      btn.classList.add("ok");
-      clearTimeout(timer);
-      timer = setTimeout(() => btn.classList.remove("ok"), 1500);
-    });
-  }
-
-  // Highlights, pen strokes and notes draw in as they scroll into view.
-  {
-    const marks = document.querySelectorAll(".hl, .ink, .scribble");
-    if (still || !("IntersectionObserver" in window)) {
-      marks.forEach((m) => m.classList.add("in"));
-    } else {
-      const io = new IntersectionObserver((entries) => {
-        for (const e of entries) if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); }
-      }, { rootMargin: "0px 0px -15% 0px" });
-      marks.forEach((m) => io.observe(m));
-    }
-  }
-
-  // Pause the looping examples while they're offscreen.
-  function whileVisible(element, advance, delay) {
-    if (still || !("IntersectionObserver" in window)) return;
-    let timer;
-    const observer = new IntersectionObserver(([entry]) => {
-      clearInterval(timer);
-      if (entry.isIntersecting) timer = setInterval(advance, delay);
-    });
-    observer.observe(element);
-  }
-
-  // The details: a hand-drawn ring around one word, and words read aloud in turn.
-  {
-    const word = $("ring-word"), ring = $("ring");
-    const draw = () => {
-      const peek = ring.parentElement.getBoundingClientRect(), w = word.getBoundingClientRect();
-      const x = w.left - peek.left - 7, y = w.top - peek.top - 3, rw = w.width + 14, rh = w.height + 6;
-      ring.setAttribute("width", peek.width);
-      ring.setAttribute("height", peek.height);
-      const cx = x + rw / 2, cy = y + rh / 2;
-      ring.querySelector("path").setAttribute("d",
-        `M${x + rw * .2} ${y + 2} C ${x - 4} ${cy - 2}, ${x + 2} ${y + rh + 3}, ${cx} ${y + rh + 1} S ${x + rw + 6} ${cy + 2}, ${x + rw * .75} ${y - 1} S ${x + rw * .1} ${y - 2}, ${x + rw * .32} ${y + 5}`);
-    };
-    draw();
-    addEventListener("resize", draw);
-    document.fonts?.ready.then(draw);
-
-    const aloud = $("aloud");
-    aloud.innerHTML = aloud.textContent.split(" ").map((w) => `<span>${w}</span>`).join(" ");
-    const spans = aloud.querySelectorAll("span");
-    let at = 3;
-    const say = () => spans.forEach((sp, i) => { sp.className = i === at ? "now" : i < at ? "dim" : ""; });
-    say();
-    whileVisible(aloud, () => { at = (at + 1) % spans.length; say(); }, 420);
-  }
-
-  // Features menu: opens on click, or on hover with a mouse; closes on a pick,
-  // Escape or a click outside.
-  {
-    const btn = $("menu-btn");
-    const menu = $("menu");
-    const hover = matchMedia("(hover: hover) and (pointer: fine)").matches;
-    let timer;
-    const set = (open) => {
-      clearTimeout(timer);
-      menu.hidden = !open;
-      btn.setAttribute("aria-expanded", String(open));
-    };
-    // With a mouse, hovering already opened it, so a click keeps it open.
-    btn.addEventListener("click", () => set(hover || menu.hidden));
-    menu.addEventListener("click", (e) => { if (e.target.closest("a")) set(false); });
-    document.addEventListener("click", (e) => { if (!menu.hidden && !btn.contains(e.target) && !menu.contains(e.target)) set(false); });
-    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !menu.hidden) { set(false); btn.focus(); } });
-    if (hover) {
-      for (const el of [btn, menu]) {
-        el.addEventListener("mouseenter", () => set(true));
-        el.addEventListener("mouseleave", () => { timer = setTimeout(() => set(false), 180); });
-      }
-    }
-  }
-
-  // The palette: the picked row walks down the list.
-  {
-    const items = [...document.querySelectorAll("#palette li")];
-    let picked = 0;
-    whileVisible($("palette"), () => {
-      items[picked].classList.remove("on");
-      picked = (picked + 1) % items.length;
-      items[picked].classList.add("on");
-    }, 1600);
-  }
-
-  // Sponsors: the company line and #companies, the portraits and the wall all
-  // fill from /api/sponsors ({ people: [{ name, github? }], companies:
-  // [{ name, domain, url?, logo? }] }). Giving happens on /sponsor.
-  {
-    const LOGIN = /^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38}$/i;
-    const DOMAIN = /^(?=.{1,253}$)(?:[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?\.)+[a-z]{2,63}$/;
-    const PENDING = "leaf-sponsor-pending";
-    const avatarOf = (login, size) => `https://avatars.githubusercontent.com/${encodeURIComponent(login)}?s=${size}`;
-    const HUES = ["--paper", "--book", "--docs", "--diff", "--pr", "--web"];
-    const el = (tag, props = {}) => Object.assign(document.createElement(tag), props);
-    const plus = () => { const i = el("i", { className: "ring-plus" }); i.innerHTML = '<svg><use href="#i-plus"/></svg>'; return i; };
-
-    // A face: their GitHub avatar, or their initial on a color picked from their name.
-    const face = (s, px) => {
-      if (s.github) {
-        const img = el("img", { src: avatarOf(s.github, px * 2), alt: "", width: px, height: px, loading: "lazy" });
-        img.addEventListener("error", () => img.replaceWith(face({ name: s.name }, px)), { once: true });
-        return img;
-      }
-      const hue = HUES[[...s.name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % HUES.length];
-      const i = el("i", { className: "initial", textContent: [...s.name][0].toUpperCase() });
-      i.style.setProperty("--c", `var(${hue})`);
-      return i;
-    };
-    // A company's custom logo or site favicon; its initial when the image fails.
-    const iconOf = (c, px) => {
-      const img = el("img", { src: c.logo ?? `/api/favicon?domain=${encodeURIComponent(c.domain)}`, alt: "", width: px, height: px, loading: "lazy", className: "co-icon" });
-      img.addEventListener("error", () => {
-        const i = face({ name: c.name }, px);
-        i.classList.add("co-icon");
-        img.replaceWith(i);
-      }, { once: true });
-      return img;
-    };
-    const companySite = (c) => c.url ? c.url.slice("https://".length) : c.domain;
-    const companyLink = (c) => el("a", { href: c.url ?? `https://${c.domain}`, rel: "sponsored noopener", ariaLabel: `${c.name}, ${companySite(c)}` });
-
-    // Companies show twice: a line under the install command (the first few, then
-    // a count) and a tile each in #companies. Both end with an open spot.
-    const HERO_SHOWN = 6;
-    const joinLink = (text) => {
-      const a = el("a", { className: "co-join", href: "/sponsor?as=company" });
-      a.innerHTML = '<svg aria-hidden="true"><use href="#i-plus"/></svg>';
-      a.append(text);
-      return a;
-    };
-    const renderCompanies = (companies) => {
-      const shown = companies.slice(0, HERO_SHOWN).map((c) => {
-        const a = companyLink(c);
-        a.dataset.name = `${companySite(c)} ↗`;
-        a.append(iconOf(c, 20), c.name);
-        return a;
-      });
-      const rest = companies.length - shown.length;
-      const more = rest > 0 ? [el("a", { href: "#companies", textContent: `+${rest} more` })] : [];
-      $("co-hero").replaceChildren(
-        ...(shown.length
-          ? [el("span", { className: "co-label", textContent: "Company sponsors" }), ...shown, ...more, joinLink("You?")]
-          : [joinLink("Your company here")]),
-      );
-
-      const tiles = companies.map((c) => {
-        const a = companyLink(c);
-        a.dataset.name = `${companySite(c)} ↗`;
-        a.append(iconOf(c, 28), el("span", { className: "name", textContent: c.name }));
-        const li = el("li");
-        li.append(a);
-        return li;
-      });
-      const ghost = el("li", { className: "ghost" });
-      const join = el("a", { href: "/sponsor?as=company" });
-      join.innerHTML = '<svg aria-hidden="true"><use href="#i-plus"/></svg>';
-      join.append("Your company");
-      ghost.append(join);
-      $("co-grid").replaceChildren(...tiles, ghost);
-    };
-
-    // A sponsor links to their GitHub; one without a login is just a name.
-    const holder = (s) =>
-      s.github
-        ? el("a", { href: `https://github.com/${s.github}`, ariaLabel: `${s.name} (@${s.github}) on GitHub` })
-        : el("span", { ariaLabel: s.name });
-
-    // The same nine portraits sit in the margins on desktop and in a row on phones.
-    const heart = $("sponsor-heart");
-    const drawing = heart.firstElementChild;
-    const renderPortraits = (people) => {
-      const photos = people.slice(0, 9).map((person) => {
-        const link = person.github ? holder(person) : el("a", { href: "#sponsors", ariaLabel: person.name });
-        link.className = "portrait";
-        link.dataset.name = person.name;
-        const print = el("span", { className: "print" });
-        print.append(face(person, 80));
-        link.append(print);
-        return link;
-      });
-      $("portraits").replaceChildren(...photos);
-      const rest = people.length - photos.length;
-      heart.href = rest ? "#sponsors" : "/sponsor";
-      heart.ariaLabel = heart.dataset.name = rest ? `See all ${people.length} sponsors` : "Sponsor Leaf";
-      heart.replaceChildren(rest ? `+${rest}` : drawing);
-    };
-
-    const render = ({ people: sponsors, companies }) => {
-      renderCompanies(companies);
-      renderPortraits(sponsors);
-      if (!sponsors.length) return;
-
-      const wall = sponsors.map((s) => {
-        const inner = holder(s);
-        inner.append(face(s, 32), s.name);
-        const li = el("li");
-        li.append(inner);
-        return li;
-      });
-      const open = el("li", { className: "ghost" });
-      const join = el("a", { href: "/sponsor" });
-      join.append(plus(), "You?");
-      open.append(join);
-      $("wall").replaceChildren(...wall, open);
-    };
-    const load = (init) =>
-      fetch("/api/sponsors", init)
-        .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`/api/sponsors ${res.status}`))))
-        .then((wall) => {
-          // Before companies, the list was a bare array of people.
-          const people = Array.isArray(wall) ? wall : Array.isArray(wall?.people) ? wall.people : [];
-          const companies = Array.isArray(wall?.companies) ? wall.companies : [];
-          return {
-            people: people.filter((s) => typeof s?.name === "string" && s.name.trim() && (!s.github || LOGIN.test(s.github))),
-            companies: companies.filter(validCompany),
-          };
-        });
-    const validCompany = (c) => typeof c?.name === "string" && DOMAIN.test(c.domain ?? "");
-    const same = (a, b) => (a.github && b.github ? a.github.toLowerCase() === b.github.toLowerCase() : !a.github && !b.github && a.name === b.name);
-
-    // Back from checkout: say thanks (or say it didn't go through), then tidy the URL.
-    const params = new URLSearchParams(location.search);
-    const status = params.get("status");
-    let pending = null;
-    if (params.has("sponsor") && status === "succeeded") {
-      try { pending = JSON.parse(sessionStorage.getItem(PENDING) ?? "null"); } catch {}
-    }
-    // A pending company is { kind: "company", name, domain }; a person is { name, github? }.
-    const pendingCompany = pending?.kind === "company";
-    if (pendingCompany ? !validCompany(pending) : pending && (typeof pending.name !== "string" || (pending.github && !LOGIN.test(pending.github)))) pending = null;
-
-    const empty = { people: [], companies: [] };
-    if (!pending) {
-      load().then(render).catch((e) => { console.warn("Sponsor list unavailable; the open spots still show.", e); render(empty); });
-    } else {
-      // The webhook usually lands after they do, so show them straight away, then
-      // keep checking until the server has them too.
-      const listed = (wall) => pendingCompany
-        ? wall.companies.some((c) => c.domain === pending.domain && (!c.url || c.name === pending.name))
-        : wall.people.some((s) => same(s, pending));
-      const withPending = (wall) => {
-        if (listed(wall)) return wall;
-        if (!pendingCompany) return { ...wall, people: [pending, ...wall.people] };
-        const { name, domain } = pending;
-        return { ...wall, companies: [...wall.companies, { name, domain }] };
-      };
-      let tries = 0;
-      const check = () =>
-        load({ cache: "no-store" })
-          .then((wall) => {
-            render(withPending(wall));
-            if (listed(wall)) {
-              try { sessionStorage.removeItem(PENDING); } catch {}
-            } else if (++tries < 20) setTimeout(check, 4000);
-          })
-          .catch((e) => { console.warn("Sponsor list unavailable; retrying.", e); if (++tries < 20) setTimeout(check, 4000); });
-      render(withPending(empty));
-      check();
-    }
-
-    if (params.has("sponsor")) {
-      const bad = status === "failed" || status === "cancelled";
-      const toast = document.createElement("div");
-      toast.className = `toast${bad ? " bad" : ""}`;
-      toast.setAttribute("role", "status");
-      toast.innerHTML = `<i class="tile" aria-hidden="true"><svg><use href="#i-heart"/></svg></i><span></span>`;
-      toast.querySelector("span").textContent = bad
-        ? "The payment didn't go through, so nothing was charged."
-        : pending
-          ? "Thank you. Check your email to join the leaf Discord. You're on the wall."
-          : "Thank you. Check your email to join the leaf Discord. Your name goes up shortly.";
-      document.body.append(toast);
-      setTimeout(() => { toast.classList.add("out"); toast.addEventListener("transitionend", () => toast.remove(), { once: true }); }, 6000);
-      history.replaceState(null, "", location.pathname + location.hash);
-    }
-  }
-
-  // Reuse each section's real demo when it first comes into view.
-  {
-    const shots = $("shots");
-    const slides = [...shots.children];
-    const picker = $("demos");
-    let current = 0;
-    for (const [index, slide] of slides.entries()) {
-      picker.add(new Option(slide.dataset.title, index));
-    }
-
-    function show(slide, place) {
-      if (!slide.firstElementChild) {
-        const source = document.querySelector(slide.hash + " :is(.stage img, .framed img, .plan, .palette)");
-        const demo = source.cloneNode(true);
-        demo.removeAttribute("id");
-        demo.querySelectorAll("[id]").forEach((el) => el.removeAttribute("id"));
-        if (demo instanceof HTMLImageElement) demo.loading = "eager";
-        slide.append(demo);
-      }
-      slide.inert = false;
-      slide.dataset.place = place;
-      if (slide instanceof HTMLAnchorElement) slide.tabIndex = place === "front" ? 0 : -1;
-      const video = slide.querySelector("video");
-      if (video) {
-        if (!video.poster) video.poster = video.dataset.poster;
-        video.controls = place === "front";
-      }
-    }
-
-    function select(index) {
-      const moveFocus = shots.contains(document.activeElement);
-      slides[current].querySelector("video")?.pause();
-      current = (index + slides.length) % slides.length;
-      for (const slide of slides) {
-        slide.removeAttribute("data-place");
-        slide.inert = true;
-      }
-      const front = slides[current];
-      show(front, "front");
-      show(slides.at(current - 1), "left");
-      show(slides[(current + 1) % slides.length], "right");
-      picker.selectedIndex = current;
-      $("current-demo").textContent = front.dataset.title;
-      $("position").textContent = (current + 1) + " / " + slides.length;
-      if (moveFocus) (front.querySelector("video") || front).focus({ preventScroll: true });
-    }
-
-    select(0);
-    picker.addEventListener("change", () => select(picker.selectedIndex));
-    $("previous").addEventListener("click", () => select(current - 1));
-    $("next").addEventListener("click", () => select(current + 1));
-    for (const chip of document.querySelectorAll("[data-demo]")) {
-      chip.addEventListener("click", () => {
-        select(slides.findIndex((slide) => slide.hash === "#" + chip.dataset.demo));
-        shots.parentElement.scrollIntoView({ block: "nearest" });
-      });
-    }
-    shots.addEventListener("click", (event) => {
-      const place = event.target.closest(".shot")?.dataset.place;
-      if (place !== "left" && place !== "right") return;
-      event.preventDefault();
-      select(current + (place === "left" ? -1 : 1));
-    });
-    shots.parentElement.addEventListener("keydown", (event) => {
-      if (event.target.matches("select, video") || event.altKey || event.metaKey) return;
-      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-      event.preventDefault();
-      select(current + (event.key === "ArrowLeft" ? -1 : 1));
-    });
-    let start;
-    shots.addEventListener("touchstart", (event) => {
-      start = event.touches.length === 1 && !event.target.matches("video") ? event.touches[0] : null;
-    }, { passive: true });
-    shots.addEventListener("touchend", (event) => {
-      if (!start) return;
-      const end = event.changedTouches[0];
-      const dx = end.clientX - start.clientX;
-      if (Math.abs(dx) > Math.max(40, Math.abs(end.clientY - start.clientY))) select(current + (dx > 0 ? -1 : 1));
-      start = null;
-    }, { passive: true });
-  }
-</script>
+    <button id="menu" aria-controls="nav" aria-expanded="false" aria-label="Toggle navigation"><svg class="icon"><use href="/art/icons.svg#menu"/></svg></button>
+  </div>
+</header>
+<main>
+  <section class="hero" aria-labelledby="headline">
+    <div class="collage">
+      <button class="sticker mac" data-shot="design" aria-label="Drag the terminal sticker or show the design canvas">
+        <img draggable="false" src="/art/terminal.webp" alt="">
+      </button>
+      <a class="analytics" href="https://kobbe.io/" data-tip="Site visits only. The Leaf CLI sends no telemetry to Kobbe." aria-description="The Leaf CLI sends no telemetry to Kobbe.">Site analytics by
+        <span><svg viewBox="10 10 100 101" fill="currentColor" aria-hidden="true"><path d="M10 10H48V45L83 12L108 37L74 71.5H28Q10 71.5 10 53.5Z M10 71H110V111H64L49 96V111H10Z"/></svg>Kobbe</span>
+      </a>
+      <button class="sticker sprout" data-shot="read" aria-label="Drag the leaf sticker or show the document reader">
+        <img draggable="false" src="/art/leaf.webp" alt="">
+      </button>
+    </div>
+    <h1 id="headline">Your terminal,<br>in full <span>bloom.<svg viewBox="0 0 340 34" aria-hidden="true" preserveAspectRatio="none">
+      <path pathLength="1" d="M6 25Q152 -5 333 10Q215 6 112 26"/>
+    </svg></span></h1>
+    <p class="lede">Read docs, review code, and design with your agent.<br class="wide"> Open source, with a native <a class="rex-link" href="#rex"><img src="/rex.png" width="23" height="23" alt="">Rex plugin</a>.</p>
+    <div class="command" id="install">
+      <div class="picker">
+        <button class="method" aria-label="Install with curl" aria-haspopup="menu" aria-controls="methods" aria-expanded="false">
+          <span>curl</span><svg class="icon"><use href="/art/icons.svg#down"/></svg>
+        </button>
+        <div id="methods" role="menu" aria-label="Installation method" hidden>
+          <button role="menuitemradio" tabindex="-1" aria-checked="true" data-method="shell">
+            <svg class="icon"><use href="/art/icons.svg#terminal"/></svg>
+            <span>curl<small>macOS or Linux</small></span>
+          </button>
+          <button role="menuitemradio" tabindex="-1" aria-checked="false" data-method="brew">
+            <svg class="icon"><use href="/art/icons.svg#brew"/></svg>
+            <span>Homebrew<small>brew install</small></span>
+          </button>
+          <button role="menuitemradio" tabindex="-1" aria-checked="false" data-method="windows">
+            <svg class="icon"><use href="/art/icons.svg#windows"/></svg>
+            <span>PowerShell<small>Windows 10 or later</small></span>
+          </button>
+          <button role="menuitemradio" tabindex="-1" aria-checked="false" data-method="cargo">
+            <svg class="icon"><use href="/art/icons.svg#box"/></svg>
+            <span>Cargo<small>Build from source</small></span>
+          </button>
+          <a role="menuitem" tabindex="-1" href="/docs/install">Installation guide</a>
+        </div>
+      </div>
+      <code id="quick">curl -fsSL https://leaf.dipxsy.app | sh</code>
+      <button class="copy" aria-label="Copy install command" data-tip="Copy"><svg class="icon"><use href="/art/icons.svg#copy"/></svg></button>
+    </div>
+    <div id="backers" hidden></div>
+  </section>
+  <section id="demos" aria-label="Leaf screenshots" aria-roledescription="carousel">
+    <div class="deck">
+      <div class="cards">
+        <button class="sheet" aria-label="Enlarge screenshot" data-depth="0">
+          <img src="/shots/design.webp" alt="Design canvas in Rex with three login screens and feedback pins" width="1600" height="1144" draggable="false" fetchpriority="high">
+        </button>
+      </div>
+      <div class="player">
+        <a id="feature" href="#design">Design canvas</a>
+        <div class="controls">
+          <button id="previous" aria-label="Previous screenshot"><svg class="icon"><use href="/art/icons.svg#chevron"/></svg></button>
+          <span id="position"></span>
+          <button id="next" aria-label="Next screenshot"><svg class="icon"><use href="/art/icons.svg#chevron"/></svg></button>
+          <button id="play" aria-label="Play slideshow">
+            <svg class="timer" viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="16" pathLength="1"/></svg>
+            <svg class="icon"><use href="/art/icons.svg#play"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </section>
+  <section id="features" class="section">
+    <h2>Inside Leaf.</h2>
+    <p class="intro">Pick a tool to see what it does and how to open it.</p>
+    <div class="catalog">
+      <section>
+        <h3><img class="decal" src="/art/folder.webp" loading="lazy" alt="">Read &amp; research</h3>
+        <details id="read">
+          <summary>Document reader</summary>
+          <p>Read PDFs, EPUBs, Word files, slides and web articles. Markdown updates as you save, with tables, code, math and Mermaid diagrams in place. Open an arXiv link directly:</p>
+          <code>leaf open https://arxiv.org/abs/1706.03762</code>
+          <p>Press <kbd>t</kbd> for the outline or <kbd>f</kbd> to find text. Leaf remembers your place when you come back.</p>
+          <a href="/terminal-document-reader">Reader guide</a>
+          <a href="/shots/read.webp">See the PDF reader</a>
+        </details>
+        <details id="docs">
+          <summary>Documentation</summary>
+          <p>Look up a library or a function from any folder. Leaf opens the publisher’s documentation alongside your work in Rex, tmux or Herdr. Add <kbd>--here</kbd> to stay in the current pane.</p>
+          <code>leaf docs react useEffect</code>
+          <a href="/docs/lookup">Find a manual</a>
+        </details>
+        <details id="pictures">
+          <summary>Images &amp; annotations</summary>
+          <p>Open a PNG, JPEG, WebP or SVG. Zoom with <kbd>+</kbd> and pan with <kbd>alt</kbd> and the arrow keys. In documents, drag over text and press <kbd>y</kbd> to highlight it. Your drawings, bookmarks and highlights stay on your machine.</p>
+          <code>leaf open diagram.svg</code>
+          <a href="/terminal-document-reader#pictures">Images and drawings</a>
+        </details>
+        <details id="aloud">
+          <summary>Read aloud</summary>
+          <p>Press <kbd>a</kbd> in the reader to listen with Microsoft Edge’s online voices. Press <kbd>s</kbd> to choose a voice. Adjust playback from half speed to four times the original pace.</p>
+          <code>leaf open book.epub</code>
+          <a href="/terminal-document-reader#aloud">Listen to a document</a>
+        </details>
+        <details id="agent">
+          <summary>Ask your agent</summary>
+          <p>Select a passage, a few lines of a diff or a range of cells. Press <kbd>@</kbd> to send a question with that context. Choose an agent pane in Rex, tmux or Herdr with:</p>
+          <code>leaf agents</code>
+          <a href="/docs/rex#agents">Choose an agent</a>
+          <a href="/shots/ask.webp">See a selection</a>
+        </details>
+      </section>
+      <section>
+        <h3><img class="decal" src="/art/disk.webp" loading="lazy" alt="">Code &amp; review</h3>
+        <details id="git">
+          <summary>Git workspace</summary>
+          <p>Inspect the working tree, stage changes and check the staged patch before you commit. Press <kbd>c</kbd> to write a commit message.</p>
+          <code>leaf git</code>
+          <a href="/docs/git-workspace">Git workspace guide</a>
+        </details>
+        <details id="review">
+          <summary>Diffs &amp; patches</summary>
+          <p>Compare a working tree, staged changes or a branch with its base. Switch between split and inline views. Use <kbd>/</kbd> to search across files and <kbd>e</kbd> to open the line in your editor.</p>
+          <code>leaf diff --branch</code>
+          <a href="/docs/diffs">Diff guide</a>
+          <a href="/shots/diff.webp">See a split diff</a>
+        </details>
+        <details id="prs">
+          <summary>Pull requests &amp; issues</summary>
+          <p>Sign in with the GitHub CLI, then browse your queue, check the timeline, review code and reply, approve or merge. You can also open a Forgejo issue or pull request by URL.</p>
+          <code>leaf pr</code>
+          <a href="/docs/pull-requests">Pull request guide</a>
+          <a href="/shots/pr.webp">See a pull request</a>
+        </details>
+        <details id="plans">
+          <summary>Agent plans &amp; reviews</summary>
+          <p>Leave notes on a plan before your agent starts coding. When the changes are ready, review them file by file. Press <kbd>S</kbd> to send all your feedback back to the agent at once.</p>
+          <code>leaf agent setup</code>
+          <p>Setup installs skills and plan hooks for supported agents, including Claude Code, Codex, Cursor, Pi, Grok Build and Antigravity.</p>
+          <a href="/review-coding-agent-plans">Agent review guide</a>
+        </details>
+        <details id="comments">
+          <summary>Review comments</summary>
+          <p>Press <kbd>c</kbd> to comment on a line or selection in a diff. Use <kbd>m</kbd> to revisit your notes, <kbd>Y</kbd> to copy them all or export them as JSON.</p>
+          <code>leaf comments --json</code>
+          <a href="/docs/diffs#comments">Comment shortcuts</a>
+        </details>
+      </section>
+      <section>
+        <h3><img class="decal" src="/art/sun.webp" loading="lazy" alt="">Design &amp; test</h3>
+        <details id="board">
+          <summary>Whiteboard</summary>
+          <p>Sketch a flow in an Excalidraw file. Press <kbd>@</kbd> to ask your agent to edit the drawing and watch the board update. Press <kbd>E</kbd> to export SVG and PNG.</p>
+          <code>leaf board</code>
+          <a href="/docs/design#board">Whiteboard guide</a>
+          <a href="/shots/board.webp">See the whiteboard</a>
+        </details>
+        <details id="design">
+          <summary>Design canvas</summary>
+          <p>Compare HTML and CSS artboards side by side on macOS. Click a layer to inspect spacing and tokens. Press <kbd>c</kbd> to pin feedback, then <kbd>S</kbd> to send your notes with the relevant selectors and styles.</p>
+          <code>leaf design new hero.leaf</code>
+          <code>leaf design hero.leaf</code>
+          <a href="/docs/design#canvas">Canvas guide</a>
+          <a href="/shots/design.webp">See the canvas</a>
+        </details>
+        <details id="browser">
+          <summary>Browser</summary>
+          <p>Open a page in <a href="https://terminal-browser.com/">Terminal Browser</a> when installed, or in Leaf’s WebKit browser on macOS 13+. In Rex, pick an element with <a href="https://github.com/aidenybai/react-grab">React Grab</a> to send its HTML and component context to your agent.</p>
+          <code>leaf browser http://localhost:3000</code>
+          <a href="/docs/browser">Browser guide</a>
+          <a href="/shots/browser.webp">See the browser</a>
+        </details>
+        <details id="simulator">
+          <summary>iOS Simulator</summary>
+          <p>On a Mac with Xcode, open an iPhone simulator in a Rex pane. Your agent can read accessibility elements with <kbd>leaf sim snapshot</kbd>, then tap, scroll or type by reference, even without Rex.</p>
+          <code>leaf sim open</code>
+          <a href="/docs/simulators#ios">Set up iOS</a>
+          <a href="/shots/simulator.webp">See the simulator</a>
+        </details>
+        <details id="android">
+          <summary>Android Emulator</summary>
+          <p>Create a phone in Android Studio on macOS. Use the ID from the device list with <kbd>leaf sim open</kbd> to launch the emulator. You can also mirror a connected phone with scrcpy.</p>
+          <code>leaf sim list</code>
+          <a href="/docs/simulators#android">Set up Android</a>
+          <a href="/shots/android.webp">See the emulator</a>
+        </details>
+      </section>
+      <section>
+        <h3><img class="decal" src="/art/guitar.webp" loading="lazy" alt="">Data &amp; media</h3>
+        <details id="data">
+          <summary>SQLite</summary>
+          <p>Open a local database. Browse tables and views, press <kbd>i</kbd> to inspect columns or <kbd>x</kbd> to write read-only SQL with table and column suggestions.</p>
+          <code>leaf open data.db</code>
+          <a href="/docs/data#sqlite">Query SQLite</a>
+          <a href="/shots/db.webp">See the database viewer</a>
+        </details>
+        <details id="postgres">
+          <summary>PostgreSQL</summary>
+          <p>Use the same grid and SQL drawer with a PostgreSQL URL. Leaf verifies TLS by default. Set <kbd>DATABASE_URL</kbd> to keep the connection string out of the command line.</p>
+          <code>leaf open --database-url</code>
+          <a href="/docs/data#postgres">Connection settings</a>
+        </details>
+        <details id="sheets">
+          <summary>Spreadsheets</summary>
+          <p>Browse Excel, ODS, CSV and TSV in a grid. Press <kbd>s</kbd> to sort, <kbd>F</kbd> to filter or <kbd>@</kbd> to ask about selected cells. Edit CSV and TSV files and save with <kbd>ctrl+s</kbd>.</p>
+          <code>leaf open sales.csv</code>
+          <a href="/docs/data#sheets">Spreadsheet guide</a>
+          <a href="/shots/sheet.webp">See a spreadsheet</a>
+        </details>
+        <details id="models">
+          <summary>3D models</summary>
+          <p>Orbit a GLB, OBJ, FBX or STL model in a Kitty graphics terminal on Linux or macOS 13+. Press <kbd>w</kbd> for wireframe or <kbd>0</kbd> to fit. On macOS you can open USDZ files too.</p>
+          <code>leaf open model.glb</code>
+          <a href="/docs/media#models">Model controls</a>
+          <a href="/shots/model.webp">See a model</a>
+        </details>
+        <details id="audio">
+          <summary>Audio player</summary>
+          <p>Listen to local files and seek through the waveform. With yt-dlp and ffmpeg, play a link or search by song name. Keep a track to play it offline. On macOS 26+, follow along with on-device captions.</p>
+          <code>leaf play song.mp3</code>
+          <a href="/docs/media#audio">Player guide</a>
+          <a href="/shots/audio.webp">See the player</a>
+        </details>
+      </section>
+    </div>
+  </section>
+  <dialog id="preview" aria-labelledby="shot-title">
+    <div><b id="shot-title"></b><button aria-label="Close screenshot"><svg class="icon"><use href="/art/icons.svg#close"/></svg></button></div>
+    <img alt="">
+  </dialog>
+  <section class="section" id="rex" aria-labelledby="rex-title">
+    <div class="rex-info">
+      <img src="/rex.png" width="84" height="84" alt="">
+      <h2 id="rex-title">Leaf for Rex.</h2>
+      <p class="intro">The native Rex plugin opens documents, diffs and tools beside your work. Select a few lines and press <kbd>@</kbd> to ask the agent in the next pane.</p>
+      <div class="command">
+        <code id="rex-command">leaf rex install</code>
+        <button class="copy" aria-label="Copy Rex plugin command" data-tip="Copy"><svg class="icon"><use href="/art/icons.svg#copy"/></svg></button>
+      </div>
+      <p>In Rex, press <kbd>cmd+shift+p</kbd> or <kbd>ctrl+shift+p</kbd> on Windows and type <b>Leaf</b>.</p>
+      <a class="text-link" href="/docs/rex">Rex plugin guide</a>
+    </div>
+    <div class="rex-palette">
+      <label hidden>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg>
+        <input type="search" placeholder="Search Leaf actions in Rex" aria-label="Search Leaf actions in Rex" autocomplete="off">
+      </label>
+      <nav aria-label="Rex action guides">
+        <a href="/terminal-document-reader"><svg class="icon"><use href="/art/icons.svg#document"/></svg>Leaf: Open Document…</a>
+        <a href="/docs/lookup"><svg class="icon"><use href="/art/icons.svg#book"/></svg>Leaf: Open Docs…</a>
+        <a href="/docs/git-workspace"><svg class="icon"><use href="/art/icons.svg#branch"/></svg>Leaf: Git Workspace</a>
+        <a href="/docs/diffs"><svg class="icon"><use href="/art/icons.svg#diff"/></svg>Leaf: Review Diff</a>
+        <a href="/docs/browser"><svg class="icon"><use href="/art/icons.svg#browser"/></svg>Leaf: Open Browser</a>
+        <a href="/docs/simulators"><svg class="icon"><use href="/art/icons.svg#phone"/></svg>Leaf: Open Simulator…</a>
+        <a href="/docs/design#board"><svg class="icon"><use href="/art/icons.svg#board"/></svg>Leaf: Open Whiteboard</a>
+        <a href="/docs/pull-requests"><svg class="icon"><use href="/art/icons.svg#branch"/></svg>Leaf: Pull Requests &amp; Issues</a>
+        <a href="/review-coding-agent-plans"><svg class="icon"><use href="/art/icons.svg#document"/></svg>Leaf: Review Plan…</a>
+        <a href="/docs/rex#agents"><svg class="icon"><use href="/art/icons.svg#terminal"/></svg>Leaf: Choose Agent…</a>
+        <a href="/docs/rex#selection"><svg class="icon"><use href="/art/icons.svg#terminal"/></svg>Leaf: Ask Agent About Selection</a>
+        <a href="/docs/extensions#manager"><svg class="icon"><use href="/art/icons.svg#box"/></svg>Leaf: Manage Extensions…</a>
+        <a href="/docs/diffs#compare"><svg class="icon"><use href="/art/icons.svg#diff"/></svg>Leaf: Review Staged Changes</a>
+        <a href="/docs/diffs#compare"><svg class="icon"><use href="/art/icons.svg#branch"/></svg>Leaf: Review This Branch</a>
+        <a href="/terminal-document-reader#aloud"><svg class="icon"><use href="/art/icons.svg#book"/></svg>Leaf: Read Aloud / Pause</a>
+      </nav>
+      <p role="status">Choose an action to open its guide.</p>
+    </div>
+  </section>
+  <section class="section" id="extensions" aria-labelledby="extensions-title">
+    <div class="extension-info">
+      <div class="extension-heading">
+        <img class="decal" src="/art/puzzle.webp" width="90" height="90" alt="" loading="lazy">
+        <a class="beta" href="/docs/extensions">Beta</a>
+      </div>
+      <h2 id="extensions-title">Extensions.</h2>
+      <p class="intro">Open the extension manager to choose your built-in tools and add community commands. Each command gets its own action in Rex.</p>
+      <div class="command">
+        <code id="manager-command">leaf extension manage</code>
+        <button class="copy" aria-label="Copy extension manager command" data-tip="Copy"><svg class="icon"><use href="/art/icons.svg#copy"/></svg></button>
+      </div>
+      <div class="extension-guides">
+        <details>
+          <summary>Use the extension manager</summary>
+          <p>Search by name, author or status. Press <kbd>Enter</kbd> to see what you can install, enable, disable or remove. In Rex, choose <b>Leaf: Manage Extensions…</b>. This command opens the same manager:</p>
+          <code>leaf open extensions</code>
+          <p>Standard includes all built-ins for your platform. Reader starts with documents and code. Custom starts without viewers.</p>
+          <a href="/docs/extensions#manager">Extension manager guide</a>
+        </details>
+        <details>
+          <summary>Add a community command</summary>
+          <p>Install from a local folder or, on builds with a catalog key, browse the signed catalog. Check the author and source before installing. Community commands have access to your files and network.</p>
+          <p>Installed commands appear in Leaf’s help and the Rex palette. To pick one in the terminal, run:</p>
+          <code>leaf extension run</code>
+          <a href="/docs/extensions#community">Community extensions guide</a>
+        </details>
+        <details>
+          <summary>Write an extension</summary>
+          <p>Pair an <kbd>extension.toml</kbd> file with one program in any language that reads and writes JSON. Print one report or send live updates like the Clock example.</p>
+          <p>For a walkthrough with your coding agent, run:</p>
+          <code>leaf agent skill leaf-extensions</code>
+          <a href="/docs/write-an-extension">Authoring guide</a>
+        </details>
+      </div>
+    </div>
+    <article class="clock" aria-labelledby="clock-title">
+      <div class="clock-head">
+        <div>
+          <h3 id="clock-title">Clock</h3>
+          <p>Example extension by Leaf contributors</p>
+        </div>
+        <a class="text-link" href="https://github.com/DeepanshuMishraa/leaf/tree/main/extensions/community/clock">View source</a>
+      </div>
+      <div class="clock-face">
+        <div class="alarm decal" aria-hidden="true">
+          <img src="/art/clock.webp" width="112" height="140" alt="" loading="lazy">
+          <svg viewBox="0 0 640 800">
+            <g stroke="currentColor" stroke-linecap="round">
+              <path id="hour-hand" d="M320 469V359" stroke-width="27"/>
+              <path id="minute-hand" d="M320 469V306" stroke-width="19"/>
+              <path id="second-hand" d="M320 503V292" stroke="#ef593c" stroke-width="10"/>
+            </g>
+            <circle cx="320" cy="469" r="19" fill="currentColor"/>
+          </svg>
+        </div>
+        <div>
+          <time id="clock-time"></time>
+          <div class="cities">
+            <button aria-label="Previous time zone"><svg class="icon"><use href="/art/icons.svg#chevron"/></svg></button>
+            <span aria-live="polite">Kolkata</span>
+            <button aria-label="Next time zone"><svg class="icon"><use href="/art/icons.svg#chevron"/></svg></button>
+          </div>
+        </div>
+      </div>
+      <p>Clock isn’t installed by default. Once you add it, run:</p>
+      <div class="example-command">
+        <code id="clock-command">leaf clock --timezone Asia/Kolkata</code>
+        <button class="copy" aria-label="Copy Clock command" data-tip="Copy"><svg class="icon"><use href="/art/icons.svg#copy"/></svg></button>
+      </div>
+      <details>
+        <summary>Try the Clock example</summary>
+        <p>Use a build from <code>main</code> on macOS or Linux with Python 3.9+ and time zone data. From the Leaf repository, inspect the source first. Community commands run with your permissions.</p>
+        <code>leaf extension install ./extensions/community/clock</code>
+        <p>Then use the command above or choose <b>Leaf: Clock</b> in Rex.</p>
+        <a href="/docs/extensions#clock">Example setup and settings</a>
+      </details>
+    </article>
+  </section>
+  <section class="section" id="sponsors">
+    <div class="thanks">
+      <img class="decal" src="/art/heart.webp" alt="" loading="lazy">
+      <h2>Leaf’s sponsors.</h2>
+      <p class="intro">These people and companies help keep Leaf free and open source.</p>
+      <a class="button" href="/sponsor"><svg class="icon"><use href="/art/icons.svg#heart"/></svg>Sponsor Leaf</a>
+    </div>
+    <div class="support">
+      <h3 id="companies">Companies</h3>
+      <div id="company-list" class="wall"></div>
+      <a class="join" href="/sponsor?as=company">Add your company <svg class="icon"><use href="/art/icons.svg#arrow"/></svg></a>
+      <h3>Individuals</h3>
+      <div id="sponsor-list" class="wall"></div>
+      <a class="join" href="/sponsor">Add your name <svg class="icon"><use href="/art/icons.svg#arrow"/></svg></a>
+    </div>
+  </section>
+  <section id="contributors" class="section">
+    <img class="decal" src="/art/flower.webp" alt="" loading="lazy">
+    <h2>Made <span>together.<svg aria-hidden="true" viewBox="0 0 320 24" preserveAspectRatio="none"><path pathLength="1" d="M2 18Q14 2 30 11T58 11T86 11T114 11T142 11T170 11T198 11T226 11T254 11T282 11T310 11"/></svg></span></h2>
+    <p class="intro">Built by <a class="social" href="https://x.com/dipxsyy"><svg class="icon"><use href="/art/icons.svg#x"/></svg>Deepanshu Mishra</a> and the <a href="https://github.com/DeepanshuMishraa/leaf/graphs/contributors">Leaf contributors</a>.</p>
+    <div id="people"></div>
+    <a class="text-link" href="https://github.com/DeepanshuMishraa/leaf/pulls">Contribute on GitHub</a>
+  </section>
+</main>
+<div id="toast" role="status" hidden></div>
 </body>
 </html>
