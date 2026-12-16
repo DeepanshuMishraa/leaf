@@ -56,8 +56,8 @@ actions! {
         ZoomIn = "zoom_in" ["+", "="] "zoom into a picture or original page",
         ZoomOut = "zoom_out" ["-"] "zoom out of a picture or original page",
         ZoomReset = "zoom_reset" ["0"] "reset picture or page zoom",
-        PanLeft = "pan_left" ["alt+left"] "pan left across a zoomed picture or page",
-        PanRight = "pan_right" ["alt+right"] "pan right across a zoomed picture or page",
+        PanLeft = "pan_left" ["alt+left", "alt+b"] "pan left across a zoomed picture or page",
+        PanRight = "pan_right" ["alt+right", "alt+f"] "pan right across a zoomed picture or page",
         Narrower = "narrower" ["<", "-"] "narrower column",
         Wider = "wider" [">", "+"] "wider column",
         FitWidth = "fit_width" ["="] "fit the column to the screen, or back",
@@ -119,5 +119,15 @@ mod tests {
             let action = keys.actions(&KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
             assert_eq!(action.first().and_then(|a| a.hue()), Hue::of_key(c), "{c}");
         }
+    }
+
+    #[test]
+    fn option_arrows_sent_as_word_jumps_pan_before_they_find_or_scroll() {
+        let keys = Keymap::<ReaderAction>::default();
+        let alt = |c| keys.actions(&KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT));
+        assert_eq!(alt('b').first(), Some(&ReaderAction::PanLeft));
+        assert_eq!(alt('f').first(), Some(&ReaderAction::PanRight));
+        assert!(alt('b').contains(&ReaderAction::ScreenUp));
+        assert!(alt('f').contains(&ReaderAction::Find));
     }
 }
