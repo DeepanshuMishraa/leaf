@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Option+← and Option+→ pan a zoomed picture or page on macOS keyboards that send them as `alt+b` and `alt+f`. The reader binds `alt+b` to `pan_left` and `alt+f` to `pan_right`, beside `alt+left` and `alt+right`, so Option+→ no longer opens Find there (#185).
 - `leaf plan` draws Mermaid diagrams, as the reader does, when `bun` or `node` is installed and the terminal shows Kitty graphics. A diagram takes the pane's width, up to the most it can be drawn sharp at, and runs as tall as that makes it. Its colors follow the theme. The cursor stops on a diagram as one line, and `c` comments on its source lines; notes on its lines show under it. `B` comments on the block. `m` shows every diagram's source again, so `V`, `c`, `x` and `r` work on single lines, and `o` opens the block's diagram in the reader to zoom (`q` comes back). Other terminals show the source as before (#183, #184).
 
 ## 0.21.3
