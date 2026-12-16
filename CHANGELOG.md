@@ -6,6 +6,7 @@
 - Install community commands from a folder or the signed catalog. Run `leaf extension run clock` to open the Clock example after installing it. Settings go in `[extensions.clock]` in `config.toml`. In Rex, **Leaf: Manage Extensions…** and **Leaf: Run Extension…** use the session host (#187).
 - Use `leaf extension list --repair` to replace a damaged catalog with a verified download. If Leaf saves an install or removal but can't delete an old program, `leaf extension cleanup` retries the deletion (#187).
 - Leaf finishes an interrupted host upgrade on the next start. If an older copy was waiting to install a built-in tool, it asks you to retry with the new copy. Switching profiles through the installer also updates the Rex palette (#187).
+- If another pane is busy saving a selection, Reader still copies the text. `leaf ask` uses just that passage instead of sending context from an earlier copy (#187).
 - `leaf plan` draws Mermaid diagrams, as the reader does, when `bun` or `node` is installed and the terminal shows Kitty graphics. A diagram takes the pane's width, up to the most it can be drawn sharp at, and runs as tall as that makes it. Its colors follow the theme. The cursor stops on a diagram as one line, and `c` comments on its source lines; notes on its lines show under it. `B` comments on the block. `m` shows every diagram's source again, so `V`, `c`, `x` and `r` work on single lines, and `o` opens the block's diagram in the reader to zoom (`q` comes back). Other terminals show the source as before (#183, #184).
 
 ## 0.21.3

@@ -95,7 +95,7 @@ fn execute(store: &Store, args: &[String]) -> Result<(), String> {
             println!("Applied the {} profile to installed features.", rest[0]);
         }
         "provision" if rest.len() >= 2 && builtin::linked().is_none() => {
-            store.provision(Path::new(&rest[0]), &rest[1], &rest[2..])?;
+            return store.provision(Path::new(&rest[0]), &rest[1], &rest[2..]);
         }
         "check" if rest.len() == 1 => {
             let (manifest, bytes) = extcatalog::read_local(Path::new(&rest[0]))?;

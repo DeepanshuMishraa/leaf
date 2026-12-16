@@ -234,6 +234,7 @@ tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 tempfile = "3"
+winapi-util = { version = "0.1.11", default-features = false }
 winsplit = { version = "0.1.0", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]

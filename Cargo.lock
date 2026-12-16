@@ -2165,6 +2165,7 @@ dependencies = [
  "ureq",
  "url",
  "wasm2rs",
+ "winapi-util",
  "winsplit",
  "zip",
 ]

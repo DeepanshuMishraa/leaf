@@ -288,9 +288,10 @@ use std::process::ExitCode;
 
 use progress::Store;
 
-fn usage() -> String {
+fn picker_usage(enabled: impl Fn(Feature) -> bool) -> String {
     let types = [
         (Reader, "file.pdf | file.epub | file.md | file.html"),
+        (Docs, "docs:https://example.org/manual"),
         (Office, "office file"),
         (Sheets, "spreadsheet"),
         (Pictures, "picture"),
@@ -302,16 +303,20 @@ fn usage() -> String {
     ];
     let options: Vec<_> = types
         .into_iter()
-        .filter_map(|(feature, name)| feature.enabled().then_some(name))
+        .filter_map(|(feature, name)| enabled(feature).then_some(name))
         .collect();
-    let mut usage = if options.is_empty() {
+    if options.is_empty() {
         "Usage: leaf extension list   choose a file viewer".to_owned()
     } else {
         format!(
             "Usage: leaf [open] [{}]   (nothing named: pick one)",
             options.join(" | ")
         )
-    };
+    }
+}
+
+fn usage() -> String {
+    let mut usage = picker_usage(Feature::enabled);
     let commands = [
         (
             Some(Reader),
@@ -1108,6 +1113,18 @@ mod tests {
 
     fn words(args: &str) -> Vec<String> {
         args.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn picker_usage_includes_every_viewer_even_when_only_docs_is_enabled() {
+        let empty = picker_usage(|_| false);
+        assert!(empty.contains("choose a file viewer"));
+        for &feature in builtin::ALL {
+            let usage = picker_usage(|f| f == feature);
+            assert_eq!(usage != empty, feature.opens_files(), "{}", feature.id());
+        }
+        let docs = picker_usage(|f| f == Docs);
+        assert!(docs.contains("leaf [open]") && docs.contains(Docs.open_example().unwrap()));
     }
 
     #[test]

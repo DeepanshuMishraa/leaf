@@ -25,15 +25,15 @@ static LOCAL: OnceLock<Result<State, String>> = OnceLock::new();
 const RELEASE_KEY: &str = concat!(env!("CARGO_PKG_VERSION"), "/", env!("LEAF_TARGET"));
 
 pub fn local() -> Result<&'static State, String> {
-    LOCAL
-        .get_or_init(|| {
-            if cfg!(test) || !crate::progress::default_path().is_absolute() {
-                return Ok(State::default());
-            }
-            Store::here()?.load()
-        })
-        .as_ref()
-        .map_err(Clone::clone)
+    if let Some(state) = LOCAL.get() {
+        return state.as_ref().map_err(Clone::clone);
+    }
+    let state = if cfg!(test) || !crate::progress::default_path().is_absolute() {
+        Ok(State::default())
+    } else {
+        Store::here().and_then(|store| store.load())
+    };
+    LOCAL.get_or_init(|| state).as_ref().map_err(Clone::clone)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -240,6 +240,94 @@ struct Host {
     release: String,
     path: PathBuf,
     sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    identity: Option<FileId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    swap: Option<Swap>,
+}
+
+impl Host {
+    fn cleanup_swap(&self, published: bool) {
+        if let Some(swap) = &self.swap
+            && let Err(e) = swap.cleanup(&self.path, published)
+        {
+            eprintln!(
+                "leaf: couldn't remove the installer backup in {} ({e}).",
+                self.path.with_file_name(&swap.name).display()
+            );
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, Eq, PartialEq)]
+struct FileId(u64, u64);
+
+impl FileId {
+    #[cfg(unix)]
+    fn of(file: &File) -> io::Result<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let info = file.metadata()?;
+        Ok(Self(info.dev(), info.ino()))
+    }
+
+    #[cfg(windows)]
+    fn of(file: &File) -> io::Result<Self> {
+        let info = winapi_util::file::information(file)?;
+        Ok(Self(info.volume_serial_number(), info.file_index()))
+    }
+
+    fn directory(path: &Path) -> io::Result<Self> {
+        if !path.symlink_metadata()?.is_dir() {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+        #[cfg(unix)]
+        return Self::of(&File::open(path)?);
+        #[cfg(windows)]
+        return Self::of(winapi_util::Handle::from_path_any(path)?.as_file());
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Swap {
+    name: String,
+    directory: FileId,
+}
+
+impl Swap {
+    fn valid_name(name: &str) -> bool {
+        name.strip_prefix(".leaf-swap-").is_some_and(|suffix| {
+            !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+    }
+
+    fn cleanup(&self, host: &Path, published: bool) -> io::Result<()> {
+        if !Self::valid_name(&self.name) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let dir = host.with_file_name(&self.name);
+        match FileId::directory(&dir) {
+            Ok(id) if id == self.directory => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            _ => {
+                return Err(io::Error::other(format!(
+                    "{} is no longer the installer folder",
+                    dir.display()
+                )));
+            }
+        }
+        for file in ["previous", PROGRAM] {
+            if published && file == PROGRAM {
+                continue;
+            }
+            if let Err(e) = fs::remove_file(dir.join(file))
+                && e.kind() != io::ErrorKind::NotFound
+            {
+                return Err(e);
+            }
+        }
+        fs::remove_dir(dir)
+    }
 }
 
 impl State {
@@ -363,7 +451,13 @@ impl State {
             .flatten()
             .any(|(id, record)| !valid_digest(&record.sha256) || !valid_id(id))
             || self.host.as_ref().is_some_and(|host| {
-                !host.path.is_absolute() || !valid_digest(&host.sha256) || host.release.is_empty()
+                !host.path.is_absolute()
+                    || !valid_digest(&host.sha256)
+                    || host.release.is_empty()
+                    || host
+                        .swap
+                        .as_ref()
+                        .is_some_and(|swap| !Swap::valid_name(&swap.name))
             })
             || self.retired.iter().any(|file| !file.valid())
             || self
@@ -389,6 +483,10 @@ pub struct Store {
 }
 
 pub fn read(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
+    read_file(path, limit).map(|(_, data)| data)
+}
+
+fn read_file(path: &Path, limit: u64) -> Result<(File, Vec<u8>), String> {
     let problem = |e: io::Error| format!("couldn't read {} ({e}).", path.display());
     if !path.symlink_metadata().map_err(problem)?.is_file() {
         return Err(format!("{} must be a regular file.", path.display()));
@@ -415,7 +513,8 @@ pub fn read(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
         ));
     }
     let mut data = Vec::with_capacity(info.len() as usize);
-    file.take(limit + 1)
+    (&file)
+        .take(limit + 1)
         .read_to_end(&mut data)
         .map_err(problem)?;
     if data.len() as u64 != info.len() {
@@ -424,7 +523,7 @@ pub fn read(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
             path.display()
         ));
     }
-    Ok(data)
+    Ok((file, data))
 }
 
 pub fn write(path: &Path, data: &[u8]) -> Result<(), String> {
@@ -499,6 +598,25 @@ impl Store {
     }
 
     pub fn lock(&self) -> Result<File, String> {
+        self.lock_with(|| {
+            if !cfg!(test) {
+                crate::plugin::notify_extensions_changed();
+            }
+        })
+    }
+
+    fn lock_with(&self, notify: impl Fn()) -> Result<File, String> {
+        loop {
+            let lock = self.acquire()?;
+            if !self.recover_swap()? {
+                return Ok(lock);
+            }
+            drop(lock);
+            notify();
+        }
+    }
+
+    fn acquire(&self) -> Result<File, String> {
         let fail = |e: io::Error| {
             format!(
                 "couldn't lock {} ({e}). Nothing changed.",
@@ -529,7 +647,6 @@ impl Store {
             .open(self.root.join("lock"))
             .map_err(fail)?;
         lock.lock().map_err(fail)?;
-        self.recover_swap()?;
         Ok(lock)
     }
 
@@ -541,30 +658,65 @@ impl Store {
         self.root.join("pending.json")
     }
 
+    fn refresh_marker(&self) -> PathBuf {
+        self.root.join("refresh-rex")
+    }
+
     pub fn resume_install(&self) -> Result<(), String> {
-        match self.pending().symlink_metadata() {
-            Ok(_) => drop(self.lock()?),
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) => {}
-            Err(e) => return Err(format!("couldn't check for an interrupted install ({e}).")),
+        for path in [self.pending(), self.refresh_marker()] {
+            match path.symlink_metadata() {
+                Ok(_) => {
+                    drop(self.lock()?);
+                    break;
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) => {}
+                Err(e) => return Err(format!("couldn't check for an interrupted install ({e}).")),
+            }
         }
         Ok(())
     }
 
-    fn recover_swap(&self) -> Result<(), String> {
+    fn take_refresh(&self) -> Result<bool, String> {
+        match fs::remove_dir(self.refresh_marker()) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(format!("couldn't clear the Rex refresh marker ({e}).")),
+        }
+    }
+
+    fn recover_swap(&self) -> Result<bool, String> {
         let pending = self.pending();
         let Some(next) = self.read_record(&pending)? else {
-            return Ok(());
+            if !self.refresh_marker().exists() {
+                return Ok(false);
+            }
+            if let Some(host) = self.active()?.host {
+                host.cleanup_swap(true);
+            }
+            return self.take_refresh();
         };
         let host = next
             .host
             .ok_or("the pending installation has no host. Run the Leaf installer again.")?;
+        let Some(identity) = &host.identity else {
+            return Err("the pending installation has no staged host identity. Restore the previous host before retrying the installer.".into());
+        };
         let published = match host.path.symlink_metadata() {
-            Ok(info) if info.is_file() && (1..=MAX_NATIVE).contains(&info.len()) => {
-                digest(&read(&host.path, MAX_NATIVE)?) == host.sha256
+            Ok(info) if info.is_file() => {
+                let (file, bytes) = read_file(&host.path, MAX_NATIVE)?;
+                let id = FileId::of(&file)
+                    .map_err(|e| format!("couldn't identify {} ({e}).", host.path.display()))?;
+                if &id == identity && digest(&bytes) != host.sha256 {
+                    return Err(format!(
+                        "{} changed during installation. The installer backup is unchanged.",
+                        host.path.display()
+                    ));
+                }
+                &id == identity
             }
             Ok(_) => false,
             Err(e) if e.kind() == io::ErrorKind::NotFound => false,
@@ -576,20 +728,53 @@ impl Store {
             }
         };
         if published {
-            self.commit_swap()
+            self.commit_swap()?;
         } else {
+            if let Some(swap) = &host.swap {
+                let dir = host.path.with_file_name(&swap.name);
+                let staged = dir.join(PROGRAM);
+                if FileId::directory(&dir).ok().as_ref() != Some(&swap.directory)
+                    || !staged.symlink_metadata().is_ok_and(|info| info.is_file())
+                    || File::open(&staged)
+                        .and_then(|file| FileId::of(&file))
+                        .ok()
+                        .as_ref()
+                        != Some(identity)
+                {
+                    return Err(format!(
+                        "couldn't verify the staged or installed host. The backup in {} is unchanged.",
+                        dir.display()
+                    ));
+                }
+            }
             fs::remove_file(&pending)
-                .map_err(|e| format!("couldn't clear {} ({e}).", pending.display()))
+                .map_err(|e| format!("couldn't clear {} ({e}).", pending.display()))?;
         }
+        host.cleanup_swap(published);
+        let refresh = self.take_refresh()?;
+        Ok(published && refresh)
     }
 
     fn commit_swap(&self) -> Result<(), String> {
+        if let Err(e) = fs::create_dir(self.refresh_marker())
+            && !(e.kind() == io::ErrorKind::AlreadyExists
+                && self
+                    .refresh_marker()
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_dir()))
+        {
+            return Err(format!("couldn't record the pending Rex refresh ({e})."));
+        }
         fs::rename(self.pending(), self.record())
             .map_err(|e| format!("couldn't save {} ({e}).", self.record().display()))
     }
 
     pub fn load(&self) -> Result<State, String> {
         self.resume_install()?;
+        self.active()
+    }
+
+    fn active(&self) -> Result<State, String> {
         Ok(self.read_record(&self.record())?.unwrap_or_default())
     }
 
@@ -641,7 +826,7 @@ impl Store {
         change: impl FnOnce(&mut State) -> Result<T, String>,
     ) -> Result<T, String> {
         let _lock = self.lock()?;
-        let mut state = self.load()?;
+        let mut state = self.active()?;
         let result = change(&mut state)?;
         self.save(&state)?;
         self.retry_cleanup(&mut state);
@@ -737,7 +922,7 @@ impl Store {
 
     pub fn up_to_date(&self, expected: &Installed, package: &Installed) -> Result<bool, String> {
         let _lock = self.lock()?;
-        let mut state = self.load()?;
+        let mut state = self.active()?;
         state.check_update(expected)?;
         if expected != package || self.verified(expected).is_err() {
             return Ok(false);
@@ -788,7 +973,7 @@ impl Store {
 
     pub fn cleanup(&self) -> Result<(), String> {
         let _lock = self.lock()?;
-        self.collect(&mut self.load()?)
+        self.collect(&mut self.active()?)
     }
 
     fn retry_cleanup(&self, state: &mut State) {
@@ -898,7 +1083,7 @@ impl Store {
                 ));
             }
             let _lock = self.lock()?;
-            let mut state = self.load()?;
+            let mut state = self.active()?;
             if !state.installed(feature) {
                 return Err(format!("{id} isn't installed."));
             }
@@ -991,14 +1176,40 @@ impl Store {
             } else {
                 self.save(state)
             }
-        })
+        })?;
+        if destination.is_some() {
+            return self.resume_install();
+        }
+        crate::plugin::notify_extensions_changed();
+        Ok(())
     }
 
     fn prepare_swap(&self, state: &mut State, next: &Path, dest: &Path) -> Result<(), String> {
+        let (file, bytes) = read_file(next, MAX_NATIVE)?;
+        let identity =
+            FileId::of(&file).map_err(|e| format!("couldn't identify the staged host ({e})."))?;
+        let swap = if let Some(dir) = next.parent()
+            && dir.parent() == dest.parent()
+            && next.file_name().is_some_and(|name| name == PROGRAM)
+            && let Some(name) = dir
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|name| Swap::valid_name(name))
+        {
+            Some(Swap {
+                name: name.into(),
+                directory: FileId::directory(dir)
+                    .map_err(|e| format!("couldn't identify the installer folder ({e})."))?,
+            })
+        } else {
+            None
+        };
         state.host = Some(Host {
             release: RELEASE_KEY.into(),
             path: dest.into(),
-            sha256: digest(&read(next, MAX_NATIVE)?),
+            sha256: digest(&bytes),
+            identity: Some(identity),
+            swap,
         });
         self.prepare_record(state)?
             .persist(self.pending())
@@ -1080,6 +1291,7 @@ impl Store {
                 ));
             }
             fs::remove_file(self.pending()).map_err(fail)?;
+            self.take_refresh()?;
             return Err(error);
         }
         Ok(())
@@ -1094,7 +1306,7 @@ impl Store {
         commit: impl FnOnce(&mut State) -> Result<(), String>,
     ) -> Result<(), String> {
         let _lock = self.lock()?;
-        let mut state = self.load()?;
+        let mut state = self.active()?;
         if upgrade {
             if state.profile() != profile {
                 return Err("the extension profile changed during the download. Nothing changed. Run `leaf upgrade` again.".into());
@@ -1351,6 +1563,110 @@ mod tests {
         store
             .verified_native("board", state.native("board").unwrap())
             .unwrap();
+    }
+
+    #[test]
+    fn same_release_recovery_only_activates_and_notifies_after_the_host_rename() {
+        for (published, committed) in [(false, false), (true, false), (true, true)] {
+            let home = tempfile::tempdir().unwrap();
+            let store = store(home.path());
+            let dest = home.path().join(PROGRAM);
+            let dir = home.path().join(".leaf-swap-this");
+            let other = home.path().join(".leaf-swap-other");
+            fs::create_dir(&dir).unwrap();
+            fs::create_dir(&other).unwrap();
+            fs::write(other.join("previous"), b"unrelated").unwrap();
+            let next = dir.join(PROGRAM);
+            fs::write(&dest, b"same host").unwrap();
+            fs::copy(&dest, &next).unwrap();
+            fs::hard_link(&dest, dir.join("previous")).unwrap();
+            let mut state = State::default();
+            state.change_profile("standard").unwrap();
+            store.save(&state).unwrap();
+            state.change_profile("reader").unwrap();
+            store.prepare_swap(&mut state, &next, &dest).unwrap();
+            if published {
+                fs::rename(&next, &dest).unwrap();
+            }
+            if committed {
+                store.commit_swap().unwrap();
+                assert!(store.refresh_marker().is_dir());
+                assert!(!store.pending().exists());
+            }
+            let notified = std::cell::Cell::new(0);
+            let recover = || {
+                let lock = File::options()
+                    .read(true)
+                    .write(true)
+                    .open(store.root.join("lock"))
+                    .unwrap();
+                lock.try_lock()
+                    .expect("Rex must be able to read the selection during reload");
+                assert_eq!(store.active().unwrap().profile(), "reader");
+                notified.set(notified.get() + 1);
+            };
+            drop(store.lock_with(recover).unwrap());
+            drop(store.lock_with(recover).unwrap());
+            assert_eq!(notified.get(), usize::from(published));
+            assert_eq!(
+                store.load().unwrap().profile(),
+                if published { "reader" } else { "standard" }
+            );
+            assert!(!store.pending().exists());
+            assert!(!store.refresh_marker().exists());
+            assert!(!dir.exists());
+            assert_eq!(fs::read(other.join("previous")).unwrap(), b"unrelated");
+        }
+    }
+
+    #[test]
+    fn an_unverified_or_uncommitted_host_keeps_its_backup_and_pending_record() {
+        let home = tempfile::tempdir().unwrap();
+        let store = store(home.path());
+        let dir = home.path().join(".leaf-swap-test");
+        let next = dir.join(PROGRAM);
+        let dest = home.path().join(PROGRAM);
+        let backup = dir.join("previous");
+        fs::create_dir(&dir).unwrap();
+        fs::write(&backup, b"saved").unwrap();
+        fs::write(&next, b"valid").unwrap();
+        let mut state = State::default();
+        state.change_profile("reader").unwrap();
+        store.prepare_swap(&mut state, &next, &dest).unwrap();
+        fs::rename(&next, &dest).unwrap();
+        fs::write(&dest, b"wrong").unwrap();
+        assert!(store.lock_with(|| panic!("not published")).is_err());
+        assert_eq!(fs::read(&backup).unwrap(), b"saved");
+        assert!(store.pending().is_file());
+        fs::write(&dest, b"valid").unwrap();
+        fs::create_dir(store.record()).unwrap();
+        assert!(store.lock_with(|| panic!("not committed")).is_err());
+        assert_eq!(fs::read(&backup).unwrap(), b"saved");
+        assert!(store.pending().is_file());
+        fs::remove_dir(store.record()).unwrap();
+        store.resume_install().unwrap();
+        assert_eq!(store.load().unwrap().profile(), "reader");
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn recovery_never_cleans_a_replacement_directory_or_follows_a_redirect() {
+        let home = tempfile::tempdir().unwrap();
+        let store = store(home.path());
+        let dir = home.path().join(".leaf-swap-test");
+        let next = dir.join(PROGRAM);
+        let dest = home.path().join(PROGRAM);
+        fs::create_dir(&dir).unwrap();
+        fs::write(&next, b"host").unwrap();
+        let mut state = State::default();
+        store.prepare_swap(&mut state, &next, &dest).unwrap();
+        fs::rename(&next, &dest).unwrap();
+        fs::rename(&dir, home.path().join("original")).unwrap();
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("previous"), b"not a backup").unwrap();
+        store.resume_install().unwrap();
+        assert_eq!(fs::read(dir.join("previous")).unwrap(), b"not a backup");
+        assert!(!Swap::valid_name(".leaf-swap-test/../../elsewhere"));
     }
 
     #[test]

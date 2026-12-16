@@ -428,7 +428,6 @@ enum Dialog {
         typed: TextBox,
         passage: String,
         context: String,
-        persist: bool,
     },
     Bookmarks {
         selected: usize,
@@ -927,6 +926,7 @@ pub struct App {
     anchor: Option<PendingAnchor>,
     reported_scroll: Option<Scroll>,
     copy: Option<String>,
+    copy_context: Option<String>,
     search: Option<Search>,
     pending_docs: Option<PendingDocs>,
     narrator: Narrator,
@@ -1100,6 +1100,7 @@ impl App {
             },
             reported_scroll: None,
             copy: None,
+            copy_context: None,
             search: None,
             pending_docs: None,
             watch,
@@ -4526,20 +4527,12 @@ impl App {
         self.dialog = Dialog::Ask {
             typed: TextBox::default(),
             context: self.selection_context(&passage),
-            persist: self.translation == translate::Mode::Original,
             passage,
         };
         agent::report_status("blocked", "Question about the selection");
     }
 
-    fn ask_key(
-        &mut self,
-        key: &KeyEvent,
-        mut typed: TextBox,
-        passage: String,
-        context: String,
-        persist: bool,
-    ) {
+    fn ask_key(&mut self, key: &KeyEvent, mut typed: TextBox, passage: String, context: String) {
         let alt = key
             .modifiers
             .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT);
@@ -4554,7 +4547,7 @@ impl App {
             }
             KeyCode::Enter if !alt => {
                 self.dialog = Dialog::None;
-                return self.send_question(&passage, &context, &typed.text(), persist);
+                return self.send_question(&context, &typed.text());
             }
             _ => {
                 typed.key(key);
@@ -4564,25 +4557,16 @@ impl App {
             typed,
             passage,
             context,
-            persist,
         };
     }
 
     /// Sends the selection, the lines around it and the question to the agent.
     fn submit_ask(&mut self, passage: &str, question: &str) {
         let context = self.selection_context(passage);
-        self.send_question(
-            passage,
-            &context,
-            question,
-            self.translation == translate::Mode::Original,
-        );
+        self.send_question(&context, question);
     }
 
-    fn send_question(&mut self, passage: &str, context: &str, question: &str, persist: bool) {
-        if persist {
-            agent::remember(passage, context);
-        }
+    fn send_question(&mut self, context: &str, question: &str) {
         let prompt = agent::with_question(context, question);
         match self.send_ask(&prompt) {
             Ok(found) => {
@@ -4591,6 +4575,7 @@ impl App {
             }
             Err(error) => {
                 self.copy = Some(prompt);
+                self.copy_context = None;
                 self.notice = Some(error.to_string());
                 agent::report_status("error", "Couldn't reach the agent");
             }
@@ -4790,9 +4775,8 @@ impl App {
                 typed,
                 passage,
                 context,
-                persist,
             } => {
-                return self.ask_key(&key, typed, passage, context, persist);
+                return self.ask_key(&key, typed, passage, context);
             }
             Dialog::Bookmarks { selected } => return self.bookmarks_key(&key, selected),
             Dialog::Voices { typed, selected } => return self.voices_key(&key, typed, selected),
@@ -5835,10 +5819,9 @@ impl App {
                             }
                         } else {
                             // Taking over the mouse turns off the terminal's own selection, so copy here.
-                            if self.translation == translate::Mode::Original {
-                                let context = self.selection_context(&text);
-                                agent::remember(&text, &context);
-                            }
+                            self.copy_context = (self.agents_enabled
+                                && self.translation == translate::Mode::Original)
+                                .then(|| self.selection_context(&text));
                             self.notice = Some(match text.chars().count() {
                                 1 => "copied 1 character".to_owned(),
                                 n => format!("copied {n} characters"),
@@ -6349,6 +6332,7 @@ impl App {
                 }
             }
             if let Some(text) = self.copy.take() {
+                agent::remember(&text, self.copy_context.take().as_deref());
                 let encoded = base64::engine::general_purpose::STANDARD.encode(text);
                 let mut out = io::stdout();
                 // A terminal that refuses the clipboard write only loses the copy.
@@ -11527,7 +11511,6 @@ mod tests {
             typed: TextBox::default(),
             passage: "Body text.".into(),
             context: String::new(),
-            persist: false,
         };
         for ch in question.chars() {
             let (code, modifiers) = match ch {

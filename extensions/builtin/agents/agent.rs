@@ -565,65 +565,94 @@ fn context_path() -> PathBuf {
     crate::progress::default_path().with_file_name("ask.json")
 }
 
-/// Remembers the last selection and the document context around it, so a later
-/// `leaf ask` (the command palette) can send that context with the clipboard text.
-pub fn remember(selection: &str, context: &str) {
-    save_context(
-        &context_path(),
-        selection,
-        crate::Feature::Agents.enabled().then_some(context),
-    );
-}
-
-fn save_context(path: &Path, selection: &str, context: Option<&str>) {
-    let selection = selection.trim();
-    if selection.is_empty() {
-        return;
-    }
-    let Some(parent) = path.parent() else {
-        return;
-    };
-    if context.is_some() && std::fs::create_dir_all(parent).is_err() {
-        return;
-    }
-    let Ok(lock) = std::fs::File::options()
+fn context_lock(path: &Path) -> Option<std::fs::File> {
+    let lock = std::fs::File::options()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
         .open(path.with_extension("lock"))
-    else {
-        return;
-    };
-    if lock.lock().is_err() {
-        return;
+        .ok()?;
+    lock.try_lock().ok()?;
+    Some(lock)
+}
+
+pub fn remember(selection: &str, context: Option<&str>) {
+    remember_at(&context_path(), selection, context);
+}
+
+fn remember_at(path: &Path, selection: &str, context: Option<&str>) {
+    let id = save_context(path, selection, context);
+    if publish_copy(path, id.as_deref()).is_err() && id.is_none() {
+        let _ = std::fs::remove_file(path.with_extension("copy"));
     }
+}
+
+fn publish_copy(path: &Path, id: Option<&str>) -> std::io::Result<()> {
+    let mut marker = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    marker.write_all(id.unwrap_or("-").as_bytes())?;
+    marker.persist(path.with_extension("copy"))?;
+    Ok(())
+}
+
+fn save_context(path: &Path, selection: &str, context: Option<&str>) -> Option<String> {
+    let selection = selection.trim();
+    if selection.is_empty() {
+        return None;
+    }
+    if context.is_some() {
+        std::fs::create_dir_all(path.parent()?).ok()?;
+    }
+    let _lock = context_lock(path)?;
     if let Some(context) = context {
+        let nonce = ring::rand::generate::<[u8; 16]>(&ring::rand::SystemRandom::new())
+            .ok()?
+            .expose();
+        let id = crate::upgrade::hex(&nonce);
         let text = serde_json::json!({
+            "copy": id,
             "selection": selection,
             "context": context,
         })
         .to_string();
         if config::atomic_write(path, &text).is_ok() {
-            return;
+            return Some(id);
         }
     }
     if recall_from(path, selection).is_some() {
         let _ = std::fs::remove_file(path);
     }
+    None
 }
 
-/// The context saved for this exact selection, when there is one.
 pub fn recall(selection: &str) -> Option<String> {
-    recall_from(&context_path(), selection)
+    recall_copy(&context_path(), selection)
+}
+
+fn recall_copy(path: &Path, selection: &str) -> Option<String> {
+    let _lock = context_lock(path)?;
+    let saved = matching_context(path, selection)?;
+    let id = std::fs::read_to_string(path.with_extension("copy")).ok()?;
+    if id.len() != 32 || saved.get("copy")?.as_str()? != id {
+        return None;
+    }
+    Some(saved.get("context")?.as_str()?.to_owned())
 }
 
 fn recall_from(path: &Path, selection: &str) -> Option<String> {
+    Some(
+        matching_context(path, selection)?
+            .get("context")?
+            .as_str()?
+            .to_owned(),
+    )
+}
+
+fn matching_context(path: &Path, selection: &str) -> Option<serde_json::Value> {
     let text = std::fs::read_to_string(path).ok()?;
     let saved: serde_json::Value = serde_json::from_str(&text).ok()?;
     let stored = saved.get("selection")?.as_str()?;
-    let context = saved.get("context")?.as_str()?;
-    (stored.trim() == selection.trim()).then(|| context.to_owned())
+    (stored.trim() == selection.trim()).then_some(saved)
 }
 
 /// Tells Rex what leaf is doing, when this process is one of its panes.
@@ -1191,7 +1220,8 @@ mod tests {
     fn a_waiting_cleanup_rechecks_the_selection_after_another_pane_saves() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ask.json");
-        save_context(&path, "first", Some("First document"));
+        remember_at(&path, "first", Some("First document"));
+        let original = std::fs::read(&path).unwrap();
         let lock = std::fs::File::options()
             .read(true)
             .write(true)
@@ -1199,25 +1229,81 @@ mod tests {
             .unwrap();
         lock.lock().unwrap();
         std::thread::scope(|scope| {
-            let (tx, rx) = std::sync::mpsc::channel();
+            let (tx, rx) = std::sync::mpsc::sync_channel(0);
             let path = &path;
             scope.spawn(move || {
-                save_context(path, "first", None);
+                remember_at(path, "first", None);
                 tx.send(()).unwrap();
             });
-            assert!(
-                rx.recv_timeout(std::time::Duration::from_millis(50))
-                    .is_err()
+            let completed = rx.recv_timeout(std::time::Duration::from_secs(2));
+            assert_eq!(std::fs::read(path).unwrap(), original);
+            assert_eq!(
+                recall_from(path, "first").as_deref(),
+                Some("First document")
             );
             config::atomic_write(path, r#"{"selection":"other","context":"Other document"}"#)
                 .unwrap();
             drop(lock);
-            rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+            completed.unwrap();
         });
         assert_eq!(
             recall_from(&path, "other").as_deref(),
             Some("Other document")
         );
+    }
+
+    #[test]
+    fn a_busy_or_unusable_lock_invalidates_recall_without_touching_the_saved_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ask.json");
+        remember_at(&path, "yes", Some("Private first document"));
+        assert_eq!(
+            recall_copy(&path, "yes").as_deref(),
+            Some("Private first document")
+        );
+        let first = std::fs::read(&path).unwrap();
+        let lock = context_lock(&path).unwrap();
+        remember_at(&path, "yes", Some("Second document"));
+        assert_eq!(std::fs::read(&path).unwrap(), first);
+        drop(lock);
+        assert!(recall_copy(&path, "yes").is_none());
+        remember_at(&path, "yes", Some("New document"));
+        let saved = std::fs::read(&path).unwrap();
+        let lock = path.with_extension("lock");
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        remember_at(&path, "yes", Some("Skipped document"));
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        assert!(recall_copy(&path, "yes").is_none());
+        std::fs::remove_dir(&lock).unwrap();
+        assert!(recall_copy(&path, "yes").is_none());
+        remember_at(&path, "yes", Some("Latest document"));
+        assert_eq!(
+            recall_copy(&path, " yes\n").as_deref(),
+            Some("Latest document")
+        );
+    }
+
+    #[test]
+    fn a_copy_must_match_the_saved_generation_as_well_as_the_passage() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ask.json");
+        remember_at(&path, "yes", Some("First document"));
+        let id = std::fs::read_to_string(path.with_extension("copy")).unwrap();
+        remember_at(&path, "yes", Some("Second document"));
+        publish_copy(&path, Some(&id)).unwrap();
+        assert!(recall_copy(&path, "yes").is_none());
+        assert_eq!(
+            recall_from(&path, "yes").as_deref(),
+            Some("Second document")
+        );
+        let marker = path.with_extension("copy");
+        std::fs::remove_file(&marker).unwrap();
+        std::fs::create_dir(&marker).unwrap();
+        remember_at(&path, "yes", Some("No receipt"));
+        assert!(recall_copy(&path, "yes").is_none());
+        std::fs::remove_dir(&marker).unwrap();
+        assert!(recall_copy(&path, "yes").is_none());
     }
 
     #[test]
