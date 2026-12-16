@@ -110,6 +110,8 @@ Register-ArgumentCompleter -Native -CommandName leaf -ScriptBlock {
 
     if ($sub -eq 'open' -and $rest.Count -eq 0 -and 'extensions' -like "$wordToComplete*") {
         & $result 'extensions' 'Find and manage extensions'
+        [System.Management.Automation.CompletionCompleters]::CompleteFilename($wordToComplete)
+        return
     }
 
     if ($sub -eq 'extension') {

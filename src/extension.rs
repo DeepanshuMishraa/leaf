@@ -38,12 +38,14 @@ pub fn command(args: &[String]) -> ExitCode {
 }
 
 pub fn direct(id: &str, args: &[String]) -> Option<ExitCode> {
-    let state = crate::extstore::local().ok()?;
-    let package = direct_package(state, id)?;
-    Some(finish(
-        Store::here().and_then(|store| run_package(&store, state, package, args)),
-        false,
-    ))
+    let store = Store::here().ok()?;
+    run_direct(&store, id, args).map(|result| finish(result, false))
+}
+
+fn run_direct(store: &Store, id: &str, args: &[String]) -> Option<Result<(), String>> {
+    let state = store.load().ok()?;
+    let package = direct_package(&state, id)?;
+    Some(run_package(store, &state, package, args))
 }
 
 fn direct_package<'a>(state: &'a State, id: &str) -> Option<&'a Installed> {
@@ -698,6 +700,36 @@ mod tests {
         }
         state.packages.remove("tea-time");
         assert!(direct_package(&state, "tea-time").is_none());
+    }
+
+    #[test]
+    fn direct_commands_see_a_disable_saved_after_startup() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store {
+            root: home.path().to_owned(),
+            catalog_key: None,
+        };
+        let manifest = Manifest::parse(
+            "id='clock'\nversion='1.0.0'\napi=1\nauthor='Sam'\ndescription='Time'\nexecutable='show'"
+        ).unwrap();
+        store
+            .install(
+                Installed {
+                    manifest,
+                    sha256: extcatalog::digest(b"unused"),
+                    source: None,
+                },
+                b"unused",
+                None,
+            )
+            .unwrap();
+        let startup = store.load().unwrap();
+        assert!(!startup.disabled.contains("clock"));
+        store.edit(|state| state.toggle("clock", false)).unwrap();
+        let why = run_direct(&store, "clock", &[]).unwrap().unwrap_err();
+        assert!(why.contains("leaf extension enable clock"), "{why}");
+        store.remove("clock").unwrap();
+        assert!(run_direct(&store, "clock", &[]).is_none());
     }
 
     #[test]
