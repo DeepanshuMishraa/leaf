@@ -60,10 +60,54 @@ fi
 exec "$leaf" "$@"
 ]]
 
+-- Trust rules for the commands leaf reports with OSC 7577 (Program Resume),
+-- so Rex starts a reader, diff, pull request, Git workspace, whiteboard or
+-- docs page again after it restarts. Each rule trusts one command shape with
+-- nothing after it. Others, such as a diff with options, need your own rule.
+-- `setup({ resume = false })` leaves them out.
+local function trust_resume()
+  if WINDOWS or type(rex.set) ~= "function" or type(rex.match) ~= "table" then return end
+  local match = rex.match
+  local home = os.getenv("HOME")
+  local file = { match.name }
+  if home ~= nil and home ~= "" and type(match.under) == "function" then
+    local ok, under = pcall(match.under, home)
+    if ok then file[#file + 1] = under end
+  end
+  local rules = {
+    ["leaf-home"] = { { "leaf" } },
+    ["leaf-diff"] = { { "leaf", "diff" } },
+    ["leaf-git"] = { { "leaf", "git" } },
+    ["leaf-pr"] = { { "leaf", "pr" }, { "leaf", "pr", match.id } },
+  }
+  -- `leaf docs --here` reports one argument per word of its query. A word
+  -- with characters `match.name` refuses, such as `get()`, needs your own rule.
+  rules["leaf-docs"] = {}
+  for words = 1, 4 do
+    local docs = { "leaf", "docs", "--here" }
+    for _ = 1, words do docs[#docs + 1] = match.name end
+    rules["leaf-docs"][words] = docs
+  end
+  for i, path in ipairs(file) do
+    rules["leaf-file-" .. i] = { { "leaf", path } }
+    rules["leaf-open-" .. i] = { { "leaf", "open", path } }
+    rules["leaf-git-" .. i] = { { "leaf", "git", path } }
+    rules["leaf-board-" .. i] = { { "leaf", "board", path } }
+  end
+  for name, commands in pairs(rules) do
+    for n, command in ipairs(commands) do
+      local key = "resume.trust." .. name .. (n > 1 and ("-" .. n) or "")
+      local ok, err = pcall(rex.set, key, { command = command })
+      if not ok then rex.log("warn", "leaf: couldn't add " .. key .. ": " .. tostring(err)) end
+    end
+  end
+end
+
 function M.setup(opts)
   opts = opts or {}
   local bin = opts.bin or { "leaf" }
   if type(bin) == "string" then bin = { bin } end
+  if opts.resume ~= false then trust_resume() end
   local env = {}
   if opts.path ~= nil or not WINDOWS then env.PATH = opts.path or DEFAULT_PATH end
 

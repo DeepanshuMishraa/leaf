@@ -123,6 +123,29 @@ impl Feature {
         }
     }
 
+    /// Whether `args`, as dispatched to this feature, open something a
+    /// terminal may start again after it restarts (see `resume`). A feature
+    /// resumes by default. It opts out commands an agent waits on, which
+    /// would come back without the agent, and commands that change
+    /// something, which shouldn't run twice.
+    pub fn resumes(self, args: &[String]) -> bool {
+        let command = args.first().map(String::as_str);
+        let sub = args.get(1).map(String::as_str);
+        match self {
+            Review | Plan | Agents => false,
+            Reader | Aloud => !matches!(command, Some("font" | "voice")),
+            Board => !args.iter().any(|arg| arg == "--export"),
+            Git => !matches!(
+                sub,
+                Some("status" | "handoff" | "propose" | "__todo" | "__message")
+            ),
+            Browser => command == Some("browser") && !matches!(sub, Some("setup" | "bar")),
+            Design => !matches!(sub, Some("new" | "check" | "tree" | "comments" | "shot")),
+            Sim => sub == Some("open"),
+            _ => true,
+        }
+    }
+
     pub fn supported(self) -> bool {
         match self {
             Sim => cfg!(target_os = "macos"),
@@ -205,6 +228,42 @@ pub fn file(path: &Path) -> Feature {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn words(line: &str) -> Vec<String> {
+        line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn views_resume_but_agent_commands_and_changes_do_not() {
+        for (feature, line) in [
+            (Reader, "open notes.md"),
+            (Docs, "docs --here rust"),
+            (Diff, "diff --staged"),
+            (Pr, "pr 12"),
+            (Git, "git"),
+            (Board, "board sketch.excalidraw"),
+            (Browser, "browser https://example.org"),
+            (Design, "design page.leaf"),
+            (Sim, "sim open 1234"),
+            (Sqlite, "open data.sqlite"),
+        ] {
+            assert!(feature.resumes(&words(line)), "{line}");
+        }
+        for (feature, line) in [
+            (Review, "review --wait"),
+            (Plan, "plan plan.md"),
+            (Agents, "agent setup"),
+            (Reader, "font select plex"),
+            (Board, "board sketch.excalidraw --export sketch.png"),
+            (Git, "git status"),
+            (Browser, "browser setup"),
+            (Design, "design new page.leaf"),
+            (Design, "design shot page.leaf --canvas -o out.png"),
+            (Sim, "sim tap @e3"),
+        ] {
+            assert!(!feature.resumes(&words(line)), "{line}");
+        }
+    }
 
     #[test]
     fn every_extension_and_command_has_one_owner() {
