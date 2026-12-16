@@ -440,6 +440,10 @@ fn usage() -> String {
             None,
             "extension list | info | install | run | disable | enable | remove | update | rollback | cleanup | check | profile | manage",
         ),
+        (
+            None,
+            "open extensions     find, install and manage extensions",
+        ),
         (None, "version             print the installed version"),
         (
             None,
@@ -460,6 +464,7 @@ fn usage() -> String {
             usage.push_str(command);
         }
     }
+    extension::append_usage(&mut usage);
     let mut section = |text: &str| {
         usage.push_str("\n\n");
         usage.push_str(text);
@@ -722,9 +727,13 @@ pub fn launch(linked: Option<Dispatcher>) -> ExitCode {
         }
         return dispatch(feature, &args);
     }
+    if let Some(result) = extension::direct(command, rest) {
+        return result;
+    }
     match command.as_str() {
         "open" => match rest {
             [] => pick_and_open(None),
+            [name] if name == "extensions" => extension::command(&["manage".into()]),
             [flag] if flag == "--database-url" => match std::env::var("DATABASE_URL") {
                 Ok(url) if pg::recognizes(&url) => dispatch(Postgres, &args),
                 _ => {

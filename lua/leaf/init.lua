@@ -334,7 +334,7 @@ function M.setup(opts)
       if item.kind == "builtin" then
         builtins[item.id] = active
         if active and item.opens_files then opens_files = true end
-      elseif item.kind == "community" and active and item.id:match("^[a-z][a-z0-9-]*$") then
+      elseif item.kind == "community" and active and #item.id <= 64 and item.id:match("^[a-z][a-z0-9-]*$") then
         commands[#commands + 1] = {
           id = item.id,
           title = item.id,
@@ -553,6 +553,30 @@ exit "$status"
       open_pane(ctx, label, argv("extension", "--rex-pane", ...), cwd(ctx))
     end
 
+    local function run_extension(ctx, id)
+      if ctx.server ~= nil then
+        local run = HOST_LEAF .. 'exec "$leaf" extension run "$@"'
+        open_pane(ctx, id or "extension", hold_on_failure({ "sh", "-c", run, "leaf", id }), cwd(ctx))
+      elseif id then
+        open_local_extension(ctx, id, "run", id)
+      else
+        open_local_extension(ctx, "extension", "run")
+      end
+    end
+
+    for _, command in ipairs(commands) do
+      local id = command.id
+      local title = id:gsub("-", " "):gsub("%f[%w]%l", string.upper)
+      action(nil, {
+        name = "leaf_extension_" .. id:gsub("-", "_"),
+        title = "Leaf: " .. title,
+        description = command.subtitle,
+        category = "Leaf",
+        keywords = "leaf extension community " .. id,
+        run = function(ctx) run_extension(ctx, id) end,
+      })
+    end
+
     action(nil, {
       name = "leaf_manage_extensions",
       title = "Leaf: Manage Extensions…",
@@ -576,9 +600,7 @@ exit "$status"
       keywords = "leaf extension community installed run",
       run = function(ctx)
         if ctx.server ~= nil then
-          local choose = HOST_LEAF .. 'exec "$leaf" extension run'
-          open_pane(ctx, "extension", hold_on_failure({ "sh", "-c", choose, "leaf" }), cwd(ctx))
-          return
+          return run_extension(ctx)
         end
         if #commands == 0 then
           error("leaf: no installed community extensions are enabled."
@@ -590,13 +612,11 @@ exit "$status"
           items = commands,
         }
         if reason == "fallback" then
-          open_local_extension(ctx, "extension", "run")
-          return
+          return run_extension(ctx)
         end
         for _, item in ipairs(commands) do
           if item.id == id then
-            open_local_extension(ctx, id, "run", id)
-            return
+            return run_extension(ctx, id)
           end
         end
       end,

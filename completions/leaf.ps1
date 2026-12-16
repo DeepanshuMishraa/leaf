@@ -96,7 +96,20 @@ Register-ArgumentCompleter -Native -CommandName leaf -ScriptBlock {
         foreach ($name in $commands.Keys) {
             if ($name -like "$wordToComplete*") { & $result $name $commands[$name] }
         }
+        try {
+            $items = leaf extension list --installed --json 2>$null | ConvertFrom-Json -ErrorAction Stop
+        } catch { return }
+        foreach ($item in $items) {
+            if ($item.kind -eq 'community' -and $item.installed -and $item.enabled -and
+                $item.id -cmatch '^[a-z][a-z0-9-]{0,63}$' -and $item.id -like "$wordToComplete*") {
+                & $result $item.id 'Community extension'
+            }
+        }
         return
+    }
+
+    if ($sub -eq 'open' -and $rest.Count -eq 0 -and 'extensions' -like "$wordToComplete*") {
+        & $result 'extensions' 'Find and manage extensions'
     }
 
     if ($sub -eq 'extension') {

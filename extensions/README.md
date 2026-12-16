@@ -1,6 +1,6 @@
 # Writing an extension
 
-An extension adds a command to `leaf extension run` and Rex's **Leaf: Run Extension…** picker. It can print a report once or keep updating the view. Write it in any language that can read and write JSON. You don't need Rust, a Leaf fork or a Rex plugin.
+An installed extension adds a command and a Rex action. For example, `hello` adds `leaf hello` and **Leaf: Hello**. It can print a report once or keep updating the view. Write it in any language that can read and write JSON. You don't need Rust, a Leaf fork or a Rex plugin.
 
 The [Clock example](community/clock/) uses Python 3.9+ and the system time zone database. Check the interpreter it will use with `env PATH=/usr/bin:/bin python3 --version`. Clock isn't part of a default install. The [built-in extensions](builtin/) are different: they ship with Leaf, can open files and can use native views.
 
@@ -40,11 +40,13 @@ On Linux or macOS:
 chmod +x hello/hello.py
 leaf extension check ./hello
 leaf extension install ./hello
-leaf extension run hello
-leaf extension run hello Ada
+leaf hello
+leaf hello Ada
 ```
 
 `check` validates the manifest and executable and prints the checksum and example settings. `install` copies the executable, not the entire folder. Neither runs it. Run `install ./hello` again to try a change. `leaf extension rollback hello` swaps the current and previous copies. `leaf extension remove hello` removes the managed copies, not your source or settings.
+
+`leaf hello` and `leaf extension run hello` pass the same arguments and settings. `leaf open hello` reads a file instead. `leaf open extensions` opens the manager. Disabling a command hides it from help, Rex and the run picker. Enabling it brings it back.
 
 In the file printed by `leaf config path`:
 
@@ -57,7 +59,7 @@ name = "Ada"
 
 ## API 1
 
-Leaf starts the installed executable directly in its own directory. It writes one UTF-8 JSON line to stdin, then closes stdin. There are no command-line arguments. For example, `leaf extension run hello Ada Lovelace` with default settings sends:
+Leaf starts the installed executable directly in its own directory. It writes one UTF-8 JSON line to stdin, then closes stdin. There are no command-line arguments. For example, `leaf hello Ada Lovelace` with default settings sends:
 
 ```json
 {"api":1,"args":["Ada","Lovelace"],"settings":{"name":"world"}}
@@ -155,7 +157,7 @@ Run `cargo test --locked`, `cargo check --locked --no-default-features --feature
 
 ## Catalog setup for maintainers
 
-1. Create a branch named `extension-catalog` without an `index.json` file. Limit writes to the publisher and protect `main` and the publishing workflow with review.
+1. Protect `main` and the publishing workflow with review. Limit writes to `extension-catalog` to the publisher. The workflow creates the branch on first publication.
 2. Create an Ed25519 signing key outside this checkout. Set `LEAF_EXTENSION_PUBLIC_KEY` as a repository variable containing standard base64 of the **raw 32 public bytes**, not a PEM or DER file. Set `LEAF_EXTENSION_SIGNING_KEY` as an environment secret containing the unencrypted private PEM in the `extension-catalog` GitHub environment. Restrict that environment to `main`. Do not put the private key in a build, PR or log.
 3. Run **Extension catalog** on `main` or merge a listing PR. It signs the exact JSON payload with Ed25519 and writes `index.json` to `extension-catalog`. The workflow run number is the revision. Subsequent listing changes don't need a Leaf release.
 4. Build and release Leaf with the public variable set. `leaf extension list` verifies the signature and caches the index. `leaf extension list --offline` shows the cached revision and age. A bad signature or older revision doesn't replace a verified listing. Builds without a key cannot use catalog downloads. Local installs still work. Source builds need the same public value **at compile time** to read the public catalog.

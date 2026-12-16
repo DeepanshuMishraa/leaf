@@ -8,6 +8,7 @@ complete -c leaf -f
 complete -c leaf -n __fish_use_subcommand -a open -d 'Read a PDF, office file, markdown file, HTML page, text file or web page'
 # Any text file opens too, so every file is offered.
 complete -c leaf -n '__leaf_command open' -F
+complete -c leaf -n '__leaf_command open; and test (count (commandline -opc)) = 2' -a extensions -d 'Find and manage extensions'
 complete -c leaf -n '__leaf_command open' -l database-url -d 'Open the PostgreSQL URL in DATABASE_URL'
 complete -c leaf -n '__leaf_command open' -l model -d 'Open a local file as a 3D model on macOS or Linux'
 complete -c leaf -n '__leaf_command open' -l type -x -a 'md rst html txt' -d 'Read the file in this format, whatever its name'
@@ -93,13 +94,16 @@ function __leaf_extension_ids
     command -q leaf; or return
     command -q jq; or return
     set -l words (commandline -opc)
+    set -l action run
+    test "$words[2]" = extension; and set action $words[3]
     set -l scope --installed
-    contains -- $words[3] install info; and set scope --offline
-    command leaf extension list $scope --json 2>/dev/null | jq -r --arg action "$words[3]" '
+    contains -- $action install info; and set scope --offline
+    command leaf extension list $scope --json 2>/dev/null | jq -r --arg action "$action" '
         .[] | select($action != "install" or .kind != "builtin" or .status == "available")
             | select($action != "run" or (.installed and .enabled and .kind == "community"))
             | .id | select(test("^[a-z0-9][-a-z0-9_.]*$"))' 2>/dev/null
 end
+complete -c leaf -n __fish_use_subcommand -a '(__leaf_extension_ids)' -d 'Community extension'
 complete -c leaf -n __fish_use_subcommand -a extension -d 'Manage built-in and community extensions'
 complete -c leaf -n __leaf_extension -a 'list info install run disable enable remove update rollback cleanup profile check manage'
 complete -c leaf -n '__leaf_extension list; and not __fish_seen_argument -l repair' -l installed -d 'Only installed extensions'

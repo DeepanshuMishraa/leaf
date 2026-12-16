@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Installing a community extension adds a command and a Rex action, such as `leaf clock` and **Leaf: Clock**. Use `leaf open clock` for a file with the same name. `leaf open extensions` opens the manager (#188).
 - `leaf extension manage` lets you search, disable and enable built-in tools. New installs include all supported tools by default. Set `LEAF_PROFILE=reader` for just the reader or `LEAF_PROFILE=custom` to start empty. You can remove separate tools without deleting your settings or documents (#187).
 - Install community commands from a folder or the signed catalog. Run `leaf extension run clock` to open the Clock example after installing it. Settings go in `[extensions.clock]` in `config.toml`. In Rex, **Leaf: Manage Extensions…** and **Leaf: Run Extension…** use the session host (#187).
 - Use `leaf extension list --repair` to replace a damaged catalog with a verified download. If Leaf saves an install or removal but can't delete an old program, `leaf extension cleanup` retries the deletion (#187).

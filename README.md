@@ -58,7 +58,7 @@ curl -fsSL https://leaf.dipxsy.app | LEAF_PROFILE=custom sh
 In PowerShell set `$env:LEAF_PROFILE = "reader"` or `"custom"` before running the installer. Unset it with `Remove-Item Env:LEAF_PROFILE` afterwards. Run the installer as the person who uses Leaf, not with `sudo`. The extensions live in that user's data folder.
 
 ```sh
-leaf extension manage             # search by name, author or status
+leaf open extensions              # search by name, author or status
 leaf extension list --installed   # local only, including disabled extensions
 leaf extension info board         # what it does and how to open it
 leaf extension disable board
@@ -67,7 +67,7 @@ leaf extension remove models      # remove the 3D viewer, not your files
 leaf extension install models     # get it for this version of Leaf
 ```
 
-In the manager, type to filter, use the arrows to move, `enter` to see actions and `esc` to go back. `ctrl+r` refreshes the catalog. Disabling an extension hides its commands and blocks new launches. It doesn't close an open view. Upgrades keep disabled and removed extensions that way. Some features share a program. For example, `docs`, `web`, `pictures`, `aloud` and `translate` can each use the reader program without enabling the others. Removing the last of them and `reader` removes that program.
+`leaf open extensions` and `leaf extension manage` open the same manager. Type to filter, use the arrows to move, `enter` to see actions and `esc` to go back. `ctrl+r` refreshes the catalog. Disabling an extension hides its commands and blocks new launches. It doesn't close an open view. Upgrades keep disabled and removed extensions that way. Some features share a program. For example, `docs`, `web`, `pictures`, `aloud` and `translate` can each use the reader program without enabling the others. Removing the last of them and `reader` removes that program.
 
 `leaf extension profile` prints the install type. `leaf extension profile reader`, `standard` or `custom` applies that preset to the installed built-ins. It doesn't download missing tools or remove files. For a modular install it also selects the archive used by `leaf upgrade`. Use `leaf extension install <id>` for an individual addition.
 
@@ -79,15 +79,17 @@ Cargo, Homebrew, Nix, the portable archive and upgrades from older releases keep
 
 If Leaf reports a damaged catalog cache, run `leaf extension list --repair`. It downloads and verifies the catalog before replacing the unreadable copy. It still rejects an older revision or a changed release when the cached signature is valid. Repair doesn't install or update any program.
 
-You can try Clock from this checkout without a catalog on macOS or Linux. It needs time zone data and Python 3.9 or later at `/usr/bin/python3` or `/bin/python3`. Leaf doesn't search your shell's `PATH`.
+Installing Clock adds `leaf clock` to `leaf --help` and **Leaf: Clock** to the Rex palette. Try it from this checkout without a catalog on macOS or Linux. It needs time zone data and Python 3.9 or later at `/usr/bin/python3` or `/bin/python3`. Leaf doesn't search your shell's `PATH`.
 
 ```sh
 leaf extension check ./extensions/community/clock
 leaf extension install ./extensions/community/clock
-leaf extension run clock --timezone Asia/Kolkata
+leaf clock --timezone Asia/Kolkata
 ```
 
-`leaf extension run` opens a picker. `q` closes the view. `leaf clock` still opens a file named `clock`. `leaf extension update clock` checks for a listed release. For a local install, install the folder again instead. `leaf extension rollback clock` switches to the previous verified copy; `leaf extension remove clock` removes both copies and keeps your settings.
+`leaf extension run` opens a picker. `leaf extension run clock` still works. `q` closes the view. An installed command takes precedence over a file with the same name. Use `leaf open clock` or `leaf ./clock` for the file. Use `leaf open ./extensions` for a path named `extensions`.
+
+`leaf extension update clock` checks for a listed release. For a local install, install the folder again instead. `leaf extension rollback clock` switches to the previous verified copy; `leaf extension remove clock` removes both copies and keeps your settings.
 
 If Leaf saves an install or removal but can't delete an old program, close any panes still using it and run `leaf extension cleanup`. This retries only pending deletions. It keeps the active and rollback copies.
 
@@ -495,7 +497,7 @@ leaf rex install
 
 Adds Leaf to Rex's command palette (`cmd+shift+p`, or `ctrl+shift+p` on Windows): open documents, look up documentation with **Leaf: Open Docs…**, review diffs, browse PRs, pick an agent and control reading aloud. Remote sessions work too. On Windows the plugin goes in `%AppData%\rex`, beside Rex's `init.lua`.
 
-**Leaf: Manage Extensions…** opens the manager in a pane. **Leaf: Run Extension…** lets you pick an enabled community command. In a remote session both use Leaf, the installed programs and the configuration on the host. Install Leaf there first. These two actions never install Leaf or transfer a program from your computer.
+**Leaf: Manage Extensions…** opens the manager in a pane. Each enabled community command on the client gets its own action, such as **Leaf: Clock**. Disable or remove it to hide the action. **Leaf: Run Extension…** lists enabled community commands on the session host. In a remote session a direct action runs that ID on the host, using its installed program and configuration. Use the picker for commands installed only on the host. These actions never install Leaf or transfer a program from your computer.
 
 **In a session on a remote host,** **Open Browser** and **Open Simulator…** run on the host and show in your pane, since the terminal draws them. The simulator's host must be a Mac. Run `leaf sim install` for 3D phone models or use flat mode. **Open Simulator…** there lists no devices in the palette: leaf asks in the pane, by number, when the host has more than one simulator. Run `leaf sim open` on the host to do the same by hand. A client that isn't a Mac still offers **Open Simulator…** for such sessions. On a Windows client, **Ask Agent About Selection** is `shift+ctrl+a`; `ask_key` in `setup` changes it.
 
