@@ -112,24 +112,47 @@ pub(crate) fn pass_to(command: &mut Command) {
     }
 }
 
+/// Reports `leaf <args>`. A command that can't be reported, such as one with
+/// a secret in it, clears a live report instead, so the terminal doesn't
+/// resume the earlier, less specific command in its place.
 fn report(owner: u32, args: &[String]) {
-    if !interactive() || args.iter().any(|arg| secret(arg)) {
+    if !interactive() {
         return;
     }
-    let Some(program) = crate::executable()
+    let program = crate::executable()
         .ok()
-        .and_then(|exe| program(&exe, std::env::var_os("PATH").as_deref()))
-    else {
+        .and_then(|exe| program(&exe, std::env::var_os("PATH").as_deref()));
+    let Some(program) = program.filter(|_| !args.iter().any(|arg| secret(arg))) else {
+        if LIVE
+            .compare_exchange(owner, 0, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            send(owner, &Report::Clear);
+        }
         return;
     };
-    let argv: Vec<String> = std::iter::once(program)
-        .chain(args.iter().cloned())
-        .collect();
     let cwd = std::env::current_dir().ok();
+    let argv: Vec<String> = std::iter::once(program)
+        .chain(args.iter().map(|arg| absolute(arg, cwd.as_deref())))
+        .collect();
     let cwd = cwd.as_deref().and_then(Path::to_str);
     if send(owner, &Report::Command { argv: &argv, cwd }) {
         LIVE.store(owner, Ordering::SeqCst);
     }
+}
+
+/// Spells a `./` or `../` path that exists from the root, so the terminal's
+/// trust rules, which take bare names and absolute paths, can match it.
+/// Anything else, including `./name` that doesn't exist, stays as typed.
+fn absolute(arg: &str, cwd: Option<&Path>) -> String {
+    let relative = ["./", "../"].iter().any(|prefix| arg.starts_with(prefix));
+    let Some(cwd) = cwd.filter(|_| relative) else {
+        return arg.to_owned();
+    };
+    std::fs::canonicalize(cwd.join(arg))
+        .ok()
+        .and_then(|path| path.to_str().map(str::to_owned))
+        .unwrap_or_else(|| arg.to_owned())
 }
 
 fn interactive() -> bool {
@@ -348,6 +371,22 @@ mod tests {
         let path = std::env::join_paths([&bin, &other]).unwrap();
         assert_eq!(program(&exe, Some(&path)).as_deref(), Some("leaf"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dot_relative_paths_that_exist_are_reported_from_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let docs = root.join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::write(root.join("README.md"), "# leaf").unwrap();
+        let readme = root.join("README.md").to_str().unwrap().to_owned();
+        assert_eq!(absolute("./README.md", Some(&root)), readme);
+        assert_eq!(absolute("../README.md", Some(&docs)), readme);
+        assert_eq!(absolute("README.md", Some(&root)), "README.md");
+        assert_eq!(absolute("./missing.md", Some(&root)), "./missing.md");
+        assert_eq!(absolute("./README.md", None), "./README.md");
+        assert_eq!(absolute("--type", Some(&root)), "--type");
     }
 
     #[test]

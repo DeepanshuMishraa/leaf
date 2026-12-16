@@ -122,30 +122,33 @@ impl Installed {
         let start = content.find(BEGIN)?;
         let end = start + content[start..].find(END)?;
         let block = &content[start..end];
-        let quoted = |after: &str| -> Option<PathBuf> {
+        // The path and what follows its closing quote.
+        let quoted = |after: &str| -> Option<(PathBuf, &str)> {
             let rest = &block[block.find(after)? + after.len()..];
             let rest = rest.strip_prefix('"')?;
             let mut out = String::new();
-            let mut chars = rest.chars();
-            while let Some(c) = chars.next() {
+            let mut chars = rest.char_indices();
+            while let Some((i, c)) = chars.next() {
                 match c {
-                    '"' => return Some(PathBuf::from(out)),
-                    '\\' => out.push(chars.next()?),
+                    '"' => return Some((PathBuf::from(out), &rest[i + 1..])),
+                    '\\' => out.push(chars.next()?.1),
                     c => out.push(c),
                 }
             }
             None
         };
+        let (bin, options) = quoted("bin = { ")?;
+        let options = options.lines().next().unwrap_or_default();
         Some(Installed {
-            plugin: quoted("dofile(")?,
-            bin: quoted("bin = { ")?,
+            plugin: quoted("dofile(")?.0,
+            bin,
             open: block
                 .lines()
                 .find_map(|line| line.strip_prefix(OPEN))
                 .unwrap_or("idle")
                 .trim()
                 .to_owned(),
-            resume: !block.contains("resume = false"),
+            resume: !options.contains("resume = false"),
         })
     }
 }
@@ -580,6 +583,12 @@ mod tests {
             edited
         );
         assert!(Installed::read(&block).unwrap().resume);
+        let odd = loader(
+            Path::new("/opt/resume = false/init.lua"),
+            Path::new("/opt/resume = false/leaf"),
+            true,
+        );
+        assert!(Installed::read(&odd).unwrap().resume);
     }
 
     #[test]

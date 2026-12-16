@@ -80,7 +80,8 @@ local function trust_resume()
     ["leaf-git"] = { { "leaf", "git" } },
     ["leaf-pr"] = { { "leaf", "pr" }, { "leaf", "pr", match.id } },
   }
-  -- `leaf docs --here` reports one argument per word of its query.
+  -- `leaf docs --here` reports one argument per word of its query. A word
+  -- with characters `match.name` refuses, such as `get()`, needs your own rule.
   rules["leaf-docs"] = {}
   for words = 1, 4 do
     local docs = { "leaf", "docs", "--here" }
