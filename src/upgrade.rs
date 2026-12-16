@@ -116,7 +116,7 @@ pub enum UpgradeFailed {
         "Couldn't unpack the downloaded archive ({0}). Nothing was changed; run leaf upgrade again."
     )]
     Unpack(String),
-    #[error("Couldn't prepare the extensions ({0}). The current leaf is unchanged.")]
+    #[error("Couldn't install the extensions ({0}).")]
     Extensions(String),
     #[error(
         "The downloaded leaf {version} didn't run here ({cause}), so it wasn't installed. The current leaf is unchanged."
@@ -429,6 +429,7 @@ fn install_profile(
             .arg(&extensions)
             .arg(profile)
             .arg("--upgrade")
+            .arg(exe)
             .stdin(Stdio::null())
             .output()
             .map_err(|e| UpgradeFailed::Extensions(e.to_string()))?;
@@ -437,6 +438,10 @@ fn install_profile(
                 String::from_utf8_lossy(&output.stderr).trim().to_owned(),
             ));
         }
+        if !output.stderr.is_empty() {
+            eprint!("{}", String::from_utf8_lossy(&output.stderr));
+        }
+        return Ok(());
     }
     std::fs::rename(&staged, exe).map_err(|e| replace(e.to_string()))
 }
@@ -491,7 +496,14 @@ mod tests {
         std::fs::write(&old, "old host").unwrap();
         let src = dir.path().join("src");
         std::fs::create_dir_all(src.join("extensions")).unwrap();
-        std::fs::write(src.join("leaf"),"#!/bin/sh\nif [ \"$1\" = version ]; then echo leaf 9.9.9; exit; fi\n[ \"$1 $2 $4\" = 'extension provision reader' ] && [ -f \"$3/reader\" ]\n").unwrap();
+        std::fs::write(
+            src.join("leaf"),
+            r#"#!/bin/sh
+if [ "$1" = version ]; then echo leaf 9.9.9; exit; fi
+[ "$1 $2 $4 $5" = 'extension provision reader --upgrade' ] && [ -f "$3/reader" ] && cp "$0" "$6"
+"#,
+        )
+        .unwrap();
         let archive = || {
             let out = Command::new("tar")
                 .args(["-czf", "-", "-C"])

@@ -29,6 +29,8 @@ cargo test
 
 CI builds the portable binary, checks the modular commands and tests the extension modules on pull requests. The full `cargo test --locked` runs at release time. Run it yourself. For extension changes also run `cargo check --locked --no-default-features --features packages --bins` and `luac -p lua/leaf/init.lua`.
 
+For Models changes on Linux or macOS, also run `cargo check --locked --no-default-features --features packages,models --bin leaf-models`. The minimal build skips this provider.
+
 Swift and Objective-C:
 
 - `build.rs` compiles the helpers with `xcrun swiftc`. Locally, a failed compile is only a cargo warning ("…failed to compile; it will be unavailable in this build"), and leaf then ships without that pane. In CI it fails the build. After editing a `.swift` file, look for that warning, or typecheck directly:

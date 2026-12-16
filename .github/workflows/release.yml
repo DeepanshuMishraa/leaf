@@ -101,6 +101,10 @@ jobs:
       - name: Check extension entry points
         run: cargo check --locked --no-default-features --features packages --bins
 
+      - name: Check the standalone Models provider
+        if: runner.os == 'Linux'
+        run: cargo check --locked --no-default-features --features packages,models --bin leaf-models
+
       - name: Check extension modules and Rex palette
         if: runner.os == 'Linux'
         run: |

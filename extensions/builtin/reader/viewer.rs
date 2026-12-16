@@ -5582,14 +5582,9 @@ impl App {
         };
         while let Some(location) = from.pop_back() {
             let path = &location.path;
-            let loaded = if path.is_file() {
-                crate::load_file(path)
-            } else {
-                Err(format!("there's no file at {}", path.display()))
-            };
-            let doc = match loaded {
-                Ok(doc) => doc,
-                Err(why)
+            let doc = match path.is_file().then(|| crate::load_file(path)) {
+                Some(Ok(doc)) => doc,
+                Some(Err(why))
                     if crate::OFFICE_LOADER.get().is_none()
                         && crate::builtin::file(path) == crate::Feature::Office =>
                 {
@@ -5597,7 +5592,7 @@ impl App {
                     from.push_back(location);
                     return;
                 }
-                Err(_) => {
+                _ => {
                     self.notice = Some("skipped unavailable file in history".into());
                     continue;
                 }
@@ -7367,6 +7362,25 @@ mod tests {
         assert_eq!(s.app.reading_location(), Some(picture));
         assert_eq!(s.app.laid(0).figures[0].cols, zoomed);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn forward_skips_a_deleted_office_file_and_continues_to_the_next_document() {
+        let (mut s, dir, _) = linked_note("history-missing-office", "[Plan](plan.md)");
+        std::fs::write(dir.join("plan.md"), "# Plan").unwrap();
+        click_text(&mut s, "Plan");
+        s.open_next(ViewerOptions::default());
+        s.press(KeyCode::Char('H'));
+        s.open_next(ViewerOptions::default());
+        let mut deleted = s.app.reading_location().unwrap();
+        deleted.path = dir.join("deleted.docx");
+        s.history.forward.push_back(deleted);
+        s.press(KeyCode::Char('L'));
+        let frame = s.open_next(ViewerOptions::default());
+        assert!(frame.contains("skipped unavailable file in history"));
+        assert_eq!(s.app.doc.title, "plan");
+        assert!(s.history.forward.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

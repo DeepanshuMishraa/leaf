@@ -103,6 +103,7 @@ impl Feature {
     pub fn open_example(self) -> Option<&'static str> {
         Some(match self {
             Reader => "book.pdf",
+            Docs => "docs:https://example.org/manual",
             Web => "https://example.org/article",
             Pictures => "picture.png",
             Office => "report.docx",
@@ -216,6 +217,17 @@ mod tests {
             }
         }
         assert!(!reserved("clock"));
+    }
+
+    #[test]
+    fn docs_is_a_picker_target_even_without_other_viewers() {
+        let mut state = extstore::State::default();
+        state.change_profile("custom").unwrap();
+        assert!(!crate::picker::available(&state));
+        state.toggle("docs", true).unwrap();
+        assert!(crate::picker::available(&state));
+        assert!(!state.enabled(Reader));
+        assert_eq!(target(Docs.open_example().unwrap()), Docs);
     }
 
     #[test]

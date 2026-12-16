@@ -580,16 +580,31 @@ fn save_context(path: &Path, selection: &str, context: Option<&str>) {
     if selection.is_empty() {
         return;
     }
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if context.is_some() && std::fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    let Ok(lock) = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path.with_extension("lock"))
+    else {
+        return;
+    };
+    if lock.lock().is_err() {
+        return;
+    }
     if let Some(context) = context {
         let text = serde_json::json!({
             "selection": selection,
             "context": context,
         })
         .to_string();
-        if let Some(parent) = path.parent()
-            && std::fs::create_dir_all(parent).is_ok()
-            && config::atomic_write(path, &text).is_ok()
-        {
+        if config::atomic_write(path, &text).is_ok() {
             return;
         }
     }
@@ -1170,6 +1185,39 @@ mod tests {
         );
         assert_eq!(session_from(env(&[("REX_BLOCK", "")])), None);
         assert_eq!(session_from(env(&[])), None);
+    }
+
+    #[test]
+    fn a_waiting_cleanup_rechecks_the_selection_after_another_pane_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ask.json");
+        save_context(&path, "first", Some("First document"));
+        let lock = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(path.with_extension("lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        std::thread::scope(|scope| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let path = &path;
+            scope.spawn(move || {
+                save_context(path, "first", None);
+                tx.send(()).unwrap();
+            });
+            assert!(
+                rx.recv_timeout(std::time::Duration::from_millis(50))
+                    .is_err()
+            );
+            config::atomic_write(path, r#"{"selection":"other","context":"Other document"}"#)
+                .unwrap();
+            drop(lock);
+            rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        });
+        assert_eq!(
+            recall_from(&path, "other").as_deref(),
+            Some("Other document")
+        );
     }
 
     #[test]

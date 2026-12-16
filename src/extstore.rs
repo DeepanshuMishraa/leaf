@@ -228,8 +228,18 @@ pub struct State {
     pub previous: BTreeMap<String, Installed>,
     added: BTreeSet<String>,
     releases: BTreeMap<String, BTreeMap<String, Native>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host: Option<Host>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     retired: BTreeSet<Retired>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Host {
+    release: String,
+    path: PathBuf,
+    sha256: String,
 }
 
 impl State {
@@ -247,6 +257,19 @@ impl State {
 
     fn native(&self, provider: &str) -> Option<&Native> {
         self.releases.get(RELEASE_KEY)?.get(provider)
+    }
+
+    fn check_host(&self, id: &str) -> Result<(), String> {
+        if self
+            .host
+            .as_ref()
+            .is_some_and(|host| host.release != RELEASE_KEY)
+        {
+            return Err(format!(
+                "Leaf was replaced. Nothing changed. Run `leaf extension install {id}` again with the installed host."
+            ));
+        }
+        Ok(())
     }
 
     fn check_update(&self, expected: &Installed) -> Result<(), String> {
@@ -339,6 +362,9 @@ impl State {
             .values()
             .flatten()
             .any(|(id, record)| !valid_digest(&record.sha256) || !valid_id(id))
+            || self.host.as_ref().is_some_and(|host| {
+                !host.path.is_absolute() || !valid_digest(&host.sha256) || host.release.is_empty()
+            })
             || self.retired.iter().any(|file| !file.valid())
             || self
                 .disabled
@@ -503,6 +529,7 @@ impl Store {
             .open(self.root.join("lock"))
             .map_err(fail)?;
         lock.lock().map_err(fail)?;
+        self.recover_swap()?;
         Ok(lock)
     }
 
@@ -510,8 +537,63 @@ impl Store {
         self.root.join("state.json")
     }
 
+    fn pending(&self) -> PathBuf {
+        self.root.join("pending.json")
+    }
+
+    pub fn resume_install(&self) -> Result<(), String> {
+        match self.pending().symlink_metadata() {
+            Ok(_) => drop(self.lock()?),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) => {}
+            Err(e) => return Err(format!("couldn't check for an interrupted install ({e}).")),
+        }
+        Ok(())
+    }
+
+    fn recover_swap(&self) -> Result<(), String> {
+        let pending = self.pending();
+        let Some(next) = self.read_record(&pending)? else {
+            return Ok(());
+        };
+        let host = next
+            .host
+            .ok_or("the pending installation has no host. Run the Leaf installer again.")?;
+        let published = match host.path.symlink_metadata() {
+            Ok(info) if info.is_file() && (1..=MAX_NATIVE).contains(&info.len()) => {
+                digest(&read(&host.path, MAX_NATIVE)?) == host.sha256
+            }
+            Ok(_) => false,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => {
+                return Err(format!(
+                    "couldn't inspect {} ({e}). Retry the installation.",
+                    host.path.display()
+                ));
+            }
+        };
+        if published {
+            self.commit_swap()
+        } else {
+            fs::remove_file(&pending)
+                .map_err(|e| format!("couldn't clear {} ({e}).", pending.display()))
+        }
+    }
+
+    fn commit_swap(&self) -> Result<(), String> {
+        fs::rename(self.pending(), self.record())
+            .map_err(|e| format!("couldn't save {} ({e}).", self.record().display()))
+    }
+
     pub fn load(&self) -> Result<State, String> {
-        let path = self.record();
+        self.resume_install()?;
+        Ok(self.read_record(&self.record())?.unwrap_or_default())
+    }
+
+    fn read_record(&self, path: &Path) -> Result<Option<State>, String> {
         match path.symlink_metadata() {
             Err(e)
                 if matches!(
@@ -519,19 +601,19 @@ impl Store {
                     io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
                 ) =>
             {
-                return Ok(State::default());
+                return Ok(None);
             }
             Err(e) => return Err(format!("couldn't inspect {} ({e}).", path.display())),
             Ok(_) => {}
         }
-        let state: State = serde_json::from_slice(&read(&path, MAX_STATE)?).map_err(|e| {
+        let state: State = serde_json::from_slice(&read(path, MAX_STATE)?).map_err(|e| {
             format!(
                 "couldn't read {} ({e}). Restore the last valid file.",
                 path.display()
             )
         })?;
         state.validate()?;
-        Ok(state)
+        Ok(Some(state))
     }
 
     fn prepare_record(&self, state: &State) -> Result<NamedTempFile, String> {
@@ -717,6 +799,48 @@ impl Store {
         }
     }
 
+    fn remove_community(
+        &self,
+        id: &str,
+        sha256: &str,
+        executable: &str,
+        keep: [Option<&Installed>; 2],
+    ) -> Result<(), String> {
+        let dir = self.root.join("community").join(id);
+        let folder = dir.join(sha256);
+        let retired = folder.join(executable);
+        for package in keep.into_iter().flatten() {
+            if package.sha256 != sha256 {
+                continue;
+            }
+            let name = &package.manifest.executable;
+            if name == executable {
+                return Ok(());
+            }
+            if name.eq_ignore_ascii_case(executable) {
+                self.check_folder(&folder)?;
+                let active = folder.join(name);
+                let same = || -> io::Result<bool> {
+                    if !retired.symlink_metadata()?.is_file()
+                        || !active.symlink_metadata()?.is_file()
+                    {
+                        return Ok(false);
+                    }
+                    same_file::is_same_file(&retired, &active)
+                };
+                match same() {
+                    Ok(true) => return Ok(()),
+                    Ok(false) => {}
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        return Err(format!("couldn't compare installed files for {id} ({e})."));
+                    }
+                }
+            }
+        }
+        self.remove_program(&dir, sha256, executable)
+    }
+
     fn collect(&self, state: &mut State) -> Result<(), String> {
         let before = state.retired.len();
         let mut error = None;
@@ -726,19 +850,12 @@ impl Store {
                     id,
                     sha256,
                     executable,
-                } => {
-                    if [state.packages.get(id), state.previous.get(id)]
-                        .into_iter()
-                        .flatten()
-                        .any(|p| {
-                            &p.sha256 == sha256
-                                && p.manifest.executable.eq_ignore_ascii_case(executable)
-                        })
-                    {
-                        return false;
-                    }
-                    self.remove_program(&self.root.join("community").join(id), sha256, executable)
-                }
+                } => self.remove_community(
+                    id,
+                    sha256,
+                    executable,
+                    [state.packages.get(id), state.previous.get(id)],
+                ),
                 Retired::Native {
                     release,
                     provider,
@@ -850,14 +967,15 @@ impl Store {
         }
         let (upgrade, destination) = match options {
             [] => (false, None),
-            [flag] if flag == "--upgrade" => (true, None),
             [flag, path] if matches!(flag.as_str(), "--install" | "--upgrade") => {
                 let dest = Path::new(path);
                 let stage = host.parent().ok_or("missing installer directory")?;
                 if !dest.is_absolute()
-                    || !stage
-                        .file_name()
-                        .is_some_and(|name| name.to_string_lossy().starts_with(".leaf-install"))
+                    || !stage.file_name().is_some_and(|name| {
+                        let name = name.to_string_lossy();
+                        name.starts_with(".leaf-install")
+                            || (flag == "--upgrade" && name.starts_with(".leaf-upgrade-"))
+                    })
                     || dest.parent().and_then(|p| p.canonicalize().ok()).as_deref()
                         != stage.parent()
                 {
@@ -876,8 +994,24 @@ impl Store {
         })
     }
 
-    fn replace_host(&self, state: &State, host: &Path, dest: &Path) -> Result<(), String> {
-        let record = self.prepare_record(state)?;
+    fn prepare_swap(&self, state: &mut State, next: &Path, dest: &Path) -> Result<(), String> {
+        state.host = Some(Host {
+            release: RELEASE_KEY.into(),
+            path: dest.into(),
+            sha256: digest(&read(next, MAX_NATIVE)?),
+        });
+        self.prepare_record(state)?
+            .persist(self.pending())
+            .map(drop)
+            .map_err(|e| {
+                format!(
+                    "couldn't stage the installation ({}). Nothing changed.",
+                    e.error
+                )
+            })
+    }
+
+    fn replace_host(&self, state: &mut State, host: &Path, dest: &Path) -> Result<(), String> {
         let fail = |e: io::Error| {
             format!(
                 "couldn't replace {} ({e}). The active profile is unchanged.",
@@ -890,6 +1024,19 @@ impl Store {
             .map_err(fail)?;
         let previous = swap.path().join("previous");
         let existed = match dest.symlink_metadata() {
+            Ok(meta) if meta.is_symlink() && dest.is_file() => {
+                let target = fs::read_link(dest).map_err(fail)?;
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(target, &previous).map_err(fail)?;
+                #[cfg(windows)]
+                if let Err(error) = std::os::windows::fs::symlink_file(&target, &previous) {
+                    fs::hard_link(dest, &previous).map_err(fail)?;
+                    if fs::read_link(&previous).ok().as_ref() != Some(&target) {
+                        return Err(fail(error));
+                    }
+                }
+                true
+            }
             Ok(meta) if meta.is_file() => {
                 fs::hard_link(dest, &previous)
                     .or_else(|_| fs::copy(dest, &previous).map(drop))
@@ -907,8 +1054,18 @@ impl Store {
         };
         let next = swap.path().join(PROGRAM);
         fs::copy(host, &next).map_err(fail)?;
-        fs::rename(&next, dest).map_err(fail)?;
-        if let Err(error) = self.commit_record(record) {
+        File::options()
+            .read(true)
+            .write(cfg!(windows))
+            .open(&next)
+            .and_then(|file| file.sync_all())
+            .map_err(fail)?;
+        self.prepare_swap(state, &next, dest)?;
+        if let Err(why) = fs::rename(&next, dest) {
+            fs::remove_file(self.pending()).map_err(fail)?;
+            return Err(fail(why));
+        }
+        if let Err(error) = self.commit_swap() {
             let restore = if existed {
                 fs::rename(&previous, dest)
             } else {
@@ -922,6 +1079,7 @@ impl Store {
                     backup.display()
                 ));
             }
+            fs::remove_file(self.pending()).map_err(fail)?;
             return Err(error);
         }
         Ok(())
@@ -933,7 +1091,7 @@ impl Store {
         profile: &str,
         upgrade: bool,
         download: impl Fn(&str) -> Result<Vec<u8>, String>,
-        commit: impl FnOnce(&State) -> Result<(), String>,
+        commit: impl FnOnce(&mut State) -> Result<(), String>,
     ) -> Result<(), String> {
         let _lock = self.lock()?;
         let mut state = self.load()?;
@@ -962,7 +1120,10 @@ impl Store {
                 }
             }
         }
-        if let Err(why) = commit(&state) {
+        if let Err(why) = commit(&mut state) {
+            if self.pending().try_exists().unwrap_or(true) {
+                return Err(why);
+            }
             let staged = state.releases.remove(RELEASE_KEY).unwrap_or_default();
             if let Some(old) = previous {
                 state.releases.insert(RELEASE_KEY.into(), old);
@@ -1031,6 +1192,7 @@ impl Store {
         }
         let provider = feature.provider().id();
         self.edit(|state| {
+            state.check_host(id)?;
             if state
                 .native(provider)
                 .is_none_or(|native| self.verified_native(provider, native).is_err())
@@ -1192,6 +1354,96 @@ mod tests {
     }
 
     #[test]
+    fn an_interrupted_install_selects_the_record_for_the_host_that_was_published() {
+        let home = tempfile::tempdir().unwrap();
+        let store = store(home.path());
+        let dest = home.path().join(PROGRAM);
+        let staged = home.path().join("staged");
+        fs::write(&dest, b"old host").unwrap();
+        fs::write(&staged, b"new host").unwrap();
+        let mut state = State::default();
+        state.change_profile("custom").unwrap();
+        store.save(&state).unwrap();
+        state.change_profile("reader").unwrap();
+        let reader = store.install_native("reader", b"new reader").unwrap();
+        state
+            .releases
+            .entry(RELEASE_KEY.into())
+            .or_default()
+            .insert("reader".into(), reader);
+        store.prepare_swap(&mut state, &staged, &dest).unwrap();
+        assert_eq!(store.load().unwrap().profile(), "custom");
+        assert!(!store.pending().exists());
+        store.prepare_swap(&mut state, &staged, &dest).unwrap();
+        fs::rename(&staged, &dest).unwrap();
+        let restarted = Store {
+            root: store.root.clone(),
+            catalog_key: None,
+        };
+        restarted.resume_install().unwrap();
+        assert!(!store.pending().exists());
+        let active = restarted.load().unwrap();
+        assert_eq!(active.profile(), "reader");
+        restarted
+            .verified_native("reader", active.native("reader").unwrap())
+            .unwrap();
+        assert!(active.check_host("board").is_ok());
+        restarted.edit(|s| s.toggle("reader", false)).unwrap();
+        assert!(store.load().unwrap().disabled.contains("reader"));
+    }
+
+    #[test]
+    fn a_replaced_host_cannot_install_a_provider_for_its_old_release() {
+        let home = tempfile::tempdir().unwrap();
+        let store = store(home.path());
+        let dest = home.path().join(PROGRAM);
+        fs::write(&dest, b"replacement").unwrap();
+        let mut state = State::default();
+        state.change_profile("reader").unwrap();
+        store.prepare_swap(&mut state, &dest, &dest).unwrap();
+        state.host.as_mut().unwrap().release = format!("9.9.9/{TARGET}");
+        store
+            .prepare_record(&state)
+            .unwrap()
+            .persist(store.pending())
+            .unwrap();
+        let error = store
+            .edit(|s| {
+                s.check_host("board")?;
+                s.added.insert("board".into());
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(error.contains("leaf extension install board"));
+        assert!(!store.load().unwrap().added.contains("board"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacing_a_symlink_preserves_its_target_and_restores_the_link_on_failure() {
+        let home = tempfile::tempdir().unwrap();
+        let store = store(home.path());
+        let staged = home.path().join("staged");
+        let dest = home.path().join(PROGRAM);
+        let target = home.path().join("standalone");
+        fs::write(&staged, b"new").unwrap();
+        fs::write(&target, b"old").unwrap();
+        std::os::unix::fs::symlink("standalone", &dest).unwrap();
+        let mut state = State::default();
+        state.change_profile("reader").unwrap();
+        fs::create_dir_all(store.record()).unwrap();
+        assert!(store.replace_host(&mut state, &staged, &dest).is_err());
+        assert_eq!(fs::read_link(&dest).unwrap(), Path::new("standalone"));
+        assert_eq!(fs::read(&dest).unwrap(), b"old");
+        assert!(!store.pending().exists());
+        fs::remove_dir(store.record()).unwrap();
+        store.replace_host(&mut state, &staged, &dest).unwrap();
+        assert!(!dest.is_symlink());
+        assert_eq!(fs::read(&dest).unwrap(), b"new");
+        assert_eq!(fs::read(target).unwrap(), b"old");
+    }
+
+    #[test]
     fn a_failed_host_or_record_replacement_preserves_the_old_installation() {
         let home = tempfile::tempdir().unwrap();
         let store = store(home.path());
@@ -1203,18 +1455,45 @@ mod tests {
         store.save(&state).unwrap();
         state.change_profile("reader").unwrap();
         fs::create_dir(&dest).unwrap();
-        assert!(store.replace_host(&state, &staged, &dest).is_err());
+        assert!(store.replace_host(&mut state, &staged, &dest).is_err());
         assert_eq!(store.load().unwrap().profile(), "standard");
         fs::remove_dir(&dest).unwrap();
         fs::write(&dest, b"old").unwrap();
         fs::remove_file(store.record()).unwrap();
         fs::create_dir(store.record()).unwrap();
-        assert!(store.replace_host(&state, &staged, &dest).is_err());
+        assert!(store.replace_host(&mut state, &staged, &dest).is_err());
         assert_eq!(fs::read(&dest).unwrap(), b"old");
         fs::remove_dir(store.record()).unwrap();
-        store.replace_host(&state, &staged, &dest).unwrap();
+        store.replace_host(&mut state, &staged, &dest).unwrap();
         assert_eq!(fs::read(&dest).unwrap(), b"new");
         assert_eq!(store.load().unwrap().profile(), "reader");
+    }
+
+    #[test]
+    fn cleanup_distinguishes_case_variants_on_the_actual_filesystem() {
+        let home = tempfile::tempdir().unwrap();
+        let store = store(home.path());
+        let mut package = Installed {
+            manifest: Manifest::parse(
+                "id='watch'\nversion='1.0.0'\napi=1\ndescription='Watch'\nauthor='A'\nexecutable='watch'"
+            ).unwrap(),
+            sha256: digest(b"watch"),
+            source: None,
+        };
+        store.install(package.clone(), b"watch", None).unwrap();
+        let lower = store.path(&package);
+        let upper = lower.with_file_name("WATCH");
+        let aliases = upper.exists();
+        package.manifest.executable = "WATCH".into();
+        for version in ["2.0.0", "3.0.0"] {
+            package.manifest.version = version.into();
+            store.install(package.clone(), b"watch", None).unwrap();
+        }
+        assert_eq!(lower.exists(), aliases);
+        assert_eq!(store.verified(&package).unwrap(), upper);
+        let state = store.load().unwrap();
+        store.verified(&state.previous["watch"]).unwrap();
+        assert!(state.retired.is_empty());
     }
 
     #[test]

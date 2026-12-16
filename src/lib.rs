@@ -628,6 +628,15 @@ pub type Dispatcher = fn(Feature, &[String]) -> ExitCode;
 pub fn launch(linked: Option<Dispatcher>) -> ExitCode {
     init();
     builtin::init(linked);
+    if linked.is_none()
+        && let Ok(store) = extstore::Store::here()
+        && let Err(why) = store.resume_install()
+    {
+        eprintln!(
+            "leaf: couldn't finish an interrupted install ({why}). Check the extension directory and run `leaf version` again."
+        );
+        return ExitCode::FAILURE;
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let [mode, ..] = args.as_slice() {
         if mode == "extension" {
@@ -663,14 +672,6 @@ pub fn launch(linked: Option<Dispatcher>) -> ExitCode {
         #[cfg(target_os = "macos")]
         if mode == "--rex-link-preview" {
             return dispatch(Reader, &args);
-        }
-        #[cfg(target_os = "macos")]
-        if let [command, flag, _, _, _] = args.as_slice()
-            && command == "sim"
-            && flag == "--android-guard"
-            && let Some(run) = linked
-        {
-            return run(Sim, &args);
         }
     }
     // A leaf updated with `cargo install` brings its Rex plugin up to date. A
@@ -808,11 +809,29 @@ pub fn launch(linked: Option<Dispatcher>) -> ExitCode {
     }
 }
 fn dispatch(feature: Feature, args: &[String]) -> ExitCode {
-    if let Err(why) = feature.require() {
+    dispatch_with(feature, args, builtin::linked(), Feature::require)
+}
+
+fn dispatch_with(
+    feature: Feature,
+    args: &[String],
+    linked: Option<Dispatcher>,
+    require: impl FnOnce(Feature) -> Result<(), String>,
+) -> ExitCode {
+    #[cfg(any(target_os = "macos", test))]
+    if feature == Sim
+        && let [command, flag, _, _, _] = args
+        && command == "sim"
+        && flag == "--android-guard"
+        && let Some(run) = linked
+    {
+        return run(Sim, args);
+    }
+    if let Err(why) = require(feature) {
         eprintln!("leaf: {why}");
         return ExitCode::FAILURE;
     }
-    match builtin::linked() {
+    match linked {
         Some(run) if feature.linked() => run(feature, args),
         _ => match extstore::launch(feature, args) {
             Ok(code) => code,
@@ -834,10 +853,7 @@ fn pick_and_open(beside: Option<&str>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if !builtin::ALL
-        .iter()
-        .any(|&f| f.opens_files() && state.enabled(f))
-    {
+    if !picker::available(state) {
         eprintln!("leaf: no file viewers are enabled. Run `leaf extension list` to choose one.");
         return ExitCode::FAILURE;
     }
@@ -1092,6 +1108,35 @@ mod tests {
 
     fn words(args: &str) -> Vec<String> {
         args.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn disabling_sim_blocks_new_sessions_but_not_the_linked_android_guard() {
+        const GUARD: &str = "sim --android-guard android-Pixel emulator-5554 42";
+        fn linked(feature: Feature, args: &[String]) -> ExitCode {
+            assert_eq!(feature, Sim);
+            assert_eq!(args, words(GUARD));
+            ExitCode::SUCCESS
+        }
+        let disabled = |feature| {
+            assert_eq!(feature, Sim);
+            Err("sim is disabled".into())
+        };
+        assert_eq!(
+            dispatch_with(Sim, &words(GUARD), Some(linked), disabled),
+            ExitCode::SUCCESS
+        );
+        for command in [
+            "sim open",
+            "sim --android-guard android-Pixel emulator-5554",
+            GUARD,
+        ] {
+            let dispatcher = (command != GUARD).then_some(linked as Dispatcher);
+            assert_eq!(
+                dispatch_with(Sim, &words(command), dispatcher, disabled),
+                ExitCode::FAILURE
+            );
+        }
     }
 
     #[test]
