@@ -206,21 +206,38 @@ fn sequence(pid: u32, time: u64, report: &Report, token: &str) -> Option<String>
     (sequence.len() <= MOST_BYTES).then_some(sequence)
 }
 
-/// How the report names leaf: its bare name when PATH finds this same file,
-/// so an update that moves it still resumes, else its absolute path.
+/// How the report names leaf: its bare name when the first match on PATH is
+/// this same file, so an update that moves it still resumes, else its
+/// absolute path. A different leaf earlier on PATH would win the bare name.
 fn program(exe: &Path, path: Option<&OsStr>) -> Option<String> {
     let name = exe.file_name()?;
-    let found = path.into_iter().flat_map(std::env::split_paths).any(|dir| {
-        let candidate = dir.join(name);
-        dir.is_absolute()
-            && candidate.is_file()
-            && same_file::is_same_file(&candidate, exe).unwrap_or(false)
-    });
-    if found {
+    let first = path
+        .into_iter()
+        .flat_map(std::env::split_paths)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name))
+        .find(|candidate| executable(candidate));
+    if first.is_some_and(|first| same_file::is_same_file(first, exe).unwrap_or(false)) {
         return name.to_str().map(str::to_owned);
     }
     let exe = std::path::absolute(exe).ok()?;
     exe.to_str().map(str::to_owned)
+}
+
+/// Whether a shell would run this file when looking it up on PATH.
+fn executable(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        meta.is_file()
+    }
 }
 
 #[cfg(test)]
@@ -297,21 +314,39 @@ mod tests {
     }
 
     #[test]
-    fn leaf_is_named_bare_when_path_finds_the_same_file_and_by_path_otherwise() {
+    fn leaf_is_named_bare_when_path_finds_the_same_file_first_and_by_path_otherwise() {
         let dir = std::env::temp_dir().join(format!("leaf-resume-{}", std::process::id()));
         let bin = dir.join("bin");
         let other = dir.join("other");
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(&other).unwrap();
         let exe = bin.join("leaf");
+        let shadow = other.join("leaf");
         std::fs::write(&exe, "leaf").unwrap();
-        std::fs::write(other.join("leaf"), "another leaf").unwrap();
+        std::fs::write(&shadow, "another leaf").unwrap();
+        let make_executable = |file: &Path| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            #[cfg(not(unix))]
+            let _ = file;
+        };
+        make_executable(&exe);
 
         let path = std::env::join_paths([&other, &bin]).unwrap();
+        #[cfg(unix)]
         assert_eq!(program(&exe, Some(&path)).as_deref(), Some("leaf"));
         let path = std::env::join_paths([&other]).unwrap();
         assert_eq!(program(&exe, Some(&path)), exe.to_str().map(str::to_owned));
         assert_eq!(program(&exe, None), exe.to_str().map(str::to_owned));
+
+        make_executable(&shadow);
+        let path = std::env::join_paths([&other, &bin]).unwrap();
+        assert_eq!(program(&exe, Some(&path)), exe.to_str().map(str::to_owned));
+        let path = std::env::join_paths([&bin, &other]).unwrap();
+        assert_eq!(program(&exe, Some(&path)).as_deref(), Some("leaf"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

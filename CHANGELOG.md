@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Leaf panes come back after the Rex server restarts. Every view reports how to open it again with Program Resume (OSC 7577), including community commands, and quitting clears the report. `leaf review`, `leaf plan`, agent commands and commands that change something don't come back. `leaf rex install` adds Rex trust rules for the common commands (#190).
+- Leaf panes come back after the Rex server restarts. Every view reports how to open it again with Program Resume (OSC 7577), including community commands, and quitting clears the report. `leaf review`, `leaf plan`, agent commands and commands that change something don't come back. `leaf rex install` adds Rex trust rules for the common commands. Add `resume = false` to its `setup` call to leave them out, and updates keep it (#190).
 - Search the [Leaf guides](https://leaf.dipxsy.app/docs) and use **Copy prompt** to give an AI assistant the full guide. The site follows your device’s light or dark theme.
 - Browse screenshots and commands at [leaf.dipxsy.app](https://leaf.dipxsy.app/). Search [Rex plugin actions](https://leaf.dipxsy.app/#rex) to open their guides. The [extensions section](https://leaf.dipxsy.app/#extensions) shows `leaf extension manage` and the optional Clock example.
 - Installing a community extension adds a command and a Rex action, such as `leaf clock` and **Leaf: Clock**. Use `leaf open clock` for a file with the same name. `leaf open extensions` opens the manager (#188).

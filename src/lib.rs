@@ -653,6 +653,7 @@ pub fn launch(linked: Option<Dispatcher>) -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let [mode, ..] = args.as_slice() {
         if mode == "extension" {
+            let _resume = resume::start(&args, resumes(&args));
             return extension::command(&args[1..]);
         }
         if mode == "--reader-office" {
@@ -842,7 +843,13 @@ fn resumes(args: &[String]) -> bool {
             rest.first().map(String::as_str),
             Some("--beside" | "--list")
         ),
-        "extension" => matches!(rest.first().map(String::as_str), Some("manage" | "run")),
+        "extension" => {
+            let rest = match rest.split_first() {
+                Some((flag, after)) if flag == "--rex-pane" => after,
+                _ => rest,
+            };
+            matches!(rest.first().map(String::as_str), Some("manage" | "run"))
+        }
         "ui" | "config" | "rex" | "plugin" | "version" | "--version" | "-V" | "upgrade"
         | "update" | "-h" | "--help" | "help" => false,
         _ => true,
@@ -1201,6 +1208,7 @@ mod tests {
             "open notes.md",
             "clock",
             "extension manage",
+            "extension --rex-pane run clock",
             "pr",
         ] {
             assert!(resumes(&words(line)), "{line:?}");
@@ -1210,6 +1218,7 @@ mod tests {
             "config check",
             "rex install",
             "extension install clock",
+            "extension --rex-pane install clock",
             "open --beside block",
             "review",
             "plan plan.md",

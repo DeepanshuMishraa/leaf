@@ -120,7 +120,12 @@ fn open_query(query: String, here: bool, interactive: bool) -> ExitCode {
             }
         }
     }
-    crate::resume::refine(&["docs".into(), "--here".into(), query.clone()], true);
+    let reported: Vec<String> = ["docs", "--here"]
+        .into_iter()
+        .chain(query.split_whitespace())
+        .map(str::to_owned)
+        .collect();
+    crate::resume::refine(&reported, true);
     if interactive {
         eprint!("Looking up documentation…");
     }

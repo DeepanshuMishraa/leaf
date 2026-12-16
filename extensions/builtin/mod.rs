@@ -140,7 +140,7 @@ impl Feature {
                 Some("status" | "handoff" | "propose" | "__todo" | "__message")
             ),
             Browser => command == Some("browser") && !matches!(sub, Some("setup" | "bar")),
-            Design => !matches!(sub, Some("new" | "check" | "tree" | "comments")),
+            Design => !matches!(sub, Some("new" | "check" | "tree" | "comments" | "shot")),
             Sim => sub == Some("open"),
             _ => true,
         }
@@ -258,6 +258,7 @@ mod tests {
             (Git, "git status"),
             (Browser, "browser setup"),
             (Design, "design new page.leaf"),
+            (Design, "design shot page.leaf --canvas -o out.png"),
             (Sim, "sim tap @e3"),
         ] {
             assert!(!feature.resumes(&words(line)), "{line}");

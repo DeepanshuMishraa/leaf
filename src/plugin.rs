@@ -23,7 +23,8 @@ pub fn install() -> Result<String, String> {
         .join("leaf")
         .join("init.lua");
     let previous = fs::read_to_string(&config).unwrap_or_default();
-    let next = with_block(&previous, Some(&loader(&plugin_path, &bin)));
+    let resume = Installed::read(&previous).is_none_or(|installed| installed.resume);
+    let next = with_block(&previous, Some(&loader(&plugin_path, &bin, resume)));
     spinner::step("Writing the plugin into Rex's config", |_| {
         write_if_changed(&plugin_path, SOURCE)?;
         write_if_changed(&config, &next)
@@ -77,7 +78,10 @@ pub fn refresh() -> Result<bool, String> {
         return Ok(false);
     }
     let next = with_open(
-        &with_block(&content, Some(&loader(&installed.plugin, &installed.bin))),
+        &with_block(
+            &content,
+            Some(&loader(&installed.plugin, &installed.bin, installed.resume)),
+        ),
         &installed.open,
     );
     write_if_changed(&installed.plugin, SOURCE)?;
@@ -108,6 +112,9 @@ struct Installed {
     plugin: PathBuf,
     bin: PathBuf,
     open: String,
+    /// False when someone added `resume = false` to the block's `setup` call,
+    /// which an update keeps.
+    resume: bool,
 }
 
 impl Installed {
@@ -138,6 +145,7 @@ impl Installed {
                 .unwrap_or("idle")
                 .trim()
                 .to_owned(),
+            resume: !block.contains("resume = false"),
         })
     }
 }
@@ -194,12 +202,13 @@ fn config_path() -> PathBuf {
 /// The managed block. It names the plugin's version by a hash of its source:
 /// the Rex app fetches its actions again only when init.lua itself changed,
 /// so a new plugin with the same loader line would keep the old palette.
-fn loader(plugin_path: &Path, bin: &Path) -> String {
+fn loader(plugin_path: &Path, bin: &Path, resume: bool) -> String {
     format!(
-        "{BEGIN}\n-- Managed by `leaf rex install`; `leaf rex uninstall` removes it.\n{PLUGIN}{:016x}\ndofile({}).setup({{ bin = {{ {} }} }})\n{OPEN}idle\n{END}\n",
+        "{BEGIN}\n-- Managed by `leaf rex install`; `leaf rex uninstall` removes it.\n{PLUGIN}{:016x}\ndofile({}).setup({{ bin = {{ {} }}{} }})\n{OPEN}idle\n{END}\n",
         fnv1a(SOURCE),
         lua_string(&plugin_path.display().to_string()),
         lua_string(&bin.display().to_string()),
+        if resume { "" } else { ", resume = false" },
     )
 }
 
@@ -402,7 +411,7 @@ mod tests {
 
     #[test]
     fn the_open_line_is_rewritten_inside_the_block_only() {
-        let block = loader(Path::new("/p/init.lua"), Path::new("/bin/leaf"));
+        let block = loader(Path::new("/p/init.lua"), Path::new("/bin/leaf"), true);
         let config = format!("rex.bind(\"cmd+b\", \"x\")\n\n{block}-- after\n");
         assert!(config.contains("-- open: idle\n-- <<< leaf <<<"));
         let open = with_open(&config, "document diff");
@@ -438,7 +447,7 @@ mod tests {
     #[test]
     fn the_managed_block_takes_precedence_over_the_palette_state_comment() {
         let comment = "-- leaf palette state: idle\n";
-        let block = loader(Path::new("/p/init.lua"), Path::new("/bin/leaf"));
+        let block = loader(Path::new("/p/init.lua"), Path::new("/bin/leaf"), true);
         let config = format!("{comment}{block}");
         assert_eq!(
             with_open(&config, "diff"),
@@ -463,7 +472,7 @@ mod tests {
     fn the_same_state_retries_a_failed_reload_without_undoing_rex_config_edits() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("init.lua");
-        let original = loader(Path::new("/p/init.lua"), Path::new("/bin/leaf"));
+        let original = loader(Path::new("/p/init.lua"), Path::new("/bin/leaf"), true);
         fs::write(&config, &original).unwrap();
         let state = "idle classic extensions:abc";
         let next = with_open(&original, state);
@@ -521,7 +530,7 @@ mod tests {
 
     #[test]
     fn the_block_changes_when_the_plugin_does() {
-        let block = loader(Path::new("/p/init.lua"), Path::new("/bin/leaf"));
+        let block = loader(Path::new("/p/init.lua"), Path::new("/bin/leaf"), true);
         assert!(block.contains(&format!("-- plugin: {:016x}\n", fnv1a(SOURCE))));
         assert_ne!(fnv1a("rex.action{a}"), fnv1a("rex.action{b}"));
         assert_eq!(fnv1a(""), 0xcbf2_9ce4_8422_2325);
@@ -531,7 +540,11 @@ mod tests {
 
     #[test]
     fn the_installed_block_names_the_plugin_the_leaf_and_what_is_open() {
-        let block = loader(Path::new("/p/leaf/init.lua"), Path::new("/bin/le\"af"));
+        let block = loader(
+            Path::new("/p/leaf/init.lua"),
+            Path::new("/bin/le\"af"),
+            true,
+        );
         let config = format!("x = 1\n{}", with_open(&block, "document diff"));
         assert_eq!(
             Installed::read(&config),
@@ -539,16 +552,34 @@ mod tests {
                 plugin: PathBuf::from("/p/leaf/init.lua"),
                 bin: PathBuf::from("/bin/le\"af"),
                 open: "document diff".to_owned(),
+                resume: true,
             })
         );
         assert_eq!(Installed::read("no leaf here"), None);
         // Rebuilding the block for a new plugin keeps what's open.
         let installed = Installed::read(&config).unwrap();
         let next = with_open(
-            &with_block(&config, Some(&loader(&installed.plugin, &installed.bin))),
+            &with_block(
+                &config,
+                Some(&loader(&installed.plugin, &installed.bin, installed.resume)),
+            ),
             &installed.open,
         );
         assert_eq!(next, config);
+    }
+
+    #[test]
+    fn an_update_keeps_resume_false_in_the_setup_call() {
+        let block = loader(Path::new("/p/init.lua"), Path::new("/bin/leaf"), true);
+        let edited = block.replace("/bin/leaf\" }", "/bin/leaf\" }, resume = false");
+        assert!(edited.contains(".setup({ bin = { \"/bin/leaf\" }, resume = false })"));
+        let installed = Installed::read(&edited).unwrap();
+        assert!(!installed.resume);
+        assert_eq!(
+            loader(&installed.plugin, &installed.bin, installed.resume),
+            edited
+        );
+        assert!(Installed::read(&block).unwrap().resume);
     }
 
     #[test]

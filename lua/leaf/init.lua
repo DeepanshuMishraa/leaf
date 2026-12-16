@@ -79,8 +79,14 @@ local function trust_resume()
     ["leaf-diff"] = { { "leaf", "diff" } },
     ["leaf-git"] = { { "leaf", "git" } },
     ["leaf-pr"] = { { "leaf", "pr" }, { "leaf", "pr", match.id } },
-    ["leaf-docs"] = { { "leaf", "docs", "--here", match.name } },
   }
+  -- `leaf docs --here` reports one argument per word of its query.
+  rules["leaf-docs"] = {}
+  for words = 1, 4 do
+    local docs = { "leaf", "docs", "--here" }
+    for _ = 1, words do docs[#docs + 1] = match.name end
+    rules["leaf-docs"][words] = docs
+  end
   for i, path in ipairs(file) do
     rules["leaf-file-" .. i] = { { "leaf", path } }
     rules["leaf-open-" .. i] = { { "leaf", "open", path } }
