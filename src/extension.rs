@@ -23,7 +23,8 @@ const USAGE: &str = "Usage: leaf extension list [--installed] [--offline] [--jso
        leaf extension cleanup
        leaf extension update <id> [--yes]
        leaf extension profile [standard | reader | custom]
-       leaf extension manage";
+       leaf extension manage | leaf open extensions
+       leaf <installed-community-id> [args ...]";
 
 pub fn command(args: &[String]) -> ExitCode {
     let pane = matches!(args, [flag, op, ..] if flag == "--rex-pane" && matches!(op.as_str(), "manage" | "run"));
@@ -33,7 +34,29 @@ pub fn command(args: &[String]) -> ExitCode {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
-    match Store::here().and_then(|store| execute(&store, args)) {
+    finish(Store::here().and_then(|store| execute(&store, args)), pane)
+}
+
+pub fn direct(id: &str, args: &[String]) -> Option<ExitCode> {
+    let store = Store::here().ok()?;
+    run_direct(&store, id, args).map(|result| finish(result, false))
+}
+
+fn run_direct(store: &Store, id: &str, args: &[String]) -> Option<Result<(), String>> {
+    let state = store.load().ok()?;
+    let package = direct_package(&state, id)?;
+    Some(run_package(store, &state, package, args))
+}
+
+fn direct_package<'a>(state: &'a State, id: &str) -> Option<&'a Installed> {
+    if !valid_id(id) || builtin::reserved(id) {
+        return None;
+    }
+    state.packages.get(id)
+}
+
+fn finish(result: Result<(), String>, pane: bool) -> ExitCode {
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("leaf: {message}");
@@ -256,6 +279,30 @@ fn rows<'a>(state: &'a State, catalog: Option<&'a Catalog>, installed_only: bool
     rows
 }
 
+fn installed_catalog(store: &Store, state: &State) -> Option<Catalog> {
+    state
+        .packages
+        .values()
+        .any(|p| p.source.is_some())
+        .then(|| Catalog::cached(store).ok().flatten())
+        .flatten()
+}
+
+pub fn append_usage(usage: &mut String) {
+    let (Ok(store), Ok(state)) = (Store::here(), crate::extstore::local()) else {
+        return;
+    };
+    let catalog = installed_catalog(&store, state);
+    for command in rows(state, catalog.as_ref(), true) {
+        if command.kind == "community" && command.enabled {
+            usage.push_str(&format!(
+                "\n       leaf {} [args ...]   {}",
+                command.id, command.description
+            ));
+        }
+    }
+}
+
 pub fn palette_revision() -> String {
     let Ok(store) = Store::here() else {
         return String::new();
@@ -263,12 +310,7 @@ pub fn palette_revision() -> String {
     let Ok(state) = store.load() else {
         return String::new();
     };
-    let catalog = state
-        .packages
-        .values()
-        .any(|p| p.source.is_some())
-        .then(|| Catalog::cached(&store).ok().flatten())
-        .flatten();
+    let catalog = installed_catalog(&store, &state);
     let entries = rows(&state, catalog.as_ref(), true);
     let hash = extcatalog::digest(&serde_json::to_vec(&entries).unwrap_or_default());
     hash[..16].to_owned()
@@ -422,7 +464,7 @@ fn info(store: &Store, id: &str, offline: bool) -> Result<(), String> {
         } else if state.disabled.contains(id) {
             println!("Disabled. Run `leaf extension enable {id}`.");
         } else {
-            println!("Enabled. Run `leaf extension run {id}`.");
+            println!("Enabled. Run `leaf {id}`.");
         }
     } else if let Some(entry) = item {
         match entry.artifact() {
@@ -565,7 +607,13 @@ fn install(store: &Store, name: &str, yes: bool, update: bool) -> Result<(), Str
     let id = package.manifest.id.clone();
     let version = package.manifest.version.clone();
     store.install(package, &bytes, expected.as_ref())?;
-    println!("Installed {id} {version}. Run `leaf extension info {id}`.");
+    if store.load().is_ok_and(|state| state.disabled.contains(&id)) {
+        println!(
+            "Installed {id} {version}. It remains disabled. Run `leaf extension enable {id}`."
+        );
+    } else {
+        println!("Installed {id} {version}. Run `leaf {id}` or `leaf extension info {id}`.");
+    }
     Ok(())
 }
 
@@ -581,6 +629,16 @@ fn run(store: &Store, id: &str, args: &[String]) -> Result<(), String> {
         .packages
         .get(id)
         .ok_or_else(|| format!("{id} isn't installed. Run `leaf extension install {id}`."))?;
+    run_package(store, &state, pkg, args)
+}
+
+fn run_package(
+    store: &Store,
+    state: &State,
+    pkg: &Installed,
+    args: &[String],
+) -> Result<(), String> {
+    let id = pkg.manifest.id.as_str();
     if state.disabled.contains(id) {
         return Err(format!(
             "{id} is disabled. Run `leaf extension enable {id}`."
@@ -614,6 +672,108 @@ fn prompt(question: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_installed_community_id_can_be_a_direct_command() {
+        let mut state = State::default();
+        let manifest = Manifest::parse(
+            "id='tea-time'\nversion='1.0.0'\napi=1\nauthor='Sam'\ndescription='Time'\nexecutable='show'"
+        ).unwrap();
+        let package = Installed {
+            manifest,
+            sha256: "a".repeat(64),
+            source: None,
+        };
+        assert!(direct_package(&state, "tea-time").is_none());
+        state.packages.insert("tea-time".into(), package.clone());
+        assert_eq!(direct_package(&state, "tea-time"), Some(&package));
+        for id in [
+            "diff",
+            "whiteboard",
+            "open",
+            "extension",
+            "./tea-time",
+            "tea-time.md",
+        ] {
+            state.packages.insert(id.into(), package.clone());
+            assert!(direct_package(&state, id).is_none(), "{id}");
+        }
+        state.packages.remove("tea-time");
+        assert!(direct_package(&state, "tea-time").is_none());
+    }
+
+    #[test]
+    fn direct_commands_see_a_disable_saved_after_startup() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store {
+            root: home.path().to_owned(),
+            catalog_key: None,
+        };
+        let manifest = Manifest::parse(
+            "id='clock'\nversion='1.0.0'\napi=1\nauthor='Sam'\ndescription='Time'\nexecutable='show'"
+        ).unwrap();
+        store
+            .install(
+                Installed {
+                    manifest,
+                    sha256: extcatalog::digest(b"unused"),
+                    source: None,
+                },
+                b"unused",
+                None,
+            )
+            .unwrap();
+        let startup = store.load().unwrap();
+        assert!(!startup.disabled.contains("clock"));
+        store.edit(|state| state.toggle("clock", false)).unwrap();
+        let why = run_direct(&store, "clock", &[]).unwrap().unwrap_err();
+        assert!(why.contains("leaf extension enable clock"), "{why}");
+        store.remove("clock").unwrap();
+        assert!(run_direct(&store, "clock", &[]).is_none());
+    }
+
+    #[test]
+    fn direct_commands_obey_the_same_disable_and_trust_checks_as_the_picker() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store {
+            root: home.path().to_owned(),
+            catalog_key: None,
+        };
+        let mut state = State::default();
+        let manifest = Manifest::parse(
+            "id='clock'\nversion='1.0.0'\napi=1\nauthor='Sam'\ndescription='Time'\nexecutable='show'"
+        ).unwrap();
+        state.packages.insert(
+            "clock".into(),
+            Installed {
+                manifest,
+                sha256: "a".repeat(64),
+                source: Some("https://example.org/clock".into()),
+            },
+        );
+        for disabled in [true, false] {
+            if disabled {
+                state.disabled.insert("clock".into());
+            } else {
+                state.disabled.clear();
+            }
+            let package = direct_package(&state, "clock").unwrap();
+            let why = run_package(&store, &state, package, &[]).unwrap_err();
+            assert!(
+                why.contains(if disabled {
+                    "extension enable clock"
+                } else {
+                    "no verified record"
+                }),
+                "{why}"
+            );
+            assert!(
+                !rows(&state, None, true)
+                    .iter()
+                    .any(|row| row.id == "clock" && row.enabled)
+            );
+        }
+    }
 
     #[test]
     fn extension_options_work_on_either_side_of_the_operand() {

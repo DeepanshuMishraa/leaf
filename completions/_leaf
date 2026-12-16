@@ -10,10 +10,11 @@ _leaf_refs() {
 
 _leaf_extension_ids() {
   command -v jq >/dev/null || return 1
+  local action=${1:-$words[1]}
   local scope=--installed
-  [[ $words[1] == (install|info) ]] && scope=--offline
+  [[ $action == (install|info) ]] && scope=--offline
   local -a ids
-  ids=(${(f)"$(leaf extension list $scope --json 2>/dev/null | jq -r --arg action "$words[1]" '
+  ids=(${(f)"$(leaf extension list $scope --json 2>/dev/null | jq -r --arg action "$action" '
     .[] | select($action != "install" or .kind != "builtin" or .status == "available")
         | select($action != "run" or (.installed and .enabled and .kind == "community"))
         | .id | select(test("^[a-z0-9][-a-z0-9_.]*$"))' 2>/dev/null)"})
@@ -67,6 +68,7 @@ _leaf() {
   )
 
   if (( CURRENT == 2 )); then
+    _leaf_extension_ids run
     _describe -t commands 'leaf command' commands
     return
   fi
@@ -86,6 +88,7 @@ _leaf() {
       _arguments '--here[read in this pane]' '1:project or URL:' '*:topic:'
       ;;
     open)
+      (( CURRENT == 2 )) && compadd extensions
       # Any text file opens too, so every file is offered.
       _arguments \
         '--database-url[open the PostgreSQL URL in DATABASE_URL]' \
@@ -154,7 +157,7 @@ _leaf() {
           '(-y --yes)'{-y,--yes}'[write without asking]' \
           '(-n --dry-run)'{-n,--dry-run}'[show what would change without writing]'
       elif [[ $words[2] == skill ]]; then
-        _values 'skill' leaf leaf-plan leaf-review
+        _values 'skill' leaf leaf-plan leaf-review leaf-config leaf-sim leaf-design leaf-extensions
       fi
       ;;
     comments)

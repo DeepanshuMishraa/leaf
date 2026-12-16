@@ -18,7 +18,7 @@ def "nu-complete leaf font" [] {
 }
 
 def "nu-complete leaf skills" [] {
-  [leaf leaf-plan leaf-review]
+  [leaf leaf-plan leaf-review leaf-config leaf-sim leaf-design leaf-extensions]
 }
 
 def "nu-complete leaf extensions" [scope: string] {
@@ -60,20 +60,34 @@ def "nu-complete leaf voices" [] {
 
 # Nushell won't let leaf.nu declare an export with the same name as the module.
 module leaf-root {
+  def "nu-complete leaf commands" [] {
+    let commands = try {
+      ^leaf extension list --installed --json | complete | get stdout | from json
+      | where installed and enabled and kind == community
+      | get id
+    } catch { [] }
+    {completions: $commands, fallback: true}
+  }
+
   # Read PDFs, office files, markdown, HTML, pictures and web articles in the terminal
   export extern "leaf" [
-    ...documents: path       # Documents or links to open
+    target?: path@"nu-complete leaf commands"  # Community command, document or link
+    ...args: string
     --help(-h)               # Show usage
   ]
 }
 export use leaf-root *
+
+def "nu-complete leaf open" [] {
+  {completions: [extensions], fallback: true}
+}
 
 # Read a PDF, office file, markdown file, HTML page, text file or web page
 export extern "leaf open" [
   --database-url             # Open the PostgreSQL URL in DATABASE_URL
   --model                    # Open a local file as a 3D model on macOS or Linux
   --type: string@"nu-complete leaf types" # Read the file in this format, whatever its name
-  ...documents: path
+  ...documents: path@"nu-complete leaf open"
 ]
 
 export extern "leaf docs" [
