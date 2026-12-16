@@ -13,7 +13,7 @@ use tempfile::NamedTempFile;
 
 use crate::builtin::{self, Feature};
 use crate::extcatalog::{self, Catalog, MAX_PROGRAM, TARGET, digest, valid_digest};
-use crate::extmanifest::{Manifest, valid_id};
+use crate::extmanifest::{Manifest, valid_executable, valid_id};
 use crate::upgrade::Version;
 
 const RELEASE: &str = env!("CARGO_PKG_VERSION");
@@ -27,7 +27,7 @@ const RELEASE_KEY: &str = concat!(env!("CARGO_PKG_VERSION"), "/", env!("LEAF_TAR
 pub fn local() -> Result<&'static State, String> {
     LOCAL
         .get_or_init(|| {
-            if !crate::progress::default_path().is_absolute() {
+            if cfg!(test) || !crate::progress::default_path().is_absolute() {
                 return Ok(State::default());
             }
             Store::here()?.load()
@@ -36,7 +36,7 @@ pub fn local() -> Result<&'static State, String> {
         .map_err(Clone::clone)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Installed {
     pub manifest: Manifest,
@@ -126,6 +126,72 @@ struct Native {
     stamp: Option<FileStamp>,
 }
 
+#[derive(Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "lowercase")]
+enum Retired {
+    Community {
+        id: String,
+        sha256: String,
+        executable: String,
+    },
+    Native {
+        release: String,
+        provider: String,
+        sha256: String,
+    },
+}
+
+impl Retired {
+    fn community(package: Installed) -> Self {
+        Self::Community {
+            id: package.manifest.id,
+            sha256: package.sha256,
+            executable: package.manifest.executable,
+        }
+    }
+
+    fn native(release: &str, provider: &str, old: &Native) -> Self {
+        Self::Native {
+            release: release.into(),
+            provider: provider.into(),
+            sha256: old.sha256.clone(),
+        }
+    }
+
+    fn valid(&self) -> bool {
+        match self {
+            Self::Community {
+                id,
+                sha256,
+                executable,
+            } => valid_id(id) && valid_digest(sha256) && valid_executable(executable),
+            Self::Native {
+                release,
+                provider,
+                sha256,
+            } => {
+                valid_id(provider)
+                    && valid_digest(sha256)
+                    && (release == RELEASE_KEY
+                        || release.split_once('/').is_some_and(|(version, target)| {
+                            Version::parse(version).is_some_and(|v| v.to_string() == version)
+                                && !target.is_empty()
+                                && target
+                                    .bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                        }))
+            }
+        }
+    }
+}
+
+fn local_release(key: &str) -> bool {
+    key == RELEASE_KEY
+        || key.split_once('/').is_some_and(|(version, target)| {
+            target == TARGET && Version::parse(version).is_some_and(|v| v.to_string() == version)
+        })
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 struct FileStamp {
     device: u64,
@@ -162,6 +228,8 @@ pub struct State {
     pub previous: BTreeMap<String, Installed>,
     added: BTreeSet<String>,
     releases: BTreeMap<String, BTreeMap<String, Native>>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    retired: BTreeSet<Retired>,
 }
 
 impl State {
@@ -179,6 +247,19 @@ impl State {
 
     fn native(&self, provider: &str) -> Option<&Native> {
         self.releases.get(RELEASE_KEY)?.get(provider)
+    }
+
+    fn check_update(&self, expected: &Installed) -> Result<(), String> {
+        let id = &expected.manifest.id;
+        match self.packages.get(id) {
+            None => Err(format!(
+                "{id} isn't installed. Run `leaf extension install {id}`."
+            )),
+            Some(current) if current != expected => Err(format!(
+                "{id} changed during the update. Nothing changed. Run `leaf extension update {id}` again."
+            )),
+            Some(_) => Ok(()),
+        }
     }
 
     pub fn enabled(&self, feature: Feature) -> bool {
@@ -258,6 +339,7 @@ impl State {
             .values()
             .flatten()
             .any(|(id, record)| !valid_digest(&record.sha256) || !valid_id(id))
+            || self.retired.iter().any(|file| !file.valid())
             || self
                 .disabled
                 .iter()
@@ -282,17 +364,32 @@ pub struct Store {
 
 pub fn read(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     let problem = |e: io::Error| format!("couldn't read {} ({e}).", path.display());
-    let info = path.symlink_metadata().map_err(problem)?;
-    if !info.is_file() || info.len() == 0 || info.len() > limit {
+    if !path.symlink_metadata().map_err(problem)?.is_file() {
+        return Err(format!("{} must be a regular file.", path.display()));
+    }
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path).map_err(problem)?;
+    let info = file.metadata().map_err(problem)?;
+    if !info.is_file() || !(1..=limit).contains(&info.len()) {
         return Err(format!(
             "{} must be a regular file between 1 and {limit} bytes.",
             path.display()
         ));
     }
     let mut data = Vec::with_capacity(info.len() as usize);
-    File::open(path)
-        .map_err(problem)?
-        .take(limit + 1)
+    file.take(limit + 1)
         .read_to_end(&mut data)
         .map_err(problem)?;
     if data.len() as u64 != info.len() {
@@ -309,6 +406,12 @@ pub fn write(path: &Path, data: &[u8]) -> Result<(), String> {
 }
 
 fn persist(path: &Path, data: &[u8], executable: bool) -> Result<File, String> {
+    prepare_file(path, data, executable)?
+        .persist(path)
+        .map_err(|e| format!("couldn't save {} ({}).", path.display(), e.error))
+}
+
+fn prepare_file(path: &Path, data: &[u8], executable: bool) -> Result<NamedTempFile, String> {
     let folder = path.parent().ok_or("invalid extension directory.")?;
     let fail = |e: io::Error| format!("couldn't save {} ({e}).", path.display());
     fs::create_dir_all(folder).map_err(fail)?;
@@ -324,7 +427,7 @@ fn persist(path: &Path, data: &[u8], executable: bool) -> Result<File, String> {
     #[cfg(not(unix))]
     let _ = executable;
     temp.as_file().sync_all().map_err(fail)?;
-    temp.persist(path).map_err(|e| fail(e.error))
+    Ok(temp)
 }
 
 impl Store {
@@ -431,13 +534,24 @@ impl Store {
         Ok(state)
     }
 
-    fn save(&self, state: &State) -> Result<(), String> {
+    fn prepare_record(&self, state: &State) -> Result<NamedTempFile, String> {
         state.validate()?;
         let data = serde_json::to_vec(state).map_err(|e| e.to_string())?;
         if data.len() as u64 > MAX_STATE {
             return Err("the extension list exceeds the size limit. Nothing changed.".into());
         }
-        write(&self.record(), &data)
+        prepare_file(&self.record(), &data, false)
+    }
+
+    fn save(&self, state: &State) -> Result<(), String> {
+        self.commit_record(self.prepare_record(state)?)
+    }
+
+    fn commit_record(&self, record: NamedTempFile) -> Result<(), String> {
+        record
+            .persist(self.record())
+            .map(drop)
+            .map_err(|e| format!("couldn't save {} ({}).", self.record().display(), e.error))
     }
 
     pub fn edit<T>(
@@ -448,6 +562,7 @@ impl Store {
         let mut state = self.load()?;
         let result = change(&mut state)?;
         self.save(&state)?;
+        self.retry_cleanup(&mut state);
         Ok(result)
     }
 
@@ -464,9 +579,13 @@ impl Store {
     }
 
     fn remove_native(&self, dir: &Path, hash: &str) -> Result<(), String> {
+        self.remove_program(dir, hash, PROGRAM)
+    }
+
+    fn remove_program(&self, dir: &Path, hash: &str, name: &str) -> Result<(), String> {
         let folder = dir.join(hash);
         self.check_folder(&folder)?;
-        let program = folder.join(PROGRAM);
+        let program = folder.join(name);
         if let Err(e) = fs::remove_file(&program)
             && e.kind() != io::ErrorKind::NotFound
         {
@@ -534,7 +653,24 @@ impl Store {
         Ok(path)
     }
 
-    pub fn install(&self, package: Installed, bytes: &[u8]) -> Result<(), String> {
+    pub fn up_to_date(&self, expected: &Installed, package: &Installed) -> Result<bool, String> {
+        let _lock = self.lock()?;
+        let mut state = self.load()?;
+        state.check_update(expected)?;
+        if expected != package || self.verified(expected).is_err() {
+            return Ok(false);
+        }
+        package.allowed(Catalog::cached(self)?.as_ref())?;
+        self.retry_cleanup(&mut state);
+        Ok(true)
+    }
+
+    pub fn install(
+        &self,
+        package: Installed,
+        bytes: &[u8],
+        update: Option<&Installed>,
+    ) -> Result<(), String> {
         package.check()?;
         let id = package.manifest.id.clone();
         if bytes.is_empty() || bytes.len() as u64 > MAX_PROGRAM || package.sha256 != digest(bytes) {
@@ -543,13 +679,21 @@ impl Store {
             ));
         }
         self.edit(|state| {
+            if let Some(expected) = update {
+                if expected.manifest.id != id {
+                    return Err("the downloaded extension ID changed. Nothing changed.".into());
+                }
+                state.check_update(expected)?;
+            }
             if package.source.is_some() {
                 package.allowed(Catalog::cached(self)?.as_ref())?;
             }
             if let Some(old) = state.packages.get(&id) {
                 package.replaces(old)?;
-                if old.sha256 != package.sha256 || old.manifest != package.manifest {
-                    state.previous.insert(id.clone(), old.clone());
+                if old != &package
+                    && let Some(retired) = state.previous.insert(id.clone(), old.clone())
+                {
+                    state.retired.insert(Retired::community(retired));
                 }
             } else {
                 state.disabled.remove(&id);
@@ -557,31 +701,76 @@ impl Store {
             self.install_program(&self.path(&package), bytes)?;
             state.packages.insert(id.clone(), package);
             Ok(())
-        })?;
-        self.collect(&id)
+        })
     }
 
-    fn collect(&self, id: &str) -> Result<(), String> {
+    pub fn cleanup(&self) -> Result<(), String> {
         let _lock = self.lock()?;
-        let state = self.load()?;
-        let folder = self.root.join("community").join(id);
-        self.check_folder(&folder)?;
-        if !folder.is_dir() {
-            return Ok(());
+        self.collect(&mut self.load()?)
+    }
+
+    fn retry_cleanup(&self, state: &mut State) {
+        if let Err(why) = self.collect(state) {
+            eprintln!(
+                "leaf: the extension selection is saved, but cleanup is incomplete. {why} Run `leaf extension cleanup` to retry."
+            );
         }
-        let keep = [state.packages.get(id), state.previous.get(id)];
-        for entry in fs::read_dir(&folder).map_err(|e| e.to_string())? {
-            let entry = entry.map_err(|e| e.to_string())?;
-            let name = entry.file_name();
-            if let Some(name) = name.to_str()
-                && valid_digest(name)
-                && !keep.iter().flatten().any(|p| p.sha256 == name)
-            {
-                fs::remove_dir_all(entry.path())
-                    .map_err(|e| format!("couldn't clean up old files for {id} ({e})."))?;
+    }
+
+    fn collect(&self, state: &mut State) -> Result<(), String> {
+        let before = state.retired.len();
+        let mut error = None;
+        state.retired.retain(|file| {
+            let result = match file {
+                Retired::Community {
+                    id,
+                    sha256,
+                    executable,
+                } => {
+                    if [state.packages.get(id), state.previous.get(id)]
+                        .into_iter()
+                        .flatten()
+                        .any(|p| {
+                            &p.sha256 == sha256
+                                && p.manifest.executable.eq_ignore_ascii_case(executable)
+                        })
+                    {
+                        return false;
+                    }
+                    self.remove_program(&self.root.join("community").join(id), sha256, executable)
+                }
+                Retired::Native {
+                    release,
+                    provider,
+                    sha256,
+                } => {
+                    if !local_release(release) {
+                        return true;
+                    }
+                    if state
+                        .releases
+                        .get(release)
+                        .and_then(|r| r.get(provider))
+                        .is_some_and(|p| &p.sha256 == sha256)
+                    {
+                        return false;
+                    }
+                    self.remove_native(
+                        &self.root.join("builtin").join(release).join(provider),
+                        sha256,
+                    )
+                }
+            };
+            if let Err(why) = result {
+                error.get_or_insert(why);
+                return true;
             }
+            false
+        });
+        if before != state.retired.len() {
+            self.save(state)?;
         }
-        Ok(())
+        error.map_or(Ok(()), Err)
     }
 
     pub fn remove(&self, id: &str) -> Result<(), String> {
@@ -603,36 +792,33 @@ impl Store {
             let last = !builtin::ALL
                 .iter()
                 .any(|f| f.provider() == provider && state.installed(*f));
-            let mut obsolete = Vec::new();
             if last {
                 for (key, packages) in &mut state.releases {
-                    if let Some((version, target)) = key.split_once('/')
-                        && target == TARGET
-                        && (version == RELEASE
-                            || Version::parse(version).is_some_and(|v| v.to_string() == version))
+                    if local_release(key)
                         && let Some(old) = packages.remove(provider.id())
                     {
-                        let dir = self.root.join("builtin").join(key).join(provider.id());
-                        self.check_folder(&dir.join(&old.sha256))?;
-                        obsolete.push((dir, old.sha256));
+                        state
+                            .retired
+                            .insert(Retired::native(key, provider.id(), &old));
                     }
                 }
             }
             self.save(&state)?;
-            for (dir, hash) in obsolete {
-                self.remove_native(&dir, &hash)?;
-            }
+            self.retry_cleanup(&mut state);
             return Ok(());
         }
         self.edit(|state| {
-            if state.packages.remove(id).is_none() {
-                return Err(format!("{id} isn't installed."));
+            let current = state
+                .packages
+                .remove(id)
+                .ok_or_else(|| format!("{id} isn't installed."))?;
+            state.retired.insert(Retired::community(current));
+            if let Some(previous) = state.previous.remove(id) {
+                state.retired.insert(Retired::community(previous));
             }
-            state.previous.remove(id);
             state.disabled.remove(id);
             Ok(())
-        })?;
-        self.collect(id)
+        })
     }
 
     pub fn rollback(&self, id: &str) -> Result<(), String> {
@@ -652,7 +838,7 @@ impl Store {
         })
     }
 
-    pub fn provision(&self, dir: &Path, profile: &str) -> Result<(), String> {
+    pub fn provision(&self, dir: &Path, profile: &str, options: &[String]) -> Result<(), String> {
         let host = std::env::current_exe()
             .and_then(fs::canonicalize)
             .map_err(|e| e.to_string())?;
@@ -662,18 +848,100 @@ impl Store {
         {
             return Err("provision only installs the extensions folder beside the staged host. Run the Leaf installer.".into());
         }
-        self.provision_from(dir, profile, download_native)
+        let (upgrade, destination) = match options {
+            [] => (false, None),
+            [flag] if flag == "--upgrade" => (true, None),
+            [flag, path] if matches!(flag.as_str(), "--install" | "--upgrade") => {
+                let dest = Path::new(path);
+                let stage = host.parent().ok_or("missing installer directory")?;
+                if !dest.is_absolute()
+                    || !stage
+                        .file_name()
+                        .is_some_and(|name| name.to_string_lossy().starts_with(".leaf-install"))
+                    || dest.parent().and_then(|p| p.canonicalize().ok()).as_deref()
+                        != stage.parent()
+                {
+                    return Err("the installer must stage Leaf in the destination folder.".into());
+                }
+                (flag == "--upgrade", Some(dest))
+            }
+            _ => return Err("unexpected provision options. Run the Leaf installer.".into()),
+        };
+        self.provision_from(dir, profile, upgrade, download_native, |state| {
+            if let Some(dest) = destination {
+                self.replace_host(state, &host, dest)
+            } else {
+                self.save(state)
+            }
+        })
+    }
+
+    fn replace_host(&self, state: &State, host: &Path, dest: &Path) -> Result<(), String> {
+        let record = self.prepare_record(state)?;
+        let fail = |e: io::Error| {
+            format!(
+                "couldn't replace {} ({e}). The active profile is unchanged.",
+                dest.display()
+            )
+        };
+        let swap = tempfile::Builder::new()
+            .prefix(".leaf-swap-")
+            .tempdir_in(dest.parent().ok_or("missing destination folder")?)
+            .map_err(fail)?;
+        let previous = swap.path().join("previous");
+        let existed = match dest.symlink_metadata() {
+            Ok(meta) if meta.is_file() => {
+                fs::hard_link(dest, &previous)
+                    .or_else(|_| fs::copy(dest, &previous).map(drop))
+                    .map_err(fail)?;
+                true
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Ok(_) => {
+                return Err(format!(
+                    "{} isn't a regular file. Nothing changed.",
+                    dest.display()
+                ));
+            }
+            Err(e) => return Err(fail(e)),
+        };
+        let next = swap.path().join(PROGRAM);
+        fs::copy(host, &next).map_err(fail)?;
+        fs::rename(&next, dest).map_err(fail)?;
+        if let Err(error) = self.commit_record(record) {
+            let restore = if existed {
+                fs::rename(&previous, dest)
+            } else {
+                fs::remove_file(dest)
+            };
+            if let Err(why) = restore {
+                let backup = swap.keep();
+                return Err(format!(
+                    "{error} Couldn't restore {} ({why}). Installer files are in {}.",
+                    dest.display(),
+                    backup.display()
+                ));
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn provision_from(
         &self,
         dir: &Path,
         profile: &str,
+        upgrade: bool,
         download: impl Fn(&str) -> Result<Vec<u8>, String>,
+        commit: impl FnOnce(&State) -> Result<(), String>,
     ) -> Result<(), String> {
         let _lock = self.lock()?;
         let mut state = self.load()?;
-        if state.profile.as_deref() != Some(profile) {
+        if upgrade {
+            if state.profile() != profile {
+                return Err("the extension profile changed during the download. Nothing changed. Run `leaf upgrade` again.".into());
+            }
+        } else if state.profile.as_deref() != Some(profile) {
             if state.profile.is_none() && profile == "standard" {
                 state.profile = Some(profile.into());
             } else {
@@ -687,7 +955,14 @@ impl Store {
             return Err(why);
         }
         let previous = state.releases.insert(RELEASE_KEY.into(), packages);
-        if let Err(why) = self.save(&state) {
+        if let Some(old) = &previous {
+            for (id, file) in old {
+                if state.native(id).is_none_or(|p| p.sha256 != file.sha256) {
+                    state.retired.insert(Retired::native(RELEASE_KEY, id, file));
+                }
+            }
+        }
+        if let Err(why) = commit(&state) {
             let staged = state.releases.remove(RELEASE_KEY).unwrap_or_default();
             if let Some(old) = previous {
                 state.releases.insert(RELEASE_KEY.into(), old);
@@ -695,9 +970,7 @@ impl Store {
             self.discard_unused(&staged, &state);
             return Err(why);
         }
-        if let Some(old) = previous {
-            self.discard_unused(&old, &state);
-        }
+        self.retry_cleanup(&mut state);
         Ok(())
     }
 
@@ -763,11 +1036,16 @@ impl Store {
                 .is_none_or(|native| self.verified_native(provider, native).is_err())
             {
                 let data = download_native(provider)?;
-                state
+                let old = state
                     .releases
                     .entry(RELEASE_KEY.into())
                     .or_default()
                     .insert(provider.into(), self.install_native(provider, &data)?);
+                if let Some(file) = old {
+                    state
+                        .retired
+                        .insert(Retired::native(RELEASE_KEY, provider, &file));
+                }
             }
             state.added.insert(id.into());
             state.removed.remove(id);
@@ -777,6 +1055,11 @@ impl Store {
     }
 
     fn install_native(&self, id: &str, data: &[u8]) -> Result<Native, String> {
+        if !(1..=MAX_NATIVE).contains(&(data.len() as u64)) {
+            return Err(format!(
+                "the {id} program must be between 1 and {MAX_NATIVE} bytes. Nothing changed."
+            ));
+        }
         let sha256 = digest(data);
         let file = self.install_program(&self.native_path(id, &sha256), data)?;
         let stamp = file.metadata().ok().and_then(|m| stamp(&m));
@@ -866,6 +1149,158 @@ mod tests {
     }
 
     #[test]
+    fn an_upgrade_preserves_implicit_custom_and_stops_if_the_profile_changed() {
+        let home = tempfile::tempdir().unwrap();
+        let store = store(home.path());
+        store
+            .edit(|s| {
+                s.added.insert("board".into());
+                s.disabled.insert("reader".into());
+                Ok(())
+            })
+            .unwrap();
+        let before = fs::read(store.record()).unwrap();
+        let upgrade = |profile: &str, bytes: &[u8]| {
+            store.provision_from(
+                home.path(),
+                profile,
+                true,
+                |id| {
+                    assert_eq!(id, "board");
+                    Ok(bytes.to_vec())
+                },
+                |s| store.save(s),
+            )
+        };
+        assert!(
+            upgrade("reader", b"board")
+                .unwrap_err()
+                .contains("profile changed")
+        );
+        assert!(upgrade("custom", &[]).is_err());
+        assert!(!store.native_folder("board").exists());
+        assert_eq!(fs::read(store.record()).unwrap(), before);
+        upgrade("custom", b"board").unwrap();
+        let state = store.load().unwrap();
+        assert!(state.profile.is_none());
+        assert!(state.requested(Feature::Board));
+        assert!(!state.disabled.contains("board"));
+        assert!(state.disabled.contains("reader"));
+        store
+            .verified_native("board", state.native("board").unwrap())
+            .unwrap();
+    }
+
+    #[test]
+    fn a_failed_host_or_record_replacement_preserves_the_old_installation() {
+        let home = tempfile::tempdir().unwrap();
+        let store = store(home.path());
+        let staged = home.path().join("staged");
+        let dest = home.path().join(PROGRAM);
+        fs::write(&staged, b"new").unwrap();
+        let mut state = State::default();
+        state.change_profile("standard").unwrap();
+        store.save(&state).unwrap();
+        state.change_profile("reader").unwrap();
+        fs::create_dir(&dest).unwrap();
+        assert!(store.replace_host(&state, &staged, &dest).is_err());
+        assert_eq!(store.load().unwrap().profile(), "standard");
+        fs::remove_dir(&dest).unwrap();
+        fs::write(&dest, b"old").unwrap();
+        fs::remove_file(store.record()).unwrap();
+        fs::create_dir(store.record()).unwrap();
+        assert!(store.replace_host(&state, &staged, &dest).is_err());
+        assert_eq!(fs::read(&dest).unwrap(), b"old");
+        fs::remove_dir(store.record()).unwrap();
+        store.replace_host(&state, &staged, &dest).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"new");
+        assert_eq!(store.load().unwrap().profile(), "reader");
+    }
+
+    #[test]
+    fn cleanup_retries_only_obsolete_programs_after_an_install_or_removal_commits() {
+        let home = tempfile::tempdir().unwrap();
+        let store = store(home.path());
+        let install = |n: u8| {
+            let package = Installed {
+                manifest: Manifest::parse(&format!(
+                    "id='watch'\nversion='{n}.0.0'\napi=1\ndescription='Watch'\nauthor='A'\nexecutable='watch'"
+                )).unwrap(),
+                sha256: digest(&[n]),
+                source: None,
+            };
+            store.install(package.clone(), &[n], None).unwrap();
+            package
+        };
+        let block = |path: &Path| {
+            fs::remove_file(path).unwrap();
+            fs::create_dir(path).unwrap();
+        };
+        let one = install(1);
+        let old = store.path(&one);
+        let other = old.with_file_name("not-managed");
+        fs::write(&other, b"untouched").unwrap();
+        let two = install(2);
+        block(&old);
+        let three = install(3);
+        let state = store.load().unwrap();
+        assert_eq!(state.packages["watch"], three);
+        assert_eq!(state.previous["watch"], two);
+        assert_eq!(state.retired.len(), 1);
+        assert!(store.cleanup().is_err());
+        fs::remove_dir(&old).unwrap();
+        fs::write(&old, [1]).unwrap();
+        assert!(store.up_to_date(&three, &three).unwrap());
+        assert!(!old.exists());
+        assert!(store.load().unwrap().retired.is_empty());
+        store.verified(&two).unwrap();
+        let current = store.verified(&three).unwrap();
+        block(&current);
+        store.remove("watch").unwrap();
+        assert!(!store.load().unwrap().packages.contains_key("watch"));
+        assert!(!store.path(&two).exists());
+        assert_eq!(store.load().unwrap().retired.len(), 1);
+        fs::remove_dir(&current).unwrap();
+        install(3);
+        store.cleanup().unwrap();
+        store.verified(&three).unwrap();
+        assert!(store.load().unwrap().retired.is_empty());
+        assert_eq!(fs::read(other).unwrap(), b"untouched");
+    }
+
+    #[test]
+    fn native_cleanup_retains_failed_deletions_and_skips_reselected_providers() {
+        let home = tempfile::tempdir().unwrap();
+        let store = store(home.path());
+        let old = store.install_native("reader", b"old").unwrap();
+        let path = store.native_path("reader", &old.sha256);
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        store
+            .edit(|s| {
+                s.retired
+                    .insert(Retired::native(RELEASE_KEY, "reader", &old));
+                Ok(())
+            })
+            .unwrap();
+        assert!(store.cleanup().is_err());
+        assert_eq!(store.load().unwrap().retired.len(), 1);
+        fs::remove_dir(path).unwrap();
+        store
+            .edit(|s| {
+                s.releases
+                    .entry(RELEASE_KEY.into())
+                    .or_default()
+                    .insert("reader".into(), store.install_native("reader", b"old")?);
+                Ok(())
+            })
+            .unwrap();
+        store.cleanup().unwrap();
+        store.verified_native("reader", &old).unwrap();
+        assert!(store.load().unwrap().retired.is_empty());
+    }
+
+    #[test]
     fn an_upgrade_stages_only_the_requested_providers_and_keeps_the_old_host_working() {
         let home = tempfile::tempdir().unwrap();
         let store = store(home.path());
@@ -892,18 +1327,30 @@ mod tests {
             })
             .unwrap();
         let before = fs::read(store.record()).unwrap();
-        let fail = store.provision_from(&bundle, "reader", |id| {
-            assert_eq!(id, "board");
-            Err("interrupted".into())
-        });
+        let fail = store.provision_from(
+            &bundle,
+            "reader",
+            true,
+            |id| {
+                assert_eq!(id, "board");
+                Err("interrupted".into())
+            },
+            |s| store.save(s),
+        );
         assert_eq!(fail.unwrap_err(), "interrupted");
         assert_eq!(fs::read(store.record()).unwrap(), before);
         assert!(!store.native_folder("reader").exists());
         store
-            .provision_from(&bundle, "reader", |id| {
-                assert_eq!(id, "board");
-                Ok(b"new board".to_vec())
-            })
+            .provision_from(
+                &bundle,
+                "reader",
+                true,
+                |id| {
+                    assert_eq!(id, "board");
+                    Ok(b"new board".to_vec())
+                },
+                |s| store.save(s),
+            )
             .unwrap();
         let state = store.load().unwrap();
         assert_eq!(state.releases[&old_key]["board"].sha256, old.sha256);
@@ -916,9 +1363,13 @@ mod tests {
         assert!(state.disabled.contains("reader"));
         assert!(state.removed.contains("git"));
         store
-            .provision_from(&bundle, "reader", |_| {
-                panic!("the added provider is already installed")
-            })
+            .provision_from(
+                &bundle,
+                "reader",
+                true,
+                |_| panic!("the added provider is already installed"),
+                |s| store.save(s),
+            )
             .unwrap();
     }
 

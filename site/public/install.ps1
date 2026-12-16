@@ -7,8 +7,8 @@
 #   $env:LEAF_INSTALL_DIR = "C:\tools"  where leaf.exe goes (default %LOCALAPPDATA%\Programs\leaf)
 #   $env:LEAF_PROFILE = "standard"      standard, reader or custom (no bundled extensions)
 #
-# The archive is checked against its published SHA-256. The staged leaf runs
-# and provisions its extensions before it replaces the installed command.
+# The staged leaf checks its providers and replaces the host before it
+# changes the active profile.
 # Runs in Windows PowerShell 5.1 and PowerShell 7.
 #
 # Everything runs inside Install-Leaf, called on the last line, so a download
@@ -25,6 +25,7 @@ function Install-Leaf {
   function Fail($message) { throw "leaf install: $message" }
 
   $installProfile = $env:LEAF_PROFILE
+  $provision = '--install'
   if (-not $installProfile) { $installProfile = 'standard' }
   if ($installProfile -cnotin 'standard', 'reader', 'custom') {
     Fail 'set $env:LEAF_PROFILE to standard, reader or custom.'
@@ -62,6 +63,7 @@ function Install-Leaf {
   }
   $dest = Join-Path $dir 'leaf.exe'
   if (-not $env:LEAF_PROFILE -and (Test-Path -LiteralPath $dest -PathType Leaf)) {
+    $provision = '--upgrade'
     # Older releases have no profile command. Keep their self-contained build.
     try {
       $installProfile = & $dest extension profile 2>$null
@@ -70,7 +72,13 @@ function Install-Leaf {
       $installProfile = $null
     }
     if (-not $installProfile) {
-      $helpText = & $dest extension --help 2>$null
+      $savedPreference = $ErrorActionPreference
+      try {
+        $ErrorActionPreference = 'Continue'
+        $helpText = & $dest extension --help 2>$null
+      } finally {
+        $ErrorActionPreference = $savedPreference
+      }
       if ($helpText -match 'Usage: leaf extension') {
         Fail "couldn't read the profile from $dest. Run 'leaf extension profile' and fix the error before updating."
       }
@@ -139,19 +147,20 @@ function Install-Leaf {
     if ($installProfile -ne 'linked') {
       $extensions = Join-Path $tmp 'extensions'
       if ($installProfile -eq 'custom') { New-Item -ItemType Directory -Path $extensions | Out-Null }
-      & $exe extension provision $extensions $installProfile
+      & $exe extension provision $extensions $installProfile $provision $dest
       if ($LASTEXITCODE -ne 0) {
-        Fail "couldn't install the $installProfile extensions. The leaf at $dest, if any, is unchanged."
+        Fail "couldn't install the $installProfile profile at $dest. Check the error above and try again."
       }
-    }
-    try {
-      if ([IO.File]::Exists($dest)) {
-        [IO.File]::Replace($exe, $dest, [NullString]::Value)
-      } else {
-        [IO.File]::Move($exe, $dest)
+    } else {
+      try {
+        if ([IO.File]::Exists($dest)) {
+          [IO.File]::Replace($exe, $dest, [NullString]::Value)
+        } else {
+          [IO.File]::Move($exe, $dest)
+        }
+      } catch {
+        Fail "couldn't put leaf.exe in place at $dest. Close any running leaf and run this again. The leaf there, if any, is unchanged."
       }
-    } catch {
-      Fail "couldn't put leaf.exe in place at $dest. Close any running leaf and run this again. The leaf there, if any, is unchanged."
     }
   } finally {
     Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue

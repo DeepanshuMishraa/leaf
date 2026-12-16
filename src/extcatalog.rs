@@ -1,7 +1,7 @@
 //! Signed community listings. Only an explicit catalog request contacts the network.
 
 use std::collections::{BTreeMap, BTreeSet};
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -173,7 +173,7 @@ impl Listing {
 }
 
 impl Catalog {
-    fn verify(bytes: &[u8], key: &[u8]) -> Result<Self, String> {
+    fn signed_payload(bytes: &[u8], key: &[u8]) -> Result<Vec<u8>, String> {
         let invalid = || "the extension catalog signature is missing or invalid.".to_string();
         let signed: Signed = serde_json::from_slice(bytes).map_err(|_| invalid())?;
         let payload = STANDARD.decode(signed.payload).map_err(|_| invalid())?;
@@ -181,7 +181,15 @@ impl Catalog {
         UnparsedPublicKey::new(&ED25519, key)
             .verify(&payload, &signature)
             .map_err(|_| invalid())?;
-        let index: Self = serde_json::from_slice(&payload)
+        Ok(payload)
+    }
+
+    fn verify(bytes: &[u8], key: &[u8]) -> Result<Self, String> {
+        Self::parse(&Self::signed_payload(bytes, key)?)
+    }
+
+    fn parse(payload: &[u8]) -> Result<Self, String> {
+        let index: Self = serde_json::from_slice(payload)
             .map_err(|_| "the signed extension catalog is malformed.")?;
         if index.schema != 1
             || index.revision == 0
@@ -204,18 +212,23 @@ impl Catalog {
         self.extensions.iter().find(|e| e.manifest.id == id)
     }
 
-    pub fn fetch(store: &extstore::Store) -> Result<Self, String> {
+    pub fn fetch(store: &extstore::Store, repair: bool) -> Result<Self, String> {
         let key = trust(store)?;
         let bytes = fetch(INDEX, MAX_INDEX)?;
-        let index = Self::save(store, &bytes, &key)?;
-        let _ = crate::plugin::note_open(&crate::remote::state());
+        let index = Self::save(store, &bytes, &key, repair)?;
+        crate::plugin::notify_extensions_changed();
         Ok(index)
     }
 
-    fn save(store: &extstore::Store, bytes: &[u8], key: &[u8]) -> Result<Self, String> {
+    fn save(
+        store: &extstore::Store,
+        bytes: &[u8],
+        key: &[u8],
+        repair: bool,
+    ) -> Result<Self, String> {
         let new = Self::verify(bytes, key)?;
         let _lock = store.lock()?;
-        if let Some(last) = Self::load(store, key)? {
+        if let Some(last) = Self::load(store, key, repair)? {
             if last == new {
                 return Ok(last);
             }
@@ -244,16 +257,29 @@ impl Catalog {
         let Ok(key) = trust(store) else {
             return Ok(None);
         };
-        Self::load(store, &key)
+        Self::load(store, &key, false)
     }
 
-    fn load(store: &extstore::Store, key: &[u8]) -> Result<Option<Self>, String> {
+    fn load(store: &extstore::Store, key: &[u8], repair: bool) -> Result<Option<Self>, String> {
         let path = cache_path(store, key);
-        if !path.try_exists().map_err(|e| e.to_string())? {
-            return Ok(None);
+        let info = match path.symlink_metadata() {
+            Ok(info) if info.is_file() => info,
+            Ok(_) => return Err(format!("{} isn't a regular catalog file.", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("couldn't inspect {} ({e}).", path.display())),
+        };
+        let payload = if (1..=MAX_INDEX).contains(&info.len()) {
+            Self::signed_payload(&extstore::read(&path, MAX_INDEX)?, key)
+        } else {
+            Err("the cached catalog has an invalid size.".into())
+        };
+        match payload {
+            Ok(bytes) => Self::parse(&bytes).map(Some),
+            Err(_) if repair => Ok(None),
+            Err(why) => Err(format!(
+                "{why} Run `leaf extension list --repair` to replace the damaged cache with a verified download."
+            )),
         }
-        let result = Self::verify(&extstore::read(&path, MAX_INDEX)?, key)?;
-        Ok(Some(result))
     }
 
     pub fn cached_age(&self) -> String {
@@ -325,6 +351,51 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn repair_requires_a_verified_download_and_never_discards_signed_history() {
+        let home = tempfile::tempdir().unwrap();
+        let secret = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+        let key = Ed25519KeyPair::from_pkcs8(secret.as_ref()).unwrap();
+        let public = key.public_key().as_ref();
+        let store = extstore::Store {
+            root: home.path().into(),
+            catalog_key: Some(STANDARD.encode(public)),
+        };
+        let path = cache_path(&store, public);
+        let sign = |revision: u64, published: u64| {
+            let payload = serde_json::to_vec(&json!({
+                "schema": 1, "revision": revision, "published": published, "extensions": []
+            }))
+            .unwrap();
+            serde_json::to_vec(&json!({
+                "payload": STANDARD.encode(&payload),
+                "signature": STANDARD.encode(key.sign(&payload).as_ref()),
+            }))
+            .unwrap()
+        };
+        let valid = sign(4, 10);
+        for broken in [b"".as_slice(), b"not signed"] {
+            fs::write(&path, broken).unwrap();
+            assert!(
+                Catalog::save(&store, &valid, public, false)
+                    .unwrap_err()
+                    .contains("list --repair")
+            );
+            assert!(Catalog::save(&store, b"unsigned", public, true).is_err());
+            assert_eq!(fs::read(&path).unwrap(), broken);
+            Catalog::save(&store, &valid, public, true).unwrap();
+            assert_eq!(Catalog::cached(&store).unwrap().unwrap().revision, 4);
+        }
+        for older in [sign(3, 11), sign(5, 9)] {
+            assert!(Catalog::save(&store, &older, public, true).is_err());
+            assert_eq!(fs::read(&path).unwrap(), valid);
+        }
+        let future = sign(5, now() + 3600);
+        fs::write(&path, &future).unwrap();
+        assert!(Catalog::save(&store, &valid, public, true).is_err());
+        assert_eq!(fs::read(&path).unwrap(), future);
+    }
+
+    #[test]
     fn the_last_signed_index_and_installed_release_survive_failed_updates() {
         let home = tempfile::tempdir().unwrap();
         let secret = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
@@ -351,7 +422,7 @@ mod tests {
                 "signature":STANDARD.encode(key.sign(&payload).as_ref())
             }))
             .unwrap();
-            Catalog::save(&store, &signed, public)
+            Catalog::save(&store, &signed, public, false)
         };
         let installed = |index: &Catalog| {
             let listing = index.find("watch").unwrap();
@@ -364,25 +435,29 @@ mod tests {
         assert!(Catalog::cached(&store).unwrap().is_none());
         let index = publish(1, "1.0.0", b"one", &[], TARGET).unwrap();
         let one = installed(&index);
-        store.install(one.clone(), b"one").unwrap();
+        store.install(one.clone(), b"one", None).unwrap();
         assert!(one.allowed(None).is_err());
-        assert!(Catalog::save(&store, b"unsigned", public).is_err());
+        assert!(Catalog::save(&store, b"unsigned", public, false).is_err());
         assert!(publish(2, "1.0.0", b"replaced", &[], TARGET).is_err());
         assert_eq!(Catalog::cached(&store).unwrap().unwrap(), index);
         let mut changed = one.clone();
         changed.sha256 = digest(b"bad");
-        assert!(store.install(changed, b"bad").is_err());
+        assert!(store.install(changed, b"bad", None).is_err());
         publish(2, "1.0.0", b"one", &[], TARGET).unwrap();
         let new = publish(3, "1.1.0", b"two", &[], TARGET).unwrap();
         let two = installed(&new);
         assert!(two.allowed(Some(&index)).is_err());
-        assert!(store.install(two.clone(), b"tw").is_err());
-        assert!(store.install(two.clone(), b"bad").is_err());
+        assert!(store.install(two.clone(), b"tw", Some(&one)).is_err());
+        assert!(store.install(two.clone(), b"bad", Some(&one)).is_err());
         assert_eq!(store.load().unwrap().packages["watch"].sha256, one.sha256);
         store.verified(&one).unwrap();
-        store.install(two.clone(), b"two").unwrap();
+        store.install(two.clone(), b"two", Some(&one)).unwrap();
+        assert!(store.up_to_date(&two, &two).unwrap());
         store.rollback("watch").unwrap();
         assert_eq!(store.load().unwrap().packages["watch"].sha256, one.sha256);
+        assert!(store.up_to_date(&two, &two).is_err());
+        assert!(store.install(two.clone(), b"two", Some(&two)).is_err());
+        assert!(!store.up_to_date(&one, &two).unwrap());
         store.rollback("watch").unwrap();
         let blocked = publish(4, "1.1.0", b"two", &["1.0.0"], TARGET).unwrap();
         assert!(one.allowed(Some(&blocked)).is_err());
@@ -398,6 +473,21 @@ mod tests {
         let unsupported = publish(5, "1.2.0", b"three", &["1.0.0"], other).unwrap();
         assert!(unsupported.find("watch").unwrap().artifact().is_err());
         two.allowed(Some(&unsupported)).unwrap();
+        store.remove("watch").unwrap();
+        assert!(
+            store
+                .up_to_date(&two, &two)
+                .unwrap_err()
+                .contains("isn't installed")
+        );
+        assert!(
+            store
+                .install(two.clone(), b"two", Some(&two))
+                .unwrap_err()
+                .contains("isn't installed")
+        );
+        assert!(!store.load().unwrap().packages.contains_key("watch"));
+        store.install(two, b"two", None).unwrap();
     }
 
     #[test]
@@ -419,12 +509,34 @@ mod tests {
         let mut envelope = sign(&list);
         let old = decode(&envelope).unwrap();
         assert!(old.find("clock").unwrap().artifact().is_err());
+        let home = tempfile::tempdir().unwrap();
+        let store = extstore::Store {
+            root: home.path().into(),
+            catalog_key: Some(STANDARD.encode(public)),
+        };
+        Catalog::save(
+            &store,
+            &serde_json::to_vec(&envelope).unwrap(),
+            public,
+            false,
+        )
+        .unwrap();
         list["revision"] = json!(5);
         list["extensions"][0]["withdrawn"] = json!([]);
         envelope["payload"] = sign(&list)["payload"].clone();
         assert!(decode(&envelope).is_err());
         let unblocked = decode(&sign(&list)).unwrap();
         assert!(unblocked.check_update(&old).is_err());
+        assert!(
+            Catalog::save(
+                &store,
+                &serde_json::to_vec(&sign(&list)).unwrap(),
+                public,
+                true
+            )
+            .is_err()
+        );
+        assert_eq!(Catalog::cached(&store).unwrap().unwrap(), old);
         list["revision"] = json!(3);
         assert!(
             decode(&sign(&list))

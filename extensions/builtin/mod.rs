@@ -178,15 +178,11 @@ pub fn target(name: &str) -> Feature {
     if is_url(name) {
         return Web;
     }
-    let path = Path::new(name);
-    if database::recognizes(path) {
-        return Sqlite;
-    }
-    file(path)
+    file(Path::new(name))
 }
 
 pub fn file(path: &Path) -> Feature {
-    if database::has_extension(path) {
+    if database::recognizes(path) {
         return Sqlite;
     }
     if model::recognizes(path) {
@@ -220,6 +216,17 @@ mod tests {
             }
         }
         assert!(!reserved("clock"));
+    }
+
+    #[test]
+    fn the_picker_and_direct_open_agree_on_misnamed_sqlite_databases() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.pdf");
+        for (header, expected) in [("SQLite format 3\0", Sqlite), ("%PDF-1.7", Reader)] {
+            std::fs::write(&path, header).unwrap();
+            assert_eq!(file(&path), expected);
+            assert_eq!(target(path.to_str().unwrap()), expected);
+        }
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 An extension adds a command to `leaf extension run` and Rex's **Leaf: Run Extension…** picker. It can print a report once or keep updating the view. Write it in any language that can read and write JSON. You don't need Rust, a Leaf fork or a Rex plugin.
 
-The [Clock example](community/clock/) uses Python 3.9+ and the system time zone database. It isn't part of a default install. The [built-in extensions](builtin/) are different: they ship with Leaf, can open files and can use native views.
+The [Clock example](community/clock/) uses Python 3.9+ and the system time zone database. Check the interpreter it will use with `env PATH=/usr/bin:/bin python3 --version`. Clock isn't part of a default install. The [built-in extensions](builtin/) are different: they ship with Leaf, can open files and can use native views.
 
 ## Try a local command
 
@@ -151,7 +151,7 @@ Use a temporary shell for the demo. `provision` is an installer step. It accepts
 
 For Standard, build `leaf-models` separately on macOS and Linux with `--features packages --bin leaf-models` **before** the `--no-default-features --features packages --bins` pass. This keeps Assimp and the model helper out of the other programs. The [release workflow](../.github/workflows/release.yml) stages the linked `leaf` first. [Packaging](../.github/package.py) builds the portable, Standard, Reader and core archives, individual provider downloads and their checksums. Built-ins use the host's exact release and target. The host checks SHA-256 when installing them. On Unix it reuses that check for an unchanged private file with the same device, inode, length and high-resolution change and modification times. Other files are hashed on launch. Community executables are hashed on every launch.
 
-Run `cargo test --locked`, `cargo test --locked --no-default-features --features packages --test extensions`, `lua tests/rex_extension_palette.lua`, `python3 -IB .github/test-extension-catalog.py` and, on Linux with PowerShell installed, `python3 -B .github/test-packages.py`.
+Run `cargo test --locked`, `cargo check --locked --no-default-features --features packages --bins`, `luac -p lua/leaf/init.lua` and `python3 -I .github/extension-catalog.py`.
 
 ## Catalog setup for maintainers
 
@@ -159,3 +159,5 @@ Run `cargo test --locked`, `cargo test --locked --no-default-features --features
 2. Create an Ed25519 signing key outside this checkout. Set `LEAF_EXTENSION_PUBLIC_KEY` as a repository variable containing standard base64 of the **raw 32 public bytes**, not a PEM or DER file. Set `LEAF_EXTENSION_SIGNING_KEY` as an environment secret containing the unencrypted private PEM in the `extension-catalog` GitHub environment. Restrict that environment to `main`. Do not put the private key in a build, PR or log.
 3. Run **Extension catalog** on `main` or merge a listing PR. It signs the exact JSON payload with Ed25519 and writes `index.json` to `extension-catalog`. The workflow run number is the revision. Subsequent listing changes don't need a Leaf release.
 4. Build and release Leaf with the public variable set. `leaf extension list` verifies the signature and caches the index. `leaf extension list --offline` shows the cached revision and age. A bad signature or older revision doesn't replace a verified listing. Builds without a key cannot use catalog downloads. Local installs still work. Source builds need the same public value **at compile time** to read the public catalog.
+
+If the local cache is damaged, `leaf extension list --repair` verifies a fresh download before replacing it. When the cached signature is still valid, the same revision, publisher, release and withdrawal checks apply. Repair doesn't install a program.

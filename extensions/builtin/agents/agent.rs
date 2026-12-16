@@ -295,6 +295,7 @@ impl Agent {
     /// running agent before showing the destination and again before paste.
     pub(crate) fn review_target(target: Option<&str>) -> Result<Self, String> {
         use crate::host::Host;
+        crate::Feature::Agents.require()?;
         let config = config::load().map_err(|e| e.to_string())?;
         let agents = Agents(&config.agents);
         let missing = "No matching agent is active. Open an agent pane, choose another pane or copy the review.";
@@ -567,28 +568,43 @@ fn context_path() -> PathBuf {
 /// Remembers the last selection and the document context around it, so a later
 /// `leaf ask` (the command palette) can send that context with the clipboard text.
 pub fn remember(selection: &str, context: &str) {
-    if !crate::Feature::Agents.enabled() {
-        return;
-    }
+    save_context(
+        &context_path(),
+        selection,
+        crate::Feature::Agents.enabled().then_some(context),
+    );
+}
+
+fn save_context(path: &Path, selection: &str, context: Option<&str>) {
     let selection = selection.trim();
     if selection.is_empty() {
         return;
     }
-    let path = context_path();
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+    if let Some(context) = context {
+        let text = serde_json::json!({
+            "selection": selection,
+            "context": context,
+        })
+        .to_string();
+        if let Some(parent) = path.parent()
+            && std::fs::create_dir_all(parent).is_ok()
+            && config::atomic_write(path, &text).is_ok()
+        {
+            return;
+        }
     }
-    let text = serde_json::json!({
-        "selection": selection,
-        "context": context,
-    })
-    .to_string();
-    let _ = std::fs::write(path, text);
+    if recall_from(path, selection).is_some() {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// The context saved for this exact selection, when there is one.
 pub fn recall(selection: &str) -> Option<String> {
-    let text = std::fs::read_to_string(context_path()).ok()?;
+    recall_from(&context_path(), selection)
+}
+
+fn recall_from(path: &Path, selection: &str) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
     let saved: serde_json::Value = serde_json::from_str(&text).ok()?;
     let stored = saved.get("selection")?.as_str()?;
     let context = saved.get("context")?.as_str()?;
@@ -1154,6 +1170,41 @@ mod tests {
         );
         assert_eq!(session_from(env(&[("REX_BLOCK", "")])), None);
         assert_eq!(session_from(env(&[])), None);
+    }
+
+    #[test]
+    fn skipping_a_selection_forgets_only_its_stale_ask_context() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("ask.json");
+        save_context(&path, "shared", Some("From first.md"));
+        save_context(&path, "unrelated", None);
+        assert_eq!(
+            recall_from(&path, "shared").as_deref(),
+            Some("From first.md")
+        );
+        save_context(&path, " shared\n", None);
+        assert!(!path.exists());
+        save_context(&path, "new", None);
+        assert!(!path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_ask_context_write_forgets_only_the_matching_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ask.json");
+        save_context(&path, "shared", Some("From first.md"));
+        let mut permissions = path.metadata().unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&path, permissions).unwrap();
+
+        save_context(&path, "other", Some("From another pane"));
+        assert_eq!(
+            recall_from(&path, "shared").as_deref(),
+            Some("From first.md")
+        );
+        save_context(&path, " shared\n", Some("From second.md"));
+        assert_eq!(recall_from(&path, "shared"), None);
     }
 
     #[test]

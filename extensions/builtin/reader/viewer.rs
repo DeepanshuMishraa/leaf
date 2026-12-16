@@ -886,6 +886,7 @@ pub struct App {
     hue: Hue,
     /// A word in the footer about the last key, gone at the next one.
     notice: Option<String>,
+    agents_enabled: bool,
     /// Where a question about a selection is sent. Tests stand in for the
     /// agent pane; otherwise leaf finds one in this Rex session.
     ask: Option<Box<dyn FnMut(&str) -> Result<Agent, AgentFailed>>>,
@@ -1033,6 +1034,7 @@ impl App {
             highlights: options.highlights.clone(),
             hue: Hue::default(),
             notice,
+            agents_enabled: crate::Feature::Agents.enabled(),
             ask: None,
             open_url: Box::new(crate::prmedia::open),
             rex_command: None,
@@ -1571,6 +1573,9 @@ impl App {
                 (ReaderAction::FindDocs, "topics"),
                 (ReaderAction::Ask, "ask"),
             ] {
+                if action == ReaderAction::Ask && !self.agents_enabled {
+                    continue;
+                }
                 let key = keys.reader.first(action);
                 if !key.is_empty() {
                     footer.push_str(&format!(" · {key} {label}"));
@@ -3106,7 +3111,7 @@ impl App {
             "drag  click".to_owned(),
             "select and copy text; click follows a link",
         )]);
-        if crate::Feature::Agents.enabled() {
+        if self.agents_enabled {
             rows.push((
                 keys(&[A::Ask]),
                 "ask an agent about the selection (⇧⌘A in Rex)",
@@ -3162,7 +3167,7 @@ impl App {
         let bold = Style::default().add_modifier(Modifier::BOLD);
         let dim = Style::default().fg(DIM);
         let heading = |text: &'static str| Line::from(Span::styled(text, bold));
-        let step = |keys: &'static str, action: &'static str| {
+        let step = |keys: &str, action: &'static str| {
             Line::from(vec![
                 Span::styled(format!("  {keys:<10}"), bold),
                 Span::styled(action, dim),
@@ -3184,7 +3189,12 @@ impl App {
         let mut lines = vec![
             heading("Highlight"),
             step("drag", "select text; it's copied as you let go"),
-            step("@", "ask an open agent about that selection"),
+        ];
+        let ask = self.options.keys.reader.first(ReaderAction::Ask);
+        if self.agents_enabled && !ask.is_empty() {
+            lines.push(step(&ask, "ask an open agent about that selection"));
+        }
+        lines.extend([
             step("y", "highlight it, or clear a highlight it touches"),
             Line::raw(""),
             heading("Colors"),
@@ -3203,7 +3213,7 @@ impl App {
             step("drag", "move it; drag a corner to resize"),
             step("←↓↑→ +-", "nudge (or hjkl) · bigger / smaller"),
             step("1-6  x", "recolor · delete · esc lets go"),
-        ];
+        ]);
         if self.no_ink().is_some() {
             lines.push(Line::raw(""));
             lines.push(Line::from(Span::styled(
@@ -5535,20 +5545,6 @@ impl App {
                     Err(e) => format!("couldn't open {url} ({e})"),
                 });
             }
-            Ok(Follow::Open(path))
-                if crate::builtin::file(&path) == crate::Feature::Office
-                    && crate::OFFICE_LOADER.get().is_none() =>
-            {
-                if let Err(why) = crate::builtin::file(&path).require() {
-                    self.notice = Some(why);
-                    return;
-                }
-                self.go = Some(Go::Provider {
-                    path,
-                    viewport: self.viewport(),
-                });
-                self.quit = true;
-            }
             Ok(Follow::Open(path)) => match crate::load_file(&path) {
                 Ok(doc) => {
                     if let Some(origin) = self.reading_location() {
@@ -5584,18 +5580,35 @@ impl App {
             Direction::Backward => (&mut history.back, &mut history.forward),
             Direction::Forward => (&mut history.forward, &mut history.back),
         };
-        while let Some(ReadingLocation { path, viewport }) = from.pop_back() {
-            let Some(Ok(doc)) = path.is_file().then(|| crate::load_file(&path)) else {
-                self.notice = Some("skipped unavailable file in history".into());
-                continue;
+        while let Some(location) = from.pop_back() {
+            let path = &location.path;
+            let loaded = if path.is_file() {
+                crate::load_file(path)
+            } else {
+                Err(format!("there's no file at {}", path.display()))
+            };
+            let doc = match loaded {
+                Ok(doc) => doc,
+                Err(why)
+                    if crate::OFFICE_LOADER.get().is_none()
+                        && crate::builtin::file(path) == crate::Feature::Office =>
+                {
+                    self.notice = Some(why);
+                    from.push_back(location);
+                    return;
+                }
+                Err(_) => {
+                    self.notice = Some("skipped unavailable file in history".into());
+                    continue;
+                }
             };
             if let Some(origin) = self.reading_location() {
                 ReaderHistory::push(to, origin);
             }
             self.go = Some(Go::Open {
-                path,
+                path: location.path,
                 doc,
-                viewport: Some(viewport),
+                viewport: Some(location.viewport),
                 notice: self.notice.take(),
             });
             self.quit = true;
@@ -6462,20 +6475,13 @@ fn row_spans(row: std::ops::Range<u16>, y: u16, cuts: &[Rect]) -> Vec<std::ops::
 
 /// What the reader asks `main` to open next.
 pub(crate) enum Go {
-    Provider {
-        path: PathBuf,
-        viewport: Viewport,
-    },
     Docs {
         page: Box<docs::Page>,
         viewport: Option<Viewport>,
     },
     /// The next or previous picture in the same folder as `path`, the picture
     /// that was open: `step` is 1 for the next, -1 for the previous.
-    Neighbour {
-        path: PathBuf,
-        step: i32,
-    },
+    Neighbour { path: PathBuf, step: i32 },
     /// A loaded file reached through a link or the session's history.
     Open {
         path: PathBuf,
@@ -7264,6 +7270,73 @@ mod tests {
         assert_eq!(s.app.current, before.page);
         assert_eq!(s.app.shown_as, before.look);
         assert_eq!(s.app.screen_row(before.page, anchor), Some(0));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_office_link_joins_the_existing_history_only_after_the_provider_opens_it() {
+        let (mut s, dir, _) = linked_note("office-provider", "[[plan|Open Plan]]");
+        let plan = dir.join("plan.md");
+        let report = dir.join("report.docx");
+        std::fs::write(&plan, "[Other](other.md) [Report](report.docx)").unwrap();
+        std::fs::write(dir.join("other.md"), "Another file").unwrap();
+        std::fs::write(&report, "broken").unwrap();
+        click_text(&mut s, "Open Plan");
+        s.open_next(ViewerOptions::default());
+        click_text(&mut s, "Other");
+        s.open_next(ViewerOptions::default());
+        s.press(KeyCode::Char('H'));
+        s.open_next(ViewerOptions::default());
+        search(&mut s, "Report");
+        let origin = s.app.reading_location().unwrap();
+        let layout = s.app.laid(0);
+        click_text(&mut s, "Report");
+        assert!(!s.app.quit && s.app.go.is_none());
+        assert!(s.app.notice.as_deref().unwrap().contains("readable Word"));
+        assert!(s.app.search.is_some() && Rc::ptr_eq(&layout, &s.app.laid(0)));
+        assert_eq!(s.history.back.len(), 1);
+        assert_eq!(s.history.forward.back().unwrap().path, dir.join("other.md"));
+
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file(
+            "word/document.xml",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(b"<document><body><p><r><t>Read this report</t></r></p></body></document>")
+            .unwrap();
+        let bytes = zip.finish().unwrap().into_inner();
+        std::fs::write(&report, &bytes).unwrap();
+        click_text(&mut s, "Report");
+        assert_eq!(s.history.back.back(), Some(&origin));
+        assert!(s.history.forward.is_empty());
+        s.open_next(ViewerOptions::default());
+        assert!(s.app.doc.source.is_page("page-0"));
+        assert!(s.app.doc.source.image_size("page-0").is_some());
+        assert_eq!(s.app.doc.source.decode("page-0", 32).unwrap().width(), 32);
+        assert!(s.press(KeyCode::Char('o')).contains("Read this report"));
+        let destination = s.app.reading_location().unwrap();
+        s.press(KeyCode::Char('H'));
+        s.open_next(ViewerOptions::default());
+        assert_eq!(s.app.reading_location(), Some(origin));
+        assert_eq!(s.history.back.back().unwrap().path, dir.join("today.md"));
+
+        search(&mut s, "Report");
+        let layout = s.app.laid(0);
+        std::fs::remove_file(plan).unwrap();
+        std::fs::write(&report, "broken again").unwrap();
+        s.press(KeyCode::Char('L'));
+        assert!(!s.app.quit && s.app.go.is_none());
+        assert!(s.app.notice.as_deref().unwrap().contains("readable Word"));
+        assert!(s.app.search.is_some() && Rc::ptr_eq(&layout, &s.app.laid(0)));
+        assert_eq!(s.history.back.len(), 1);
+        assert_eq!(s.history.forward.back(), Some(&destination));
+
+        std::fs::write(&report, bytes).unwrap();
+        s.press(KeyCode::Char('L'));
+        let frame = s.open_next(ViewerOptions::default());
+        assert!(frame.contains("Read this report"), "{frame}");
+        assert_eq!(s.app.reading_location(), Some(destination));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -10162,6 +10235,42 @@ mod tests {
             "{prompt}"
         );
         assert!(!prompt.contains("../lua/"));
+    }
+
+    #[test]
+    fn disabling_agents_keeps_topics_and_selection_help_but_hides_ask() {
+        let page = docs::fixture(
+            "https://example.org/help",
+            article::Content::Markdown("Select this text.".into()),
+        );
+        let mut s = Screen::new(
+            page.doc,
+            120,
+            40,
+            ViewerOptions {
+                docs: Some(page.guide),
+                ..Default::default()
+            },
+        );
+        assert!(s.draw().contains("@ ask"));
+        assert!(s.press(KeyCode::Char('!')).contains("ask an open agent"));
+        s.press(KeyCode::Esc);
+        s.app.agents_enabled = false;
+        let footer = s.app.footer();
+        assert!(
+            footer.contains("topics") && !footer.contains("ask"),
+            "{footer}"
+        );
+        let guide = s.press(KeyCode::Char('!'));
+        assert!(
+            guide.contains("select text; it's copied as you let go"),
+            "{guide}"
+        );
+        assert!(!guide.contains("ask an open agent"), "{guide}");
+        s.press(KeyCode::Esc);
+        let help = s.press(KeyCode::Char('?'));
+        assert!(help.contains("select and copy text"), "{help}");
+        assert!(!help.contains("ask an agent"), "{help}");
     }
 
     #[test]

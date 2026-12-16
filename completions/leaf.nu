@@ -147,10 +147,13 @@ export extern "leaf extension" []
 
 export extern "leaf extension manage" []
 
+export extern "leaf extension cleanup" []
+
 export extern "leaf extension list" [
   --installed                # Only installed extensions
   --json                     # Machine-readable JSON
   --offline                  # Use only local data
+  --repair                   # Replace a damaged catalog with a verified download
 ]
 
 export extern "leaf extension info" [

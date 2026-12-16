@@ -1,7 +1,7 @@
 id = "clock"
 version = "1.0.0"
 author = "Leaf contributors"
-description = "Show the time in an IANA time zone. Requires Python 3.9 or later."
+description = "Show the time in an IANA time zone. Needs Python 3.9+ on /usr/bin:/bin."
 api = 1
 executable = "clock.py"
 

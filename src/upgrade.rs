@@ -428,6 +428,7 @@ fn install_profile(
             .args(["extension", "provision"])
             .arg(&extensions)
             .arg(profile)
+            .arg("--upgrade")
             .stdin(Stdio::null())
             .output()
             .map_err(|e| UpgradeFailed::Extensions(e.to_string()))?;

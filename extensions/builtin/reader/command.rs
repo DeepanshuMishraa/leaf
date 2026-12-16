@@ -4,7 +4,7 @@ use crate::{
     Feature::{Reader, Translate, Web},
     aloud_command, article, builtin, config, doc,
     doc::Doc,
-    docs, executable, format, html, is_type_flag, is_url, markdown,
+    docs, format, html, is_type_flag, is_url, markdown,
     native::invalid,
     office, pdf, pg, picture, progress,
     progress::Store,
@@ -16,6 +16,10 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
+
+#[path = "office_source.rs"]
+mod office_source;
+pub(crate) use office_source::serve_office;
 
 pub fn reader(args: &[String]) -> ExitCode {
     #[cfg(target_os = "macos")]
@@ -162,10 +166,8 @@ pub(crate) fn load_file(path: &Path) -> Result<Doc, String> {
     match office::Kind::of(path) {
         Some(office::Kind::Sheets) => return sheet::open(path).map_err(|e| e.to_string()),
         Some(_) => {
-            let load = OFFICE_LOADER
-                .get()
-                .ok_or_else(|| format!("open this file with `leaf open {}`.", path.display()))?;
-            return load(path);
+            let open = OFFICE_LOADER.get().copied().unwrap_or(office_source::open);
+            return open(path);
         }
         None => {}
     }
@@ -414,32 +416,6 @@ pub(crate) fn open_with_ready(
         }
         match result {
             Ok(None) => return ExitCode::SUCCESS,
-            Ok(Some(viewer::Go::Provider { path, viewport })) => {
-                let result = executable().and_then(|leaf| {
-                    std::process::Command::new(leaf)
-                        .arg("open")
-                        .arg(&path)
-                        .status()
-                });
-                let notice = match result {
-                    Ok(status) if status.success() => None,
-                    Ok(_) => Some(format!("couldn't open {}", path.display())),
-                    Err(e) => Some(format!("couldn't open {} ({e})", path.display())),
-                };
-                let path = path_override
-                    .as_deref()
-                    .unwrap_or_else(|| Path::new(&target));
-                match format
-                    .as_ref()
-                    .map_or_else(|| load_file(path), |f| f.open(path))
-                {
-                    Ok(doc) => pending = Some((doc, Some(viewport), notice)),
-                    Err(why) => {
-                        eprintln!("leaf: {why}");
-                        return ExitCode::FAILURE;
-                    }
-                }
-            }
             Ok(Some(viewer::Go::Docs { page, viewport })) => {
                 target = page.guide.url.to_string();
                 guide = Some(page.guide);

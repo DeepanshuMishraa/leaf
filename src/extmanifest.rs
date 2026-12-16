@@ -59,7 +59,7 @@ pub fn valid_id(id: &str) -> bool {
         && !device_name(id)
 }
 
-fn valid_executable(name: &str) -> bool {
+pub fn valid_executable(name: &str) -> bool {
     name.len() <= 128
         && !matches!(
             name.to_ascii_lowercase().as_str(),
@@ -406,6 +406,20 @@ max = 2
             let text = format!("{CLOCK}[settings]\nx = {{ {fields} }}");
             let error = Manifest::parse(&text).unwrap_err();
             assert!(error.contains("settings.x"), "{fields}: {error}");
+        }
+    }
+
+    #[test]
+    fn stored_number_defaults_keep_their_exact_bits() {
+        for number in [1.8518721562561062_f64, 1.5] {
+            let manifest = Manifest::parse(&format!(
+                "{CLOCK}[settings.scale]\ntype = 'number'\ndefault = {number}\n"
+            ))
+            .unwrap();
+            let bytes = serde_json::to_vec(&manifest).unwrap();
+            let stored: Manifest = serde_json::from_slice(&bytes).unwrap();
+            let scale = stored.resolve(None).unwrap()["scale"].as_f64().unwrap();
+            assert_eq!(scale.to_bits(), number.to_bits());
         }
     }
 

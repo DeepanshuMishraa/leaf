@@ -66,6 +66,16 @@ fn clipboard(text: &str) -> Result<()> {
         .map_err(|e| Failed::Message(format!("Couldn't copy to the terminal clipboard ({e}).")))
 }
 
+fn delivery_error(target: &agent::Agent, error: agent::AgentFailed) -> Failed {
+    match error {
+        agent::AgentFailed::Unavailable(reason) => Failed::Message(reason),
+        _ => Failed::Message(format!(
+            "Couldn't confirm delivery to {}. Your review drafts are saved in this session. Check the pane or copy the review.",
+            target.describe()
+        )),
+    }
+}
+
 /// Whether a review target's path is this change's file. A removed line
 /// in a rename names the old path.
 fn names(change: &Change, path: &str) -> bool {
@@ -1129,21 +1139,30 @@ impl Workspace {
             Confirm::Send(message, target) => {
                 self.session.destination = Some(target.pane.clone());
                 self.begin("sending", move |repo| {
-                    if let Some(live) = message.source { live.verify(&repo)?; }
+                    if let Some(live) = message.source {
+                        live.verify(&repo)?;
+                    }
                     if let Some(round) = &message.round {
                         let status = repo.check(&round.basis)?;
                         if !round.changed(&repo, &status)?.is_empty() {
                             return Err(Failed::Stale("The reviewed files"));
                         }
                     }
-                    let fresh = agent::Agent::review_target(Some(&target.pane)).map_err(Failed::Message)?;
+                    let fresh =
+                        agent::Agent::review_target(Some(&target.pane)).map_err(Failed::Message)?;
                     if target.command != fresh.command || target.pane != fresh.pane {
-                        return fail("The agent pane changed. Check the destination and send again.");
+                        return fail(
+                            "The agent pane changed. Check the destination and send again.",
+                        );
                     }
                     agent::deliver_to_pane(&target.pane, &message.text)
-                        .map_err(|_|Failed::Message(format!("Couldn't confirm delivery to {}. Your review drafts are saved in this session. Check the pane or copy the review.", target.describe())))?;
+                        .map_err(|error| delivery_error(&target, error))?;
                     let who = target.describe();
-                    Ok(if let Some(round) = message.round { Task::Reviewed(round,Some(who)) } else {Task::Sent(who)})
+                    Ok(if let Some(round) = message.round {
+                        Task::Reviewed(round, Some(who))
+                    } else {
+                        Task::Sent(who)
+                    })
                 });
             }
         }
@@ -2382,6 +2401,26 @@ mod tests {
 
     fn press(app: &mut Workspace, key: KeyCode) {
         app.key(KeyEvent::new(key, KeyModifiers::NONE)).unwrap();
+    }
+
+    #[test]
+    fn unavailable_agents_and_failed_pastes_give_different_recovery_steps() {
+        let target = agent::Agent {
+            pane: "%1".into(),
+            command: "codex".into(),
+        };
+        let reason = "agents isn't installed. Run `leaf extension install agents`.";
+        let unavailable = agent::AgentFailed::Unavailable(reason.into());
+        assert_eq!(delivery_error(&target, unavailable).to_string(), reason);
+
+        let failed = agent::AgentFailed::Tmux {
+            pane: target.pane.clone(),
+            cause: "pane closed".into(),
+        };
+        let message = delivery_error(&target, failed).to_string();
+        assert!(message.contains("Couldn't confirm delivery to codex in %1"));
+        assert!(message.contains("copy the review"));
+        assert!(!message.contains("copied"));
     }
 
     #[test]

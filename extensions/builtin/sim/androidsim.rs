@@ -1046,7 +1046,7 @@ impl Boot {
         let Some(name) = self.emulator_name.clone() else {
             return Ok(());
         };
-        let leaf = crate::executable().map_err(|e| e.to_string())?;
+        let leaf = std::env::current_exe().map_err(|e| e.to_string())?;
         let mut command = Command::new(leaf);
         command
             .args(["sim", "--android-guard"])

@@ -14,16 +14,20 @@ use crate::{builtin, config, extview};
 mod picker;
 
 const USAGE: &str = "Usage: leaf extension list [--installed] [--offline] [--json]
+       leaf extension list --repair [--json]
        leaf extension info <id> [--offline]
        leaf extension check <folder>
        leaf extension install <id | ./folder> [--yes]
        leaf extension run [<id> [args ...]]
        leaf extension disable | enable | remove | rollback <id>
+       leaf extension cleanup
        leaf extension update <id> [--yes]
        leaf extension profile [standard | reader | custom]
        leaf extension manage";
 
 pub fn command(args: &[String]) -> ExitCode {
+    let pane = matches!(args, [flag, op, ..] if flag == "--rex-pane" && matches!(op.as_str(), "manage" | "run"));
+    let args = if pane { &args[1..] } else { args };
     if args.is_empty() || matches!(args, [arg] if matches!(arg.as_str(), "help" | "--help" | "-h"))
     {
         println!("{USAGE}");
@@ -33,28 +37,54 @@ pub fn command(args: &[String]) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("leaf: {message}");
+            if pane && io::stdin().is_terminal() {
+                let _ = prompt("Press enter to close this pane.");
+            }
             ExitCode::FAILURE
         }
     }
+}
+
+fn operand<'a>(args: &'a [String], flag: &str) -> Result<(&'a str, bool), String> {
+    let (value, set) = match args {
+        [value] => (value, false),
+        [option, value] if option == flag => (value, true),
+        [value, option] if option == flag => (value, true),
+        _ => return Err(USAGE.into()),
+    };
+    if value.starts_with("--") || value.is_empty() {
+        return Err(USAGE.into());
+    }
+    Ok((value, set))
 }
 
 fn execute(store: &Store, args: &[String]) -> Result<(), String> {
     let rest = &args[1..];
     match args[0].as_str() {
         "list"
-            if rest
-                .iter()
-                .all(|s| matches!(s.as_str(), "--installed" | "--offline" | "--json")) =>
+            if rest.iter().all(|s| {
+                matches!(
+                    s.as_str(),
+                    "--installed" | "--offline" | "--json" | "--repair"
+                )
+            }) =>
         {
             let flag = |s| rest.iter().any(|a| a == s);
+            if flag("--repair") && (flag("--installed") || flag("--offline")) {
+                return Err(
+                    "repair needs a fresh catalog. Run `leaf extension list --repair`.".into(),
+                );
+            }
             return list(
                 store,
                 flag("--installed"),
                 flag("--offline"),
                 flag("--json"),
+                flag("--repair"),
             );
         }
         "manage" if rest.is_empty() => return picker::manage(store),
+        "cleanup" if rest.is_empty() => return store.cleanup(),
         "run" if rest.is_empty() => return picker::run(store),
         "profile" if rest.is_empty() => {
             println!("{}", store.load()?.profile());
@@ -64,8 +94,8 @@ fn execute(store: &Store, args: &[String]) -> Result<(), String> {
             store.edit(|s| s.preset(&rest[0]))?;
             println!("Applied the {} profile to installed features.", rest[0]);
         }
-        "provision" if rest.len() == 2 && builtin::linked().is_none() => {
-            return store.provision(Path::new(&rest[0]), &rest[1]);
+        "provision" if rest.len() >= 2 && builtin::linked().is_none() => {
+            return store.provision(Path::new(&rest[0]), &rest[1], &rest[2..]);
         }
         "check" if rest.len() == 1 => {
             let (manifest, bytes) = extcatalog::read_local(Path::new(&rest[0]))?;
@@ -81,15 +111,20 @@ fn execute(store: &Store, args: &[String]) -> Result<(), String> {
             );
             return Ok(());
         }
-        "install" | "update" if rest.len() == 1 || (rest.len() == 2 && rest[1] == "--yes") => {
-            install(store, &rest[0], rest.len() == 2, args[0] == "update")?;
+        "install" | "update" => {
+            let (name, yes) = operand(rest, "--yes")?;
+            install(store, name, yes, args[0] == "update")?;
+        }
+        "info" => {
+            let (id, offline) = operand(rest, "--offline")?;
+            if !valid_id(id) {
+                return Err(USAGE.into());
+            }
+            return info(store, id, offline);
         }
         op if rest.first().is_some_and(|id| valid_id(id)) => {
             let id = &rest[0];
             match op {
-                "info" if rest.len() == 1 || (rest.len() == 2 && rest[1] == "--offline") => {
-                    return info(store, id, rest.len() == 2);
-                }
                 "run" => return run(store, id, &rest[1..]),
                 "enable" | "disable" if rest.len() == 1 => {
                     store.edit(|s| {
@@ -116,7 +151,7 @@ fn execute(store: &Store, args: &[String]) -> Result<(), String> {
         }
         _ => return Err(USAGE.into()),
     }
-    let _ = crate::plugin::note_open(&crate::remote::state());
+    crate::plugin::notify_extensions_changed();
     Ok(())
 }
 
@@ -241,7 +276,7 @@ pub fn palette_revision() -> String {
 
 fn catalog(store: &Store, offline: bool, quiet: bool) -> Option<Catalog> {
     if !offline {
-        match Catalog::fetch(store) {
+        match Catalog::fetch(store, false) {
             Ok(index) => return Some(index),
             Err(error) => eprintln!("leaf: {error} Showing local results."),
         }
@@ -261,9 +296,17 @@ fn catalog(store: &Store, offline: bool, quiet: bool) -> Option<Catalog> {
     }
 }
 
-fn list(store: &Store, installed: bool, offline: bool, json: bool) -> Result<(), String> {
+fn list(
+    store: &Store,
+    installed: bool,
+    offline: bool,
+    json: bool,
+    repair: bool,
+) -> Result<(), String> {
     let state = store.load()?;
-    let index = if installed && state.packages.values().all(|p| p.source.is_none()) {
+    let index = if repair {
+        Some(Catalog::fetch(store, true)?)
+    } else if installed && state.packages.values().all(|p| p.source.is_none()) {
         None
     } else {
         catalog(store, offline || installed, installed)
@@ -454,7 +497,7 @@ fn install(store: &Store, name: &str, yes: bool, update: bool) -> Result<(), Str
         println!("Installed {name}. Run `leaf extension info {name}`.");
         return Ok(());
     }
-    let (package, bytes) = if !update
+    let (package, bytes, expected) = if !update
         && (Path::new(name).is_absolute() || name.contains(std::path::is_separator) || name == ".")
     {
         let folder = Path::new(name);
@@ -468,13 +511,14 @@ fn install(store: &Store, name: &str, yes: bool, update: bool) -> Result<(), Str
                 source: None,
             },
             bytes,
+            None,
         )
     } else {
         if !valid_id(name) {
             return Err("name an extension ID or a local folder such as `./clock`.".into());
         }
-        let state = store.load()?;
-        if let Some(pkg) = state.packages.get(name) {
+        let current = store.load()?.packages.remove(name);
+        if let Some(pkg) = &current {
             if pkg.source.is_none() {
                 return Err(format!(
                     "{name} is a local install. Run `leaf extension install ./folder` with its updated files."
@@ -485,18 +529,20 @@ fn install(store: &Store, name: &str, yes: bool, update: bool) -> Result<(), Str
                 "{name} isn't installed. Run `leaf extension install {name}`."
             ));
         }
-        let index = Catalog::fetch(store)?;
+        let index = Catalog::fetch(store, false)?;
         let item = index
             .find(name)
             .ok_or_else(|| format!("no listing for {name}. Run `leaf extension list`."))?;
         warnings(item);
         let artifact = item.artifact()?;
-        if update
-            && let Some(old) = state.packages.get(name)
-            && old.manifest == item.manifest
-            && old.sha256 == artifact.sha256
-            && old.source.as_ref() == Some(&item.source)
-            && store.verified(old).is_ok()
+        let package = Installed {
+            manifest: item.manifest.clone(),
+            sha256: artifact.sha256.clone(),
+            source: Some(item.source.clone()),
+        };
+        let expected = current.filter(|_| update);
+        if let Some(old) = &expected
+            && store.up_to_date(old, &package)?
         {
             println!("{name} {} is up to date.", old.manifest.version);
             return Ok(());
@@ -514,18 +560,11 @@ fn install(store: &Store, name: &str, yes: bool, update: bool) -> Result<(), Str
                 "the download for {name} has the wrong size. Nothing changed."
             ));
         }
-        (
-            Installed {
-                manifest: item.manifest.clone(),
-                sha256: artifact.sha256.clone(),
-                source: Some(item.source.clone()),
-            },
-            bytes,
-        )
+        (package, bytes, expected)
     };
     let id = package.manifest.id.clone();
     let version = package.manifest.version.clone();
-    store.install(package, &bytes)?;
+    store.install(package, &bytes, expected.as_ref())?;
     println!("Installed {id} {version}. Run `leaf extension info {id}`.");
     Ok(())
 }
@@ -570,4 +609,24 @@ fn prompt(question: &str) -> Result<String, String> {
         .read_line(&mut answer)
         .map_err(|e| e.to_string())?;
     Ok(answer.trim().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extension_options_work_on_either_side_of_the_operand() {
+        for flag in ["--yes", "--offline"] {
+            for args in [
+                [flag.to_owned(), "clock".into()],
+                ["clock".into(), flag.to_owned()],
+            ] {
+                assert_eq!(operand(&args, flag).unwrap(), ("clock", true));
+            }
+            assert_eq!(operand(&["clock".into()], flag).unwrap(), ("clock", false));
+            assert!(operand(&[flag.into()], flag).is_err());
+            assert!(operand(&[flag.into(), flag.into()], flag).is_err());
+        }
+    }
 }

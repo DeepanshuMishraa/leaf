@@ -2,6 +2,7 @@
 //! block in init.lua that loads it. The actions then show up in the command palette.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -229,26 +230,27 @@ const PLUGIN: &str = "-- plugin: ";
 
 /// Updates the managed block's open line or the opt-in palette state comment.
 pub fn with_open(content: &str, open: &str) -> String {
+    palette_update(content, open).unwrap_or_else(|| content.to_owned())
+}
+
+fn palette_update(content: &str, open: &str) -> Option<String> {
     let Some(start) = content.find(BEGIN) else {
         return with_palette_state(content, open);
     };
-    let Some(end_at) = content[start..].find(END) else {
-        return content.to_owned();
-    };
-    let end = start + end_at;
+    let end = start + content[start..].find(END)?;
     let block: Vec<&str> = content[start..end]
         .lines()
         .filter(|line| !line.starts_with(OPEN))
         .collect();
-    format!(
+    Some(format!(
         "{}{}\n{OPEN}{open}\n{}",
         &content[..start],
         block.join("\n"),
         &content[end..]
-    )
+    ))
 }
 
-fn with_palette_state(content: &str, open: &str) -> String {
+fn with_palette_state(content: &str, open: &str) -> Option<String> {
     let mut offset = 0;
     for line in content.split_inclusive('\n') {
         if let Some(value) = line.strip_prefix(PALETTE_STATE) {
@@ -256,11 +258,11 @@ fn with_palette_state(content: &str, open: &str) -> String {
             let end = start + value.trim_end_matches(['\r', '\n']).len();
             let mut updated = content.to_owned();
             updated.replace_range(start..end, open);
-            return updated;
+            return Some(updated);
         }
         offset += line.len();
     }
-    content.to_owned()
+    None
 }
 
 /// Tells Rex's apps what leaf shows, so the palette offers the right actions.
@@ -269,16 +271,58 @@ fn with_palette_state(content: &str, open: &str) -> String {
 /// init.lua changed. Rewriting the state comment and reloading updates the
 /// palette without a reload notice.
 pub fn note_open(open: &str) -> Result<(), String> {
-    let config = config_path();
-    let previous = fs::read_to_string(&config)
-        .map_err(|e| format!("couldn't read {}: {e}", config.display()))?;
-    let next = with_open(&previous, open);
-    if next == previous {
+    note_open_at(&config_path(), open, || rex(&["config", "reload"]))
+}
+
+fn note_open_at(
+    config: &Path,
+    open: &str,
+    reload: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let previous = match fs::read_to_string(config) {
+        Ok(content) => content,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("couldn't read {}: {e}", config.display())),
+    };
+    let Some(next) = palette_update(&previous, open) else {
+        return Ok(());
+    };
+    let changed = next != previous;
+    if changed {
+        crate::config::atomic_write(config, &next)
+            .map_err(|e| format!("couldn't write {}: {e}", config.display()))?;
+    }
+    // An empty directory records a failed reload without reverting concurrent
+    // config edits. Claim it before calling Rex so a later retry survives.
+    let pending = config.with_added_extension("leaf-reload");
+    let retry = match fs::remove_dir(&pending) {
+        Ok(()) => true,
+        Err(e) if e.kind() == ErrorKind::NotFound => false,
+        Err(e) => return Err(format!("couldn't clear {}: {e}", pending.display())),
+    };
+    if !changed && !retry {
         return Ok(());
     }
-    crate::config::atomic_write(&config, &next)
-        .map_err(|e| format!("couldn't write {}: {e}", config.display()))?;
-    rex(&["config", "reload"])
+    if let Err(error) = reload() {
+        if let Err(e) = fs::create_dir(&pending)
+            && e.kind() != ErrorKind::AlreadyExists
+        {
+            return Err(format!(
+                "{error}. Couldn't save a retry at {}: {e}",
+                pending.display()
+            ));
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+pub(crate) fn notify_extensions_changed() {
+    if let Err(error) = note_open(&crate::remote::state()) {
+        eprintln!(
+            "leaf: the extension changes are saved, but Rex's palette didn't update ({error}). Run `rex config reload` or restart Rex."
+        );
+    }
 }
 
 fn lua_string(value: &str) -> String {
@@ -385,6 +429,64 @@ mod tests {
             with_open(&config, "diff"),
             format!("{comment}{}", with_open(&block, "diff"))
         );
+    }
+
+    #[test]
+    fn missing_or_unmanaged_rex_configs_need_no_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("init.lua");
+        note_open_at(&config, "document", || panic!("no config")).unwrap();
+        assert!(!config.exists());
+        fs::write(&config, "-- no palette\n").unwrap();
+        note_open_at(&config, "document", || panic!("not opted in")).unwrap();
+        assert_eq!(fs::read_to_string(&config).unwrap(), "-- no palette\n");
+        fs::write(&config, [0xff]).unwrap();
+        assert!(note_open_at(&config, "document", || panic!("unreadable")).is_err());
+    }
+
+    #[test]
+    fn the_same_state_retries_a_failed_reload_without_undoing_rex_config_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("init.lua");
+        let original = loader(Path::new("/p/init.lua"), Path::new("/bin/leaf"));
+        fs::write(&config, &original).unwrap();
+        let state = "idle classic extensions:abc";
+        let next = with_open(&original, state);
+        let edited = format!("{next}-- another edit\n");
+        let result = note_open_at(&config, state, || {
+            assert_eq!(fs::read_to_string(&config).unwrap(), next);
+            fs::write(&config, &edited).unwrap();
+            Err("Rex is offline".into())
+        });
+        assert_eq!(result.unwrap_err(), "Rex is offline");
+        assert_eq!(fs::read_to_string(&config).unwrap(), edited);
+        let mut retried = false;
+        note_open_at(&config, state, || {
+            retried = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(retried);
+        note_open_at(&config, state, || panic!("already reloaded")).unwrap();
+        assert_eq!(fs::read_to_string(&config).unwrap(), edited);
+    }
+
+    #[test]
+    fn a_successful_reload_does_not_clear_a_newer_failed_notification() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("init.lua");
+        fs::write(&config, "-- leaf palette state: idle\n").unwrap();
+        note_open_at(&config, "diff", || {
+            note_open_at(&config, "document", || Err("offline".into())).unwrap_err();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(&config).unwrap(),
+            "-- leaf palette state: document\n"
+        );
+        let result = note_open_at(&config, "document", || Err("retried".into()));
+        assert_eq!(result.unwrap_err(), "retried");
     }
 
     #[test]

@@ -101,14 +101,18 @@ Register-ArgumentCompleter -Native -CommandName leaf -ScriptBlock {
 
     if ($sub -eq 'extension') {
         if ($rest.Count -eq 0) {
-            & $matching @('list', 'info', 'install', 'run', 'disable', 'enable', 'remove', 'update', 'rollback', 'profile', 'check', 'manage') |
+            & $matching @('list', 'info', 'install', 'run', 'disable', 'enable', 'remove', 'update', 'rollback', 'cleanup', 'profile', 'check', 'manage') |
                 ForEach-Object { & $result $_ 'Extension command' }
             return
         }
         $action = $rest[0]
         if ($action -eq 'list' -or $wordToComplete -like '-*') {
             $options = switch ($action) {
-                'list' { '--installed', '--json', '--offline' }
+                'list' {
+                    '--json'
+                    if ($rest -notcontains '--repair') { '--installed', '--offline' }
+                    if ($rest -notcontains '--installed' -and $rest -notcontains '--offline') { '--repair' }
+                }
                 'info' { '--offline' }
                 { $_ -in 'install', 'update' } { '--yes' }
             }

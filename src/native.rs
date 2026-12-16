@@ -68,13 +68,13 @@ pub fn design(args: &[String]) -> ExitCode {
 }
 
 pub fn browser(args: &[String]) -> ExitCode {
-    if let [mode, draft, browser_pane] = args
-        && mode == "--browser-question"
-    {
-        return browser_agent::compose(Path::new(draft), browser_pane);
+    match args {
+        [mode, draft, browser_pane] if mode == "--browser-question" => {
+            browser_agent::compose(Path::new(draft), browser_pane)
+        }
+        [cmd, rest @ ..] if cmd == "browser" => browser::run(rest),
+        _ => invalid(),
     }
-
-    browser::run(&args[1..])
 }
 
 pub fn sim(_args: &[String]) -> ExitCode {
@@ -101,7 +101,15 @@ pub fn models(args: &[String]) -> ExitCode {
         {
             return modelrender::run(Path::new(path));
         }
-        if let Some(path) = args.last().filter(|_| args.len() >= 2) {
+        if let [cmd, path] = args
+            && cmd == "open"
+        {
+            return open_model(Path::new(path));
+        }
+        if let [cmd, flag, path] = args
+            && cmd == "open"
+            && flag == "--model"
+        {
             return open_model(Path::new(path));
         }
     }
@@ -121,7 +129,12 @@ fn open_model(path: &Path) -> ExitCode {
 }
 
 pub fn office(args: &[String]) -> ExitCode {
-    let [_, target] = args else { return invalid() };
+    let [mode, target] = args else {
+        return invalid();
+    };
+    if mode == "--reader-office" {
+        return crate::reader_command::serve_office(office::open(Path::new(target)));
+    }
     let _ = OFFICE_LOADER.set(office::open);
     open_with_ready(target, None, None, None)
 }

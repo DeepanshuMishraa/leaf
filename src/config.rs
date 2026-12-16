@@ -450,8 +450,7 @@ pub fn default_path() -> Option<PathBuf> {
         .map(|home| home.join("leaf").join("config.toml"))
 }
 
-/// Sets `enabled = true` under `[simulator]` in leaf's config, keeping the
-/// rest of the file as it was. Returns the file's path.
+/// Enables the simulator in leaf's config, keeping the rest of the file as it was.
 pub fn enable_simulator() -> Result<PathBuf, (PathBuf, io::Error)> {
     let path = default_path().ok_or_else(|| {
         (
@@ -462,6 +461,10 @@ pub fn enable_simulator() -> Result<PathBuf, (PathBuf, io::Error)> {
             ),
         )
     })?;
+    enable_simulator_at(path)
+}
+
+fn enable_simulator_at(path: PathBuf) -> Result<PathBuf, (PathBuf, io::Error)> {
     // A symlink (a managed dotfile) keeps pointing at the file it names:
     // that file is read and replaced. It's resolved once, so both use the
     // same file even if the link is repointed meanwhile.
@@ -477,18 +480,15 @@ pub fn enable_simulator() -> Result<PathBuf, (PathBuf, io::Error)> {
         Err(error) => return Err((path, error)),
     };
     let updated = with_simulator_enabled(&text);
+    check_simulator_enabled(&updated).map_err(|why| {
+        (
+            path.clone(),
+            io::Error::other(format!(
+                "{why}\nThe file is unchanged. Fix the settings, then run `leaf config check`."
+            )),
+        )
+    })?;
     if updated != text {
-        // The edit works line by line; a file it can't read the same way
-        // as leaf does (an inline `simulator = { … }`, or a file that was
-        // already broken) is left alone rather than broken.
-        if !simulator_enabled_in(&updated) {
-            return Err((
-                path,
-                io::Error::other(
-                    "leaf couldn't set it in this file without breaking it (it defines simulator in a form leaf doesn't edit, or doesn't parse). Set `enabled = true` under [simulator] yourself, then run `leaf config check`",
-                ),
-            ));
-        }
         if let Some(dir) = target.parent() {
             std::fs::create_dir_all(dir).map_err(|error| (path.clone(), error))?;
         }
@@ -506,99 +506,67 @@ pub fn enable_simulator() -> Result<PathBuf, (PathBuf, io::Error)> {
     Ok(path)
 }
 
-/// Whether `text` parses as TOML with `simulator.enabled` true.
-fn simulator_enabled_in(text: &str) -> bool {
-    parse(text, |id| id == "sim").is_ok_and(|config| config.simulator.enabled)
+fn check_simulator_enabled(text: &str) -> Result<(), String> {
+    if !parse(text, |id| id == "sim")?.simulator.enabled {
+        return Err(
+            "leaf can't edit an inline simulator table. Set `enabled = true` yourself.".into(),
+        );
+    }
+    Ok(())
 }
 
-/// `text` with `enabled = true` in its `[simulator]` table: an `enabled`
-/// line there is replaced, else a top-level `simulator.enabled` line, else
-/// one is added to the table, else the table is appended.
+/// TOML spans identify the real table and value without rewriting keys, comments or strings.
 fn with_simulator_enabled(text: &str) -> String {
-    let section = if text.parse::<toml::Table>().ok().is_some_and(|root| {
-        root.get("extensions").and_then(|v| v.get("sim")).is_some()
-            && root
-                .get("simulator")
-                .and_then(|v| v.get("enabled"))
-                .is_none()
-    }) {
-        "extensions.sim"
-    } else {
-        "simulator"
-    };
-    let lines: Vec<&str> = text.lines().collect();
-    let header = |line: &str| line.trim().starts_with('[');
-    // `simulator.enabled = …` before any table: a [simulator] table added
-    // after it would define simulator twice.
-    let top = lines
-        .iter()
-        .position(|line| header(line))
-        .unwrap_or(lines.len());
-    let dotted = |line: &str| {
-        line.split('=').next().is_some_and(|key| {
-            let parts: Vec<&str> = key.split('.').map(|part| unquoted(part.trim())).collect();
-            parts.join(".") == format!("{section}.enabled")
-        })
-    };
-    if let Some(index) = (0..top).find(|&index| dotted(lines[index])) {
-        let mut out: Vec<String> = lines.iter().map(|line| (*line).to_owned()).collect();
-        out[index] = format!("{section}.enabled = true");
-        let mut joined = out.join("\n");
-        joined.push('\n');
-        return joined;
-    }
-    let Some(start) = lines
-        .iter()
-        .position(|line| table_name(line).as_deref() == Some(section))
-    else {
-        let mut out = text.to_owned();
-        if !out.is_empty() && !out.ends_with('\n') {
-            out.push('\n');
-        }
-        if !out.is_empty() {
-            out.push('\n');
-        }
-        out.push_str(&format!("[{section}]\nenabled = true\n"));
+    let mut out = text.to_owned();
+    let Ok(root) = toml::de::DeTable::parse(text) else {
         return out;
     };
-    let end = lines[start + 1..]
-        .iter()
-        .position(|line| header(line))
-        .map_or(lines.len(), |offset| start + 1 + offset);
-    let mut out: Vec<String> = lines.iter().map(|line| (*line).to_owned()).collect();
-    // The key however it's written: `enabled`, `"enabled"` or `'enabled'`.
-    let key =
-        |line: &str| line.split('=').next().map(|key| unquoted(key.trim())) == Some("enabled");
-    match (start + 1..end).find(|&index| key(lines[index])) {
-        Some(index) => out[index] = "enabled = true".into(),
-        None => out.insert(start + 1, "enabled = true".into()),
+    let root = root.into_inner();
+    let legacy = root.get("simulator");
+    let extensions = root.get("extensions");
+    let sim = extensions.and_then(|v| v.get_ref().get("sim"));
+    let table = if sim.is_some() && legacy.is_none_or(|v| v.get_ref().get("enabled").is_none()) {
+        if extensions.is_some_and(|v| text[v.span()].starts_with('{')) {
+            return out;
+        }
+        sim
+    } else {
+        legacy
+    };
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let Some(table) = table else {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push_str(newline);
+        }
+        if !out.is_empty() {
+            out.push_str(newline);
+        }
+        out.push_str(&format!("[simulator]{newline}enabled = true{newline}"));
+        return out;
+    };
+    let span = table.span();
+    let source = &text[span.clone()];
+    if !table.get_ref().is_table() || source.starts_with('{') {
+        return out;
     }
-    let mut joined = out.join("\n");
-    joined.push('\n');
-    joined
-}
-
-/// The table a `[name]` header line opens, however it's spaced, quoted or
-/// commented (`[ simulator ]  # the pane`); None for any other line,
-/// including `[[array]]` headers.
-fn table_name(line: &str) -> Option<String> {
-    let line = line.split('#').next()?.trim();
-    let inner = line.strip_prefix('[')?.strip_suffix(']')?;
-    if inner.starts_with('[') {
-        return None;
+    if let Some(enabled) = table.get_ref().get("enabled") {
+        if enabled.get_ref().as_bool() == Some(false) {
+            out.replace_range(enabled.span(), "true");
+        }
+    } else if source.starts_with('[') {
+        let end = text[span.end..]
+            .find(['\r', '\n'])
+            .map_or(text.len(), |offset| span.end + offset);
+        out.insert_str(end, &format!("{newline}enabled = true"));
+    } else {
+        let prefix = text[..span.end].rsplit('\n').next().unwrap_or_default();
+        let prefix = prefix.trim_start_matches('\u{feff}');
+        out.insert_str(
+            span.end - prefix.len(),
+            &format!("{prefix}.enabled = true{newline}"),
+        );
     }
-    Some(unquoted(inner.trim()).to_owned())
-}
-
-/// A TOML key or table name without its quotes, if it has them.
-fn unquoted(name: &str) -> &str {
-    name.strip_prefix('"')
-        .and_then(|name| name.strip_suffix('"'))
-        .or_else(|| {
-            name.strip_prefix('\'')
-                .and_then(|name| name.strip_suffix('\''))
-        })
-        .unwrap_or(name)
+    out
 }
 
 pub fn load() -> Result<Config, ConfigFailed> {
@@ -606,12 +574,23 @@ pub fn load() -> Result<Config, ConfigFailed> {
 }
 
 pub fn load_for(feature: crate::Feature) -> Result<Config, ConfigFailed> {
-    read(|id| {
-        id == feature.id()
-            || (feature == crate::Feature::Reader
-                && id == "translate"
-                && crate::Feature::Translate.enabled())
-    })
+    let state = crate::extstore::local().map_err(|cause| ConfigFailed {
+        path: default_path().unwrap_or_else(|| "~/.config/leaf/config.toml".into()),
+        cause,
+    })?;
+    read(settings_for(feature, |owner| state.installed(owner)))
+}
+
+fn settings_for(
+    feature: crate::Feature,
+    installed: impl Fn(crate::Feature) -> bool,
+) -> impl Fn(&str) -> bool {
+    use crate::Feature::{Diff, Git, Reader, Translate};
+    move |id| {
+        (id == feature.id() && installed(feature))
+            || (feature == Git && id == Diff.id() && installed(Diff))
+            || (feature == Reader && id == Translate.id() && Translate.enabled())
+    }
 }
 
 fn read(include: impl Fn(&str) -> bool) -> Result<Config, ConfigFailed> {
@@ -627,21 +606,25 @@ fn read(include: impl Fn(&str) -> bool) -> Result<Config, ConfigFailed> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Config::default()),
         Err(error) => return Err(failed(error.to_string())),
     };
-    let config = parse(&text, include).map_err(failed)?;
-    config.reader.check().map_err(failed)?;
-    config.simulator.check().map_err(failed)?;
-    config.translate_engine().map_err(failed)?;
+    parse(&text, include).map_err(failed)
+}
+
+fn parse(text: &str, include: impl Fn(&str) -> bool) -> Result<Config, String> {
+    let config = parse_settings(text, include)?;
+    config.reader.check()?;
+    config.simulator.check()?;
+    config.translate_engine()?;
     if !(outline::SIDEBAR_MIN..=outline::SIDEBAR_MAX).contains(&config.outline.width) {
-        return Err(failed(format!(
+        return Err(format!(
             "outline.width must be from {} through {} columns; it is {}",
             outline::SIDEBAR_MIN,
             outline::SIDEBAR_MAX,
             config.outline.width
-        )));
+        ));
     }
-    config.keys.check_overlaps().map_err(failed)?;
-    check_agents(&config.agents).map_err(failed)?;
-    config.git.check().map_err(failed)?;
+    config.keys.check_overlaps()?;
+    check_agents(&config.agents)?;
+    config.git.check()?;
     Ok(config)
 }
 
@@ -653,7 +636,7 @@ fn native_table(id: &str) -> Option<&str> {
     }
 }
 
-fn parse(text: &str, include: impl Fn(&str) -> bool) -> Result<Config, String> {
+fn parse_settings(text: &str, include: impl Fn(&str) -> bool) -> Result<Config, String> {
     let config: Config = toml::from_str(text).map_err(|e| e.to_string())?;
     if !config
         .extensions
@@ -748,7 +731,7 @@ impl KeysConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, simulator_enabled_in, table_name, with_simulator_enabled};
+    use super::{Config, check_simulator_enabled, settings_for, with_simulator_enabled};
 
     #[test]
     fn extension_settings_use_the_original_types_and_do_not_replace_legacy_values() {
@@ -769,15 +752,135 @@ mod tests {
     }
 
     #[test]
+    fn shared_views_ignore_uninstalled_settings_but_check_disabled_ones() {
+        use crate::Feature::{Diff, Reader};
+
+        let text = "[reader]\nmax_width=92\n[diff]\nwrap=true\n\
+                    [extensions.reader]\nmax_image_rows=0\n[extensions.diff]\nlayout='sideways'\n";
+        let mut state = crate::extstore::State::default();
+        for feature in [Reader, Diff] {
+            let config = super::parse(text, settings_for(feature, |f| f != feature)).unwrap();
+            assert_eq!(config.reader.max_width, 92);
+            assert_eq!(config.reader.max_image_rows, super::DEFAULT_MAX_IMAGE_ROWS);
+            assert!(config.diff.wrap);
+            assert_eq!(config.diff.layout, None);
+            assert!(config.extensions.contains_key(feature.id()));
+
+            state.disabled.insert(feature.id().into());
+            assert!(!state.enabled(feature));
+            assert!(super::parse(text, settings_for(feature, |f| state.installed(f))).is_err());
+        }
+    }
+
+    #[test]
+    fn git_uses_installed_diff_settings_and_rejects_duplicate_legacy_keys() {
+        use crate::Feature::{Diff, Git};
+
+        let text = "[[extensions.git.commands]]\nname='lint'\nrun='make lint'\n\
+                    [extensions.diff]\nlayout='inline'\nwrap=true\nauto_refresh=false\n";
+        let mut state = crate::extstore::State::default();
+        state.disabled.insert(Diff.id().into());
+        let installed = |f| state.installed(f);
+        let config = super::parse(text, settings_for(Git, installed)).unwrap();
+        assert_eq!(config.git.commands[0].name, "lint");
+        assert_eq!(config.diff.layout, Some(crate::diffview::Layout::Inline));
+        assert!(config.diff.wrap);
+        assert!(!config.diff.auto_refresh);
+
+        let duplicate = format!("[diff]\nwrap=false\n{text}");
+        let error = super::parse(&duplicate, settings_for(Git, installed)).unwrap_err();
+        assert!(error.contains("extensions.diff.wrap"), "{error}");
+        let config = super::parse(&duplicate, settings_for(Git, |f| f != Diff)).unwrap();
+        assert_eq!(config.git.commands[0].name, "lint");
+        assert_eq!(config.diff.layout, None);
+        assert!(!config.diff.wrap);
+        assert!(config.diff.auto_refresh);
+    }
+
+    #[test]
+    fn simulator_setup_does_not_edit_table_names_inside_strings() {
+        let note = "[extensions.clock]\nnote = '''\n[extensions.sim]\nenabled = false\n'''\n";
+        let after =
+            with_simulator_enabled(&format!("{note}[extensions.sim]\nenabled=false # false"));
+        assert_eq!(
+            after,
+            format!("{note}[extensions.sim]\nenabled=true # false")
+        );
+        check_simulator_enabled(&after).unwrap();
+    }
+
+    #[test]
     fn simulator_setup_respects_its_extension_namespace() {
         for before in [
             "[extensions.sim]\nenabled = false\nflat = true\n",
             "extensions.sim.enabled = false\n",
+            "[extensions . sim] # pane\r\n  'enabled'  = false # keep\r\n",
+            "[ 'extensions' . \"sim\" ]\n\"enabled\"=false",
+            "\"extensions\" . 'sim' . enabled=false  # pane\n",
+            "[extensions]\n  sim.\"enabled\" = false\n",
+            "[simulator]\nenabled=false\n[extensions.sim]\nflat=true\n",
         ] {
             let after = with_simulator_enabled(before);
             assert_eq!(after, before.replace("false", "true"));
-            assert!(simulator_enabled_in(&after));
+            check_simulator_enabled(&after).unwrap();
+            assert_eq!(with_simulator_enabled(&after), after);
         }
+    }
+
+    #[test]
+    fn simulator_setup_adds_a_missing_key_without_redefining_a_table() {
+        for (before, after) in [
+            (
+                "[extensions . 'sim'] # pane\r\nflat=true\r\n",
+                "[extensions . 'sim'] # pane\r\nenabled = true\r\nflat=true\r\n",
+            ),
+            (
+                "extensions.\"sim\".flat=true\n",
+                "extensions.\"sim\".enabled = true\nextensions.\"sim\".flat=true\n",
+            ),
+            (
+                "[extensions]\nsim.flat=true",
+                "[extensions]\nsim.enabled = true\nsim.flat=true",
+            ),
+        ] {
+            assert_eq!(with_simulator_enabled(before), after);
+            check_simulator_enabled(after).unwrap();
+        }
+    }
+
+    #[test]
+    fn simulator_setup_checks_the_merged_settings_even_when_already_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        for section in ["simulator", "extensions.sim"] {
+            for enabled in [false, true] {
+                for (setting, cause) in [
+                    ("screen_off_timeout=2147484", "screen_off_timeout"),
+                    ("scrcpy_args=['control=false']", "leaf manages"),
+                ] {
+                    let before = format!("[{section}]\nenabled = {enabled}\n{setting}\n");
+                    std::fs::write(&path, &before).unwrap();
+                    let (_, error) = super::enable_simulator_at(path.clone()).unwrap_err();
+                    assert!(error.to_string().contains(cause), "{error}");
+                    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+                }
+            }
+        }
+        let mixed = "[simulator]\nenabled = true\n[extensions.sim]\nscreen_off_timeout=2147484\n";
+        std::fs::write(&path, mixed).unwrap();
+        let (_, error) = super::enable_simulator_at(path.clone()).unwrap_err();
+        assert!(error.to_string().contains("screen_off_timeout"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), mixed);
+
+        let valid =
+            "[simulator]\nscreen_off_timeout=2147483\n[extensions.sim]\nenabled=false # pane\n";
+        std::fs::write(&path, valid).unwrap();
+        super::enable_simulator_at(path.clone()).unwrap();
+        super::enable_simulator_at(path.clone()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            valid.replace("false", "true")
+        );
     }
 
     #[test]
@@ -846,15 +949,22 @@ mod tests {
 
     #[test]
     fn table_headers_are_read_however_written() {
-        assert_eq!(table_name("[simulator]").as_deref(), Some("simulator"));
+        for header in [
+            "[simulator]",
+            "  [ simulator ]  # the pane",
+            "['simulator']",
+        ] {
+            let after = with_simulator_enabled(&format!("{header}\n"));
+            assert_eq!(after, format!("{header}\nenabled = true\n"));
+            check_simulator_enabled(&after).unwrap();
+        }
         assert_eq!(
-            table_name("  [ simulator ]  # the pane").as_deref(),
-            Some("simulator")
+            with_simulator_enabled("[keys.reader]\n"),
+            "[keys.reader]\n\n[simulator]\nenabled = true\n"
         );
-        assert_eq!(table_name("['simulator']").as_deref(), Some("simulator"));
-        assert_eq!(table_name("[keys.reader]").as_deref(), Some("keys.reader"));
-        assert_eq!(table_name("[[simulator]]"), None);
-        assert_eq!(table_name("enabled = true"), None);
+        for invalid in ["[[simulator]]", "enabled = true"] {
+            assert!(check_simulator_enabled(&with_simulator_enabled(invalid)).is_err());
+        }
     }
 
     #[test]
@@ -875,7 +985,7 @@ mod tests {
         // However the key is written, it's replaced, not duplicated.
         for key in ["\"enabled\"", "'enabled'", "enabled"] {
             let updated = with_simulator_enabled(&format!("[simulator]\n{key} = false\n"));
-            assert_eq!(updated, "[simulator]\nenabled = true\n", "{key}");
+            assert_eq!(updated, format!("[simulator]\n{key} = true\n"), "{key}");
         }
         // However the header is written, the one table is edited.
         for header in [
@@ -903,11 +1013,16 @@ mod tests {
             updated,
             "simulator.enabled = true\n[reader]\nmax_width = 90\n"
         );
-        assert!(simulator_enabled_in(&updated));
-        // Line edits can't reach into an inline table: the result doesn't
-        // parse, so enable_simulator leaves the file alone.
-        let inline = with_simulator_enabled("simulator = { enabled = false }\n");
-        assert!(!simulator_enabled_in(&inline));
+        check_simulator_enabled(&updated).unwrap();
+        for inline in [
+            "simulator = { enabled = false }\n",
+            "extensions.sim = { enabled = false }\n",
+            "[extensions]\nsim = { flat = true }\n",
+            "extensions = { sim.enabled = false }\n",
+        ] {
+            assert_eq!(with_simulator_enabled(inline), inline);
+            assert!(check_simulator_enabled(inline).is_err());
+        }
     }
     use crate::diffkeys::DiffAction;
     use crate::readerkeys::ReaderAction;

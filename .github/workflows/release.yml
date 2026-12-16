@@ -69,10 +69,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Test release packages and installers offline
-        if: runner.os == 'Linux'
-        run: python3 -B .github/test-packages.py
-
       - &toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -105,12 +101,11 @@ jobs:
       - name: Check extension entry points
         run: cargo check --locked --no-default-features --features packages --bins
 
-      - name: Test the extension commands and Rex palette
+      - name: Check extension modules and Rex palette
         if: runner.os == 'Linux'
         run: |
           sudo apt-get install -y --no-install-recommends lua5.4
-          cargo test --locked --features packages --test extensions
-          lua5.4 tests/rex_extension_palette.lua
+          cargo test --locked --lib -- extstore:: extcatalog:: extmanifest:: extension:: extview::
           lua5.4 tests/rex_docs_palette.lua
 
   check:

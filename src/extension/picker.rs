@@ -15,6 +15,17 @@ struct Search {
     selected: usize,
 }
 
+impl Search {
+    fn complete(&mut self, items: &[Row], id: &str, run: bool) {
+        self.typed = TextBox::with(id);
+        self.selected = listing(items, id, run)
+            .1
+            .iter()
+            .position(|item| item.id == id)
+            .unwrap_or_default();
+    }
+}
+
 enum Choice<'a> {
     Action(&'static str, &'a str),
     Refresh,
@@ -188,8 +199,7 @@ fn pick<'a>(
             Edit::Quit => return Ok(Choice::Close),
             Edit::Complete if !in_menu => {
                 if let Some(item) = row {
-                    search.typed = TextBox::with(item.id);
-                    search.selected = 0;
+                    search.complete(items, item.id, run);
                 }
             }
             Edit::Choose => {
@@ -286,6 +296,25 @@ mod tests {
     use super::*;
     use crate::extmanifest::Manifest;
     use crate::extstore::Installed;
+
+    #[test]
+    fn completing_an_id_keeps_it_selected_even_if_an_earlier_description_matches() {
+        let state = State::default();
+        let mut items = rows(&state, None, false);
+        items.truncate(2);
+        for (row, id) in items.iter_mut().zip(["alpha", "clock"]) {
+            row.id = id;
+            row.kind = "community";
+            row.enabled = true;
+            row.description = "A clock";
+        }
+        for run in [false, true] {
+            let mut search = Search::default();
+            search.complete(&items, "clock", run);
+            let (_, filtered) = listing(&items, &search.typed.text(), run);
+            assert_eq!(filtered[search.selected].id, "clock");
+        }
+    }
 
     #[test]
     fn the_host_lists_only_enabled_community_commands_in_the_run_picker() {

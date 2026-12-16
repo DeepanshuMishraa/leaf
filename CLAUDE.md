@@ -27,7 +27,7 @@ cargo clippy --all-targets   # add no new warnings; a few old ones exist
 cargo test
 ```
 
-CI builds the portable binary, checks the modular commands and runs the extension fixtures on pull requests. The full `cargo test --locked` runs at release time. Run it yourself. For extension changes also run `cargo test --locked --no-default-features --features packages --test extensions` and `lua tests/rex_extension_palette.lua`.
+CI builds the portable binary, checks the modular commands and tests the extension modules on pull requests. The full `cargo test --locked` runs at release time. Run it yourself. For extension changes also run `cargo check --locked --no-default-features --features packages --bins` and `luac -p lua/leaf/init.lua`.
 
 Swift and Objective-C:
 

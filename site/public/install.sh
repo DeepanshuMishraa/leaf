@@ -8,8 +8,8 @@
 #   LEAF_INSTALL_DIR=/usr/local/bin   where the leaf command goes (default ~/.local/bin)
 #   LEAF_PROFILE=standard         standard, reader or custom (no bundled extensions)
 #
-# The archive is checked against its published SHA-256. The staged leaf runs
-# and provisions its extensions before it replaces the installed command.
+# The staged leaf checks its providers and replaces the host before it
+# changes the active profile.
 #
 # Everything runs inside main(), called on the last line, so a download cut
 # short never runs half a script.
@@ -113,6 +113,7 @@ main() {
   has tar || fail "needs tar to unpack leaf."
   has uname || fail "needs uname to tell which leaf to download."
   profile=${LEAF_PROFILE:-standard}
+  provision=--install
   case "$profile" in
     standard | reader | custom) ;;
     *) fail "set LEAF_PROFILE to standard, reader or custom." ;;
@@ -162,6 +163,7 @@ main() {
       fail "$dest isn't a file you own. Pick another folder with LEAF_INSTALL_DIR=..."
     fi
     if [ -z "${LEAF_PROFILE:-}" ]; then
+      provision=--upgrade
       # Older releases have no profile command. Keep their self-contained build.
       if ! profile=$("$dest" extension profile </dev/null 2>/dev/null); then
         if "$dest" extension --help </dev/null 2>/dev/null | grep -q 'Usage: leaf extension'; then
@@ -233,10 +235,9 @@ main() {
     if [ "$profile" = custom ]; then
       mkdir "$tmp/extensions"
     fi
-    "$tmp/leaf" extension provision "$tmp/extensions" "$profile" ||
-      fail "couldn't install the $profile extensions. The leaf at $dest, if any, is unchanged."
-  fi
-  if ! mv -f "$tmp/leaf" "$dest"; then
+    "$tmp/leaf" extension provision "$tmp/extensions" "$profile" "$provision" "$dest" ||
+      fail "couldn't install the $profile profile at $dest. Check the error above and try again."
+  elif ! mv -f "$tmp/leaf" "$dest"; then
     fail "couldn't put leaf in place at $dest. The leaf there, if any, is unchanged."
   fi
 

@@ -433,7 +433,7 @@ fn usage() -> String {
         ),
         (
             None,
-            "extension list | info | install | run | disable | enable | remove | update | rollback | check | profile | manage",
+            "extension list | info | install | run | disable | enable | remove | update | rollback | cleanup | check | profile | manage",
         ),
         (None, "version             print the installed version"),
         (
@@ -633,7 +633,18 @@ pub fn launch(linked: Option<Dispatcher>) -> ExitCode {
         if mode == "extension" {
             return extension::command(&args[1..]);
         }
+        if mode == "--reader-office" {
+            return match args.as_slice() {
+                [_, path] if builtin::file(std::path::Path::new(path)) == Office => {
+                    dispatch(Office, &args)
+                }
+                _ => native::invalid(),
+            };
+        }
         if mode == "--browser-question" {
+            if args.len() != 3 {
+                return native::invalid();
+            }
             if let Err(why) = Agents.require() {
                 eprintln!("leaf: {why}");
                 return ExitCode::FAILURE;
@@ -641,12 +652,25 @@ pub fn launch(linked: Option<Dispatcher>) -> ExitCode {
             return dispatch(Browser, &args);
         }
         #[cfg(all(feature = "models", target_os = "linux"))]
-        if mode == "--model-render-helper" && Models.linked() {
-            return dispatch(Models, &args);
+        if mode == "--model-render-helper" {
+            return match args.as_slice() {
+                [_, _, terminal] if terminal == "--terminal" && Models.linked() => {
+                    dispatch(Models, &args)
+                }
+                _ => native::invalid(),
+            };
         }
         #[cfg(target_os = "macos")]
         if mode == "--rex-link-preview" {
             return dispatch(Reader, &args);
+        }
+        #[cfg(target_os = "macos")]
+        if let [command, flag, _, _, _] = args.as_slice()
+            && command == "sim"
+            && flag == "--android-guard"
+            && let Some(run) = linked
+        {
+            return run(Sim, &args);
         }
     }
     // A leaf updated with `cargo install` brings its Rex plugin up to date. A
@@ -803,7 +827,17 @@ fn dispatch(feature: Feature, args: &[String]) -> ExitCode {
 /// Shows the document picker over this folder, then reads what was picked:
 /// here, or (from Rex's popover) in a new pane beside `beside`.
 fn pick_and_open(beside: Option<&str>) -> ExitCode {
-    if !builtin::ALL.iter().any(|f| f.opens_files() && f.enabled()) {
+    let state = match extstore::local() {
+        Ok(state) => state,
+        Err(why) => {
+            eprintln!("leaf: {why}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if !builtin::ALL
+        .iter()
+        .any(|&f| f.opens_files() && state.enabled(f))
+    {
         eprintln!("leaf: no file viewers are enabled. Run `leaf extension list` to choose one.");
         return ExitCode::FAILURE;
     }

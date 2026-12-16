@@ -549,6 +549,10 @@ exit "$status"
   end
 
   if extensions then
+    local function open_local_extension(ctx, label, ...)
+      open_pane(ctx, label, argv("extension", "--rex-pane", ...), cwd(ctx))
+    end
+
     action(nil, {
       name = "leaf_manage_extensions",
       title = "Leaf: Manage Extensions…",
@@ -556,11 +560,12 @@ exit "$status"
       category = "Leaf",
       keywords = "leaf extension community list install remove update enable disable",
       run = function(ctx)
-        local command = argv("extension", "manage")
         if ctx.server ~= nil then
-          command = { "sh", "-c", HOST_LEAF .. 'exec "$leaf" extension manage', "leaf" }
+          local manage = HOST_LEAF .. 'exec "$leaf" extension manage'
+          open_pane(ctx, "extensions", hold_on_failure({ "sh", "-c", manage, "leaf" }), cwd(ctx))
+          return
         end
-        open_pane(ctx, "extensions", ctx.server ~= nil and hold_on_failure(command) or command, cwd(ctx))
+        open_local_extension(ctx, "extensions", "manage")
       end,
     })
     action(nil, {
@@ -585,12 +590,12 @@ exit "$status"
           items = commands,
         }
         if reason == "fallback" then
-          open_pane(ctx, "extension", argv("extension", "run"), cwd(ctx))
+          open_local_extension(ctx, "extension", "run")
           return
         end
         for _, item in ipairs(commands) do
           if item.id == id then
-            open_pane(ctx, id, argv("extension", "run", id), cwd(ctx))
+            open_local_extension(ctx, id, "run", id)
             return
           end
         end

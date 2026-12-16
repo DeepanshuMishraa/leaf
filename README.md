@@ -77,7 +77,9 @@ Cargo, Homebrew, Nix, the portable archive and upgrades from older releases keep
 
 `leaf extension list` checks the signed catalog. Use `--offline` to read its last verified copy or `--json` for scripts. `leaf extension info clock` shows the author, source, supported platforms, checksum and settings. `leaf extension install clock` asks before downloading the program. **Community programs run as you, not in a sandbox.** Check the source first. A signature and checksum verify the listing and download, not what the program does.
 
-You can try the example from this checkout without a catalog on macOS or Linux with Python 3.9+ and time zone data:
+If Leaf reports a damaged catalog cache, run `leaf extension list --repair`. It downloads and verifies the catalog before replacing the unreadable copy. It still rejects an older revision or a changed release when the cached signature is valid. Repair doesn't install or update any program.
+
+You can try Clock from this checkout without a catalog on macOS or Linux. It needs time zone data and Python 3.9 or later at `/usr/bin/python3` or `/bin/python3`. Leaf doesn't search your shell's `PATH`.
 
 ```sh
 leaf extension check ./extensions/community/clock
@@ -86,6 +88,8 @@ leaf extension run clock --timezone Asia/Kolkata
 ```
 
 `leaf extension run` opens a picker. `q` closes the view. `leaf clock` still opens a file named `clock`. `leaf extension update clock` checks for a listed release. For a local install, install the folder again instead. `leaf extension rollback clock` switches to the previous verified copy; `leaf extension remove clock` removes both copies and keeps your settings.
+
+If Leaf saves an install or removal but can't delete an old program, close any panes still using it and run `leaf extension cleanup`. This retries only pending deletions. It keeps the active and rollback copies.
 
 To contribute a command, see [Writing an extension](extensions/README.md). A pull request adds a folder under `extensions/community/`. Publication makes it discoverable, not preinstalled. A build without a catalog verification key still supports local folders and built-ins.
 
@@ -578,7 +582,7 @@ Add `-- leaf palette state: idle` at the top of your Rex `init.lua` if you alrea
 ```sh
 cargo test
 cargo clippy
-cargo test --locked --features packages --test extensions
+cargo check --locked --no-default-features --features packages --bins
 ```
 
 See [Building and publishing extensions](extensions/README.md#building-leaf) for the separate programs, release checks and catalog signing setup.

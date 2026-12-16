@@ -101,10 +101,11 @@ function __leaf_extension_ids
             | .id | select(test("^[a-z0-9][-a-z0-9_.]*$"))' 2>/dev/null
 end
 complete -c leaf -n __fish_use_subcommand -a extension -d 'Manage built-in and community extensions'
-complete -c leaf -n __leaf_extension -a 'list info install run disable enable remove update rollback profile check manage'
-complete -c leaf -n '__leaf_extension list' -l installed -d 'Only installed extensions'
+complete -c leaf -n __leaf_extension -a 'list info install run disable enable remove update rollback cleanup profile check manage'
+complete -c leaf -n '__leaf_extension list; and not __fish_seen_argument -l repair' -l installed -d 'Only installed extensions'
 complete -c leaf -n '__leaf_extension list' -l json -d 'Machine-readable JSON'
-complete -c leaf -n '__leaf_extension list info' -l offline -d 'Use only local data'
+complete -c leaf -n '__leaf_extension list; and not __fish_seen_argument -l installed -l offline' -l repair -d 'Replace a damaged catalog with a verified download'
+complete -c leaf -n '__leaf_extension list info; and not __fish_seen_argument -l repair' -l offline -d 'Use only local data'
 complete -c leaf -n '__leaf_extension install update' -l yes -d 'Do not ask for confirmation'
 complete -c leaf -n '__leaf_extension profile; and test (count (commandline -opc)) = 3' -a 'standard reader custom'
 complete -c leaf -n '__leaf_extension install check; and test (count (commandline -opc)) = 3' -a '(__fish_complete_directories)'

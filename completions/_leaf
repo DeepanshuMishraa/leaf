@@ -98,13 +98,13 @@ _leaf() {
       ;;
     extension)
       if (( CURRENT == 2 )); then
-        _values 'extension command' list info install run disable enable remove update rollback profile check manage
+        _values 'extension command' list info install run disable enable remove update rollback cleanup profile check manage
       else
         local action=$words[2]
         words=("${(@)words[2,-1]}")
         (( CURRENT-- ))
         case $action in
-          list) _arguments '--installed[only installed extensions]' '--json[machine-readable JSON]' '--offline[use only local data]' ;;
+          list) _arguments '(--repair)--installed[only installed extensions]' '--json[machine-readable JSON]' '(--repair)--offline[use only local data]' '(--offline --installed)--repair[replace a damaged catalog with a verified download]' ;;
           info) _arguments '--offline[use only local data]' '1:extension:_leaf_extension_ids' ;;
           disable|enable|remove|rollback) _arguments '1:extension:_leaf_extension_ids' ;;
           install) _arguments '--yes[install without prompting]' '1:extension or local directory:_leaf_extension_source' ;;

@@ -1,7 +1,7 @@
 """Validate extensions/community without importing, running or downloading extensions.
 
 python3 -I .github/extension-catalog.py [--base PATH_TO_PREVIOUS_CHECKOUT]
-On a trusted push, --sign FILE writes the signed catalog for the checked-out commit.
+On main, --sign FILE checks --published INDEX (if present) before signing the new catalog.
 """
 
 import argparse
@@ -19,6 +19,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 REPO = "DeepanshuMishraa/leaf"
+RAW = f"https://raw.githubusercontent.com/{REPO}"
 COMMUNITY = Path("extensions/community")
 UNIX_TARGETS = (
     "x86_64-unknown-linux-gnu",
@@ -36,6 +37,8 @@ RESERVED = {
     "standard", "custom"
 }
 MAX_ARTIFACT = 64 * 1024 * 1024
+MAX_INDEX = 4 * 1024 * 1024
+ED25519_SPKI = bytes.fromhex("302a300506032b6570032100")
 WINDOWS_DEVICE = re.compile(r"(?:con|aux|nul|prn|com[1-9]|lpt[1-9])", re.IGNORECASE)
 
 
@@ -133,7 +136,7 @@ def manifest_fields(manifest):
         setting(key, spec)
 
 
-def external_artifacts(artifacts, release):
+def artifact_fields(artifacts, release=None):
     require(isinstance(artifacts, dict) and artifacts, "expected at least one artifact")
     pins = {}
     for target, artifact in artifacts.items():
@@ -146,6 +149,8 @@ def external_artifacts(artifacts, release):
         url = https(artifact["url"], "artifact URL")
         require(pins.setdefault(url, (digest, size)) == (digest, size),
                 "one URL cannot have different hashes or sizes")
+        if release is None:
+            continue
         parts = url.path.split("/")
         if url.hostname == "raw.githubusercontent.com":
             pinned = len(parts) >= 5 and re.fullmatch("[0-9a-f]{40}", parts[3])
@@ -167,25 +172,33 @@ def read_toml(path):
     return tomllib.loads(read_file(path, 64 * 1024).decode("utf-8"))
 
 
-def read_record(folder, commit):
-    manifest = read_toml(folder / "extension.toml")
-    manifest_fields(manifest)
-    listing = read_toml(folder / "listing.toml")
-    fields(listing, ("source", "support", "license"), ("withdrawn", "deprecated", "artifacts"))
+def listing_fields(listing, manifest):
     https(listing["source"], "source")
     https(listing["support"], "support")
     text(listing["license"], "license")
-    deprecated = listing.setdefault("deprecated", False)
-    require(type(deprecated) is bool, "deprecated must be a boolean")
-    withdrawn = listing.setdefault("withdrawn", [])
+    require(type(listing["deprecated"]) is bool, "deprecated must be a boolean")
+    withdrawn = listing["withdrawn"]
     require(isinstance(withdrawn, list), "withdrawn must be an array of versions")
     for old in withdrawn:
         require(version(old) <= version(manifest["version"]), "cannot withdraw a future version")
     require(len(set(withdrawn)) == len(withdrawn), "duplicate withdrawal")
 
+
+def script_path(manifest):
+    return (COMMUNITY / manifest["id"] / manifest["executable"]).as_posix()
+
+
+def read_record(folder, commit):
+    manifest = read_toml(folder / "extension.toml")
+    manifest_fields(manifest)
+    listing = read_toml(folder / "listing.toml")
+    fields(listing, ("source", "support", "license"), ("withdrawn", "deprecated", "artifacts"))
+    listing.setdefault("deprecated", False)
+    listing.setdefault("withdrawn", [])
+    listing_fields(listing, manifest)
     expected = {"extension.toml", "listing.toml"}
     if "artifacts" in listing:
-        external_artifacts(listing["artifacts"], manifest["version"])
+        artifact_fields(listing["artifacts"], manifest["version"])
     else:
         script = folder / manifest["executable"]
         expected.add(script.name)
@@ -193,9 +206,8 @@ def read_record(folder, commit):
         require(data.startswith(b"#!") and b"\x00" not in data and os.access(script, os.X_OK),
                 "the script needs a shebang and executable permissions")
         data.decode("utf-8")
-        path = COMMUNITY / manifest["id"] / script.name
         artifact = {
-            "url": f"https://raw.githubusercontent.com/{REPO}/{commit}/{path.as_posix()}",
+            "url": f"{RAW}/{commit}/{script_path(manifest)}",
             "sha256": hashlib.sha256(data).hexdigest(),
             "bytes": len(data),
         }
@@ -224,6 +236,16 @@ def records(root, commit):
     return entries
 
 
+def release_identity(entry):
+    manifest = entry["manifest"]
+    script = re.compile(rf"{re.escape(RAW)}/[0-9a-f]{{40}}/{re.escape(script_path(manifest))}")
+    pins = {}
+    for target, artifact in entry["artifacts"].items():
+        url = artifact["url"]
+        pins[target] = (None if script.fullmatch(url) else url, artifact["sha256"], artifact["bytes"])
+    return json.dumps(manifest, sort_keys=True), entry["license"], pins
+
+
 def check_updates(previous, current):
     for name, old in previous.items():
         require(name in current, f"{name}: deprecate or withdraw instead of removing the listing")
@@ -234,7 +256,7 @@ def check_updates(previous, current):
         require(set(old["withdrawn"]) <= set(new["withdrawn"]), f"{name}: withdrawals are permanent")
         require(version(before["version"]) <= version(after["version"]), f"{name}: version decreased")
         if before["version"] == after["version"]:
-            require(all(old[key] == new[key] for key in ("manifest", "artifacts", "license")),
+            require(release_identity(old) == release_identity(new),
                     f"{name}: bump the version before changing this release")
 
 
@@ -242,12 +264,56 @@ def encode(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
 
 
+def unique_fields(pairs):
+    obj = dict(pairs)
+    require(len(obj) == len(pairs), "duplicate field in the published catalog")
+    return obj
+
+
+def published_records(path, public, revision, published):
+    envelope = json.loads(read_file(path, MAX_INDEX), object_pairs_hook=unique_fields)
+    fields(envelope, ("payload", "signature"))
+    require(all(isinstance(value, str) for value in envelope.values()), "invalid signed catalog")
+    payload = base64.b64decode(envelope["payload"], validate=True)
+    signature = base64.b64decode(envelope["signature"], validate=True)
+    require(len(public) == 32 and len(signature) == 64, "invalid Ed25519 key or signature")
+    with tempfile.TemporaryDirectory() as work:
+        message, sig = Path(work) / "payload", Path(work) / "signature"
+        message.write_bytes(payload)
+        sig.write_bytes(signature)
+        check = subprocess.run(
+            ["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER",
+             "-inkey", "/dev/stdin", "-sigfile", sig, "-in", message],
+            input=ED25519_SPKI + public, capture_output=True,
+        )
+        require(check.returncode == 0, "the published catalog signature is invalid")
+
+    index = json.loads(payload, object_pairs_hook=unique_fields)
+    fields(index, ("schema", "revision", "published", "extensions"))
+    require(type(index["schema"]) is int and index["schema"] == 1, "unknown catalog schema")
+    require(type(index["revision"]) is int and 0 < index["revision"] < revision,
+            "the catalog revision must increase")
+    require(type(index["published"]) is int and 0 < index["published"] <= published,
+            "the catalog publication time cannot go backwards")
+    require(isinstance(index["extensions"], list), "expected a list of published extensions")
+    entries = {}
+    for entry in index["extensions"]:
+        fields(entry, ("manifest", "source", "support", "license", "withdrawn", "deprecated", "artifacts"))
+        manifest = entry["manifest"]
+        manifest_fields(manifest)
+        listing_fields(entry, manifest)
+        artifact_fields(entry["artifacts"])
+        name = manifest["id"]
+        require(name not in entries, f"duplicate published extension id {name!r}")
+        entries[name] = entry
+    return entries
+
+
 def sign(payload, key, public):
     der = subprocess.run(
         ["openssl", "pkey", "-pubout", "-outform", "DER"], input=key, capture_output=True, check=True,
     ).stdout
-    ed25519_spki = bytes.fromhex("302a300506032b6570032100")
-    require(len(public) == 32 and der == ed25519_spki + public,
+    require(len(public) == 32 and der == ED25519_SPKI + public,
             "signing key does not match LEAF_EXTENSION_PUBLIC_KEY")
     with tempfile.NamedTemporaryFile() as message:
         message.write(payload)
@@ -267,29 +333,34 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path("."))
     parser.add_argument("--base", type=Path, help="previous checkout, to check release history")
+    parser.add_argument("--published", type=Path, help="last signed index, omitted on first publication")
     parser.add_argument("--sign", type=Path, help="write the signed index to this file")
     args = parser.parse_args()
+    if args.published and not args.sign:
+        parser.error("--published requires --sign")
     commit = os.environ.get("GITHUB_SHA", "")
     current = records(args.root, commit)
     if args.base:
         require(args.base.is_dir(), "previous checkout is missing")
         check_updates(records(args.base, commit), current)
     require(current, "no extensions found")
+    revision = int(os.environ.get("GITHUB_RUN_NUMBER", "0" if args.sign else "1"))
+    published = int(time.time())
     payload = encode({
-        "schema": 1, "revision": int(os.environ.get("GITHUB_RUN_NUMBER", "1")),
-        "published": int(time.time()), "extensions": list(current.values()),
+        "schema": 1, "revision": revision, "published": published, "extensions": list(current.values()),
     })
-    require(len(base64.b64encode(payload)) + 128 <= 4 * 1024 * 1024, "catalog exceeds 4 MiB")
+    require(len(base64.b64encode(payload)) + 128 <= MAX_INDEX, "catalog exceeds 4 MiB")
     if args.sign:
         require(os.environ.get("GITHUB_EVENT_NAME") in ("push", "workflow_dispatch")
                 and os.environ.get("GITHUB_REF") == "refs/heads/main"
                 and os.environ.get("GITHUB_REPOSITORY", "").lower() == REPO.lower()
                 and re.fullmatch(r"[0-9a-f]{40}", commit), "sign only from the main branch")
-        revision = int(os.environ.get("GITHUB_RUN_NUMBER", "0"))
-        require(revision > 0, "expected a positive workflow run number")
+        require(0 < revision < 2**64, "expected a positive workflow run number")
         key = os.environ.pop("LEAF_EXTENSION_SIGNING_KEY", "")
         require(key, "missing LEAF_EXTENSION_SIGNING_KEY")
         public = base64.b64decode(os.environ.get("LEAF_EXTENSION_PUBLIC_KEY", ""), validate=True)
+        if args.published:
+            check_updates(published_records(args.published, public, revision, published), current)
         args.sign.write_bytes(sign(payload, key.encode(), public))
     print(f"Checked {len(current)} extension{'s' if len(current) != 1 else ''}.")
 

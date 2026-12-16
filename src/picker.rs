@@ -34,19 +34,17 @@ pub enum Entry {
 }
 
 fn readable(path: &Path) -> bool {
-    if !crate::builtin::file(path).enabled() {
-        return false;
+    let owner = crate::builtin::file(path);
+    if owner != crate::Feature::Reader {
+        return owner.enabled();
     }
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| READABLE.iter().any(|r| e.eq_ignore_ascii_case(r)))
-        || crate::markdown::is_markdown(path)
-        || crate::picture::is_picture(path)
-        || crate::html::is_html(path)
-        || crate::office::Kind::of(path).is_some()
-        || crate::database::has_extension(path)
-        || crate::audio::is_audio(path)
-        || crate::model::recognizes(path)
+    owner.enabled()
+        && (path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| READABLE.iter().any(|r| e.eq_ignore_ascii_case(r)))
+            || crate::markdown::is_markdown(path)
+            || crate::html::is_html(path))
 }
 
 pub fn is_link(text: &str) -> bool {
@@ -111,13 +109,13 @@ pub fn children(dir: &Path, filter: &str) -> Vec<Entry> {
             if name.starts_with('.') && !filter.starts_with('.') {
                 return None;
             }
+            let rank = score(&name, filter)?;
             let path = entry.path();
             // Follows links, so a linked folder is a folder.
             let folder = path.is_dir();
             if !folder && !readable(&path) {
                 return None;
             }
-            let rank = score(&name, filter)?;
             let entry = if folder {
                 Entry::Folder(path)
             } else {

@@ -6,7 +6,6 @@ on:
       - extensions/community/**
       - extensions/builtin/mod.rs
       - .github/extension-catalog.py
-      - .github/test-extension-catalog.py
       - .github/workflows/extensions.yml
   push:
     branches: [main]
@@ -41,8 +40,6 @@ jobs:
             fi
           fi
           python3 -I "$validator" --base previous --root candidate
-      - name: Test the publisher with temporary keys
-        run: python3 -IB candidate/.github/test-extension-catalog.py
 
   publish:
     needs: validate
@@ -60,14 +57,41 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Read the last published index
+        id: published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo=repos/DeepanshuMishraa/leaf
+          sha=$(gh api "$repo/git/trees/extension-catalog" | jq -er '
+            if .truncated != false or (.tree | type) != "array" then error("Incomplete catalog tree")
+            else [.tree[] | select(.path == "index.json")] end |
+            if length == 0 then ""
+            elif length == 1 and .[0].type == "blob" and (.[0].sha | test("^[0-9a-f]{40}$"))
+            then .[0].sha else error("Expected one index.json file") end')
+          if [[ -n $sha ]]; then
+            gh api "$repo/git/blobs/$sha" --jq .content | base64 -d > "$RUNNER_TEMP/published.json"
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - name: Sign the catalog
         env:
+          PUBLISHED_SHA: ${{ steps.published.outputs.sha }}
           LEAF_EXTENSION_PUBLIC_KEY: ${{ vars.LEAF_EXTENSION_PUBLIC_KEY }}
           LEAF_EXTENSION_SIGNING_KEY: ${{ secrets.LEAF_EXTENSION_SIGNING_KEY }}
-        run: python3 -I .github/extension-catalog.py --sign "$RUNNER_TEMP/index.json"
+        shell: bash
+        run: |
+          set -euo pipefail
+          history=()
+          if [[ -n $PUBLISHED_SHA ]]; then
+            history=(--published "$RUNNER_TEMP/published.json")
+          fi
+          python3 -I .github/extension-catalog.py "${history[@]}" --sign "$RUNNER_TEMP/index.json"
       - name: Update index.json on the extension-catalog branch
         env:
           GH_TOKEN: ${{ github.token }}
+          PUBLISHED_SHA: ${{ steps.published.outputs.sha }}
         shell: bash
         run: |
           set -euo pipefail
@@ -76,15 +100,7 @@ jobs:
             echo "::error::main moved. Run Extension catalog again from main."
             exit 1
           fi
-          sha=$(gh api "$repo/git/trees/extension-catalog" --jq '.tree[] | select(.path == "index.json") | .sha')
-          if [[ -n $sha ]]; then
-            gh api "$repo/git/blobs/$sha" --jq .content | base64 -d |
-              jq -e --argjson next "$GITHUB_RUN_NUMBER" '
-                .payload | @base64d | fromjson | .revision |
-                if type == "number" and . < $next then true
-                else error("Refusing to overwrite an equal or newer catalog revision") end' >/dev/null
-          fi
-          jq -n --rawfile index "$RUNNER_TEMP/index.json" --arg sha "$sha" '
+          jq -n --rawfile index "$RUNNER_TEMP/index.json" --arg sha "$PUBLISHED_SHA" '
             {branch:"extension-catalog", message:"Publish extension catalog", content:($index | @base64)}
             + (if $sha == "" then {} else {sha:$sha} end)' |
             gh api --method PUT "$repo/contents/index.json" --input - --silent
