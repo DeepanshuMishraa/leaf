@@ -89,7 +89,7 @@ fn rex_json(args: &[&str]) -> Result<Value, String> {
 pub fn run_in(block: &str, args: &[String], label: &str) -> Result<Placed, String> {
     let session = agent::rex_session_id()
         .ok_or_else(|| "REX_SESSION and REX_BLOCK are unset; this needs a Rex pane".to_owned())?;
-    let exe = std::env::current_exe().map_err(|e| format!("couldn't find this leaf: {e}"))?;
+    let exe = crate::executable().map_err(|e| format!("couldn't find this leaf: {e}"))?;
     let mut command = vec![exe.display().to_string()];
     command.extend(args.iter().cloned());
     let process =

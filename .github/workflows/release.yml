@@ -5,9 +5,9 @@
 #
 # The tag must match Cargo.toml, the tests must pass, and every target must
 # build and run before anything is published, so a release is never partial.
-# Each target ships as leaf-<target>.tar.gz (.zip on Windows) beside a .sha256
-# file; the names carry no version, which is what `leaf upgrade`, install.sh
-# and install.ps1 rely on.
+# Each target ships the linked leaf-<target> for older clients and Homebrew,
+# three profiles and the individual first-party extensions. Every asset has
+# a version-independent name and a .sha256 file.
 #
 # A stable release also bumps Formula/leaf.rb in DeepanshuMishraa/homebrew-tap,
 # pushed with the HOMEBREW_TAP_DEPLOY_KEY secret (a write deploy key on the tap).
@@ -46,6 +46,7 @@ env:
   CARGO_NET_RETRY: "10"
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_RELEASE_STRIP: symbols
+  LEAF_EXTENSION_PUBLIC_KEY: ${{ vars.LEAF_EXTENSION_PUBLIC_KEY }}
   # Builds for macOS 11 and later, whichever macOS the runner has.
   MACOSX_DEPLOYMENT_TARGET: "11.0"
 
@@ -65,6 +66,8 @@ jobs:
             os: windows-2025
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - &toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -95,6 +98,20 @@ jobs:
       - name: Build
         run: cargo build --locked
 
+      - name: Check extension entry points
+        run: cargo check --locked --no-default-features --features packages --bins
+
+      - name: Check the standalone Models provider
+        if: runner.os == 'Linux'
+        run: cargo check --locked --no-default-features --features packages,models --bin leaf-models
+
+      - name: Check extension modules and Rex palette
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends lua5.4
+          cargo test --locked --lib -- extstore:: extcatalog:: extmanifest:: extension:: extview::
+          lua5.4 tests/rex_docs_palette.lua
+
   check:
     name: Check version
     if: github.event_name == 'push' && github.ref_type == 'tag'
@@ -122,10 +139,15 @@ jobs:
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "Building leaf ${version}"
 
-      - name: Check the install scripts parse
+      - name: Check install.sh parses
+        run: sh -n site/public/install.sh
+
+      - name: Check install.ps1 parses
+        shell: pwsh
         run: |
-          sh -n site/public/install.sh
-          pwsh -NoProfile -Command '$e = $null; [void][Management.Automation.Language.Parser]::ParseFile("site/public/install.ps1", [ref]$null, [ref]$e); if ($e) { $e; exit 1 }'
+          $e = $null
+          [void][Management.Automation.Language.Parser]::ParseFile("site/public/install.ps1", [ref]$null, [ref]$e)
+          if ($e) { $e; exit 1 }
 
   # Runs beside the builds; the release job waits for both.
   test:
@@ -147,7 +169,7 @@ jobs:
     name: Build ${{ matrix.target }}
     needs: check
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: true
       matrix:
@@ -194,60 +216,59 @@ jobs:
       - *linux-dependencies
       - *windows-dependencies
 
-      - name: Build
-        shell: bash
-        run: cargo build --release --locked --target "$TARGET"
-
-      - name: Package
+      - name: Build and stage the linked leaf for older clients
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p dist stage
-          if [ "$RUNNER_OS" = Windows ]; then
-            bin=leaf.exe
-            archive="leaf-$TARGET.zip"
-          else
-            bin=leaf
-            archive="leaf-$TARGET.tar.gz"
+          cargo build --release --locked --target "$TARGET"
+          bin=leaf
+          if [ "$RUNNER_OS" = Windows ]; then bin=leaf.exe; fi
+          mkdir stage
+          cp "target/$TARGET/release/$bin" stage/
+
+      - name: Build the core and first-party providers
+        shell: bash
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+        run: |
+          if [ "$RUNNER_OS" != Windows ]; then
+            cargo build --release --locked --features packages --bin leaf-models --target "$TARGET"
           fi
-          cp "target/$TARGET/release/$bin" README.md LICENSE LICENSE.assimp stage/
-          if [ "$RUNNER_OS" = Windows ]; then
-            (cd stage && 7z a -tzip -bso0 "../dist/$archive" "$bin" README.md LICENSE LICENSE.assimp)
-          else
-            tar -czf "dist/$archive" -C stage "$bin" README.md LICENSE LICENSE.assimp
-          fi
-          cd dist
-          if command -v sha256sum >/dev/null; then
-            sha256sum "$archive" > "$archive.sha256"
-          else
-            shasum -a 256 "$archive" > "$archive.sha256"
-          fi
-          cat "$archive.sha256"
+          cargo build --release --locked --no-default-features --features packages --bins --target "$TARGET"
 
       - name: Install Rosetta for the x86_64 smoke test
         if: matrix.run == 'arch -x86_64'
         run: |
           arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
 
-      - name: Run the packaged binary
+      - name: Package release files and try each profile in a new home
+        shell: bash
+        env:
+          RUN: ${{ matrix.run }}
+          PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
+        run: '"$PYTHON" .github/package.py build'
+
+      - name: Run the packaged linked binary
         shell: bash
         env:
           RUN: ${{ matrix.run }}
         run: |
           set -euo pipefail
+          read -r -a runner <<< "${RUN:-env}"
           mkdir smoke
           if [ "$RUNNER_OS" = Windows ]; then
             7z x -bso0 -osmoke "dist/leaf-$TARGET.zip"
           else
             tar -xzf "dist/leaf-$TARGET.tar.gz" -C smoke
           fi
-          said=$($RUN ./smoke/leaf version | tr -d '\r')
+          said=$("${runner[@]}" ./smoke/leaf version | tr -d '\r')
           echo "$said"
           if [ "$said" != "leaf $VERSION" ]; then
             echo "::error::The packaged leaf says '$said', expected 'leaf $VERSION'."
             exit 1
           fi
-          $RUN ./smoke/leaf --help > /dev/null
+          "${runner[@]}" ./smoke/leaf --help > /dev/null
           if [ "$RUNNER_OS" = Linux ]; then
             ldd ./smoke/leaf
             objdump -T ./smoke/leaf | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1
@@ -256,14 +277,14 @@ jobs:
             lipo -archs ./smoke/leaf
             # The browser ships inside leaf: unpack it and check it's built
             # for this target and starts. Outside Rex it refuses, by design.
-            helper=$($RUN ./smoke/leaf browser --check)
+            helper=$("${runner[@]}" ./smoke/leaf browser --check)
             want=$([ "$TARGET" = aarch64-apple-darwin ] && echo arm64 || echo x86_64)
             got=$(lipo -archs "$helper")
             if [ "$got" != "$want" ]; then
               echo "::error::The browser helper is built for '$got', expected '$want'."
               exit 1
             fi
-            if said=$(env -u REX_SESSION -u REX_BLOCK $RUN "$helper" 2>&1); then
+            if said=$(env -u REX_SESSION -u REX_BLOCK "${runner[@]}" "$helper" 2>&1); then
               echo "::error::The browser helper started outside Rex: $said"
               exit 1
             fi
@@ -273,13 +294,13 @@ jobs:
             esac
             # The simulator pane too. Its phone models aren't part of leaf
             # (`leaf sim install` downloads them), so only the helper is checked.
-            helper=$($RUN ./smoke/leaf sim --check)
+            helper=$("${runner[@]}" ./smoke/leaf sim --check)
             got=$(lipo -archs "$helper")
             if [ "$got" != "$want" ]; then
               echo "::error::The simulator helper is built for '$got', expected '$want'."
               exit 1
             fi
-            if said=$(env -u REX_SESSION -u REX_BLOCK $RUN "$helper" 2>&1); then
+            if said=$(env -u REX_SESSION -u REX_BLOCK "${runner[@]}" "$helper" 2>&1); then
               echo "::error::The simulator helper started outside Rex: $said"
               exit 1
             fi
@@ -354,46 +375,41 @@ jobs:
           if [ -n "$TARGET" ]; then
             set -- "$@" --release --target "$TARGET"
           fi
-          cargo build "$@"
+          cargo build --bin leaf "$@"
           cargo clean --package leaf-reader "$@"
 
   release:
     name: Publish the release
     needs: [check, test, build]
-    if: github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: write
     env:
       VERSION: ${{ needs.check.outputs.version }}
       TAG: ${{ github.ref_name }}
-      GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/package.py
+          sparse-checkout-cone-mode: false
+
       - uses: actions/download-artifact@v8
         with:
           path: dist
           pattern: leaf-*
           merge-multiple: true
 
-      - name: Check every archive is here and matches its checksum
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd dist
-          ls -l
-          for archive in leaf-aarch64-apple-darwin.tar.gz leaf-x86_64-apple-darwin.tar.gz \
-            leaf-x86_64-unknown-linux-gnu.tar.gz leaf-aarch64-unknown-linux-gnu.tar.gz \
-            leaf-x86_64-pc-windows-msvc.zip; do
-            test -f "$archive" || { echo "::error::$archive is missing."; exit 1; }
-            test -f "$archive.sha256" || { echo "::error::$archive.sha256 is missing."; exit 1; }
-          done
-          cat *.sha256 > SHA256SUMS
-          sha256sum -c SHA256SUMS
+      - name: Check every asset against its checksum and write SHA256SUMS
+        run: python3 .github/package.py verify
 
       - name: Publish
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           # A version with a suffix (v1.2.0-rc.1) is a pre-release, which

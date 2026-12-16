@@ -8,6 +8,22 @@ _leaf_refs() {
   compadd -a refs
 }
 
+_leaf_extension_ids() {
+  command -v jq >/dev/null || return 1
+  local scope=--installed
+  [[ $words[1] == (install|info) ]] && scope=--offline
+  local -a ids
+  ids=(${(f)"$(leaf extension list $scope --json 2>/dev/null | jq -r --arg action "$words[1]" '
+    .[] | select($action != "install" or .kind != "builtin" or .status == "available")
+        | select($action != "run" or (.installed and .enabled and .kind == "community"))
+        | .id | select(test("^[a-z0-9][-a-z0-9_.]*$"))' 2>/dev/null)"})
+  compadd -a ids
+}
+
+_leaf_extension_source() {
+  _alternative 'extensions:extension:_leaf_extension_ids' 'directories:local directory:_files -/'
+}
+
 _leaf_diff() {
   _arguments \
     '(-s --staged)'{-s,--staged}'[staged changes]' \
@@ -31,6 +47,7 @@ _leaf() {
     'plan:Review a plan block by block and send a verdict'
     'review:Review changes file by file and send a verdict'
     'agent:Set up agents, skills and plan review hooks'
+    'extension:Manage built-in and community extensions'
     'browser:Open Terminal Browser in this pane'
     'sim:Open and drive iOS and Android simulators'
     'design:Open and check .leaf designs on a canvas'
@@ -78,6 +95,25 @@ _leaf() {
       ;;
     diff)
       _leaf_diff
+      ;;
+    extension)
+      if (( CURRENT == 2 )); then
+        _values 'extension command' list info install run disable enable remove update rollback cleanup profile check manage
+      else
+        local action=$words[2]
+        words=("${(@)words[2,-1]}")
+        (( CURRENT-- ))
+        case $action in
+          list) _arguments '(--repair)--installed[only installed extensions]' '--json[machine-readable JSON]' '(--repair)--offline[use only local data]' '(--offline --installed)--repair[replace a damaged catalog with a verified download]' ;;
+          info) _arguments '--offline[use only local data]' '1:extension:_leaf_extension_ids' ;;
+          disable|enable|remove|rollback) _arguments '1:extension:_leaf_extension_ids' ;;
+          install) _arguments '--yes[install without prompting]' '1:extension or local directory:_leaf_extension_source' ;;
+          run) _arguments '1:extension:_leaf_extension_ids' '*:argument:_files' ;;
+          update) _arguments '--yes[update without prompting]' '1:extension:_leaf_extension_ids' ;;
+          profile) _arguments '1:profile:(standard reader custom)' ;;
+          check) _arguments '1:local directory:_files -/' ;;
+        esac
+      fi
       ;;
     git)
       case $words[2] in

@@ -6,10 +6,10 @@
 # Settings, as environment variables:
 #   LEAF_VERSION=0.12.0           a release other than the newest
 #   LEAF_INSTALL_DIR=/usr/local/bin   where the leaf command goes (default ~/.local/bin)
+#   LEAF_PROFILE=standard         standard, reader or custom (no bundled extensions)
 #
-# The archive is checked against its published SHA-256 and the binary is run
-# once before it replaces anything, so a failed install leaves things as they
-# were. Later, `leaf upgrade` installs new releases the same way.
+# The staged leaf checks its providers and replaces the host before it
+# changes the active profile.
 #
 # Everything runs inside main(), called on the last line, so a download cut
 # short never runs half a script.
@@ -24,16 +24,6 @@ fail() {
   exit 1
 }
 has() { command -v "$1" >/dev/null 2>&1; }
-
-fetch() { # url → stdout
-  if has curl; then
-    curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 "$1"
-  elif has wget; then
-    wget -q -O - "$1"
-  else
-    fail "needs curl or wget to download leaf. Install one and run this again."
-  fi
-}
 
 fetch_to() { # url file
   if has curl; then
@@ -122,6 +112,12 @@ sha256() { # file → hex digest
 main() {
   has tar || fail "needs tar to unpack leaf."
   has uname || fail "needs uname to tell which leaf to download."
+  profile=${LEAF_PROFILE:-standard}
+  provision=--install
+  case "$profile" in
+    standard | reader | custom) ;;
+    *) fail "set LEAF_PROFILE to standard, reader or custom." ;;
+  esac
 
   target=$(target)
   version=${LEAF_VERSION:-$(latest)}
@@ -134,7 +130,7 @@ main() {
   if [ -z "${LEAF_INSTALL_DIR:-}" ] && [ -n "$existing" ] && [ -f "$existing" ]; then
     # Builds before 0.12 have no `version` command; they print nothing here.
     current=$("$existing" version 2>/dev/null || true)
-    if [ "$current" = "leaf $version" ]; then
+    if [ "$current" = "leaf $version" ] && [ -z "${LEAF_PROFILE:-}" ]; then
       say "leaf $version is already installed at $existing; it's the newest release."
       return 0
     fi
@@ -142,11 +138,11 @@ main() {
     case "$real" in
       */Cellar/leaf/*) fail "leaf at $existing was installed with Homebrew. Upgrade it with: brew upgrade leaf" ;;
     esac
-    if [ -w "$(dirname "$real")" ]; then
+    if [ -O "$real" ] && [ -w "$(dirname "$real")" ]; then
       dest=$real
       say "Updating ${current:-the leaf} at $existing to leaf $version"
     else
-      say "Can't update $existing in place (its folder isn't writable, as with Nix or a root-owned install); installing a new copy instead."
+      say "Can't update $existing in place (another user owns it or its folder isn't writable); installing a new copy instead."
     fi
   fi
   if [ -z "$dest" ]; then
@@ -156,24 +152,74 @@ main() {
   dir=$(dirname "$dest")
   # Checked before downloading, so an unwritable folder fails fast.
   mkdir -p "$dir" 2>/dev/null || fail "couldn't create $dir. Pick another folder with LEAF_INSTALL_DIR=..."
-  [ -w "$dir" ] || fail "can't write to $dir. Pick another folder with LEAF_INSTALL_DIR=..., or run this with sudo."
-  base="https://github.com/$REPO/releases/download/v$version/leaf-$target.tar.gz"
+  [ -w "$dir" ] || fail "can't write to $dir. Pick another folder with LEAF_INSTALL_DIR=..."
+  dir=$(CDPATH='' cd -P "$dir" && pwd)
+  dest="$dir/$(basename "$dest")"
+  case "$(resolve "$dest")" in
+    */Cellar/leaf/*) fail "leaf at $dest was installed with Homebrew. Upgrade it with: brew upgrade leaf" ;;
+  esac
+  if [ -e "$dest" ]; then
+    if [ ! -f "$dest" ] || [ ! -O "$dest" ]; then
+      fail "$dest isn't a file you own. Pick another folder with LEAF_INSTALL_DIR=..."
+    fi
+    if [ -z "${LEAF_PROFILE:-}" ]; then
+      provision=--upgrade
+      # Older releases have no profile command. Keep their self-contained build.
+      if ! profile=$("$dest" extension profile </dev/null 2>/dev/null); then
+        if "$dest" extension --help </dev/null 2>/dev/null | grep -q 'Usage: leaf extension'; then
+          fail "couldn't read the profile from $dest. Run '$dest extension profile' and fix the error before updating."
+        fi
+        profile=linked
+      fi
+      case "$profile" in
+        standard | reader | custom | linked) ;;
+        *) fail "couldn't read the profile from $dest. Set LEAF_PROFILE to standard, reader or custom." ;;
+      esac
+    fi
+  fi
 
-  tmp=$(mktemp -d 2>/dev/null || mktemp -d -t leaf)
+  # Stage on the destination volume, so replacing leaf is a single rename.
+  tmp=$(mktemp -d "$dir/.leaf-install.XXXXXX") || fail "couldn't create a folder in $dir."
   trap 'rm -rf "$tmp"' EXIT INT TERM
 
-  say "Downloading leaf $version for $target"
+  # Decide from the release inventory, never by retrying a failed download
+  # with another profile. Releases before profiles list only linked archives.
+  release="https://github.com/$REPO/releases/download/v$version"
+  sums="$tmp/SHA256SUMS"
+  fetch_to "$release/SHA256SUMS" "$sums" ||
+    fail "couldn't download the checksums for leaf $version. See https://github.com/$REPO/releases"
+  if ! grep -Eq '[[:space:]]\*?leaf-(core|standard|reader|extension)-' "$sums"; then
+    profile=linked
+  fi
+  case "$profile" in
+    linked) archive="leaf-$target.tar.gz" ;;
+    custom) archive="leaf-core-$target.tar.gz" ;;
+    *) archive="leaf-$profile-$target.tar.gz" ;;
+  esac
+  expected=$(awk -v name="$archive" '
+    { sub(/\r$/, ""); sub(/^\*/, "", $2) }
+    NF == 2 && $2 == name && $1 ~ /^[[:xdigit:]]+$/ { print tolower($1) }
+  ' "$sums")
+  [ "${#expected}" -eq 64 ] || fail "the release has no readable checksum for $archive. Nothing was installed."
+  if [ "$profile" = linked ]; then
+    case "${LEAF_PROFILE:-}" in
+      reader | custom) fail "leaf $version has no separate profiles. Unset LEAF_PROFILE to install it." ;;
+    esac
+  elif [ "${SUDO_UID:-0}" != 0 ]; then
+    fail "extensions belong to your user account. Run this without sudo and choose a writable folder with LEAF_INSTALL_DIR=..."
+  fi
+  base="$release/$archive"
+  say "Downloading leaf $version ($profile) for $target"
   fetch_to "$base" "$tmp/leaf.tar.gz" ||
     fail "couldn't download $base. Is $version a leaf release? See https://github.com/$REPO/releases"
-  expected=$(fetch "$base.sha256" | cut -d ' ' -f 1 | tr 'A-F' 'a-f') ||
-    fail "couldn't download the checksum for $base."
   actual=$(sha256 "$tmp/leaf.tar.gz")
-  [ "${#expected}" -eq 64 ] || fail "the published checksum for $base is unreadable."
   [ "$expected" = "$actual" ] ||
     fail "the download doesn't match its published checksum (expected $expected, got $actual). Nothing was installed; run this again."
 
   tar -xzf "$tmp/leaf.tar.gz" -C "$tmp" || fail "couldn't unpack the download."
-  [ -f "$tmp/leaf" ] || fail "the download has no leaf binary in it."
+  if [ ! -f "$tmp/leaf" ] || [ -L "$tmp/leaf" ]; then
+    fail "the download has no leaf binary in it."
+  fi
   chmod 755 "$tmp/leaf"
 
   # Run once before installing, so a binary that can't start here is never put in place.
@@ -185,12 +231,13 @@ main() {
   fi
   [ "$said" = "leaf $version" ] || fail "the downloaded leaf reports \"$said\", not leaf $version. Nothing was installed."
 
-  # Copied beside the old one, then renamed over it: never a half-written
-  # leaf. The staging file is made fresh by mktemp, so nothing planted
-  # under a guessable name can redirect the copy.
-  staged=$(mktemp "$dir/.leaf-install.XXXXXX") || fail "couldn't create a file in $dir."
-  if ! cp "$tmp/leaf" "$staged" || ! chmod 755 "$staged" || ! mv -f "$staged" "$dest"; then
-    rm -f "$staged"
+  if [ "$profile" != linked ]; then
+    if [ "$profile" = custom ]; then
+      mkdir "$tmp/extensions"
+    fi
+    "$tmp/leaf" extension provision "$tmp/extensions" "$profile" "$provision" "$dest" ||
+      fail "couldn't install the $profile profile at $dest. Check the error above and try again."
+  elif ! mv -f "$tmp/leaf" "$dest"; then
     fail "couldn't put leaf in place at $dest. The leaf there, if any, is unchanged."
   fi
 

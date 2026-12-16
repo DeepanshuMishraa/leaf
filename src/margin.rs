@@ -135,7 +135,7 @@ pub fn plan_command(args: &[String]) -> ExitCode {
     };
     let interactive = std::io::stdout().is_terminal() && std::io::stdin().is_terminal();
     if interactive {
-        let (keys, settings) = match crate::config::load() {
+        let (keys, settings) = match crate::config::load_for(crate::Feature::Plan) {
             Ok(config) => (config.keys, config.plan),
             Err(error) => {
                 eprintln!("leaf: {error}");
@@ -459,7 +459,7 @@ pub fn beside(
     };
     let host = Host::detect().ok_or_else(nowhere)?;
     let asking = host.own_pane();
-    let exe = std::env::current_exe()
+    let exe = crate::executable()
         .map(|exe| exe.display().to_string())
         .unwrap_or_else(|_| "leaf".into());
     let (verb, rest) = args.split_first().ok_or_else(nowhere)?;

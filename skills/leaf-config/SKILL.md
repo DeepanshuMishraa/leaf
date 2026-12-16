@@ -17,6 +17,21 @@ leaf config check   # reads the file as leaf would; exits 1 and names the proble
 
 Run `leaf config keys` before you name an action. The names come from leaf itself, so don't guess them from memory. If the file exists, read it before you edit and keep what the person already set.
 
+## Extensions
+
+Use `leaf extension list --installed --json` on the session host and `leaf extension info <id> --offline` for a community command's defaults and choices. Put overrides under `[extensions.<id>]` in this same file. For example:
+
+```toml
+[extensions.clock]
+timezone = "Asia/Kolkata"
+format = "24h"
+show_seconds = true
+```
+
+Keep existing sections. `[extensions.reader]`, `[extensions.board]`, `[extensions.diff]`, `[extensions.plan]`, `[extensions.git]`, `[extensions.translate]` and `[extensions.sim]` can also hold the corresponding built-in settings (`sim` maps to `[simulator]`). Don't define a value twice. Leave `[keys.*]` and `[[agents]]` in their original places.
+
+Run `leaf config check`. It checks installed extensions without running code and warns about absent ones. Keep their tables. Don't install or enable a program to clear a warning, or copy the local installation record between machines.
+
 ## The file
 
 ```toml

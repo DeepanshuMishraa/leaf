@@ -11,11 +11,11 @@ use crossterm::event::{self, Event, KeyEventKind};
 
 use std::collections::HashMap;
 
-use crate::home;
 use crate::look::Look;
 use crate::news::News;
 use crate::popover::{self, Edit};
 use crate::textbox::TextBox;
+use crate::{Feature, builtin, doc, home};
 
 const READABLE: [&str; 2] = ["pdf", "epub"];
 /// Most recent documents listed.
@@ -33,17 +33,20 @@ pub enum Entry {
     Link(String),
 }
 
-fn readable(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| READABLE.iter().any(|r| e.eq_ignore_ascii_case(r)))
+pub fn available(state: &crate::extstore::State) -> bool {
+    builtin::ALL
+        .iter()
+        .any(|&f| f.opens_files() && state.enabled(f))
+}
+
+fn readable(path: &Path, owner: Feature) -> bool {
+    owner != Feature::Reader
+        || path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| READABLE.iter().any(|r| e.eq_ignore_ascii_case(r)))
         || crate::markdown::is_markdown(path)
-        || crate::picture::is_picture(path)
         || crate::html::is_html(path)
-        || crate::office::Kind::of(path).is_some()
-        || crate::database::has_extension(path)
-        || crate::audio::is_audio(path)
-        || crate::model::recognizes(path)
 }
 
 pub fn is_link(text: &str) -> bool {
@@ -98,6 +101,15 @@ fn score(name: &str, filter: &str) -> Option<u8> {
 
 /// The folders, then the documents, in `dir` that answer `filter`; hidden ones only when asked for.
 pub fn children(dir: &Path, filter: &str) -> Vec<Entry> {
+    children_for(dir, filter, |path, _| builtin::file(path), Feature::enabled)
+}
+
+fn children_for(
+    dir: &Path,
+    filter: &str,
+    mut owner: impl FnMut(&Path, &std::fs::Metadata) -> Feature,
+    enabled: impl Fn(Feature) -> bool,
+) -> Vec<Entry> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -108,13 +120,17 @@ pub fn children(dir: &Path, filter: &str) -> Vec<Entry> {
             if name.starts_with('.') && !filter.starts_with('.') {
                 return None;
             }
+            let rank = score(&name, filter)?;
             let path = entry.path();
             // Follows links, so a linked folder is a folder.
-            let folder = path.is_dir();
-            if !folder && !readable(&path) {
-                return None;
+            let meta = path.metadata().ok()?;
+            let folder = meta.is_dir();
+            if !folder {
+                let feature = owner(&path, &meta);
+                if !enabled(feature) || !readable(&path, feature) {
+                    return None;
+                }
             }
-            let rank = score(&name, filter)?;
             let entry = if folder {
                 Entry::Folder(path)
             } else {
@@ -127,21 +143,55 @@ pub fn children(dir: &Path, filter: &str) -> Vec<Entry> {
     found.into_iter().map(|(_, _, _, entry)| entry).collect()
 }
 
+#[derive(Default)]
+struct FileOwners {
+    dir: PathBuf,
+    files: HashMap<PathBuf, (doc::Stamp, Feature)>,
+}
+
+impl FileOwners {
+    fn owner(&mut self, path: &Path, meta: &std::fs::Metadata) -> Feature {
+        let Some(stamp) = doc::Stamp::from_metadata(meta) else {
+            return builtin::file(path);
+        };
+        if let Some(&(old, feature)) = self.files.get(path)
+            && old == stamp
+        {
+            return feature;
+        }
+        let feature = builtin::file(path);
+        self.files.insert(path.into(), (stamp, feature));
+        feature
+    }
+}
+
 struct Picker {
     start: String,
     typed: TextBox,
     selected: usize,
     recent: Vec<(String, usize)>,
+    owners: FileOwners,
 }
 
 impl Picker {
     /// Recent documents while the field is as it started, then what's in the folder.
-    fn entries(&self) -> Vec<(String, Vec<Entry>)> {
+    fn entries(&mut self) -> Vec<(String, Vec<Entry>)> {
+        self.entries_for(Feature::enabled)
+    }
+
+    fn entries_for(&mut self, enabled: impl Fn(Feature) -> bool) -> Vec<(String, Vec<Entry>)> {
         let field = self.typed.text();
         if is_link(&field) {
+            if !enabled(builtin::target(field.trim())) {
+                return Vec::new();
+            }
             return vec![(String::new(), vec![Entry::Link(field.trim().to_owned())])];
         }
         let (dir, filter) = split(&field);
+        if self.owners.dir != dir {
+            self.owners.files.clear();
+            self.owners.dir.clone_from(&dir);
+        }
         let mut out = Vec::new();
         // Recent documents while the field is in the folder it started in,
         // narrowed by what's typed after it.
@@ -152,10 +202,19 @@ impl Picker {
             let mut recent: Vec<(u8, Entry)> = self
                 .recent
                 .iter()
-                .filter(|(key, _)| is_link(key) || Path::new(key).is_file())
                 .filter_map(|(target, percent)| {
                     let name = target.rsplit('/').next().unwrap_or(target);
                     let rank = score(name, typed)?;
+                    let owner = if is_link(target) {
+                        builtin::target(target)
+                    } else {
+                        let path = Path::new(target);
+                        let meta = path.metadata().ok().filter(|m| m.is_file())?;
+                        self.owners.owner(path, &meta)
+                    };
+                    if !enabled(owner) {
+                        return None;
+                    }
                     let entry = Entry::Recent {
                         target: target.clone(),
                         percent: *percent,
@@ -169,7 +228,13 @@ impl Picker {
                 out.push(("Recent".to_owned(), recent));
             }
         }
-        out.push(("In this folder".to_owned(), children(&dir, &filter)));
+        let files = children_for(
+            &dir,
+            &filter,
+            |path, meta| self.owners.owner(path, meta),
+            enabled,
+        );
+        out.push(("In this folder".to_owned(), files));
         out
     }
 
@@ -204,6 +269,7 @@ pub fn pick(
         start,
         selected: 0,
         recent,
+        owners: FileOwners::default(),
     };
     let mut terminal = ratatui::init();
     let _ = crossterm::execute!(io::stdout(), crossterm::terminal::SetTitle("leaf"));
@@ -313,6 +379,33 @@ mod tests {
     }
 
     #[test]
+    fn sqlite_only_lists_a_misnamed_database_until_its_header_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.pdf");
+        let start = format!("{}/", dir.path().display());
+        let mut picker = Picker {
+            typed: start.as_str().into(),
+            start,
+            selected: 0,
+            recent: vec![(path.display().to_string(), 50)],
+            owners: FileOwners::default(),
+        };
+        let sqlite_only = |feature| feature == Feature::Sqlite;
+        std::fs::write(&path, b"SQLite format 3\0").unwrap();
+        let entries = picker.entries_for(sqlite_only);
+        assert_eq!(names(&entries[1].1), ["book.pdf"]);
+        assert_eq!(picker.entries_for(sqlite_only), entries);
+        assert_eq!(picker.owners.files.len(), 1);
+        std::fs::write(&path, b"%PDF-1.7").unwrap();
+        let chosen = picker.choose(entries[1].1.first().cloned()).unwrap();
+        assert_eq!(builtin::target(&chosen), Feature::Reader);
+        assert_eq!(
+            picker.entries_for(sqlite_only),
+            [("In this folder".into(), vec![])]
+        );
+    }
+
+    #[test]
     fn enter_goes_into_folders_and_opens_documents() {
         let dir = tree("enter");
         let start = format!("{}/", dir.display());
@@ -320,6 +413,7 @@ mod tests {
             typed: start.as_str().into(),
             start,
             selected: 0,
+            owners: FileOwners::default(),
             recent: vec![
                 (dir.join("notes.md").display().to_string(), 40),
                 ("/gone.pdf".into(), 3),

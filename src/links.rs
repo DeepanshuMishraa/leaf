@@ -67,10 +67,12 @@ const TEXTEDIT: &str = "com.apple.TextEdit";
 /// Runs `leaf rex links ARGS`.
 pub fn command(args: &[String]) -> ExitCode {
     let result = match args.first().map(String::as_str) {
-        Some("on") => on(),
+        Some("on") => crate::Feature::Reader.require().and_then(|_| on()),
         Some("off") => off(),
         // The helper passes the session Rex is showing and the opened file.
-        Some("open") if args.len() == 3 => open(&args[1], &args[2]),
+        Some("open") if args.len() == 3 => crate::Feature::Reader
+            .require()
+            .and_then(|_| open(&args[1], &args[2])),
         _ => {
             eprintln!("leaf: use leaf rex links on, or leaf rex links off to undo it.");
             return ExitCode::from(2);

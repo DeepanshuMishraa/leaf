@@ -1,0 +1,22 @@
+id = "clock"
+version = "1.0.0"
+author = "Leaf contributors"
+description = "Show the time in an IANA time zone. Needs Python 3.9+ on /usr/bin:/bin."
+api = 1
+executable = "clock.py"
+
+[settings.timezone]
+type = "string"
+default = "UTC"
+description = "An IANA time zone, such as Asia/Kolkata or America/New_York."
+
+[settings.format]
+type = "string"
+default = "24h"
+choices = ["12h", "24h"]
+description = "Use a 12-hour or 24-hour clock."
+
+[settings.show_seconds]
+type = "boolean"
+default = true
+description = "Include seconds in the time."
