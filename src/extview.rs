@@ -65,11 +65,21 @@ struct Request<'a> {
     settings: &'a Value,
 }
 
+/// One output line: a `text` snapshot, optionally with how far along the
+/// work is, or an `error`.
 #[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Reply {
-    Text(String),
-    Error(String),
+#[serde(deny_unknown_fields)]
+struct Reply {
+    text: Option<String>,
+    error: Option<String>,
+    progress: Option<u8>,
+}
+
+/// A snapshot and the percentage of the work done, when the extension knows.
+#[derive(Debug, PartialEq)]
+struct Snapshot {
+    text: String,
+    progress: Option<u8>,
 }
 
 pub fn run(program: &Path, id: &str, args: &[String], settings: &Value) -> Result<(), String> {
@@ -96,7 +106,7 @@ fn request(args: &[String], settings: &Value) -> Result<Vec<u8>, Failed> {
     Ok(bytes)
 }
 
-fn reply(reader: &mut impl BufRead) -> Result<Option<String>, Failed> {
+fn reply(reader: &mut impl BufRead) -> Result<Option<Snapshot>, Failed> {
     let mut line = Vec::new();
     if reader.take(LIMIT as u64 + 1).read_until(b'\n', &mut line)? == 0 {
         return Ok(None);
@@ -108,9 +118,18 @@ fn reply(reader: &mut impl BufRead) -> Result<Option<String>, Failed> {
         return Err(Failed::Line);
     }
     let reply = serde_json::from_slice::<Reply>(&line).map_err(|_| Failed::Protocol)?;
+    let progress = reply.progress;
     let text = match reply {
-        Reply::Text(text) => text.replace("\r\n", "\n"),
-        Reply::Error(message) => {
+        Reply {
+            text: Some(text),
+            error: None,
+            ..
+        } if progress.is_none_or(|p| p <= 100) => text.replace("\r\n", "\n"),
+        Reply {
+            text: None,
+            error: Some(message),
+            progress: None,
+        } => {
             let reason: String = message
                 .chars()
                 .take(512)
@@ -122,6 +141,7 @@ fn reply(reader: &mut impl BufRead) -> Result<Option<String>, Failed> {
             }
             return Err(Failed::Reported(reason.to_owned()));
         }
+        _ => return Err(Failed::Protocol),
     };
     if text
         .chars()
@@ -132,19 +152,19 @@ fn reply(reader: &mut impl BufRead) -> Result<Option<String>, Failed> {
     if text.trim().is_empty() {
         return Err(Failed::Empty);
     }
-    Ok(Some(text))
+    Ok(Some(Snapshot { text, progress }))
 }
 
 enum Update {
     Waiting,
-    Text(String),
+    Text(Snapshot),
     Finished,
 }
 
 struct Extension {
     child: Child,
     status: Option<ExitStatus>,
-    replies: Receiver<Result<String, Failed>>,
+    replies: Receiver<Result<Snapshot, Failed>>,
     deadline: Option<Instant>,
     closed: Option<Instant>,
 }
@@ -207,12 +227,12 @@ impl Extension {
         }
         match self.replies.try_recv() {
             Ok(Err(error)) => return Err(error),
-            Ok(Ok(text)) => {
+            Ok(Ok(snapshot)) => {
                 if let Some(status) = self.status.filter(|s| !s.success()) {
                     return Err(Failed::Exit(status));
                 }
                 self.deadline = None;
-                return Ok(Update::Text(text));
+                return Ok(Update::Text(snapshot));
             }
             Err(TryRecvError::Disconnected) => {
                 if let Some(status) = self.status {
@@ -246,40 +266,54 @@ impl Extension {
             }
             return Ok(());
         }
+        let mut status = Status::new(id, crate::agent::inside_rex());
         let result = (|| {
             let mut terminal = ratatui::try_init()?;
             crossterm::execute!(io::stdout(), EnableMouseCapture)?;
-            self.show(id, &mut terminal)
+            self.show(id, &mut terminal, &mut status)
         })();
         let _ = crossterm::execute!(io::stdout(), DisableMouseCapture);
         ratatui::restore();
+        match &result {
+            Err(error) => status.report(Phase::Error, &format!("{id} {error}"), None),
+            Ok(()) if !status.finished => status.clear(),
+            Ok(()) => {}
+        }
         result
     }
 
     fn first(mut self) -> Result<String, Failed> {
         loop {
-            if let Update::Text(text) = self.update()? {
-                return Ok(text);
+            if let Update::Text(snapshot) = self.update()? {
+                return Ok(snapshot.text);
             }
             thread::sleep(FRAME);
         }
     }
 
-    fn show(mut self, id: &str, terminal: &mut ratatui::DefaultTerminal) -> Result<(), Failed> {
+    fn show(
+        mut self,
+        id: &str,
+        terminal: &mut ratatui::DefaultTerminal,
+        status: &mut Status,
+    ) -> Result<(), Failed> {
         let mut view = View::default();
         let mut dirty = true;
         let mut next = Instant::now();
+        status.report(Phase::Working, &format!("Starting {id}"), None);
         loop {
             if !view.finished && Instant::now() >= next {
                 next = Instant::now() + FRAME;
                 match self.update()? {
                     Update::Waiting => {}
-                    Update::Text(text) => {
-                        view.text = text.replace('\t', "    ");
+                    Update::Text(snapshot) => {
+                        view.text = snapshot.text.replace('\t', "    ");
+                        status.report(Phase::Working, &view.text, snapshot.progress);
                         dirty = true;
                     }
                     Update::Finished => {
                         view.finished = true;
+                        status.report(Phase::Done, &view.text, None);
                         dirty = true;
                     }
                 }
@@ -337,6 +371,77 @@ impl Drop for Extension {
             self.stop_group();
             let _ = self.child.kill();
             let _ = self.child.wait();
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Phase {
+    Working,
+    Done,
+    Error,
+}
+
+/// The program status record (OSC 7501) the view keeps while it runs in a
+/// Rex pane, so Rex's tab, sidebar and notifications show the extension
+/// working, with its `progress` when it sends one, then done or failed. Its
+/// message is the first nonblank line of the latest snapshot.
+struct Status {
+    title: String,
+    enabled: bool,
+    last: Option<String>,
+    finished: bool,
+}
+
+impl Status {
+    const RECORD: &'static str = "leaf/extension";
+
+    fn new(id: &str, enabled: bool) -> Self {
+        Self {
+            title: crate::remote::encoded_text(id, 190),
+            enabled,
+            last: None,
+            finished: false,
+        }
+    }
+
+    fn sequence(&self, phase: Phase, text: &str, progress: Option<u8>) -> String {
+        let (state, progress) = match phase {
+            Phase::Working => (
+                "working",
+                progress
+                    .map(|p| format!(":progress={p}"))
+                    .unwrap_or_default(),
+            ),
+            Phase::Done => ("done", String::new()),
+            Phase::Error => ("error", String::new()),
+        };
+        let line = text.lines().map(str::trim).find(|l| !l.is_empty());
+        let msg = crate::remote::encoded_text(line.unwrap_or_default(), 2000);
+        format!(
+            "\x1b]7501;id={}:state={state}{progress}:app=leaf:title={}:msg={msg}\x1b\\",
+            Self::RECORD,
+            self.title
+        )
+    }
+
+    fn report(&mut self, phase: Phase, text: &str, progress: Option<u8>) {
+        self.finished = phase != Phase::Working;
+        let sequence = self.sequence(phase, text, progress);
+        if self.last.as_ref() != Some(&sequence) {
+            self.send(&sequence);
+            self.last = Some(sequence);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.send(&format!("\x1b]7501;id={}:state=clear\x1b\\", Self::RECORD));
+    }
+
+    fn send(&self, sequence: &str) {
+        if self.enabled {
+            let mut out = io::stdout();
+            let _ = out.write_all(sequence.as_bytes()).and_then(|_| out.flush());
         }
     }
 }
@@ -487,8 +592,9 @@ mod tests {
         let text = "x".repeat(LIMIT - r#"{"text":""}"#.len());
         let lines = format!("{{\"text\":\"{text}\"}}\n{{\"text\":\"two\"}}\n");
         let mut stream = lines.as_bytes();
-        assert_eq!(reply(&mut stream).unwrap(), Some(text));
-        assert_eq!(reply(&mut stream).unwrap().as_deref(), Some("two"));
+        let text_of = |s: Option<Snapshot>| s.map(|s| s.text);
+        assert_eq!(text_of(reply(&mut stream).unwrap()), Some(text));
+        assert_eq!(text_of(reply(&mut stream).unwrap()).as_deref(), Some("two"));
         assert_eq!(reply(&mut stream).unwrap(), None);
     }
 
@@ -504,10 +610,54 @@ mod tests {
             r#"{"error":"bad"} {}"#,
             r#"{"error":""}"#,
             r#"{"text":"  "}"#,
+            r#"{"progress":5}"#,
+            r#"{"error":"bad","progress":5}"#,
+            r#"{"text":"a","progress":101}"#,
+            r#"{"text":"a","progress":-1}"#,
+            r#"{"text":"a","progress":2.5}"#,
+            r#"{"text":"a","progress":"5"}"#,
         ] {
             assert!(reply(&mut line.as_bytes()).is_err(), "{line}");
         }
         assert!(reply(&mut &b"\xff\n"[..]).is_err());
+        assert_eq!(
+            reply(&mut &br#"{"text":"half","progress":50}"#[..]).unwrap(),
+            Some(Snapshot {
+                text: "half".into(),
+                progress: Some(50)
+            })
+        );
+    }
+
+    #[test]
+    fn rex_sees_the_extension_working_with_its_progress_then_done() {
+        let decode = |sequence: &str, key: &str| {
+            let value = sequence
+                .trim_start_matches("\x1b]7501;")
+                .trim_end_matches("\x1b\\")
+                .split(':')
+                .find_map(|pair| pair.strip_prefix(&format!("{key}=")))
+                .map(str::to_owned);
+            value.map(|v| {
+                use base64::Engine;
+                let bytes = base64::engine::general_purpose::STANDARD.decode(v).unwrap();
+                String::from_utf8(bytes).unwrap()
+            })
+        };
+        let status = Status::new("ytdl", false);
+        let working = status.sequence(Phase::Working, "\n  Downloading  \n42%", Some(42));
+        assert!(
+            working.starts_with("\x1b]7501;id=leaf/extension:state=working:progress=42:app=leaf:")
+        );
+        assert_eq!(decode(&working, "title").as_deref(), Some("ytdl"));
+        assert_eq!(decode(&working, "msg").as_deref(), Some("Downloading"));
+        let done = status.sequence(Phase::Done, "Saved", Some(100));
+        assert!(done.contains(":state=done:app=leaf:"), "{done:?}");
+        assert!(
+            status
+                .sequence(Phase::Error, "x", None)
+                .contains(":state=error:")
+        );
     }
 
     #[test]
@@ -645,7 +795,7 @@ sleep 30 &"#,
             assert!(started.elapsed() < STARTUP);
             match extension.update().unwrap() {
                 Update::Waiting => thread::sleep(FRAME),
-                Update::Text(text) => frames.push(text),
+                Update::Text(snapshot) => frames.push(snapshot.text),
                 Update::Finished => break,
             }
         }

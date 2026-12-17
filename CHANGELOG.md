@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- A community extension can list `[[prompts]]` in `extension.toml`. Its Rex action asks each question in the palette with `rex.ui.input`, or `rex.ui.pick` when it has `choices`, and passes each answer as `--<name> <answer>`.
+- A community extension can send `progress` (0 to 100) beside `text`. In a Rex pane its view reports Program Status (OSC 7501) as `leaf/extension`: working with that progress, then done or error. Rex shows it on the tab, in the sidebar's activity and in notifications.
+- The optional `ytdl` community extension downloads a YouTube video as mp4 or mp3, whole or a clip, with yt-dlp and ffmpeg. **Leaf: Ytdl** asks for the URL, start, end and format.
+
 ## 0.22.0
 
 - Leaf panes come back after the Rex server restarts. Every view reports how to open it again with Program Resume (OSC 7577), including community commands, and quitting clears the report. `leaf review`, `leaf plan`, agent commands and commands that change something don't come back. `leaf rex install` adds Rex trust rules for the common commands. Add `resume = false` to its `setup` call to leave them out, and updates keep it (#190).

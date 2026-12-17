@@ -77,6 +77,7 @@ Write one JSON object per line to stdout. Flush each line. Each `text` replaces 
 {"error":"Choose a name with `leaf extension run hello NAME`."}
 ```
 
+- A `text` line can also carry `progress`, an integer from 0 to 100, such as `{"text":"Downloading","progress":42}`. In a Rex pane Leaf reports the view as working with that progress, then done when the program exits successfully or error when it fails. Rex shows it on the tab, in the sidebar's activity and in notifications. The first nonblank line of the latest `text` is the status message.
 - Each request and each output line can hold up to 64 KiB before the newline. Send the first snapshot within five seconds. Use nonblank plain text, with `\n` for line breaks and `\t` for tabs. Don't send ANSI escapes, other control characters or logs on stdout. Stderr isn't shown. Exit successfully after the last snapshot.
 - Leaf owns keyboard input, resize and scrolling. `j`/`k`, the arrow keys and the mouse wheel scroll. `q`, `esc` or `ctrl+c` closes the view. When input or output isn't a terminal, Leaf prints the first snapshot and stops the process. Don't depend on receiving another request or on a shutdown callback.
 - Only this command's settings and arguments are sent. Leaf clears the inherited environment and sets `PATH` to `/usr/bin:/bin` on Unix. On Windows it uses `SystemRoot` and its `System32` directory. Use a standalone executable on Windows. Don't depend on your interactive shell, a virtual environment or the working directory the person opened.
@@ -96,6 +97,7 @@ The manifest is UTF-8 TOML, at most 64 KiB. Follow the example above. Unknown fi
 | `author`, `description` | Nonempty, single-line strings. Use a stable publisher name. |
 | `executable` | One filename, not a command or path. Start with an ASCII letter or digit. Use letters, digits, `.`, `_` or `-`, at most 128 characters. Don't end with `.` or use a device name, `listing.toml` or `extension.toml`. |
 | `[settings.<key>]` | Optional. Same naming rules as IDs, with `_` also allowed. Each setting has `type`, a matching `default` and an optional `description`. |
+| `[[prompts]]` | Optional, at most 8. Questions Rex's palette asks before it runs the command. Each has a `name` (same rules as setting names), a `title`, an optional `placeholder` and optional `choices`. |
 
 Settings can be `string`, `boolean`, `integer` (signed 64-bit) or `number` (finite). Use `choices = ["12h", "24h"]` for distinct allowed strings including the default. Use `min` and `max` for inclusive numeric limits. For example:
 
@@ -107,6 +109,22 @@ min = 1
 max = 60
 description = "Seconds between snapshots."
 ```
+
+The Rex palette passes no arguments. Use `[[prompts]]` to have **Leaf: <Id>** ask for them. It asks each question in order, in Rex's palette, and passes a nonempty answer as `--<name> <answer>`. A prompt with `choices` is a list to pick from. An empty answer passes nothing, so the program applies its own default. Cancelling a question runs nothing. On the command line the person passes the same flags. For example, [ytdl](community/ytdl/) asks for a URL, times and a format:
+
+```toml
+[[prompts]]
+name = "url"
+title = "YouTube URL"
+placeholder = "https://www.youtube.com/watch?v=…"
+
+[[prompts]]
+name = "format"
+title = "Format"
+choices = ["mp4", "mp3"]
+```
+
+A Rex older than control API revision 17 can't ask, so the action runs without them. Have the program say what it needs in an `error`.
 
 ## Submit a pull request
 

@@ -114,8 +114,33 @@ def setting(key, spec):
             "only numbers have bounds")
 
 
+def prompt_line(value, label, empty=False):
+    require(isinstance(value, str) and value.isprintable() and len(value.encode()) <= 200
+            and (empty or value.strip()),
+            f"{label} must be one line of at most 200 bytes")
+
+
+def prompt(index, spec):
+    label = f"prompts[{index}]"
+    fields(spec, ("name", "title"), ("placeholder", "choices"))
+    require(isinstance(spec["name"], str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", spec["name"]),
+            f"invalid {label}.name")
+    prompt_line(spec["title"], f"{label}.title")
+    if "placeholder" in spec:
+        prompt_line(spec["placeholder"], f"{label}.placeholder", empty=True)
+    if "choices" in spec:
+        choices = spec["choices"]
+        require(isinstance(choices, list) and 1 <= len(choices) <= 50
+                and len(set(map(str, choices))) == len(choices),
+                f"{label}.choices must list 1 to 50 distinct answers")
+        for choice in choices:
+            prompt_line(choice, f"{label}.choices")
+    return spec["name"]
+
+
 def manifest_fields(manifest):
-    fields(manifest, ("id", "version", "author", "description", "api", "executable"), ("settings",))
+    fields(manifest, ("id", "version", "author", "description", "api", "executable"),
+           ("settings", "prompts"))
     name = text(manifest["id"], "id")
     require(re.fullmatch(r"[a-z][a-z0-9-]{0,63}", name) and name not in RESERVED
             and not WINDOWS_DEVICE.fullmatch(name),
@@ -134,6 +159,10 @@ def manifest_fields(manifest):
     require(isinstance(settings, dict), "settings must be a table")
     for key, spec in settings.items():
         setting(key, spec)
+    prompts = manifest.get("prompts", [])
+    require(isinstance(prompts, list) and len(prompts) <= 8, "prompts must be a list of at most 8")
+    names = [prompt(index, spec) for index, spec in enumerate(prompts)]
+    require(len(set(names)) == len(names), "prompt names must be distinct")
 
 
 def artifact_fields(artifacts, release=None):

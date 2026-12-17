@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use serde::Serialize;
 
 use crate::extcatalog::{self, Catalog, Listing, TARGET};
-use crate::extmanifest::{API, Manifest, valid_id};
+use crate::extmanifest::{API, Manifest, Prompt, valid_id};
 use crate::extstore::{Installed, State, Store};
 use crate::{builtin, config, extview};
 
@@ -190,6 +190,8 @@ struct Row<'a> {
     installed: bool,
     enabled: bool,
     status: &'static str,
+    #[serde(skip_serializing_if = "<[Prompt]>::is_empty")]
+    prompts: &'a [Prompt],
 }
 
 fn status(installed: bool, enabled: bool) -> &'static str {
@@ -225,6 +227,7 @@ fn rows<'a>(state: &'a State, catalog: Option<&'a Catalog>, installed_only: bool
             } else {
                 "unsupported"
             },
+            prompts: &[],
         });
     }
     for (id, package) in &state.packages {
@@ -246,6 +249,7 @@ fn rows<'a>(state: &'a State, catalog: Option<&'a Catalog>, installed_only: bool
             } else {
                 status(true, enabled)
             },
+            prompts: &manifest.prompts,
         });
     }
     if !installed_only && let Some(catalog) = catalog {
@@ -273,6 +277,7 @@ fn rows<'a>(state: &'a State, catalog: Option<&'a Catalog>, installed_only: bool
                 } else {
                     "available"
                 },
+                prompts: &m.prompts,
             });
         }
     }

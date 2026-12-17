@@ -1,0 +1,42 @@
+id = "ytdl"
+version = "1.0.0"
+api = 1
+author = "Deepanshu Mishra"
+description = "Download a YouTube video as mp4 or mp3, whole or a clip, and show its progress. Needs Python 3.9+, yt-dlp and ffmpeg."
+executable = "ytdl.py"
+
+[settings.format]
+type = "string"
+default = "mp4"
+choices = ["mp4", "mp3"]
+description = "The format to save when no --format is given."
+
+[settings.output_dir]
+type = "string"
+default = "~/Downloads"
+description = "The folder downloads go to."
+
+[settings.yt_dlp]
+type = "string"
+default = ""
+description = "The path to yt-dlp. Empty looks in /opt/homebrew/bin, /usr/local/bin, ~/.local/bin and /usr/bin."
+
+[[prompts]]
+name = "url"
+title = "YouTube URL"
+placeholder = "https://www.youtube.com/watch?v=…"
+
+[[prompts]]
+name = "start"
+title = "Start time"
+placeholder = "4:20, or leave empty to start at the beginning"
+
+[[prompts]]
+name = "end"
+title = "End time"
+placeholder = "4:43, or leave empty to go to the end"
+
+[[prompts]]
+name = "format"
+title = "Format"
+choices = ["mp4", "mp3"]

@@ -19,7 +19,27 @@ pub struct Manifest {
     pub executable: String,
     #[serde(default)]
     pub settings: BTreeMap<String, Setting>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prompts: Vec<Prompt>,
 }
+
+/// A question Rex's command palette asks before it runs the command, since
+/// the palette has no other way to pass arguments. A nonempty answer becomes
+/// the two arguments `--<name> <answer>`, in the order of the prompts.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Prompt {
+    pub name: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub placeholder: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choices: Option<Vec<String>>,
+}
+
+pub const MAX_PROMPTS: usize = 8;
+const MAX_CHOICES: usize = 50;
+const MAX_PROMPT_TEXT: usize = 200;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -35,6 +55,14 @@ pub struct Setting {
     min: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max: Option<Value>,
+}
+
+fn valid_key(name: &str) -> bool {
+    name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(&b))
 }
 
 fn device_name(name: &str) -> bool {
@@ -115,12 +143,7 @@ impl Manifest {
             }
         }
         for (name, setting) in &self.settings {
-            if !name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-                || name.len() > 64
-                || !name
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(&b))
-            {
+            if !valid_key(name) {
                 return Err(
                     "setting names start with a lowercase letter and use at most 64 lowercase ASCII letters, digits, underscores or hyphens".into(),
                 );
@@ -128,6 +151,23 @@ impl Manifest {
             setting
                 .check()
                 .map_err(|why| format!("settings.{name}: {why}"))?;
+        }
+        if self.prompts.len() > MAX_PROMPTS {
+            return Err(format!(
+                "an extension can have at most {MAX_PROMPTS} prompts"
+            ));
+        }
+        let mut names = std::collections::BTreeSet::new();
+        for (index, prompt) in self.prompts.iter().enumerate() {
+            prompt
+                .check()
+                .map_err(|why| format!("prompts[{index}]: {why}"))?;
+            if !names.insert(&prompt.name) {
+                return Err(format!(
+                    "prompts[{index}]: another prompt already uses the name {}",
+                    prompt.name
+                ));
+            }
         }
         Ok(())
     }
@@ -176,6 +216,44 @@ impl Manifest {
             out.push('\n');
         }
         out
+    }
+}
+
+impl Prompt {
+    fn check(&self) -> Result<(), String> {
+        if !valid_key(&self.name) {
+            return Err("name starts with a lowercase letter and uses at most 64 lowercase ASCII letters, digits, underscores or hyphens".into());
+        }
+        let line = |text: &str| !text.contains(char::is_control) && text.len() <= MAX_PROMPT_TEXT;
+        if self.title.trim().is_empty() || !line(&self.title) {
+            return Err(format!(
+                "title must be one nonempty line of at most {MAX_PROMPT_TEXT} bytes"
+            ));
+        }
+        if !line(&self.placeholder) {
+            return Err(format!(
+                "placeholder must be one line of at most {MAX_PROMPT_TEXT} bytes"
+            ));
+        }
+        if let Some(choices) = &self.choices {
+            if choices.is_empty() || choices.len() > MAX_CHOICES {
+                return Err(format!("choices must list 1 to {MAX_CHOICES} answers"));
+            }
+            if choices.iter().any(|c| c.trim().is_empty() || !line(c)) {
+                return Err(format!(
+                    "each choice must be one nonempty line of at most {MAX_PROMPT_TEXT} bytes"
+                ));
+            }
+            if choices
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                != choices.len()
+            {
+                return Err("choices must be distinct".into());
+            }
+        }
+        Ok(())
     }
 }
 
@@ -386,6 +464,50 @@ max = 2
         let mut unchecked = Manifest::parse(CLOCK).unwrap();
         unchecked.id = "\x1b[2J".into();
         assert!(unchecked.examples().is_empty());
+    }
+
+    #[test]
+    fn prompts_keep_their_order_and_need_a_name_a_title_and_distinct_choices() {
+        const PROMPTS: &str = r#"
+[[prompts]]
+name = "url"
+title = "Video URL"
+placeholder = "https://"
+
+[[prompts]]
+name = "format"
+title = "Format"
+choices = ["mp4", "mp3"]
+"#;
+        let manifest = Manifest::parse(&format!("{CLOCK}{PROMPTS}")).unwrap();
+        let names: Vec<_> = manifest.prompts.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["url", "format"]);
+        assert_eq!(
+            serde_json::to_value(&manifest.prompts[1]).unwrap(),
+            json!({"name": "format", "title": "Format", "choices": ["mp4", "mp3"]})
+        );
+        assert!(
+            !serde_json::to_string(&Manifest::parse(CLOCK).unwrap())
+                .unwrap()
+                .contains("prompts")
+        );
+        let many: String = (0..=MAX_PROMPTS)
+            .map(|n| format!("[[prompts]]\nname = 'p{n}'\ntitle = 'P'\n"))
+            .collect();
+        for text in [
+            format!("{CLOCK}{PROMPTS}").replace("\"format\"", "\"url\""),
+            format!("{CLOCK}{PROMPTS}").replace("\"mp3\"", "\"mp4\""),
+            format!("{CLOCK}{PROMPTS}").replace("[\"mp4\", \"mp3\"]", "[]"),
+            format!("{CLOCK}{PROMPTS}").replace("Format", " "),
+            format!("{CLOCK}{PROMPTS}").replace("\"url\"", "\"Url\""),
+            format!("{CLOCK}{PROMPTS}").replace("https://", r"\u001b[2J"),
+            format!("{CLOCK}{PROMPTS}command = 'x'"),
+            format!("{CLOCK}{many}"),
+        ] {
+            let error = Manifest::parse(&text).unwrap_err();
+            assert!(!error.contains(char::is_control), "{error:?}");
+        }
+        Manifest::parse(&format!("{CLOCK}{}", &many[..many.rfind("[[").unwrap()])).unwrap();
     }
 
     #[test]
