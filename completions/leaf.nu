@@ -214,6 +214,21 @@ export extern "leaf extension check" [
   directory: directory
 ]
 
+# Show where settings live, check them, or print examples
+export extern "leaf config" []
+
+# Print where settings live
+export extern "leaf config path" []
+
+# Check that settings read
+export extern "leaf config check" []
+
+# Print every key table at its defaults
+export extern "leaf config keys" []
+
+# Print an example [translate] table
+export extern "leaf config translate" []
+
 # Open Terminal Browser in this pane
 export extern "leaf browser" [
   --webkit                   # Use the built-in WebKit browser on macOS
