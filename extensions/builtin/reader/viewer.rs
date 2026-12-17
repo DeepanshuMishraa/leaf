@@ -3129,6 +3129,13 @@ impl App {
             (keys(&[A::Guide]), "how to highlight and draw"),
             (keys(&[A::Help, A::Quit]), "help / quit"),
         ]);
+        // Last, so a short screen clips this hint and not `quit`.
+        if self.translator.is_none() && crate::Feature::Translate.enabled() {
+            rows.push((
+                keys(&[A::Translate]),
+                "translate (run leaf config translate first)",
+            ));
+        }
         // An action left with no key has nothing to show.
         rows.retain(|(keys, _)| !keys.is_empty());
         rows
@@ -5169,7 +5176,7 @@ impl App {
     /// Goes round original, translated and both, staying on the same page.
     fn next_translation(&mut self) {
         let Some(translator) = &self.translator else {
-            self.notice = Some("set [translate] in config.toml to translate".into());
+            self.notice = Some("run `leaf config translate` to set up translation".into());
             return;
         };
         if !self.options.translate_noted {
@@ -8688,6 +8695,26 @@ mod tests {
                 .unwrap()
                 .excerpt
                 .starts_with(&"Repeated".chars().collect::<Vec<_>>())
+        );
+    }
+
+    #[test]
+    fn without_translate_settings_w_and_help_name_the_setup_command() {
+        let mut s = Screen::new(
+            Doc::whole("Notes", "hello"),
+            120,
+            60,
+            ViewerOptions::default(),
+        );
+        let frame = s.press(KeyCode::Char('w'));
+        assert!(
+            frame.contains("run `leaf config translate` to set up translation"),
+            "{frame}"
+        );
+        let frame = s.press(KeyCode::Char('?'));
+        assert!(
+            frame.contains("translate (run leaf config translate first)"),
+            "{frame}"
         );
     }
 

@@ -13,6 +13,8 @@ show_seconds = true
 
 The built-in sections below still work. You can also put their settings in `[extensions.reader]`, `[extensions.diff]`, `[extensions.git]`, `[extensions.plan]`, `[extensions.board]`, `[extensions.translate]` or `[extensions.sim]` (for `[simulator]`). Don't set the same key in both places. Keep `[keys.*]` and `[[agents]]` as they are. Older versions of Leaf don't know `[extensions.*]`. Update them before sharing this config.
 
+`leaf config translate` prints a `[translate]` table to copy.
+
 Optional, at `$XDG_CONFIG_HOME/leaf/config.toml` (default `~/.config/leaf/config.toml`):
 
 ```toml

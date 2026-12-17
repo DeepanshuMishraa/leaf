@@ -676,6 +676,23 @@ pub fn check() -> Result<(), String> {
     let state = crate::extstore::local()?;
     let config = read(|id| crate::builtin::find(id).is_some_and(|f| state.installed(f)))
         .map_err(|e| e.to_string())?;
+    if let Some(engine) = config.translate_engine()?
+        && let Some(name) = engine.missing_key(|name| std::env::var(name).ok())
+    {
+        // Someone may have put the key itself where the name goes, so only
+        // what looks like a variable's name is printed.
+        let name = if name
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        {
+            name
+        } else {
+            "the variable named in `translate.key_env`"
+        };
+        eprintln!(
+            "leaf: {name} isn't set, so translation has no API key. Set it, then run `leaf config check`."
+        );
+    }
     for (id, value) in &config.extensions {
         if !crate::extmanifest::valid_id(id) || !value.is_table() {
             return Err(format!(
