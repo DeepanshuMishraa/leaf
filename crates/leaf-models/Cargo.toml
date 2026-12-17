@@ -16,6 +16,7 @@ flate2 = "1.1.11"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff", "tga", "pnm", "qoi", "hdr", "exr", "dds", "ff"] }
 leaf-assets = { path = "../leaf-assets" }
 libc = "0.2"
+quick-xml = { version = "0.42", default-features = false }
 ratatui = "0.30"
 ratatui-image = { version = "12.0.0-rc.2", default-features = false, features = ["crossterm"] }
 regex = "1"

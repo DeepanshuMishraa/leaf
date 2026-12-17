@@ -31,6 +31,7 @@ libc = "0.2"
 memchr = { version = "2.8.3", default-features = false, features = ["std"] }
 parley = { version = "0.12.0", default-features = false, features = ["system", "complex-scripts"] }
 pulldown-cmark = { version = "0.13", default-features = false }
+quick-xml = { version = "0.42", default-features = false }
 ratatui = "0.30"
 ratatui-image = { version = "12.0.0-rc.2", default-features = false, features = ["crossterm"] }
 ratex-layout = { version = "0.1.16", default-features = false }

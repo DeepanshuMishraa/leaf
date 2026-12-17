@@ -102,11 +102,36 @@ pub fn recognizes(path: &Path) -> bool {
                 .file_stem()
                 .and_then(|stem| extension(Path::new(stem)))
                 .as_deref()
-                == Some("mesh");
+                == Some("mesh")
+            && is_ogre_mesh(path);
     }
     // These extensions can also name everyday text or data files.
     !matches!(ext.as_str(), "raw" | "txt" | "json" | "x")
         && (NATIVE.contains(&ext.as_str()) || imported_format(&ext))
+}
+
+fn is_ogre_mesh(path: &Path) -> bool {
+    use quick_xml::events::Event;
+    use std::io::{BufReader, Read};
+
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut reader = quick_xml::Reader::from_reader(BufReader::new(file.take(64 * 1024)));
+    reader.config_mut().trim_text(true);
+    let mut buffer = Vec::new();
+    let mut in_mesh = false;
+    loop {
+        match reader.read_event_into(&mut buffer) {
+            Ok(Event::Decl(_) | Event::Comment(_) | Event::PI(_)) => {}
+            Ok(Event::Start(tag)) if !in_mesh && tag.name().as_ref() == "mesh" => in_mesh = true,
+            Ok(Event::Start(tag)) if in_mesh => {
+                return matches!(tag.name().as_ref(), "sharedgeometry" | "submeshes");
+            }
+            _ => return false,
+        }
+        buffer.clear();
+    }
 }
 
 // Alembic archives are Ogawa files or, in old exports, HDF5 files.

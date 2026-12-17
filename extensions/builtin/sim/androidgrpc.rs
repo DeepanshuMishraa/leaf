@@ -192,17 +192,17 @@ fn read_varint(bytes: &mut &[u8]) -> io::Result<u64> {
     let mut shift = 0u32;
     while let Some((&byte, rest)) = bytes.split_first() {
         *bytes = rest;
-        value |= u64::from(byte & 0x7f) << shift;
-        if byte & 0x80 == 0 {
-            return Ok(value);
-        }
-        shift += 7;
-        if shift >= 64 {
+        if shift == 63 && byte > 1 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "varint overflow",
             ));
         }
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Ok(value);
+        }
+        shift += 7;
     }
     Err(io::Error::new(
         io::ErrorKind::UnexpectedEof,
@@ -458,6 +458,27 @@ mod tests {
         assert_eq!(bytes, [2, 0, 0, 0, 1, 0, 0, 0, 1, 2, 3, 255, 4, 5, 6, 255]);
         frame.format.as_mut().unwrap().width = 9;
         assert!(frame.write(&mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn only_one_payload_bit_fits_in_the_tenth_varint_byte() {
+        let mut bytes = [0xff; 10];
+        for (last, expected) in [(0, u64::MAX >> 1), (1, u64::MAX)] {
+            bytes[9] = last;
+            assert_eq!(read_varint(&mut &bytes[..]).unwrap(), expected);
+        }
+        for last in [2, 0x80, 0xff] {
+            bytes[9] = last;
+            assert_eq!(
+                read_varint(&mut &bytes[..]).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+        let mut format = [0x80; 11];
+        format[0] = 0x08;
+        format[1] = 0x81;
+        format[10] = 2;
+        assert!(ImageFormat::decode(&format).is_err());
     }
 
     #[test]

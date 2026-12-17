@@ -106,6 +106,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cargo check --locked --no-default-features --features packages,models --bin leaf-models
+          cargo test --locked --no-default-features --features packages,models --bin leaf-models
           cargo test --locked -p leaf-models --no-default-features --lib
 
       - name: Check extension modules and Rex palette

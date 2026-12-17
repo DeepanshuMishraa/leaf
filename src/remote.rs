@@ -315,11 +315,9 @@ mod tests {
         assert_eq!(Command::parse("ask"), Ok(Command::Ask(String::new())));
         assert!(Command::parse("voice").is_err());
         assert!(Command::parse("voice ../../etc").is_err());
-        assert!(
-            Command::parse("dance")
-                .unwrap_err()
-                .contains("cargo install leaf-reader")
-        );
+        assert!(Command::parse("dance").unwrap_err().ends_with(
+            "cargo install leaf-reader --locked --git https://github.com/DeepanshuMishraa/leaf"
+        ));
     }
 
     #[test]

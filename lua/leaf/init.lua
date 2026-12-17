@@ -48,11 +48,23 @@ if [ ! -x "$leaf" ]; then
   cargo=$(command -v cargo 2>/dev/null || echo "$HOME/.cargo/bin/cargo")
   if [ ! -x "$cargo" ]; then
     printf 'leaf isn'"'"'t on %s, and cargo isn'"'"'t either.\n' "$(uname -n)"
-    printf 'Install Rust from https://rustup.rs, then: cargo install leaf-reader --locked --git https://github.com/DeepanshuMishraa/leaf\n'
+    printf 'Install Rust from https://rustup.rs, then retry. Or install Leaf on the host first.\n'
     printf 'Press enter to close.'; read -r _; exit 1
   fi
-  printf 'leaf isn'"'"'t on %s yet. Installing it with cargo install leaf-reader --locked --git https://github.com/DeepanshuMishraa/leaf…\n' "$(uname -n)"
-  if ! "$cargo" install leaf-reader --locked --git https://github.com/DeepanshuMishraa/leaf; then
+  install_leaf() {
+    repo=https://github.com/DeepanshuMishraa/leaf
+    if command -v curl >/dev/null 2>&1 &&
+       release=$(curl -q --proto '=https' -fsSIL --max-time 10 -o /dev/null -w '%{url_effective}' "$repo/releases/latest"); then
+      tag=${release##*/}
+      if [ "$release" = "$repo/releases/tag/$tag" ] && printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+        printf 'Installing leaf %s on %s with Cargo…\n' "$tag" "$(uname -n)"
+        "$cargo" install leaf-reader --locked --git "$repo" --tag "$tag" && return 0
+      fi
+    fi
+    printf 'Could not install the GitHub release. Trying the Cargo registry, which may have an older version.\n'
+    "$cargo" install leaf-reader --locked
+  }
+  if ! install_leaf; then
     printf '\nleaf couldn'"'"'t be built here. The output above says why.\n'
     printf 'Press enter to close.'; read -r _; exit 1
   fi

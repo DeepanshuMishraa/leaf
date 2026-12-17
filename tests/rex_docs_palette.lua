@@ -54,6 +54,11 @@ assert(open(nil, nil, {}, { query = url })[4] == url and not prompt)
 local remote = open(url, nil, { block_id = "original", server = "remote" })
 assert(remote[1] == "sh" and remote[2] == "-c" and not remote[3]:find(url, 1, true))
 assert(remote[5] == "docs" and remote[6] == "--docs-pane" and remote[7] == url)
+if package.config:sub(1, 1) == "/" then
+  local bootstrap = assert(io.popen("sh tests/rex_bootstrap.sh", "w"))
+  bootstrap:write(remote[3])
+  assert(bootstrap:close())
+end
 
 assert(not open("   "))
 for _, why in ipairs({ "cancelled", "timeout", "no_client" }) do

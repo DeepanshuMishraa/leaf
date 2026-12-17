@@ -6,10 +6,11 @@ cargo clippy --workspace --all-targets
 cargo check --locked --no-default-features --features packages --bins
 ```
 
-The root package wires the binaries to the app, PDF and model crates. All workspace members run by default. To run just the extension checks from CI:
+The root package wires the binaries to the app, PDF and model crates. All workspace members run by default. To run the Rust extension tests and Rex palette checks from CI:
 
 ```sh
 cargo test --locked -p leaf-app --lib -- extstore:: extcatalog:: extmanifest:: extension:: extview::
+lua5.4 tests/rex_docs_palette.lua
 ```
 
 See [Building and publishing extensions](../extensions/README.md#building-leaf) for the separate programs, release checks and catalog signing setup.

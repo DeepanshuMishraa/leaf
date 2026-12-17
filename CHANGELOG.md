@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- A clean `cargo build` compiles the app alongside the PDF and 3D libraries. To install from source, run `cargo install leaf-reader --locked --git https://github.com/DeepanshuMishraa/leaf`. Rex uses the same command on a remote host without Leaf (#191).
+- A clean `cargo build` compiles the app alongside the PDF and 3D libraries. To install from source, run `cargo install leaf-reader --locked --git https://github.com/DeepanshuMishraa/leaf`. On a remote host without Leaf, Rex builds the latest published release by tag and falls back to the Cargo registry (#191).
+- `leaf open` recognizes Ogre models in `.mesh.xml` files and leaves other XML in Reader. Use `leaf open --model FILE` to select Models yourself (#191).
 - `leaf config translate` prints a `[translate]` table to copy. In the reader, `w` and the `?` help screen name it when translation isn't set up, and `leaf config check` warns when the `key_env` variable holds nothing (#194).
 
 ## 0.22.0

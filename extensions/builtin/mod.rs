@@ -155,7 +155,7 @@ impl Feature {
     }
 
     pub fn linked(self) -> bool {
-        (linked().is_some() || cfg!(test)) && (self != Models || cfg!(feature = "models"))
+        LINKED.get().is_none_or(Option::is_some) && (self != Models || cfg!(feature = "models"))
     }
 
     pub fn enabled(self) -> bool {
@@ -306,9 +306,6 @@ mod tests {
         for name in ["data.raw", "notes.X", "mesh.xml"] {
             assert_eq!(file(Path::new(name)), Reader, "{name}");
         }
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        assert_eq!(file(Path::new("scene.mesh.XML")), Models);
-
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("reel.ABC");
         for (header, expected) in [
@@ -318,6 +315,29 @@ mod tests {
         ] {
             std::fs::write(&path, header).unwrap();
             assert_eq!(file(&path), expected);
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn only_ogre_mesh_xml_opens_in_models() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scene.mesh.XML");
+        for xml in [
+            "<settings/>",
+            "<!-- <mesh><submeshes> --> <settings/>",
+            "<mesh><settings/></mesh>",
+            "<mesh>",
+        ] {
+            std::fs::write(&path, xml).unwrap();
+            assert_eq!(file(&path), Reader, "{xml}");
+        }
+        for xml in [
+            "<?xml version=\"1.0\"?>\n<mesh>\n  <submeshes><submesh/></submeshes></mesh>",
+            "<mesh><!-- vertices --><sharedgeometry vertexcount=\"3\"></sharedgeometry></mesh>",
+        ] {
+            std::fs::write(&path, xml).unwrap();
+            assert_eq!(file(&path), Models, "{xml}");
         }
     }
 

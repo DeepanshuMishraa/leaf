@@ -622,6 +622,7 @@ fn executable() -> std::io::Result<PathBuf> {
 
 pub fn provider(run: fn(&[String]) -> ExitCode) -> ExitCode {
     init();
+    builtin::init(None);
     if let Some(host) = std::env::var_os("LEAF_HOST")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
