@@ -88,9 +88,17 @@ pub struct Settings {
 }
 
 /// Text that debug output must not show.
-#[derive(Clone, PartialEq, Eq, serde::Deserialize)]
-#[serde(transparent)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Secret(String);
+
+impl<'de> serde::Deserialize<'de> for Secret {
+    /// The derived error would quote the value it refused.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer)
+            .map(Secret)
+            .map_err(|_| serde::de::Error::custom("translate.key must be text in quotes"))
+    }
+}
 
 impl std::fmt::Debug for Secret {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -299,18 +307,22 @@ impl Api {
             .map_err(network)?;
         if !status.is_success() {
             // A service can quote the key back, and the reader shows its answer.
-            let reply = match &key {
-                Some(key) => reply.replace(key.as_str(), "***"),
-                None => reply,
+            // JSON is read before the key is looked for, so escapes can't hide it.
+            let redact = |text: String| match &key {
+                Some(key) => text.replace(key.as_str(), "***"),
+                None => text,
             };
-            let mut detail = serde_json::from_str::<serde_json::Value>(&reply)
-                .ok()
-                .and_then(|json| json["error"]["message"].as_str().map(str::to_owned))
-                .unwrap_or_else(|| reply.chars().take(200).collect());
-            // Again, for a key the reply wrote with JSON escapes.
-            if let Some(key) = &key {
-                detail = detail.replace(key.as_str(), "***");
-            }
+            let json = serde_json::from_str::<serde_json::Value>(&reply).ok();
+            let message = json
+                .as_ref()
+                .and_then(|json| json["error"]["message"].as_str());
+            let detail = match message {
+                Some(message) => redact(message.to_owned()),
+                None => redact(json.map_or(reply, |json| json.to_string()))
+                    .chars()
+                    .take(200)
+                    .collect(),
+            };
             return Err(TranslateFailed::Api {
                 host,
                 status: status.as_u16(),
@@ -1901,6 +1913,24 @@ mod tests {
 
     #[test]
     fn a_failing_api_says_what_it_answered() {
+        let error = refusal(r#"{"error":{"message":"Incorrect API key: FAKE-KEY\/123"}}"#);
+        assert!(error.contains("Incorrect API key"), "{error}");
+    }
+
+    #[test]
+    fn an_answer_without_a_message_does_not_show_an_escaped_key() {
+        let error = refusal(r#"{"detail":"bad key FAKE-KEY\/123"}"#);
+        assert!(error.contains("bad key ***"), "{error}");
+    }
+
+    #[test]
+    fn a_key_that_is_not_text_is_refused_without_showing_it() {
+        let why = toml::from_str::<Settings>("key = 123456").unwrap_err();
+        assert!(!why.message().contains("123456"), "{why}");
+    }
+
+    /// What a service that refuses the key `FAKE-KEY/123` with `reply` shows.
+    fn refusal(reply: &'static str) -> String {
         use std::io::{BufRead, BufReader, Read};
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = server.local_addr().unwrap().port();
@@ -1919,7 +1949,6 @@ mod tests {
                 }
             }
             reader.read_exact(&mut vec![0; length]).unwrap();
-            let reply = r#"{"error":{"message":"Incorrect API key: FAKE-KEY\/123"}}"#;
             write!(
                 stream,
                 "HTTP/1.1 401 Unauthorized\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
@@ -1932,7 +1961,7 @@ mod tests {
         let error = Engine::Api(api).translate("hello").unwrap_err();
         assert!(!error.to_string().contains("FAKE-KEY"), "{error}");
         assert!(error.to_string().contains("401"), "{error}");
-        assert!(error.to_string().contains("Incorrect API key"), "{error}");
+        error.to_string()
     }
 
     #[test]

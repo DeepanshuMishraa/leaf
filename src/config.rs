@@ -495,8 +495,15 @@ fn enable_simulator_at(path: PathBuf) -> Result<PathBuf, (PathBuf, io::Error)> {
         // Written beside and renamed over, so a failed write (a full disk)
         // leaves the old file whole.
         let partial = target.with_extension(format!("toml.{}.tmp", std::process::id()));
-        let written = std::fs::write(&partial, updated)
-            .and_then(|()| std::fs::File::open(&partial)?.sync_all())
+        let written = std::fs::File::create(&partial)
+            .and_then(|mut file| {
+                // Set before the text, which can hold an API key, is written.
+                if let Ok(meta) = std::fs::metadata(&target) {
+                    file.set_permissions(meta.permissions())?;
+                }
+                io::Write::write_all(&mut file, updated.as_bytes())?;
+                file.sync_all()
+            })
             .and_then(|()| std::fs::rename(&partial, &target));
         if let Err(error) = written {
             let _ = std::fs::remove_file(&partial);
@@ -918,6 +925,19 @@ mod tests {
             std::fs::read_to_string(path).unwrap(),
             valid.replace("false", "true")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn simulator_setup_keeps_who_may_read_the_settings() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[simulator]\nenabled = false\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        super::enable_simulator_at(path.clone()).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]
