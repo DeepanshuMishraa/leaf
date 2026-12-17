@@ -4,7 +4,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/browser-layout.yml
-      - build.rs
+      - crates/leaf-assets/build.rs
       - src/browser.swift
       - src/pane-output.swift
       - src/pane.swift
