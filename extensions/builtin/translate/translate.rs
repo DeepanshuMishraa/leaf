@@ -61,7 +61,7 @@ engine = "openai-compatible"
 to = "Traditional Chinese"        # the language to translate into
 model = "gpt-4o-mini"
 url = "https://api.openai.com/v1" # the default; Ollama: "http://localhost:11434/v1"
-key_env = "OPENAI_API_KEY"        # the variable holding the key; delete if not needed
+key = "$OPENAI_API_KEY"           # the key itself, or $NAME to read a variable; delete if not needed
 
 # Or a command: markdown on stdin, translation on stdout
 # [translate]
@@ -81,8 +81,63 @@ pub struct Settings {
     /// For `openai-compatible`: the model, and the API's base address, which `/chat/completions` is added to.
     pub model: Option<String>,
     pub url: String,
-    /// The environment variable holding the API key. Left out for a server that needs none.
+    /// The API key, or `$NAME` for the environment variable holding it. Left out for a server that needs none.
+    pub key: Option<Secret>,
+    /// The older way to name the variable, still read.
     pub key_env: Option<String>,
+}
+
+/// Text that debug output must not show.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(String);
+
+impl<'de> serde::Deserialize<'de> for Secret {
+    /// The derived error would quote the value it refused.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer)
+            .map(Secret)
+            .map_err(|_| serde::de::Error::custom("translate.key must be text in quotes"))
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("***")
+    }
+}
+
+/// Where the API key comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Key {
+    Env(String),
+    Literal(Secret),
+}
+
+impl Key {
+    /// `translate.key` or the older `translate.key_env`. Errors never show the value of `key`.
+    fn from_settings(key: Option<&Secret>, key_env: Option<&str>) -> Result<Option<Key>, String> {
+        match (key, key_env) {
+            (Some(_), Some(_)) => {
+                Err("translate.key and translate.key_env are both set. Keep `key`.".into())
+            }
+            (Some(Secret(key)), None) => match key.strip_prefix('$') {
+                Some(name) if is_variable(name) => Ok(Some(Key::Env(name.to_owned()))),
+                Some(_) => Err("translate.key starts with `$`, so the rest must be the name of an environment variable, such as \"$OPENAI_API_KEY\"".into()),
+                None if key.is_empty() || key.contains(|c: char| c.is_whitespace() || c.is_control()) => {
+                    Err("translate.key can't be empty or hold spaces. Leave it out for a server that needs no key.".into())
+                }
+                None => Ok(Some(Key::Literal(Secret(key.clone())))),
+            },
+            (None, Some(name)) => Ok(Some(Key::Env(name.to_owned()))),
+            (None, None) => Ok(None),
+        }
+    }
+}
+
+fn is_variable(name: &str) -> bool {
+    !name.starts_with(|c: char| c.is_ascii_digit())
+        && !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 impl Default for Settings {
@@ -93,6 +148,7 @@ impl Default for Settings {
             command: Vec::new(),
             model: None,
             url: DEFAULT_URL.to_owned(),
+            key: None,
             key_env: None,
         }
     }
@@ -134,7 +190,7 @@ impl Settings {
                     to: to.to_owned(),
                     model: model.to_owned(),
                     url: self.url.clone(),
-                    key_env: self.key_env.clone(),
+                    key: Key::from_settings(self.key.as_ref(), self.key_env.as_deref())?,
                 };
                 api.check()?;
                 Ok(Engine::Api(api))
@@ -149,7 +205,7 @@ pub struct Api {
     pub to: String,
     pub model: String,
     pub url: String,
-    pub key_env: Option<String>,
+    pub key: Option<Key>,
 }
 
 impl Api {
@@ -165,7 +221,7 @@ impl Api {
                 self.url
             ));
         }
-        if let Some(name) = &self.key_env
+        if let Some(Key::Env(name)) = &self.key
             && (name.is_empty() || name.contains(|c: char| c.is_whitespace() || c == '='))
         {
             return Err(format!(
@@ -193,8 +249,9 @@ impl Api {
                 .into()
         });
         let host = self.host();
-        let key = match &self.key_env {
-            Some(name) => Some(
+        let key = match &self.key {
+            Some(Key::Literal(Secret(key))) => Some(key.clone()),
+            Some(Key::Env(name)) => Some(
                 std::env::var(name)
                     .ok()
                     .filter(|key| !key.trim().is_empty())
@@ -249,10 +306,23 @@ impl Api {
             .read_to_string()
             .map_err(network)?;
         if !status.is_success() {
-            let detail = serde_json::from_str::<serde_json::Value>(&reply)
-                .ok()
-                .and_then(|json| json["error"]["message"].as_str().map(str::to_owned))
-                .unwrap_or_else(|| reply.chars().take(200).collect());
+            // A service can quote the key back, and the reader shows its answer.
+            // JSON is read before the key is looked for, so escapes can't hide it.
+            let redact = |text: String| match &key {
+                Some(key) => text.replace(key.as_str(), "***"),
+                None => text,
+            };
+            let json = serde_json::from_str::<serde_json::Value>(&reply).ok();
+            let message = json
+                .as_ref()
+                .and_then(|json| json["error"]["message"].as_str());
+            let detail = match message {
+                Some(message) => redact(message.to_owned()),
+                None => redact(json.map_or(reply, |json| json.to_string()))
+                    .chars()
+                    .take(200)
+                    .collect(),
+            };
             return Err(TranslateFailed::Api {
                 host,
                 status: status.as_u16(),
@@ -294,9 +364,12 @@ impl Engine {
         let Engine::Api(api) = self else {
             return None;
         };
-        api.key_env
-            .as_deref()
-            .filter(|name| lookup(name).is_none_or(|key| key.trim().is_empty()))
+        let Some(Key::Env(name)) = &api.key else {
+            return None;
+        };
+        lookup(name)
+            .is_none_or(|key| key.trim().is_empty())
+            .then_some(name.as_str())
     }
 
     /// Where the page's text goes, for telling the reader.
@@ -331,7 +404,9 @@ impl Engine {
 
 #[derive(Debug, thiserror::Error)]
 pub enum TranslateFailed {
-    #[error("{name} isn't set, so there is no key for the translate API. Set it, then reopen leaf")]
+    #[error(
+        "{name} isn't set, so there is no key for the translate API. Set it or put the key in `translate.key`, then reopen leaf"
+    )]
     NoKey { name: String },
     #[error("{host} answered HTTP {status}: {detail}")]
     Api {
@@ -1436,7 +1511,7 @@ mod tests {
             to: "Traditional Chinese".into(),
             model: "gpt-4o-mini".into(),
             url: url.into(),
-            key_env: Some("OPENAI_API_KEY".into()),
+            key: Some(Key::Env("OPENAI_API_KEY".into())),
         }
     }
 
@@ -1450,9 +1525,9 @@ mod tests {
         blank.model = " ".into();
         assert!(blank.check().is_err());
         let mut named = api(DEFAULT_URL);
-        named.key_env = Some("A=B".into());
+        named.key = Some(Key::Env("A=B".into()));
         assert!(named.check().is_err());
-        named.key_env = None;
+        named.key = None;
         assert!(named.check().is_ok());
     }
 
@@ -1486,7 +1561,7 @@ mod tests {
             panic!("these settings make an API engine");
         };
         assert_eq!(
-            (api.to.as_str(), api.model.as_str(), api.key_env),
+            (api.to.as_str(), api.model.as_str(), api.key),
             ("Japanese", "m", None)
         );
         let error = settings("engine = \"openai-compatible\"\nto = \"Japanese\"")
@@ -1514,9 +1589,45 @@ mod tests {
     }
 
     #[test]
+    fn a_key_is_written_out_or_names_a_variable_and_never_both() {
+        let parsed = |lines: &str| {
+            let settings: Settings = toml::from_str(&format!(
+                "engine = \"openai-compatible\"\nto = \"French\"\nmodel = \"m\"\n{lines}"
+            ))
+            .unwrap();
+            settings.engine().map(|engine| match engine {
+                Engine::Api(api) => api.key,
+                Engine::Command(_) => unreachable!(),
+            })
+        };
+        let literal = parsed(r#"key = "FAKE-KEY""#).unwrap();
+        assert_eq!(literal, Some(Key::Literal(Secret("FAKE-KEY".into()))));
+        assert!(!format!("{literal:?}").contains("FAKE-KEY"));
+        assert_eq!(
+            parsed(r#"key = "$NAME""#),
+            Ok(Some(Key::Env("NAME".into())))
+        );
+        assert_eq!(
+            parsed(r#"key_env = "NAME""#),
+            Ok(Some(Key::Env("NAME".into())))
+        );
+        assert_eq!(parsed(""), Ok(None));
+        for bad in [
+            r#"key = """#,
+            r#"key = "$""#,
+            r#"key = "${NAME}""#,
+            r#"key = "FAKE KEY""#,
+            "key = \"FAKE-KEY\"\nkey_env = \"NAME\"",
+        ] {
+            let why = parsed(bad).unwrap_err();
+            assert!(!why.contains("FAKE"), "{why}");
+        }
+    }
+
+    #[test]
     fn a_key_variable_that_holds_nothing_is_named() {
         let engine = Engine::Api(Api {
-            key_env: Some("SOME_KEY".into()),
+            key: Some(Key::Env("SOME_KEY".into())),
             ..api("https://example.com/v1")
         });
         assert_eq!(engine.missing_key(|_| None), Some("SOME_KEY"));
@@ -1536,6 +1647,16 @@ mod tests {
 
     #[test]
     fn the_api_gets_the_page_with_the_key_and_its_reply_is_the_translation() {
+        for setting in [
+            r#"key = "secret""#,
+            r#"key = "$LEAF_TEST_TRANSLATE_KEY""#,
+            r#"key_env = "LEAF_TEST_TRANSLATE_KEY""#,
+        ] {
+            sends_the_key(setting);
+        }
+    }
+
+    fn sends_the_key(setting: &str) {
         use std::io::{BufRead, BufReader, Read};
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = server.local_addr().unwrap().port();
@@ -1572,6 +1693,7 @@ mod tests {
                 format!("http://127.0.0.1:{port}/v1/?tenant=blue"),
             )
             .env("LEAF_TEST_TRANSLATE_KEY", "secret")
+            .env("LEAF_TEST_TRANSLATE_SETTING", setting)
             .output()
             .unwrap();
         let report = String::from_utf8_lossy(&output.stdout);
@@ -1599,9 +1721,15 @@ mod tests {
         let Ok(url) = std::env::var("LEAF_TEST_TRANSLATE_URL") else {
             return;
         };
-        let mut api = api(&url);
-        api.key_env = Some("LEAF_TEST_TRANSLATE_KEY".into());
-        assert_eq!(Engine::Api(api).translate("hello").unwrap(), "你好");
+        let setting = std::env::var("LEAF_TEST_TRANSLATE_SETTING").unwrap();
+        let settings: Settings = toml::from_str(&format!(
+            "engine = \"openai-compatible\"\nto = \"Traditional Chinese\"\nmodel = \"gpt-4o-mini\"\nurl = \"{url}\"\n{setting}"
+        ))
+        .unwrap();
+        assert_eq!(
+            settings.engine().unwrap().translate("hello").unwrap(),
+            "你好"
+        );
     }
 
     #[test]
@@ -1661,7 +1789,7 @@ mod tests {
             write!(stream, "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{redirect}/other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
         });
         let mut api = api(&format!("http://127.0.0.1:{port}/v1"));
-        api.key_env = None;
+        api.key = None;
         assert!(matches!(
             api.ask("private text"),
             Err(TranslateFailed::Api { status: 307, .. })
@@ -1785,6 +1913,24 @@ mod tests {
 
     #[test]
     fn a_failing_api_says_what_it_answered() {
+        let error = refusal(r#"{"error":{"message":"Incorrect API key: FAKE-KEY\/123"}}"#);
+        assert!(error.contains("Incorrect API key"), "{error}");
+    }
+
+    #[test]
+    fn an_answer_without_a_message_does_not_show_an_escaped_key() {
+        let error = refusal(r#"{"detail":"bad key FAKE-KEY\/123"}"#);
+        assert!(error.contains("bad key ***"), "{error}");
+    }
+
+    #[test]
+    fn a_key_that_is_not_text_is_refused_without_showing_it() {
+        let why = toml::from_str::<Settings>("key = 123456").unwrap_err();
+        assert!(!why.message().contains("123456"), "{why}");
+    }
+
+    /// What a service that refuses the key `FAKE-KEY/123` with `reply` shows.
+    fn refusal(reply: &'static str) -> String {
         use std::io::{BufRead, BufReader, Read};
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = server.local_addr().unwrap().port();
@@ -1803,7 +1949,6 @@ mod tests {
                 }
             }
             reader.read_exact(&mut vec![0; length]).unwrap();
-            let reply = r#"{"error":{"message":"Incorrect API key"}}"#;
             write!(
                 stream,
                 "HTTP/1.1 401 Unauthorized\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
@@ -1812,16 +1957,17 @@ mod tests {
             .unwrap();
         });
         let mut api = api(&format!("http://127.0.0.1:{port}/v1"));
-        api.key_env = None;
+        api.key = Some(Key::Literal(Secret("FAKE-KEY/123".into())));
         let error = Engine::Api(api).translate("hello").unwrap_err();
+        assert!(!error.to_string().contains("FAKE-KEY"), "{error}");
         assert!(error.to_string().contains("401"), "{error}");
-        assert!(error.to_string().contains("Incorrect API key"), "{error}");
+        error.to_string()
     }
 
     #[test]
     fn a_missing_key_is_named_before_anything_is_sent() {
         let mut missing = api("http://127.0.0.1:9/v1");
-        missing.key_env = Some("LEAF_TEST_KEY_THAT_IS_NOT_SET".into());
+        missing.key = Some(Key::Env("LEAF_TEST_KEY_THAT_IS_NOT_SET".into()));
         let error = Engine::Api(missing).translate("hello").unwrap_err();
         assert!(
             error.to_string().contains("LEAF_TEST_KEY_THAT_IS_NOT_SET"),

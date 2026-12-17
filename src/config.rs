@@ -495,8 +495,15 @@ fn enable_simulator_at(path: PathBuf) -> Result<PathBuf, (PathBuf, io::Error)> {
         // Written beside and renamed over, so a failed write (a full disk)
         // leaves the old file whole.
         let partial = target.with_extension(format!("toml.{}.tmp", std::process::id()));
-        let written = std::fs::write(&partial, updated)
-            .and_then(|()| std::fs::File::open(&partial)?.sync_all())
+        let written = std::fs::File::create(&partial)
+            .and_then(|mut file| {
+                // Set before the text, which can hold an API key, is written.
+                if let Ok(meta) = std::fs::metadata(&target) {
+                    file.set_permissions(meta.permissions())?;
+                }
+                io::Write::write_all(&mut file, updated.as_bytes())?;
+                file.sync_all()
+            })
             .and_then(|()| std::fs::rename(&partial, &target));
         if let Err(error) = written {
             let _ = std::fs::remove_file(&partial);
@@ -610,7 +617,7 @@ fn read(include: impl Fn(&str) -> bool) -> Result<Config, ConfigFailed> {
 }
 
 fn parse(text: &str, include: impl Fn(&str) -> bool) -> Result<Config, String> {
-    let config = parse_settings(text, include)?;
+    let config = parse_settings(text, include).map_err(|why| hide_source(text, why))?;
     config.reader.check()?;
     config.simulator.check()?;
     config.translate_engine()?;
@@ -626,6 +633,26 @@ fn parse(text: &str, include: impl Fn(&str) -> bool) -> Result<Config, String> {
     check_agents(&config.agents)?;
     config.git.check()?;
     Ok(config)
+}
+
+/// A TOML error quotes the line it is about, which in a file with translation
+/// settings can be the API key. Keeps where and why, and drops the quote.
+fn hide_source(text: &str, why: String) -> String {
+    if !text.contains("translate") {
+        return why;
+    }
+    match toml::from_str::<Config>(text) {
+        Err(error) => {
+            let line = error
+                .span()
+                .map(|span| text[..span.start].matches('\n').count() + 1);
+            match line {
+                Some(line) => format!("line {line}: {}", error.message()),
+                None => error.message().to_owned(),
+            }
+        }
+        Ok(_) => why,
+    }
 }
 
 fn native_table(id: &str) -> Option<&str> {
@@ -898,6 +925,19 @@ mod tests {
             std::fs::read_to_string(path).unwrap(),
             valid.replace("false", "true")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn simulator_setup_keeps_who_may_read_the_settings() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[simulator]\nenabled = false\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        super::enable_simulator_at(path.clone()).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]
@@ -1218,6 +1258,17 @@ mod tests {
         );
         let config: Config = toml::from_str("[reader]\nmax_image_rows = 40").unwrap();
         assert_eq!(config.reader.max_image_rows, 40);
+    }
+
+    #[test]
+    fn a_broken_file_with_translation_settings_does_not_quote_the_key() {
+        for text in [
+            "[translate]\nto = \"French\"\nkey = \"FAKE-KEY",
+            "[translate]\nto = \"French\"\nkeey = \"FAKE-KEY\"",
+        ] {
+            let why = super::parse(text, |_| false).unwrap_err();
+            assert!(why.contains("line 3") && !why.contains("FAKE-KEY"), "{why}");
+        }
     }
 
     #[test]
