@@ -395,6 +395,7 @@ function M.setup(opts)
           id = item.id,
           title = item.id,
           subtitle = type(item.description) == "string" and item.description:gsub("%c", " ") or "",
+          prompts = type(item.prompts) == "table" and item.prompts or {},
         }
       end
     end
@@ -609,15 +610,49 @@ exit "$status"
       open_pane(ctx, label, argv("extension", "--rex-pane", ...), cwd(ctx))
     end
 
-    local function run_extension(ctx, id)
+    local function run_extension(ctx, id, args)
+      args = args or {}
       if ctx.server ~= nil then
         local run = HOST_LEAF .. 'exec "$leaf" extension run "$@"'
-        open_pane(ctx, id or "extension", hold_on_failure({ "sh", "-c", run, "leaf", id }), cwd(ctx))
+        local command = { "sh", "-c", run, "leaf", id }
+        for _, arg in ipairs(args) do command[#command + 1] = arg end
+        open_pane(ctx, id or "extension", hold_on_failure(command), cwd(ctx))
       elseif id then
-        open_local_extension(ctx, id, "run", id)
+        local command = argv("extension", "--rex-pane", "run", id)
+        for _, arg in ipairs(args) do command[#command + 1] = arg end
+        open_pane(ctx, id, command, cwd(ctx))
       else
         open_local_extension(ctx, "extension", "run")
       end
+    end
+
+    -- The palette passes no arguments, so it asks the questions the
+    -- extension's manifest lists under `prompts`, in order. A nonempty answer
+    -- becomes `--<name> <answer>`. Without palette prompts, or when one can't
+    -- be shown, the extension runs without them and says what it needs.
+    -- Returns nil when the person cancels.
+    local function prompt_args(command)
+      local args = {}
+      if #command.prompts == 0 or not can_ask() then return args end
+      for _, prompt in ipairs(command.prompts) do
+        if type(prompt) == "table" and type(prompt.name) == "string" and type(prompt.title) == "string" then
+          local spec = {
+            title = command.id .. ": " .. prompt.title,
+            placeholder = type(prompt.placeholder) == "string" and prompt.placeholder or nil,
+          }
+          if type(prompt.choices) == "table" and #prompt.choices > 0 then
+            spec.items = prompt.choices
+          end
+          local answer, reason = ask(spec)
+          if reason == "fallback" then return args end
+          if answer == nil then return nil end
+          if type(answer) == "string" and answer:match("%S") then
+            args[#args + 1] = "--" .. prompt.name
+            args[#args + 1] = answer:match("^%s*(.-)%s*$")
+          end
+        end
+      end
+      return args
     end
 
     for _, command in ipairs(commands) do
@@ -629,7 +664,11 @@ exit "$status"
         description = command.subtitle,
         category = "Leaf",
         keywords = "leaf extension community " .. id,
-        run = function(ctx) run_extension(ctx, id) end,
+        run = function(ctx)
+          local args = prompt_args(command)
+          if args == nil then return end
+          run_extension(ctx, id, args)
+        end,
       })
     end
 
@@ -672,7 +711,9 @@ exit "$status"
         end
         for _, item in ipairs(commands) do
           if item.id == id then
-            return run_extension(ctx, id)
+            local args = prompt_args(item)
+            if args == nil then return end
+            return run_extension(ctx, id, args)
           end
         end
       end,

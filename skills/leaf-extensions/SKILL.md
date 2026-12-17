@@ -14,7 +14,8 @@ Start with the command the person wants to type and what they should see. For ex
 | A private command or prototype | A local folder with `extension.toml` and one executable. No listing or Leaf fork needed. |
 | A report or live dashboard | A community command. Send one plain-text snapshot or replace it with new snapshots. |
 | A command others install by name | Test it locally first, then submit a catalog listing. |
-| A file association, key binding, interactive input or custom graphics | Explain that API 1 doesn't expose these. Discuss a built-in feature instead. Don't patch the host or Rex to register a community command. |
+| Questions before it runs, asked in the Rex palette | `[[prompts]]` in the manifest. See below. |
+| A file association, key binding, live keyboard input or custom graphics | Explain that API 1 doesn't expose these. Discuss a built-in feature instead. Don't patch the host or Rex to register a community command. |
 | Changes to an existing command's settings | Use `leaf extension info <id> --offline` and the `leaf-config` skill. |
 
 Check `leaf extension list --offline` and the destination folder before choosing an ID. Don't overwrite someone else's command. IDs match `^[a-z][a-z0-9-]{0,63}$`. Leaf reserves its own commands, built-in IDs and device names. `leaf extension check ./hello` catches collisions with reserved names.
@@ -37,6 +38,15 @@ executable = "hello.py"
 type = "string"
 default = "world"
 description = "Name to use when no argument is given."
+```
+
+The Rex palette passes no arguments. To ask for them, list up to 8 questions. The palette asks them in order, with a list to pick from when there are `choices`, and passes each nonempty answer as `--<name> <answer>`. Cancelling runs nothing. Accept the same flags on the command line, and send an `error` naming them when one is missing:
+
+```toml
+[[prompts]]
+name = "name"
+title = "Who to greet"
+placeholder = "Ada"
 ```
 
 `executable` is a filename, not a path or shell command. Settings have a type and default. Use `string` with optional `choices`, `boolean`, `integer` or `number`. Only numeric settings accept `min` and `max`. Never put credentials in a manifest, setting, argument or output.
@@ -65,6 +75,7 @@ Leaf sends one UTF-8 JSON line on stdin, then closes it. Read `args` from that o
 
 - Write one JSON object per line on stdout, with **only** a nonblank `text` or `error` string. Flush each line. `error` ends the command. Leaf doesn't display stderr.
 - Send the first snapshot within five seconds. Keep the request and each response line within 64 KiB before the newline. Use plain text, `\n` and `\t`, not ANSI escapes or control codes. Use a JSON encoder, not string interpolation into JSON.
+- For long work, add `progress` (an integer from 0 to 100) beside `text`. In a Rex pane Leaf reports it to Rex's tab, sidebar activity and notifications, then done or error when the program ends. Put the short status on the first line of `text`.
 - For a live view, send the complete new text when it changes. Don't busy-loop or wait for another request. Leaf handles scrolling and `q`. Outside a terminal it prints the first snapshot and stops the process. Don't rely on a shutdown callback.
 
 ## Verify before handing it over

@@ -41,6 +41,13 @@ leaf extension install ./extensions/community/clock
 leaf clock --timezone Asia/Kolkata
 ```
 
+The optional `ytdl` example downloads a YouTube video as mp4 or mp3, whole or a clip. It needs Python 3.9 or later, yt-dlp and ffmpeg, which it looks for in `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin` and `/usr/bin`. It saves to `~/Downloads` unless you set `output_dir` under `[extensions.ytdl]`. **Leaf: Ytdl** asks for the URL, start, end and format in the Rex palette.
+
+```sh
+leaf extension install ./extensions/community/ytdl
+leaf ytdl --url https://youtu.be/jNQXAC9IVRw --start 0:02 --end 0:06 --format mp3
+```
+
 `leaf extension run` opens a picker. `leaf extension run clock` still works. `q` closes the view. An installed command takes precedence over a file with the same name. Use `leaf open clock` or `leaf ./clock` for the file. Use `leaf open ./extensions` for a path named `extensions`.
 
 `leaf extension update clock` checks for a listed release. For a local install, install the folder again instead. `leaf extension rollback clock` switches to the previous verified copy; `leaf extension remove clock` removes both copies and keeps your settings.
