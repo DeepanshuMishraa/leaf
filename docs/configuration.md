@@ -13,6 +13,8 @@ show_seconds = true
 
 The built-in sections below still work. You can also put their settings in `[extensions.reader]`, `[extensions.diff]`, `[extensions.git]`, `[extensions.plan]`, `[extensions.board]`, `[extensions.translate]` or `[extensions.sim]` (for `[simulator]`). Don't set the same key in both places. Keep `[keys.*]` and `[[agents]]` as they are. Older versions of Leaf don't know `[extensions.*]`. Update them before sharing this config.
 
+`leaf config translate` prints a `[translate]` table to copy. If you write the key itself in `translate.key`, remove it before you share or commit the file.
+
 Optional, at `$XDG_CONFIG_HOME/leaf/config.toml` (default `~/.config/leaf/config.toml`):
 
 ```toml
@@ -36,7 +38,7 @@ command = ["trans", "-b", ":{to}"]   # engine = "cmd", the default: markdown on 
 # engine = "openai-compatible"   # or a chat completions API instead of a command:
 # model = "gpt-4o-mini"
 # url = "https://api.openai.com/v1"   # the default; `/chat/completions` is added. Ollama: "http://localhost:11434/v1"
-# key_env = "OPENAI_API_KEY"   # the name of the environment variable holding the key, never the key; leave it out for a server that needs none
+# key = "$OPENAI_API_KEY"   # the key itself, or $NAME to read an environment variable; leave it out for a server that needs none. `key_env = "NAME"` is the older way and still works
 
 [diff]
 layout = "inline"   # "split" or "inline"; left out, a diff opens in the layout last used
