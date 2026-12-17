@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `leaf config translate` prints a `[translate]` table to copy. In the reader, `w` and the `?` help screen name it when translation isn't set up, and `leaf config check` warns when the `key_env` variable holds nothing.
+- `leaf config translate` prints a `[translate]` table to copy. In the reader, `w` and the `?` help screen name it when translation isn't set up, and `leaf config check` warns when the `key_env` variable holds nothing (#194).
 
 ## 0.22.0
 
