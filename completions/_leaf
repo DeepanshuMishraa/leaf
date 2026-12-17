@@ -49,6 +49,7 @@ _leaf() {
     'review:Review changes file by file and send a verdict'
     'agent:Set up agents, skills and plan review hooks'
     'extension:Manage built-in and community extensions'
+    'config:Show where settings live, check them, or print examples'
     'browser:Open Terminal Browser in this pane'
     'sim:Open and drive iOS and Android simulators'
     'design:Open and check .leaf designs on a canvas'
@@ -117,6 +118,9 @@ _leaf() {
           check) _arguments '1:local directory:_files -/' ;;
         esac
       fi
+      ;;
+    config)
+      _arguments '1:config command:((path\:"where settings live" check\:"whether settings read" keys\:"print every key table" translate\:"print an example [translate] table"))'
       ;;
     git)
       case $words[2] in

@@ -54,6 +54,21 @@ pub enum EngineKind {
     OpenaiCompatible,
 }
 
+/// What `leaf config translate` prints under the path of `config.toml`.
+pub const EXAMPLE: &str = r#"# An OpenAI-compatible chat completions API
+[translate]
+engine = "openai-compatible"
+to = "Traditional Chinese"        # the language to translate into
+model = "gpt-4o-mini"
+url = "https://api.openai.com/v1" # the default; Ollama: "http://localhost:11434/v1"
+key_env = "OPENAI_API_KEY"        # the variable holding the key; delete if not needed
+
+# Or a command: markdown on stdin, translation on stdout
+# [translate]
+# to = "zh-TW"
+# command = ["trans", "-b", ":{to}"]
+"#;
+
 /// The `[translate]` table. `to` is shared: a command can take it as `{to}`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -274,6 +289,16 @@ pub enum Engine {
 }
 
 impl Engine {
+    /// The variable that should hold the API key, when it holds none.
+    pub fn missing_key(&self, lookup: impl Fn(&str) -> Option<String>) -> Option<&str> {
+        let Engine::Api(api) = self else {
+            return None;
+        };
+        api.key_env
+            .as_deref()
+            .filter(|name| lookup(name).is_none_or(|key| key.trim().is_empty()))
+    }
+
     /// Where the page's text goes, for telling the reader.
     pub fn destination(&self) -> String {
         match self {
@@ -306,7 +331,7 @@ impl Engine {
 
 #[derive(Debug, thiserror::Error)]
 pub enum TranslateFailed {
-    #[error("{name} isn't set, so the key for the translate API is missing")]
+    #[error("{name} isn't set, so there is no key for the translate API. Set it, then reopen leaf")]
     NoKey { name: String },
     #[error("{host} answered HTTP {status}: {detail}")]
     Api {
@@ -1469,6 +1494,35 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("translate.model"), "{error}");
         assert!(toml::from_str::<Settings>("engine = \"google\"").is_err());
+    }
+
+    #[test]
+    fn both_forms_of_the_printed_example_pass_the_settings_check() {
+        let engine = |text: &str| {
+            let config: crate::config::Config = toml::from_str(text).unwrap();
+            config.translate_engine().unwrap().unwrap()
+        };
+        assert!(matches!(engine(EXAMPLE), Engine::Api(_)));
+        let command = EXAMPLE.split_once("# Or a command").unwrap().1;
+        let command: String = command
+            .lines()
+            .skip(1)
+            .filter_map(|line| line.strip_prefix("# "))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert!(matches!(engine(&command), Engine::Command(_)));
+    }
+
+    #[test]
+    fn a_key_variable_that_holds_nothing_is_named() {
+        let engine = Engine::Api(Api {
+            key_env: Some("SOME_KEY".into()),
+            ..api("https://example.com/v1")
+        });
+        assert_eq!(engine.missing_key(|_| None), Some("SOME_KEY"));
+        assert_eq!(engine.missing_key(|_| Some(" ".into())), Some("SOME_KEY"));
+        assert_eq!(engine.missing_key(|_| Some("secret".into())), None);
+        assert_eq!(sh("cat").missing_key(|_| None), None);
     }
 
     #[test]

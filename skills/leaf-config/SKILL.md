@@ -12,6 +12,7 @@ leaf reads one file, `config.toml`, when a view starts. It writes the file only 
 ```bash
 leaf config path    # where the file is: $XDG_CONFIG_HOME/leaf/config.toml, else ~/.config/leaf/config.toml
 leaf config keys    # every key table, every action, its default keys and what it does
+leaf config translate # an example [translate] table to copy
 leaf config check   # reads the file as leaf would; exits 1 and names the problem when it can't
 ```
 
