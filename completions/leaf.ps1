@@ -15,6 +15,7 @@ Register-ArgumentCompleter -Native -CommandName leaf -ScriptBlock {
         'review'     = 'Review changes file by file and send a verdict'
         'agent'      = 'Set up agents, skills and plan review hooks'
         'extension'  = 'Manage built-in and community extensions'
+        'config'     = 'Show where settings live, check them, or print examples'
         'browser'    = 'Open Terminal Browser in this pane'
         'board'      = 'Draw on a whiteboard with the agent'
         'whiteboard' = 'Draw on a whiteboard with the agent'
@@ -203,6 +204,14 @@ Register-ArgumentCompleter -Native -CommandName leaf -ScriptBlock {
             if ($rest.Count -eq 0) {
                 & $matching @('bar') | ForEach-Object { & $result $_ 'The built-in WebKit address bar' }
                 & $matching @('setup') | ForEach-Object { & $result $_ 'Offer to install Terminal Browser' }
+            }
+        }
+        'config' {
+            if ($rest.Count -eq 0) {
+                & $matching @('path') | ForEach-Object { & $result $_ 'Where settings live' }
+                & $matching @('check') | ForEach-Object { & $result $_ 'Whether settings read' }
+                & $matching @('keys') | ForEach-Object { & $result $_ 'Print every key table' }
+                & $matching @('translate') | ForEach-Object { & $result $_ 'Print an example [translate] table' }
             }
         }
         'font' { if ($rest.Count -eq 0) { & $matching @('list', 'select', 'reset') | ForEach-Object { & $result $_ 'Font action' } } }

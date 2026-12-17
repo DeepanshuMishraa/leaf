@@ -57,7 +57,7 @@ leaf builds for macOS (arm64, x86_64) and Linux (x86_64, arm64). Code that only 
 
 ## Writing
 
-The README, CHANGELOG, skills, messages and comments share one voice:
+The README, `docs/`, CHANGELOG, skills, messages and comments share one voice:
 
 - Plain, concrete words and short sentences, in the present tense.
 - Say what something does, not how it feels. No marketing words.
@@ -71,14 +71,14 @@ Match the surrounding text before adding to it.
 - **A subcommand:**
   1. Add it to its feature in `extensions/builtin/mod.rs`, its dispatch and the usage text in `src/lib.rs` or its module's `USAGE`. Reserve the name in `.github/extension-catalog.py`.
   2. Add it to all four completion files.
-  3. Add it to the README.
+  3. Add it to its page in `docs/`, and to the README's command list if it's a main command.
   4. If agents use it, add it to the matching skill.
   5. Add a CHANGELOG entry.
 - **A key:** add it to the view's `actions!` table, with its default keys and what it does. `leaf config keys`, the help screens and `config.toml` pick it up from there.
 - **A setting:**
   1. Add a field with a serde default in `config.rs`.
   2. Validate it in `config::load`, so `leaf config check` reports a bad value.
-  3. Document it in the README's Configuration section.
+  3. Document it in `docs/configuration.md`.
 - **A skill:**
   1. Write `skills/<name>/SKILL.md`, and list it in `SKILLS` in `src/skills.rs` and in the skill names in `extensions/builtin/agents/hook.rs`.
   2. Make sure the front matter is valid YAML. A `: ` inside the description breaks it.
@@ -105,7 +105,7 @@ Match the surrounding text before adding to it.
   - Describe the behavior from their side, with keys and commands in backticks and the PR number, such as `(#87)`.
   - leaf shows these notes in its "What's new" dialog (`src/news.rs`).
   - A test requires a section for the current version.
-- Release only when asked; the steps are in the README's Development section.
+- Release only when asked; the steps are in `docs/development.md`.
 - The site deploys with `wrangler deploy` from `site/`. It's production, so ask first.
 
 ## Git

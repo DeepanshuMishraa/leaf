@@ -426,7 +426,7 @@ fn usage() -> String {
         ),
         (
             None,
-            "config [path | check | keys]   where settings live, whether they read, every key and its action",
+            "config [path | check | keys | translate]   where settings live, whether they read, keys, translation setup",
         ),
         (
             None,
@@ -536,7 +536,8 @@ fn is_url(target: &str) -> bool {
 }
 
 /// `leaf config path` names the settings file, `check` reads it as leaf
-/// would, and `keys` prints every key table at its defaults, ready to copy.
+/// would, `keys` prints every key table at its defaults and `translate` an
+/// example `[translate]` table, both ready to copy.
 fn config_command(args: &[String]) -> ExitCode {
     let path = config::default_path();
     let shown = || {
@@ -582,8 +583,16 @@ fn config_command(args: &[String]) -> ExitCode {
             print!("{}", config::KeysConfig::defaults_toml());
             ExitCode::SUCCESS
         }
+        [what] if what == "translate" => {
+            println!(
+                "# Add one of these to {}, then reopen your file.\n",
+                shown()
+            );
+            print!("{}", translate::EXAMPLE);
+            ExitCode::SUCCESS
+        }
         _ => {
-            eprintln!("Usage: leaf config path | check | keys");
+            eprintln!("Usage: leaf config path | check | keys | translate");
             ExitCode::from(2)
         }
     }

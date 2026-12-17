@@ -1,0 +1,24 @@
+# Diffs
+
+```sh
+leaf diff                  # working tree against HEAD, including untracked files
+leaf diff --staged
+leaf diff --branch         # working tree, including untracked files, against the merge base
+leaf diff main...HEAD
+leaf diff changes.patch
+leaf diff https://github.com/owner/repo/pull/12
+```
+
+Side-by-side by default; `i` switches to one column. `c` comments on a line or range, `ctrl+enter` sends it to your agent, `ctrl+g` posts it to GitHub. GitLab merge requests work too (via `glab` or `GITLAB_TOKEN`). `leaf comments --json` exports saved comments.
+
+Press `/`, type text and press `enter` to search added, removed and context lines across all files, including folded ones. Search ignores case. Every match is highlighted. The current one is underlined and the footer shows its position, such as `2/5`. `n` and `N` jump to the next and previous match. `esc` clears the search and restores `n` and `N` to moving between files. With the outline open, `/` filters its entries instead.
+
+Press `e` on a line in a local diff to open it in your editor. In Rex, Herdr and tmux, the editor opens to the right of Leaf in the same tab. The diff updates as you save. Quitting the editor closes its pane. In a plain terminal, the editor takes over until you quit it.
+
+Leaf uses `$EDITOR`, then `$VISUAL`. If neither is set, Leaf looks for `vi`, then `nvim` (Notepad on Windows). If the editor is missing, Leaf shows an error and keeps the diff open. Try `EDITOR=nvim leaf diff` or `EDITOR="code --wait" leaf diff`. To bind the action to `x` instead of `e`, set `edit = "x"` under `[keys.diff]` in `config.toml`.
+
+Leaf opens the working file at the new line number, even for staged changes and revision ranges. On a removed line, it uses the replacement or a nearby surviving line in the same hunk. An empty file opens at line one. Editing is unavailable for deleted files, patch files and remote reviews.
+
+`W` toggles code line wrapping in both layouts, including in a pull request's Code tab. With wrapping off, `H` and `L` scroll sideways.
+
+Press `r` to reload a diff, or rebind it with `[keys.diff] reload`. Leaf also checks for local changes about once a second. Set `[diff] auto_refresh = false` to refresh by key only. Automatic refresh waits while you're typing a comment or selecting lines. If a file with saved line comments changes, Leaf keeps the reviewed snapshot until you clear those comments.
