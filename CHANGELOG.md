@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `leaf config translate` prints a `[translate]` table to copy. In the reader, `w` and the `?` help screen name it when translation isn't set up, and `leaf config check` warns when the `key_env` variable holds nothing (#194).
+- `[translate]` takes `key`: the API key itself, or `$NAME` to read it from an environment variable. `key_env` still works. Remove a written-out key before you share `config.toml`. Errors in a file with translation settings name the line without quoting it.
 
 ## 0.22.0
 

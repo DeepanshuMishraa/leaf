@@ -610,7 +610,7 @@ fn read(include: impl Fn(&str) -> bool) -> Result<Config, ConfigFailed> {
 }
 
 fn parse(text: &str, include: impl Fn(&str) -> bool) -> Result<Config, String> {
-    let config = parse_settings(text, include)?;
+    let config = parse_settings(text, include).map_err(|why| hide_source(text, why))?;
     config.reader.check()?;
     config.simulator.check()?;
     config.translate_engine()?;
@@ -626,6 +626,26 @@ fn parse(text: &str, include: impl Fn(&str) -> bool) -> Result<Config, String> {
     check_agents(&config.agents)?;
     config.git.check()?;
     Ok(config)
+}
+
+/// A TOML error quotes the line it is about, which in a file with translation
+/// settings can be the API key. Keeps where and why, and drops the quote.
+fn hide_source(text: &str, why: String) -> String {
+    if !text.contains("translate") {
+        return why;
+    }
+    match toml::from_str::<Config>(text) {
+        Err(error) => {
+            let line = error
+                .span()
+                .map(|span| text[..span.start].matches('\n').count() + 1);
+            match line {
+                Some(line) => format!("line {line}: {}", error.message()),
+                None => error.message().to_owned(),
+            }
+        }
+        Ok(_) => why,
+    }
 }
 
 fn native_table(id: &str) -> Option<&str> {
@@ -1218,6 +1238,17 @@ mod tests {
         );
         let config: Config = toml::from_str("[reader]\nmax_image_rows = 40").unwrap();
         assert_eq!(config.reader.max_image_rows, 40);
+    }
+
+    #[test]
+    fn a_broken_file_with_translation_settings_does_not_quote_the_key() {
+        for text in [
+            "[translate]\nto = \"French\"\nkey = \"FAKE-KEY",
+            "[translate]\nto = \"French\"\nkeey = \"FAKE-KEY\"",
+        ] {
+            let why = super::parse(text, |_| false).unwrap_err();
+            assert!(why.contains("line 3") && !why.contains("FAKE-KEY"), "{why}");
+        }
     }
 
     #[test]
