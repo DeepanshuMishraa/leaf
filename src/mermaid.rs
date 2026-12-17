@@ -16,7 +16,7 @@ use resvg::{tiny_skia, usvg};
 
 use crate::mono::Rgb;
 
-const PELE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pele.js.gz"));
+const PELE: &[u8] = leaf_assets::PELE;
 /// Draws each source in `SOURCES`, printing the SVGs split by NULs; one Pele can't read is empty.
 const DRIVER: &str = r#";process.stdout.write(SOURCES.map(s => { try { return pele.render(s).svg; } catch { return ""; } }).join("\0"));"#;
 /// Runtimes tried in turn until one is installed, each reading the script from stdin.

@@ -73,7 +73,7 @@ class LeafSite(unittest.TestCase):
         for method, command in (
             ("windows", "irm https://leaf.dipxsy.app/install.ps1 | iex"),
             ("brew", "brew install deepanshumishraa/tap/leaf"),
-            ("cargo", "cargo install leaf-reader"),
+            ("cargo", "cargo install leaf-reader --locked --git https://github.com/DeepanshuMishraa/leaf"),
             ("shell", "curl -fsSL https://leaf.dipxsy.app | sh"),
         ):
             picker.click()

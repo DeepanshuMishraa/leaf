@@ -1,3 +1,4 @@
 # leaf embeds text files (skills, the changelog, the Rex plugin, syntax
 # queries) and parses them, so keep them LF on Windows checkouts too.
 * text=auto eol=lf
+vendor/highlights/highlights.rs linguist-generated=true

@@ -213,7 +213,7 @@ fn previous_previews<'a>(listed: &'a Value, pane: &str) -> Vec<&'a str> {
 }
 
 #[cfg(target_os = "macos")]
-const HELPER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/leaf-links.gz"));
+const HELPER: &[u8] = leaf_assets::LINKS_HOST;
 
 #[cfg(target_os = "macos")]
 const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";

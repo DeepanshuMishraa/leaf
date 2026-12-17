@@ -2,8 +2,6 @@
 
 #[cfg(feature = "models")]
 use crate::model;
-#[cfg(all(feature = "models", target_os = "linux"))]
-use crate::modelrender;
 #[cfg(target_os = "macos")]
 use crate::simulator;
 use crate::{
@@ -99,7 +97,7 @@ pub fn models(args: &[String]) -> ExitCode {
             && mode == "--model-render-helper"
             && terminal == "--terminal"
         {
-            return modelrender::run(Path::new(path));
+            return model::render(Path::new(path));
         }
         if let [cmd, path] = args
             && cmd == "open"

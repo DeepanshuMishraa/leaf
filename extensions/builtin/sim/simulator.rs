@@ -30,9 +30,9 @@ use crate::helper::{Part, macos_version};
 use crate::simmodels::Platform;
 use crate::simsnap::{Detail, Element, Key, Snapshot, Tree, Unresolved, parse_ref};
 
-const SIM_HOST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/leaf-sim-host.gz"));
+const SIM_HOST: &[u8] = leaf_assets::SIM_HOST;
 /// Runs inside the iPhone Duo's simulator to move its hinge (src/duo-hinge.m).
-const DUO_HINGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/leaf-duo-hinge.gz"));
+const DUO_HINGE: &[u8] = leaf_assets::DUO_HINGE;
 
 const USAGE: &str = "Usage: leaf sim install [--platform ios|android] [--yes]   download the selected platform’s models
        leaf sim list [--json]            installed iOS and Android simulators

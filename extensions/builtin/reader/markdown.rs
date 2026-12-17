@@ -445,7 +445,7 @@ mod tests {
 
     #[test]
     fn every_math_example_draws_through_the_markdown_reader() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/math.md");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/math.md");
         let doc = open(&path).expect("sample document");
         let laid = math_layout(&doc, 72);
         assert_eq!(laid.figures.len(), 9);

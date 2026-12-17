@@ -6,10 +6,7 @@
 
 use std::sync::{LazyLock, Mutex};
 
-#[allow(clippy::all, reason = "Generated from the bundled Highlights module")]
-mod highlights {
-    include!(concat!(env!("OUT_DIR"), "/highlights.rs"));
-}
+use leaf_highlights::{Lexer, Wasm2RsTrap};
 
 /// What a token is, for coloring. Identifiers stay plain so they use the
 /// terminal's text color.
@@ -406,39 +403,7 @@ fn has_word(code: &str, word: &str) -> bool {
     })
 }
 
-struct Unicode;
-type Lexer = highlights::Instance<Unicode>;
-
-impl highlights::Imports for Unicode {
-    fn env_is_id_start(&mut self, lexer: &mut Lexer, ptr: i32, len: i32) -> i32 {
-        id_class(lexer.memory(), ptr, len, true)
-    }
-
-    fn env_is_id_continue(&mut self, lexer: &mut Lexer, ptr: i32, len: i32) -> i32 {
-        id_class(lexer.memory(), ptr, len, false)
-    }
-}
-
-fn id_class(memory: &[u8], ptr: i32, len: i32, start: bool) -> i32 {
-    if ptr < 0 || !(1..=4).contains(&len) {
-        return 0;
-    }
-    let Some(ch) = memory
-        .get(ptr as usize..ptr as usize + len as usize)
-        .and_then(|bytes| std::str::from_utf8(bytes).ok())
-        .and_then(|text| text.chars().next())
-    else {
-        return 0;
-    };
-    let yes = if start {
-        unicode_ident::is_xid_start(ch)
-    } else {
-        matches!(ch, '\u{200c}' | '\u{200d}') || unicode_ident::is_xid_continue(ch)
-    };
-    i32::from(yes)
-}
-
-static ENGINE: LazyLock<Mutex<Lexer>> = LazyLock::new(|| Mutex::new(Lexer::new(Unicode)));
+static ENGINE: LazyLock<Mutex<Lexer>> = LazyLock::new(|| Mutex::new(Lexer::default()));
 
 #[cfg(test)]
 fn warm() -> Result<(), ()> {
@@ -460,10 +425,10 @@ fn tokenize(lang: u8, code: &str) -> Vec<Kind> {
     memory[2..6].copy_from_slice(&(code.len() as u32).to_le_bytes());
     if let Err(trap) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lexer.highlight()))
     {
-        if !trap.is::<highlights::Wasm2RsTrap>() {
+        if !trap.is::<Wasm2RsTrap>() {
             std::panic::resume_unwind(trap);
         }
-        *lexer = Lexer::new(Unicode);
+        *lexer = Lexer::default();
         return Vec::new();
     }
 

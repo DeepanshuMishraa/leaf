@@ -6,7 +6,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::LazyLock;
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+#[cfg(test)]
+use std::sync::mpsc::{self, Sender};
 
 use image::RgbaImage;
 use mupdf::{
@@ -17,12 +18,9 @@ use regex::Regex;
 
 use crate::doc::{Bookmark, Doc, Source};
 use crate::memory;
-
-#[derive(Debug, thiserror::Error)]
-#[error("{message}")]
-pub struct PdfOpenFailed {
-    pub message: String,
-}
+#[cfg(test)]
+use leaf_app::pdf::Loading;
+pub use leaf_app::pdf::PdfOpenFailed;
 
 /// One line of text. `top` is its top edge on the page, in PDF points; `left`
 /// and `right` are its edges as shares of the page width; `mono` marks code.
@@ -1466,125 +1464,6 @@ impl Source for PdfSource {
     }
 }
 
-// MuPDF handles use their owning thread's context; only text and pixels cross this channel.
-type Query = Box<dyn FnOnce(&dyn Source) + Send>;
-
-#[derive(Clone)]
-struct Worker {
-    tx: Sender<Query>,
-}
-
-impl Worker {
-    fn read<T: Send + 'static>(
-        &self,
-        read: impl FnOnce(&dyn Source) -> T + Send + 'static,
-    ) -> Option<T> {
-        let (tx, rx) = mpsc::channel();
-        self.tx
-            .send(Box::new(move |source| {
-                let _ = tx.send(read(source));
-            }))
-            .ok()?;
-        rx.recv().ok()
-    }
-}
-
-impl Source for Worker {
-    fn page(&self, index: usize) -> Rc<str> {
-        self.read(move |source| source.page(index).to_string())
-            .unwrap_or_default()
-            .into()
-    }
-
-    fn image_size(&self, id: &str) -> Option<(u32, u32)> {
-        let id = id.to_owned();
-        self.read(move |source| source.image_size(&id)).flatten()
-    }
-
-    fn decode(&self, id: &str, width: u32) -> Option<RgbaImage> {
-        let id = id.to_owned();
-        self.read(move |source| source.decode(&id, width)).flatten()
-    }
-
-    fn is_page(&self, id: &str) -> bool {
-        let id = id.to_owned();
-        self.read(move |source| source.is_page(&id))
-            .unwrap_or(false)
-    }
-
-    fn look(&self) -> Option<crate::doc::Look> {
-        self.read(|source| source.look()).flatten()
-    }
-
-    fn set_look(&self, look: crate::doc::Look) {
-        self.read(move |source| source.set_look(look));
-    }
-}
-
-/// What a background loader reads of the document itself and sends back to the
-/// reader: its title, page count and bookmarks. Its source stays on the
-/// loader's own thread.
-type Loaded = (String, Option<usize>, Vec<Bookmark>);
-
-pub struct Loading {
-    ready: Receiver<Result<Loaded, PdfOpenFailed>>,
-    worker: Worker,
-}
-
-impl Loading {
-    /// Loads `path` with `load` in the background, for any document whose
-    /// source must stay on the thread that made it.
-    pub fn with(path: PathBuf, load: fn(&Path) -> Result<Doc, String>) -> Self {
-        Self::spawn(move || load(&path).map_err(|message| PdfOpenFailed { message }))
-    }
-
-    fn spawn(load: impl FnOnce() -> Result<Doc, PdfOpenFailed> + Send + 'static) -> Self {
-        let (ready, rx) = mpsc::channel();
-        let (tx, queries) = mpsc::channel::<Query>();
-        std::thread::spawn(move || {
-            let mut doc = match load() {
-                Ok(doc) => doc,
-                Err(error) => {
-                    let _ = ready.send(Err(error));
-                    return;
-                }
-            };
-            if ready
-                .send(Ok((
-                    doc.title.clone(),
-                    doc.page_count,
-                    std::mem::take(&mut doc.bookmarks),
-                )))
-                .is_err()
-            {
-                return;
-            }
-            while let Ok(query) = queries.recv() {
-                query(doc.source.as_ref());
-            }
-        });
-        Self {
-            ready: rx,
-            worker: Worker { tx },
-        }
-    }
-
-    pub fn poll(&self) -> Option<Result<Doc, PdfOpenFailed>> {
-        match self.ready.try_recv() {
-            Ok(result) => Some(result.map(|(title, page_count, bookmarks)| Doc {
-                title,
-                page_count,
-                bookmarks,
-                source: Box::new(self.worker.clone()),
-            })),
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(Err(PdfOpenFailed {
-                message: "The document loader stopped before returning a document".into(),
-            })),
-        }
-    }
-}
-
 /// Opens a PDF or EPUB. Only a small sample of pages is read up front, to learn
 /// the layout; the rest are read as they are shown. A PDF returns at once; an
 /// EPUB first lays out the whole book to count its pages.
@@ -2362,7 +2241,10 @@ mod epub_tests {
     fn an_epubs_table_of_contents_becomes_its_bookmarks() {
         let path = std::env::temp_dir().join(format!("leaf-test-toc-{}.epub", std::process::id()));
         std::fs::copy(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/examples/sample-toc.epub"),
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../examples/sample-toc.epub"
+            ),
             &path,
         )
         .expect("the sample copies");
@@ -2389,7 +2271,7 @@ mod epub_tests {
     fn an_epub_opens_and_its_text_reads() {
         let path = std::env::temp_dir().join(format!("leaf-test-{}.epub", std::process::id()));
         std::fs::copy(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/examples/sample.epub"),
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/sample.epub"),
             &path,
         )
         .expect("sample copies");

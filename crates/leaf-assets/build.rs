@@ -1,7 +1,7 @@
-//! Compiles the Highlights lexers to Rust on every target, and Leaf's
+//! Packs bundled scripts on every target, and compiles Leaf's
 //! native pane helpers on macOS so they can be embedded in
 //! the leaf binary: the WebKit browser (src/browser.swift and its entry
-//! point, src/browser/main.swift), the iOS Simulator (src/simulator.swift
+//! point, src/browser/main.swift), the iOS Simulator (src/simulator.swift)
 //! and 3D model viewer (with the pane code in src/pane.swift), the audio player's captions
 //! (src/captions.swift), and the app that opens Markdown clicked in Rex
 //! (src/links.swift). Elsewhere, or without Apple's Swift toolchain, an
@@ -30,12 +30,12 @@ const HELPERS: &[Helper] = &[
     Helper {
         name: "leaf-webkit-host",
         sources: &[
-            "src/browser.swift",
-            "src/rex-layout.swift",
-            "src/browser/surface.swift",
-            "src/browser/design-shot.swift",
-            "src/pane-output.swift",
-            "src/browser/main.swift",
+            "../../src/browser.swift",
+            "../../src/rex-layout.swift",
+            "../../src/browser/surface.swift",
+            "../../src/browser/design-shot.swift",
+            "../../src/pane-output.swift",
+            "../../src/browser/main.swift",
         ],
         library: false,
         what: "the WebKit browser helper",
@@ -43,13 +43,13 @@ const HELPERS: &[Helper] = &[
     Helper {
         name: "leaf-sim-host",
         sources: &[
-            "src/pane.swift",
-            "src/rex-layout.swift",
-            "src/scrcpy.swift",
-            "src/simulator.swift",
-            "src/simagent.swift",
-            "src/pane-output.swift",
-            "src/sim-surface.swift",
+            "../../src/pane.swift",
+            "../../src/rex-layout.swift",
+            "../../src/scrcpy.swift",
+            "../../src/simulator.swift",
+            "../../src/simagent.swift",
+            "../../src/pane-output.swift",
+            "../../src/sim-surface.swift",
         ],
         library: true,
         what: "the iOS Simulator helper",
@@ -58,23 +58,23 @@ const HELPERS: &[Helper] = &[
     Helper {
         name: "leaf-model-host",
         sources: &[
-            "src/pane.swift",
-            "src/rex-layout.swift",
-            "src/model.swift",
-            "src/model-surface.swift",
+            "../../src/pane.swift",
+            "../../src/rex-layout.swift",
+            "../../src/model.swift",
+            "../../src/model-surface.swift",
         ],
         library: true,
         what: "the 3D model viewer",
     },
     Helper {
         name: "leaf-captions",
-        sources: &["src/captions.swift"],
+        sources: &["../../src/captions.swift"],
         library: true,
         what: "the audio captions helper",
     },
     Helper {
         name: "leaf-links",
-        sources: &["src/links.swift"],
+        sources: &["../../src/links.swift"],
         library: true,
         what: "the Leaf Links helper",
     },
@@ -86,27 +86,13 @@ fn main() {
         env::var("TARGET").expect("Cargo sets TARGET")
     );
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
-    // The lexers, the scripts and the native helpers don't depend on each
-    // other, so they're built at once: one after another, the Swift helpers
-    // alone keep a release build waiting for minutes on macOS.
+    // The scripts and the native helpers don't depend on each other, so
+    // they're built at once: one after another, the Swift helpers alone
+    // keep a release build waiting for minutes on macOS.
     std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let options = wasm2rs::TranspileOptions::default()
-                .with_entry_exports(Some(vec!["highlight".into()]))
-                .with_named_exports(true)
-                .with_named_imports(true)
-                .with_reentrant_imports(true)
-                .with_call_depth_limit(Some(128));
-            wasm2rs::build::transpile_to_out_dir_with_options(
-                "vendor/highlights/highlights.wasm",
-                "highlights.rs",
-                &options,
-            )
-            .expect("compile the bundled Highlights lexers");
-        });
         for (name, source) in [
-            ("pele.js.gz", "vendor/pele/pele.global.js"),
-            ("react-grab.js.gz", "vendor/react-grab/react-grab.js"),
+            ("pele.js.gz", "../../vendor/pele/pele.global.js"),
+            ("react-grab.js.gz", "../../vendor/react-grab/react-grab.js"),
         ] {
             println!("cargo:rerun-if-changed={source}");
             let target = out.join(name);
@@ -116,11 +102,20 @@ fn main() {
     });
 }
 
+fn is_release() -> bool {
+    env::var("PROFILE").as_deref() == Ok("release")
+}
+
 fn pack(source: &Path, target: &Path) -> std::io::Result<()> {
     let mut input = fs::File::open(source)?;
     let output = fs::File::create(target)?;
     if input.metadata()?.len() != 0 {
-        let mut encoder = GzEncoder::new(output, Compression::best());
+        let level = if is_release() {
+            Compression::best()
+        } else {
+            Compression::none()
+        };
+        let mut encoder = GzEncoder::new(output, level);
         std::io::copy(&mut input, &mut encoder)?;
         encoder.finish()?;
     }
@@ -211,18 +206,19 @@ fn native_helpers(out: &Path) {
 /// runs inside the device (`simctl spawn`), so it's built for the simulator
 /// SDK, not for macOS.
 const DUO_HINGE: &str = "leaf-duo-hinge";
-const DUO_HINGE_SOURCE: &str = "src/duo-hinge.m";
+const DUO_HINGE_SOURCE: &str = "../../src/duo-hinge.m";
 
 /// Compiles the hinge helper for the simulator on this Mac's architecture;
 /// false (after a warning) when it couldn't be built. The pane then still
 /// shows the Duo, but its iOS stays on the cover screen.
 fn compile_duo_hinge(arch: &str, output: &Path) -> bool {
+    let opt = if is_release() { "-O2" } else { "-O0" };
     let result = Command::new("xcrun")
         .args([
             "-sdk",
             "iphonesimulator",
             "clang",
-            "-O2",
+            opt,
             "-fobjc-arc",
             "-target",
         ])
@@ -264,8 +260,9 @@ fn compile_duo_hinge(arch: &str, output: &Path) -> bool {
 /// Compiles one helper; false (after a warning) when it couldn't be built.
 fn compile(triple: &str, helper: &Helper, output: &Path) -> bool {
     let what = helper.what;
+    let opt = if is_release() { "-O" } else { "-Onone" };
     let mut command = Command::new("xcrun");
-    command.args(["swiftc", "-O", "-swift-version", "5", "-target", triple]);
+    command.args(["swiftc", opt, "-swift-version", "5", "-target", triple]);
     if helper.library {
         command.arg("-parse-as-library");
     }

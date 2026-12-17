@@ -20,6 +20,7 @@ function Install-Leaf {
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
   $repo = 'DeepanshuMishraa/leaf'
+  $sourceInstall = "cargo install leaf-reader --locked --git https://github.com/$repo"
   $target = 'x86_64-pc-windows-msvc'
 
   function Fail($message) { throw "leaf install: $message" }
@@ -33,7 +34,7 @@ function Install-Leaf {
 
   # Windows on ARM runs the x64 build under emulation.
   if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -and $env:PROCESSOR_ARCHITECTURE -ne 'ARM64') {
-    Fail "there's no prebuilt leaf for $env:PROCESSOR_ARCHITECTURE Windows. Build it from source: cargo install leaf-reader"
+    Fail "there's no prebuilt leaf for $env:PROCESSOR_ARCHITECTURE Windows. Build it from source: $sourceInstall"
   }
 
   $version = $env:LEAF_VERSION
@@ -47,7 +48,7 @@ function Install-Leaf {
     $url = $latest.BaseResponse.ResponseUri
     if (-not $url) { $url = $latest.BaseResponse.RequestMessage.RequestUri }
     if ("$url" -notmatch '/releases/tag/v(.+)$') {
-      Fail "no leaf release is published yet ($url). Build it from source: cargo install leaf-reader"
+      Fail "no leaf release is published yet ($url). Build it from source: $sourceInstall"
     }
     $version = $Matches[1]
   }

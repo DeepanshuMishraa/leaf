@@ -19,7 +19,7 @@ let
 in
 rustPlatform.buildRustPackage (finalAttrs: {
   pname = manifest.package.name;
-  version = manifest.package.version;
+  version = manifest.workspace.package.version;
   src = lib.cleanSource ./.;
 
   cargoLock.lockFile = ./Cargo.lock;

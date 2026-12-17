@@ -1,3 +1,11 @@
 highlights.wasm is the lexer module from @pierre/highlights 0.2.0
 (https://github.com/pierrecomputer/pierre/tree/main/packages/highlights),
 Apache-2.0. See LICENSE.
+
+highlights.rs is generated from highlights.wasm with wasm2rs 0.7.0:
+  TranspileOptions::default()
+      .with_entry_exports(Some(vec!["highlight".into()]))
+      .with_named_exports(true)
+      .with_named_imports(true)
+      .with_reentrant_imports(true)
+      .with_call_depth_limit(Some(128))

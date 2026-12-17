@@ -160,7 +160,7 @@ mod tests {
     fn packed_files_round_trip_and_missing_helpers_stay_empty() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("script");
-        let gzip = include_bytes!(concat!(env!("OUT_DIR"), "/react-grab.js.gz"));
+        let gzip = leaf_assets::REACT_GRAB;
         let original = include_bytes!("../vendor/react-grab/react-grab.js");
         assert_eq!(super::unpacked_size(gzip), original.len() as u64);
         super::write_gzip(&path, gzip).unwrap();

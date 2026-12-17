@@ -118,7 +118,7 @@ pub struct Captions {
 }
 
 #[cfg(target_os = "macos")]
-const HELPER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/leaf-captions.gz"));
+const HELPER: &[u8] = leaf_assets::CAPTIONS_HOST;
 
 impl Captions {
     /// Starts transcribing the file at `path`.

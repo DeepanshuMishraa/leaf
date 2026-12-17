@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A clean `cargo build` compiles the app alongside the PDF and 3D libraries. To install from source, run `cargo install leaf-reader --locked --git https://github.com/DeepanshuMishraa/leaf` (#191).
+- Rex uses the remote host's Cargo registry by default. Set `LEAF_REX_INSTALL_SOURCE=github-first` on the host to try the latest release tag first, or `LEAF_REX_INSTALL_SOURCE=none` to prevent automatic installs (#191).
+- `leaf open` recognizes Ogre models in `.mesh.xml` files and leaves other XML in Reader. Use `leaf open --model FILE` to select Models yourself (#191).
 - A community extension can list `[[prompts]]` in `extension.toml`. Its Rex action asks each question in the palette with `rex.ui.input`, or `rex.ui.pick` when it has `choices`, and passes each answer as `--<name> <answer>`.
 - A community extension can send `progress` (0 to 100) beside `text`. In a Rex pane its view reports Program Status (OSC 7501) as `leaf/extension`: working with that progress, then done or error. Rex shows it on the tab, in the sidebar's activity and in notifications.
 - The optional `ytdl` community extension downloads a YouTube video as mp4 or mp3, whole or a clip, with yt-dlp and ffmpeg. **Leaf: Ytdl** asks for the URL, start, end and format.

@@ -27,7 +27,7 @@ const commands = {
   shell: ["curl", code.textContent],
   brew: ["brew", "brew install deepanshumishraa/tap/leaf"],
   windows: ["pwsh", "irm https://leaf.dipxsy.app/install.ps1 | iex"],
-  cargo: ["cargo", "cargo install leaf-reader"],
+  cargo: ["cargo", "cargo install leaf-reader --locked --git https://github.com/DeepanshuMishraa/leaf"],
 };
 const picker = document.querySelector(".picker");
 const trigger = picker.querySelector(".method");

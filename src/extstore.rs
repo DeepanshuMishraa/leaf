@@ -22,7 +22,7 @@ const MAX_NATIVE: u64 = 256 * 1024 * 1024;
 const MAX_STATE: u64 = 8 * 1024 * 1024;
 static LOCAL: OnceLock<Result<State, String>> = OnceLock::new();
 
-const RELEASE_KEY: &str = concat!(env!("CARGO_PKG_VERSION"), "/", env!("LEAF_TARGET"));
+const RELEASE_KEY: &str = leaf_assets::RELEASE_KEY;
 
 pub fn local() -> Result<&'static State, String> {
     if let Some(state) = LOCAL.get() {

@@ -25,6 +25,7 @@ on:
     paths:
       - Cargo.toml
       - Cargo.lock
+      - crates/*/Cargo.toml
       - .cargo/**
       - .github/windows-setup.sh
       - .github/workflows/release.yml
@@ -103,13 +104,21 @@ jobs:
 
       - name: Check the standalone Models provider
         if: runner.os == 'Linux'
-        run: cargo check --locked --no-default-features --features packages,models --bin leaf-models
+        run: |
+          cargo check --locked --no-default-features --features packages,models --bin leaf-models
+          cargo test --locked --no-default-features --features packages,models --bin leaf-models
+          cargo test --locked -p leaf-models --no-default-features --lib
 
       - name: Check extension modules and Rex palette
         if: runner.os == 'Linux'
+        shell: bash
         run: |
           sudo apt-get install -y --no-install-recommends lua5.4
-          cargo test --locked --lib -- extstore:: extcatalog:: extmanifest:: extension:: extview::
+          suites=(extstore:: extcatalog:: extmanifest:: extension:: extview::)
+          cargo test --locked -p leaf-app --lib -- --color never "${suites[@]}" | tee "$RUNNER_TEMP/extensions.log"
+          for suite in "${suites[@]}"; do
+            grep -q "^test ${suite}.* ok$" "$RUNNER_TEMP/extensions.log" || { echo "No passing tests for $suite"; exit 1; }
+          done
           lua5.4 tests/rex_docs_palette.lua
 
   check:
@@ -129,7 +138,7 @@ jobs:
           set -euo pipefail
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
           if [ -z "$version" ]; then
-            echo "::error file=Cargo.toml::No version line in [package]."
+            echo "::error file=Cargo.toml::No version line in [workspace.package]."
             exit 1
           fi
           if [ "${GITHUB_REF_TYPE}" = tag ] && [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
@@ -163,7 +172,7 @@ jobs:
       - *linux-dependencies
 
       - name: Test
-        run: cargo test --locked
+        run: cargo test --locked --workspace
 
   build:
     name: Build ${{ matrix.target }}
@@ -369,14 +378,22 @@ jobs:
           project="$RUNNER_TEMP/deps"
           mkdir -p "$project/src"
           cp Cargo.toml Cargo.lock "$project/"
+          packages=(-p leaf-reader)
+          for member in crates/*; do
+            mkdir -p "$project/$member/src"
+            cp "$member/Cargo.toml" "$project/$member/"
+            touch "$project/$member/src/lib.rs"
+            packages+=(-p "${member##*/}")
+          done
+          touch "$project/src/app.rs" "$project/src/lib.rs"
           printf 'fn main() {}\n' > "$project/src/main.rs"
-          cp "$project/src/main.rs" "$project/build.rs"
+          cp "$project/src/main.rs" "$project/crates/leaf-assets/build.rs"
           set -- --locked --manifest-path "$project/Cargo.toml" --target-dir target
           if [ -n "$TARGET" ]; then
             set -- "$@" --release --target "$TARGET"
           fi
           cargo build --bin leaf "$@"
-          cargo clean --package leaf-reader "$@"
+          cargo clean "${packages[@]}" "$@"
 
   release:
     name: Publish the release

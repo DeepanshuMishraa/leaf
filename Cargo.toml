@@ -1,9 +1,19 @@
-[package]
-name = "leaf-reader"
+[workspace]
+members = ["crates/*"]
+default-members = [".", "crates/*"]
+resolver = "3"
+
+[workspace.package]
 version = "0.22.0"
 edition = "2024"
-description = "Read PDFs, markdown files and web articles in the terminal"
 license = "MIT"
+
+[package]
+name = "leaf-reader"
+version.workspace = true
+edition.workspace = true
+description = "Read PDFs, markdown files and web articles in the terminal"
+license.workspace = true
 repository = "https://github.com/DeepanshuMishraa/leaf"
 readme = "README.md"
 keywords = ["pdf", "reader", "terminal", "tui", "articles"]
@@ -13,9 +23,9 @@ default-run = "leaf"
 
 [features]
 default = ["models"]
-models = ["dep:asset-importer", "dep:glam"]
-core = []
-packages = ["core"]
+models = ["leaf-app/models", "dep:leaf-models"]
+core = ["leaf-app/core"]
+packages = ["core", "leaf-app/packages"]
 
 [[bin]]
 name = "leaf"
@@ -134,9 +144,15 @@ path = "extensions/builtin/postgres/main.rs"
 required-features = ["packages"]
 test = false
 
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
-lto = "fat"
-codegen-units = 1
+lto = "thin"
+codegen-units = 16
 strip = "symbols"
 
 [profile.release.package."*"]
@@ -158,88 +174,12 @@ opt-level = 3
 opt-level = 3
 
 [dependencies]
-base64 = "0.22"
-calamine = "0.38"
-crossterm = "0.29"
-dither-ratatui = "0.1.0"
-dom_smoothie = "0.18"
-flate2 = "1.1.11"
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
-htmd = "0.5"
-httparse = "1"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff", "tga", "pnm", "qoi", "hdr", "exr", "dds", "ff"] }
+leaf-app = { path = "crates/leaf-app" }
+leaf-models = { path = "crates/leaf-models", optional = true }
+leaf-pdf = { path = "crates/leaf-pdf" }
+
+[dev-dependencies]
 libc = "0.2"
-memchr = { version = "2.8.3", default-features = false, features = ["std"] }
-mupdf = { version = "0.8", default-features = false, features = ["base14-fonts", "system-fonts", "epub", "svg"] }
-mupdf-sys = { version = "0.8.0", default-features = false, features = ["epub", "svg"] }
-parley = { version = "0.12.0", default-features = false, features = ["system", "complex-scripts"] }
-pulldown-cmark = { version = "0.13", default-features = false }
-ratatui = "0.30"
-rayon = "1.12"
-ratatui-image = { version = "12.0.0-rc.2", default-features = false, features = ["crossterm"] }
-ratex-layout = { version = "0.1.16", default-features = false }
-ratex-parser = { version = "0.1.16", default-features = false }
-ratex-svg = { version = "0.1.16", default-features = false, features = ["embed-fonts"] }
-ratex-types = { version = "0.1.16", default-features = false }
-regex = "1"
-resvg = { version = "0.48", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
-roxmltree = { version = "0.21", default-features = false, features = ["std"] }
-rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
-rusqlite = { version = "0.40", features = ["bundled", "hooks", "limits"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-rustls-native-certs = { version = "0.8", default-features = false }
-serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order", "float_roundtrip"] }
-sha2 = "0.11.1"
 shlex = { version = "2", default-features = false }
-similar = { version = "3.2.1", default-features = false, features = ["std", "text"] }
-skrifa = { version = "0.44", default-features = false, features = ["std"] }
-swash = { version = "0.2.10", default-features = false, features = ["render", "std"] }
-symphonia = { version = "0.6.1", default-features = false, features = ["aac", "adpcm", "aiff", "alac", "ape", "caf", "flac", "id3v1", "id3v2", "isomp4", "mkv", "mp3", "ogg", "pcm", "vorbis", "wav"] }
-thiserror = "2"
-tokio = { version = "1", default-features = false, features = ["io-util", "process", "rt", "time"] }
-tokio-postgres = "0.7"
-tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["ring"] }
-toml = { version = "1.2.1", default-features = false, features = ["std", "parse", "serde"] }
-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
-unicode-ident = "1.0.27"
-unicode-segmentation = "1.13"
-unicode-width = "0.2"
-ureq = "3"
-url = "2"
-zip = { version = "9.7", default-features = false, features = ["deflate"] }
-dom_query = { version = "0.28", default-features = false }
-ring = { version = "0.17", default-features = false, features = ["alloc"] }
-same-file = { version = "1.0.6", default-features = false }
-
-# Load fontconfig at run time instead of linking it, so building on Linux
-# doesn't need its development package (libfontconfig1-dev). mupdf's
-# system-fonts feature pulls it in through font-kit, and parley pulls it in
-# through fontique; enable dlopen mode on both.
-[target.'cfg(not(any(target_family = "windows", target_os = "macos", target_os = "ios", target_arch = "wasm32", target_env = "ohos")))'.dependencies]
-font-kit = { version = "0.14", default-features = false, features = ["source-fontconfig-dlopen"] }
-fontique = { version = "0.12.0", default-features = false, features = ["fontconfig-dlopen"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-asset-importer = { version = "0.9.0", optional = true, default-features = false, features = ["build-assimp", "export", "static-link"] }
-prost = "0.14"
 tempfile = "3"
-tonic = { version = "0.14", default-features = false, features = ["channel", "codegen"] }
-tonic-prost = "0.14"
-
-[target.'cfg(target_os = "linux")'.dependencies]
-asset-importer = { version = "0.9.0", optional = true, default-features = false, features = ["build-assimp", "static-link"] }
-glam = { version = "0.34.3", optional = true, default-features = false, features = ["std"] }
-tempfile = "3"
-
-[target.'cfg(windows)'.dependencies]
-tempfile = "3"
-winapi-util = { version = "0.1.11", default-features = false }
-winsplit = { version = "0.1.0", default-features = false }
-
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-glam = { version = "0.34.3", default-features = false, features = ["std"] }
-
-[build-dependencies]
-flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
-wasm2rs = { version = "0.7.0", default-features = false }

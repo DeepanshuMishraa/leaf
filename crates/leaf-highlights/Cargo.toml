@@ -1,0 +1,9 @@
+[package]
+name = "leaf-highlights"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+unicode-ident = { version = "1.0.27", default-features = false }

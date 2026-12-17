@@ -155,7 +155,7 @@ impl Feature {
     }
 
     pub fn linked(self) -> bool {
-        (linked().is_some() || cfg!(test)) && (self != Models || cfg!(feature = "models"))
+        LINKED.get().is_none_or(Option::is_some) && (self != Models || cfg!(feature = "models"))
     }
 
     pub fn enabled(self) -> bool {
@@ -297,6 +297,78 @@ mod tests {
             std::fs::write(&path, header).unwrap();
             assert_eq!(file(&path), expected);
             assert_eq!(target(path.to_str().unwrap()), expected);
+        }
+    }
+
+    #[test]
+    fn automatic_model_dispatch_leaves_music_and_ambiguous_files_in_reader() {
+        assert_eq!(file(Path::new("scene.GlB")), Models);
+        for name in ["data.raw", "notes.X", "mesh.xml"] {
+            assert_eq!(file(Path::new(name)), Reader, "{name}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reel.ABC");
+        for (header, expected) in [
+            (&b"X:1\nK:D\nDFA"[..], Reader),
+            (b"Ogawa", Models),
+            (b"\x89HDF\r\n\x1a\n", Models),
+        ] {
+            std::fs::write(&path, header).unwrap();
+            assert_eq!(file(&path), expected);
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn only_ogre_mesh_xml_opens_in_models() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scene.mesh.XML");
+        for xml in [
+            "<settings/>",
+            "<!-- <mesh><submeshes> --> <settings/>",
+            "<mesh><settings/></mesh>",
+            "<mesh><settings><submeshes></submeshes></settings></mesh>",
+            "<mesh>",
+        ] {
+            std::fs::write(&path, xml).unwrap();
+            assert_eq!(file(&path), Reader, "{xml}");
+        }
+        for xml in [
+            "<?xml version=\"1.0\"?>\n<mesh>\n  <submeshes><submesh/></submeshes></mesh>",
+            "<mesh><!-- vertices --><sharedgeometry vertexcount=\"3\"></sharedgeometry></mesh>",
+            "<mesh><submeshnames><submeshname name=\"body\" index=\"0\"/></submeshnames><submeshes><submesh/></submeshes></mesh>",
+            "<mesh><skeletonlink name=\"rig\"/><sharedgeometry vertexcount=\"3\"></sharedgeometry></mesh>",
+        ] {
+            std::fs::write(&path, xml).unwrap();
+            assert_eq!(file(&path), Models, "{xml}");
+        }
+        let late = format!(
+            "<mesh><submeshnames>{}</submeshnames><submeshes></submeshes></mesh>",
+            "x".repeat(64 * 1024)
+        );
+        std::fs::write(&path, late).unwrap();
+        assert_eq!(file(&path), Reader);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn model_detection_does_not_wait_for_a_fifo_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["trap.mesh.xml", "trap.abc"] {
+            let path = dir.path().join(name);
+            assert!(
+                std::process::Command::new("mkfifo")
+                    .arg(&path)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || tx.send(file(&path)).unwrap());
+            assert_eq!(
+                rx.recv_timeout(std::time::Duration::from_secs(2)),
+                Ok(Reader)
+            );
         }
     }
 
