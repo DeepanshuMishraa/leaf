@@ -110,23 +110,45 @@ pub fn recognizes(path: &Path) -> bool {
         && (NATIVE.contains(&ext.as_str()) || imported_format(&ext))
 }
 
+fn open_regular(path: &Path) -> Option<std::fs::File> {
+    if !path.is_file() {
+        return None;
+    }
+    let mut options = std::fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path).ok()?;
+    file.metadata().ok()?.is_file().then_some(file)
+}
+
 fn is_ogre_mesh(path: &Path) -> bool {
     use quick_xml::events::Event;
     use std::io::{BufReader, Read};
 
-    let Ok(file) = std::fs::File::open(path) else {
+    let Some(file) = open_regular(path) else {
         return false;
     };
     let mut reader = quick_xml::Reader::from_reader(BufReader::new(file.take(64 * 1024)));
     reader.config_mut().trim_text(true);
     let mut buffer = Vec::new();
+    let mut skipped = Vec::new();
     let mut in_mesh = false;
     loop {
         match reader.read_event_into(&mut buffer) {
             Ok(Event::Decl(_) | Event::Comment(_) | Event::PI(_)) => {}
             Ok(Event::Start(tag)) if !in_mesh && tag.name().as_ref() == "mesh" => in_mesh = true,
+            Ok(Event::Empty(_)) if in_mesh => {}
             Ok(Event::Start(tag)) if in_mesh => {
-                return matches!(tag.name().as_ref(), "sharedgeometry" | "submeshes");
+                if matches!(tag.name().as_ref(), "sharedgeometry" | "submeshes") {
+                    return true;
+                }
+                if reader.read_to_end_into(tag.name(), &mut skipped).is_err() {
+                    return false;
+                }
             }
             _ => return false,
         }
@@ -139,7 +161,7 @@ fn is_alembic(path: &Path) -> bool {
     use std::io::Read;
 
     let mut magic = [0; 5];
-    std::fs::File::open(path).is_ok_and(|mut file| file.read_exact(&mut magic).is_ok())
+    open_regular(path).is_some_and(|mut file| file.read_exact(&mut magic).is_ok())
         && (&magic == b"Ogawa" || magic.starts_with(b"\x89HDF"))
 }
 

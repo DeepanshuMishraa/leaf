@@ -327,6 +327,7 @@ mod tests {
             "<settings/>",
             "<!-- <mesh><submeshes> --> <settings/>",
             "<mesh><settings/></mesh>",
+            "<mesh><settings><submeshes></submeshes></settings></mesh>",
             "<mesh>",
         ] {
             std::fs::write(&path, xml).unwrap();
@@ -335,9 +336,39 @@ mod tests {
         for xml in [
             "<?xml version=\"1.0\"?>\n<mesh>\n  <submeshes><submesh/></submeshes></mesh>",
             "<mesh><!-- vertices --><sharedgeometry vertexcount=\"3\"></sharedgeometry></mesh>",
+            "<mesh><submeshnames><submeshname name=\"body\" index=\"0\"/></submeshnames><submeshes><submesh/></submeshes></mesh>",
+            "<mesh><skeletonlink name=\"rig\"/><sharedgeometry vertexcount=\"3\"></sharedgeometry></mesh>",
         ] {
             std::fs::write(&path, xml).unwrap();
             assert_eq!(file(&path), Models, "{xml}");
+        }
+        let late = format!(
+            "<mesh><submeshnames>{}</submeshnames><submeshes></submeshes></mesh>",
+            "x".repeat(64 * 1024)
+        );
+        std::fs::write(&path, late).unwrap();
+        assert_eq!(file(&path), Reader);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn model_detection_does_not_wait_for_a_fifo_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["trap.mesh.xml", "trap.abc"] {
+            let path = dir.path().join(name);
+            assert!(
+                std::process::Command::new("mkfifo")
+                    .arg(&path)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || tx.send(file(&path)).unwrap());
+            assert_eq!(
+                rx.recv_timeout(std::time::Duration::from_secs(2)),
+                Ok(Reader)
+            );
         }
     }
 

@@ -45,6 +45,16 @@ leaf=$(command -v leaf 2>/dev/null || true)
 -- Runs leaf on the host, installing it with cargo when it isn't there.
 local BOOTSTRAP = HOST_LEAF .. [[
 if [ ! -x "$leaf" ]; then
+  install_source=${LEAF_REX_INSTALL_SOURCE:-registry}
+  case "$install_source" in
+    registry|github-first) ;;
+    none)
+      printf 'Automatic installation is off. Install Leaf on the host and retry.\n'
+      printf 'Press enter to close.'; read -r _; exit 1 ;;
+    *)
+      printf 'Set LEAF_REX_INSTALL_SOURCE to registry, github-first or none on the host and retry.\n'
+      printf 'Press enter to close.'; read -r _; exit 1 ;;
+  esac
   cargo=$(command -v cargo 2>/dev/null || echo "$HOME/.cargo/bin/cargo")
   if [ ! -x "$cargo" ]; then
     printf 'leaf isn'"'"'t on %s, and cargo isn'"'"'t either.\n' "$(uname -n)"
@@ -52,17 +62,20 @@ if [ ! -x "$leaf" ]; then
     printf 'Press enter to close.'; read -r _; exit 1
   fi
   install_leaf() {
-    repo=https://github.com/DeepanshuMishraa/leaf
-    if command -v curl >/dev/null 2>&1 &&
-       release=$(curl -q --proto '=https' -fsSIL --max-time 10 -o /dev/null -w '%{url_effective}' "$repo/releases/latest"); then
-      tag=${release##*/}
-      if [ "$release" = "$repo/releases/tag/$tag" ] && printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
-        printf 'Installing leaf %s on %s with Cargo…\n' "$tag" "$(uname -n)"
-        "$cargo" install leaf-reader --locked --git "$repo" --tag "$tag" && return 0
+    if [ "$install_source" = github-first ]; then
+      repo=https://github.com/DeepanshuMishraa/leaf
+      if command -v curl >/dev/null 2>&1 &&
+         release=$(curl -q --proto '=https' -fsSIL --max-time 10 -o /dev/null -w '%{url_effective}' "$repo/releases/latest"); then
+        tag=${release##*/}
+        if [ "$release" = "$repo/releases/tag/$tag" ] && printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+          printf 'Installing leaf %s on %s with Cargo…\n' "$tag" "$(uname -n)"
+          "$cargo" install leaf-reader --locked --git "$repo" --tag "$tag" && return 0
+        fi
       fi
+      printf 'Could not install the GitHub release. The registry version may be older.\n'
     fi
-    printf 'Could not install the GitHub release. Trying the Cargo registry, which may have an older version.\n'
-    "$cargo" install leaf-reader --locked
+    printf 'Installing leaf on %s from the Cargo registry…\n' "$(uname -n)"
+    "$cargo" install leaf-reader
   }
   if ! install_leaf; then
     printf '\nleaf couldn'"'"'t be built here. The output above says why.\n'
