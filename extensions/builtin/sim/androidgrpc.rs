@@ -110,6 +110,12 @@ impl Service {
         if response.status() != http::StatusCode::OK {
             return Err(format!("gRPC returned HTTP {}", response.status()).into());
         }
+        if response.headers().contains_key("grpc-status") {
+            check_grpc_status(response.headers())?;
+            if response.body().is_end_stream() {
+                return Ok(());
+            }
+        }
 
         let mut body = response.into_body();
         let mut buffer = Vec::new();
@@ -130,8 +136,29 @@ impl Service {
                 }
             }
         }
-        Ok(())
+        if !buffer.is_empty() {
+            return Err(
+                io::Error::new(io::ErrorKind::UnexpectedEof, "truncated gRPC frame").into(),
+            );
+        }
+        let trailers = body.trailers().await?.ok_or("missing gRPC trailers")?;
+        check_grpc_status(&trailers)
     }
+}
+
+fn check_grpc_status(headers: &http::HeaderMap) -> Result<(), Box<dyn std::error::Error>> {
+    let status = headers
+        .get("grpc-status")
+        .ok_or("missing grpc-status")?
+        .to_str()?;
+    if status != "0" {
+        let message = headers
+            .get("grpc-message")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("request failed");
+        return Err(format!("gRPC status {status}: {message}").into());
+    }
+    Ok(())
 }
 
 fn take_grpc_frame(buffer: &mut Vec<u8>) -> io::Result<Option<Vec<u8>>> {
@@ -328,6 +355,78 @@ pub fn frames(avd: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn stream_response(
+        initial: bool,
+        chunks: &[&'static [u8]],
+        status: Option<&'static str>,
+    ) -> Result<(), String> {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                    .await
+                    .unwrap();
+                let port = listener.local_addr().unwrap().port();
+                let chunks = chunks.to_vec();
+                tokio::spawn(async move {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut server = h2::server::handshake(socket).await.unwrap();
+                    let (_request, mut reply) = server.accept().await.unwrap().unwrap();
+                    let mut headers = http::HeaderMap::new();
+                    if let Some(status) = status {
+                        headers.insert("grpc-status", http::HeaderValue::from_static(status));
+                    }
+                    let mut response = http::Response::new(());
+                    if initial {
+                        *response.headers_mut() = headers;
+                        reply.send_response(response, true).unwrap();
+                    } else {
+                        let mut stream = reply.send_response(response, false).unwrap();
+                        for chunk in chunks {
+                            stream.send_data(Bytes::from_static(chunk), false).unwrap();
+                        }
+                        stream.send_trailers(headers).unwrap();
+                    }
+                    let _ = server.accept().await;
+                });
+                Service {
+                    port,
+                    token: "test".into(),
+                }
+                .stream()
+                .await
+                .map_err(|e| e.to_string())
+            })
+    }
+
+    #[test]
+    fn http_success_still_requires_a_successful_grpc_status() {
+        for initial in [true, false] {
+            assert!(
+                stream_response(initial, &[], Some("16"))
+                    .unwrap_err()
+                    .contains("status 16")
+            );
+            stream_response(initial, &[], Some("0")).unwrap();
+        }
+        assert!(stream_response(false, &[], None).is_err());
+    }
+
+    #[test]
+    fn frames_can_span_chunks_but_not_the_end_of_the_stream() {
+        let partial = &[0, 0, 0, 0, 2, 8];
+        stream_response(false, &[partial, &[1]], Some("0")).unwrap();
+        for bytes in [&partial[..3], &partial[..]] {
+            assert!(
+                stream_response(false, &[bytes], Some("0"))
+                    .unwrap_err()
+                    .contains("truncated gRPC frame")
+            );
+        }
+    }
 
     #[test]
     fn discovery_requires_matching_avd_serial_and_token() {

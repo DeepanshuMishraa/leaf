@@ -18,7 +18,7 @@ Read PDFs, Markdown, office files and web articles in the terminal, review diffs
 curl -fsSL https://leaf.dipxsy.app | sh          # macOS or Linux
 brew install deepanshumishraa/tap/leaf           # Homebrew
 irm https://leaf.dipxsy.app/install.ps1 | iex    # Windows, in PowerShell
-cargo install leaf-reader                        # from source
+cargo install leaf-reader --locked --git https://github.com/DeepanshuMishraa/leaf  # from source
 ```
 
 `leaf upgrade` updates in place. See [Install](docs/install.md) for requirements, install profiles and building on Windows.

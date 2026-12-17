@@ -17,6 +17,7 @@
 set -eu
 
 REPO="DeepanshuMishraa/leaf"
+SOURCE_INSTALL="cargo install leaf-reader --locked --git https://github.com/$REPO"
 
 say() { printf '%s\n' "$*"; }
 fail() {
@@ -65,20 +66,20 @@ target() {
       case "$arch" in
         arm64 | aarch64) echo aarch64-apple-darwin ;;
         x86_64) echo x86_64-apple-darwin ;;
-        *) fail "there's no prebuilt leaf for macOS on $arch. Build it from source: cargo install leaf-reader" ;;
+        *) fail "there's no prebuilt leaf for macOS on $arch. Build it from source: $SOURCE_INSTALL" ;;
       esac
       ;;
     Linux)
       if (ldd --version 2>&1 || true) | grep -qi musl; then
-        fail "the prebuilt leaf needs glibc, and this Linux uses musl. Build it from source: cargo install leaf-reader"
+        fail "the prebuilt leaf needs glibc, and this Linux uses musl. Build it from source: $SOURCE_INSTALL"
       fi
       case "$arch" in
         x86_64 | amd64) echo x86_64-unknown-linux-gnu ;;
         aarch64 | arm64) echo aarch64-unknown-linux-gnu ;;
-        *) fail "there's no prebuilt leaf for Linux on $arch. Build it from source: cargo install leaf-reader" ;;
+        *) fail "there's no prebuilt leaf for Linux on $arch. Build it from source: $SOURCE_INSTALL" ;;
       esac
       ;;
-    *) fail "there's no prebuilt leaf for $os. Build it from source: cargo install leaf-reader" ;;
+    *) fail "there's no prebuilt leaf for $os. Build it from source: $SOURCE_INSTALL" ;;
   esac
 }
 
@@ -93,7 +94,7 @@ latest() {
   fi
   case "$url" in
     */releases/tag/v*) echo "${url##*/releases/tag/v}" ;;
-    *) fail "no leaf release is published yet ($url). Build it from source: cargo install leaf-reader" ;;
+    *) fail "no leaf release is published yet ($url). Build it from source: $SOURCE_INSTALL" ;;
   esac
 }
 

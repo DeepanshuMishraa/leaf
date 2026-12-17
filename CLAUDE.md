@@ -6,11 +6,11 @@ This is a Rust project. Don't use Bun, Node or npm for it. The only JavaScript i
 
 ## Where things are
 
-- `src/main.rs` and `src/core.rs` start the portable and modular builds. `src/lib.rs` owns dispatch and top-level usage. `src/native.rs` connects native entry points. A provider uses `crate::executable()` to start the host again.
+- `src/main.rs` and `src/core.rs` start the portable and modular builds. `src/lib.rs` registers the PDF and model backends. `src/app.rs` owns dispatch and top-level usage. `src/native.rs` connects native entry points. A provider uses `crate::executable()` to start the host again.
 - `extensions/builtin/mod.rs`: the registry of first-party features, commands, platforms, providers and file routes. Their views and keys are in `extensions/builtin/<id>/`. Shared modules stay in `src/`.
 - `src/extension.rs`, `src/extension/picker.rs`, `src/extstore.rs`, `src/extmanifest.rs`, `src/extcatalog.rs`, `src/extview.rs`: extension commands, picker, local state, settings schema, signed catalog and text views. Community contributions go in `extensions/community/<id>/`. See `extensions/README.md`. Never run a contributed program as part of listing or validation.
 - `src/config.rs` and `src/keymap.rs`: `config.toml`, and the key tables every view can rebind.
-- `src/*.swift`, `src/browser/`, `src/duo-hinge.m`: the macOS helpers. `build.rs` compiles them (see below), and `src/helper.rs` unpacks them at run time.
+- `src/*.swift`, `src/browser/`, `src/duo-hinge.m`: the macOS helpers. `crates/leaf-assets/build.rs` compiles them (see below), and `src/helper.rs` unpacks them at run time.
 - `extensions/builtin/sim/`: `leaf sim`. `src/simagent.swift` is the helper side of agent driving.
 - `lua/leaf/init.lua`: Rex's command palette actions. `src/plugin.rs` embeds and installs it.
 - `skills/*/SKILL.md`: the skills leaf installs for coding agents. `src/skills.rs` embeds them.
@@ -22,18 +22,18 @@ This is a Rust project. Don't use Bun, Node or npm for it. The only JavaScript i
 ## Checking a change
 
 ```sh
-cargo fmt
-cargo clippy --all-targets   # add no new warnings; a few old ones exist
-cargo test
+cargo fmt --all
+cargo clippy --workspace --all-targets   # add no new warnings; a few old ones exist
+cargo test --locked --workspace
 ```
 
-CI builds the portable binary, checks the modular commands and tests the extension modules on pull requests. The full `cargo test --locked` runs at release time. Run it yourself. For extension changes also run `cargo check --locked --no-default-features --features packages --bins` and `luac -p lua/leaf/init.lua`.
+CI builds the portable binary, checks the modular commands and tests the extension modules on pull requests. The full `cargo test --locked --workspace` runs at release time. Run it yourself. For extension changes also run `cargo check --locked --no-default-features --features packages --bins` and `luac -p lua/leaf/init.lua`.
 
 For Models changes on Linux or macOS, also run `cargo check --locked --no-default-features --features packages,models --bin leaf-models`. The minimal build skips this provider.
 
 Swift and Objective-C:
 
-- `build.rs` compiles the helpers with `xcrun swiftc`. Locally, a failed compile is only a cargo warning ("…failed to compile; it will be unavailable in this build"), and leaf then ships without that pane. In CI it fails the build. After editing a `.swift` file, look for that warning, or typecheck directly:
+- `crates/leaf-assets/build.rs` compiles the helpers with `xcrun swiftc`. Locally, a failed compile is only a cargo warning ("…failed to compile; it will be unavailable in this build"), and leaf then ships without that pane. In CI it fails the build. After editing a `.swift` file, look for that warning, or typecheck directly:
 
   ```sh
   xcrun swiftc -swift-version 5 -target arm64-apple-macos13.0 -parse-as-library -typecheck src/pane.swift src/rex-layout.swift src/scrcpy.swift src/simulator.swift src/simagent.swift src/pane-output.swift src/sim-surface.swift
@@ -69,7 +69,7 @@ Match the surrounding text before adding to it.
 ## When you add…
 
 - **A subcommand:**
-  1. Add it to its feature in `extensions/builtin/mod.rs`, its dispatch and the usage text in `src/lib.rs` or its module's `USAGE`. Reserve the name in `.github/extension-catalog.py`.
+  1. Add it to its feature in `extensions/builtin/mod.rs`, its dispatch and the usage text in `src/app.rs` or its module's `USAGE`. Reserve the name in `.github/extension-catalog.py`.
   2. Add it to all four completion files.
   3. Add it to its page in `docs/`, and to the README's command list if it's a main command.
   4. If agents use it, add it to the matching skill.

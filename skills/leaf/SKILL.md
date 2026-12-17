@@ -155,7 +155,7 @@ This is text to speech in the reader. leaf has no speech-to-text input. `a` star
 - While a document or diff is open: **Ask Agent About Selection** (`⇧⌘A`)
 - While a document is open: **Read Aloud / Pause**, **Stop Reading Aloud**, **Read Faster**, **Read Slower**, **Next Sentence**, **Previous Sentence**, **Change Voice…**
 
-Documents open in the pane the palette was called from. If that pane is busy (an editor or an agent), leaf opens beside it instead. In remote Rex sessions, documents and diffs open on the host, which builds leaf with `cargo install leaf-reader` on first use if needed. The simulator needs a Mac host.
+Documents open in the pane the palette was called from. If that pane is busy (an editor or an agent), leaf opens beside it instead. In remote Rex sessions, documents and diffs open on the host, which builds leaf with `cargo install leaf-reader --locked --git https://github.com/DeepanshuMishraa/leaf` on first use if needed. The simulator needs a Mac host.
 
 ## Keys, so you can tell the person what to press
 

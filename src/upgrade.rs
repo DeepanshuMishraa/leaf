@@ -85,7 +85,7 @@ impl fmt::Display for Version {
 #[derive(Debug, thiserror::Error)]
 pub enum UpgradeFailed {
     #[error(
-        "Prebuilt leaf binaries cover macOS and Linux (glibc) on x86_64 and arm64, not this machine. Build it from source instead: cargo install leaf-reader"
+        "Prebuilt leaf binaries cover macOS and Linux (glibc) on x86_64 and arm64, not this machine. Build it from source instead: cargo install leaf-reader --locked --git https://github.com/DeepanshuMishraa/leaf"
     )]
     UnsupportedPlatform,
     #[error(

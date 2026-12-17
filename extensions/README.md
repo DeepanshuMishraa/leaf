@@ -156,7 +156,7 @@ Use a temporary shell for the demo. `provision` is an installer step. It accepts
 
 For Standard, build `leaf-models` separately on macOS and Linux with `--features packages --bin leaf-models` **before** the `--no-default-features --features packages --bins` pass. This keeps Assimp and the model helper out of the other programs. The [release workflow](../.github/workflows/release.yml) stages the linked `leaf` first. [Packaging](../.github/package.py) builds the portable, Standard, Reader and core archives, individual provider downloads and their checksums. Built-ins use the host's exact release and target. The host checks SHA-256 when installing them. On Unix it reuses that check for an unchanged private file with the same device, inode, length and high-resolution change and modification times. Other files are hashed on launch. Community executables are hashed on every launch.
 
-Run `cargo test --locked`, `cargo check --locked --no-default-features --features packages --bins`, `luac -p lua/leaf/init.lua` and `python3 -I .github/extension-catalog.py`.
+Run `cargo test --locked --workspace`, `cargo check --locked --no-default-features --features packages --bins`, `luac -p lua/leaf/init.lua` and `python3 -I .github/extension-catalog.py`.
 
 ## Catalog setup for maintainers
 

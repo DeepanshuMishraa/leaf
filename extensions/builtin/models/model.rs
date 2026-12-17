@@ -4,121 +4,18 @@
 
 use std::path::Path;
 
-const NATIVE: &[&str] = &[
-    "abc", "dae", "obj", "ply", "scn", "stl", "usd", "usda", "usdc", "usdz",
-];
-
-/// Assimp 6.0.6's import list, so leaf can identify models without linking Assimp.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-const IMPORTED: &[&str] = &[
-    "3d",
-    "3ds",
-    "3mf",
-    "ac",
-    "ac3d",
-    "acc",
-    "amf",
-    "ase",
-    "ask",
-    "assbin",
-    "b3d",
-    "blend",
-    "bsp",
-    "bvh",
-    "cob",
-    "csm",
-    "dae",
-    "dxf",
-    "enff",
-    "fbx",
-    "glb",
-    "gltf",
-    "hmp",
-    "ifc",
-    "ifczip",
-    "iqm",
-    "irr",
-    "irrmesh",
-    "lwo",
-    "lws",
-    "lxo",
-    "md2",
-    "md3",
-    "md5anim",
-    "md5camera",
-    "md5mesh",
-    "mdc",
-    "mdl",
-    "mesh",
-    "mesh.xml",
-    "mot",
-    "ms3d",
-    "ndo",
-    "nff",
-    "obj",
-    "off",
-    "ogex",
-    "pk3",
-    "ply",
-    "pmx",
-    "prj",
-    "q3o",
-    "q3s",
-    "raw",
-    "scn",
-    "sib",
-    "smd",
-    "step",
-    "stl",
-    "stp",
-    "ter",
-    "uc",
-    "vrm",
-    "vta",
-    "x",
-    "x3d",
-    "x3db",
-    "xgl",
-    "xml",
-    "zae",
-    "zgl",
-];
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-const IMPORTED: &[&str] = &[
-    "3ds", "3mf", "blend", "fbx", "glb", "gltf", "ifc", "off", "wrl", "x3d",
-];
-
-pub fn recognizes(path: &Path) -> bool {
-    let Some(extension) = extension(path) else {
-        return false;
-    };
-    // `.abc` also names ABC music notation, which is text. Only binary
-    // Alembic archives open as models.
-    if extension == "abc" {
-        return is_alembic(path);
-    }
-    // These extensions can also name everyday text or data files.
-    !matches!(extension.as_str(), "xml" | "raw" | "txt" | "json" | "x")
-        && (NATIVE.contains(&extension.as_str()) || imported_format(&extension))
-}
-
-// Alembic archives are Ogawa files or, in old exports, HDF5 files.
-fn is_alembic(path: &Path) -> bool {
-    use std::io::Read;
-
-    let mut magic = [0; 5];
-    std::fs::File::open(path).is_ok_and(|mut file| file.read_exact(&mut magic).is_ok())
-        && (&magic == b"Ogawa" || magic.starts_with(b"\x89HDF"))
-}
-
-fn extension(path: &Path) -> Option<String> {
-    path.extension()?.to_str().map(str::to_ascii_lowercase)
-}
-
-fn imported_format(extension: &str) -> bool {
-    IMPORTED.binary_search(&extension).is_ok()
-}
+#[path = "formats.rs"]
+mod formats;
+#[cfg(all(
+    test,
+    feature = "models",
+    any(target_os = "macos", target_os = "linux")
+))]
+use formats::IMPORTED;
+#[cfg(test)]
+use formats::recognizes;
+#[cfg(all(feature = "models", any(target_os = "macos", target_os = "linux")))]
+use formats::{NATIVE, extension, imported_format};
 
 #[cfg(feature = "models")]
 #[derive(Debug, thiserror::Error)]

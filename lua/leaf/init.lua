@@ -48,11 +48,11 @@ if [ ! -x "$leaf" ]; then
   cargo=$(command -v cargo 2>/dev/null || echo "$HOME/.cargo/bin/cargo")
   if [ ! -x "$cargo" ]; then
     printf 'leaf isn'"'"'t on %s, and cargo isn'"'"'t either.\n' "$(uname -n)"
-    printf 'Install Rust from https://rustup.rs, then: cargo install leaf-reader\n'
+    printf 'Install Rust from https://rustup.rs, then: cargo install leaf-reader --locked --git https://github.com/DeepanshuMishraa/leaf\n'
     printf 'Press enter to close.'; read -r _; exit 1
   fi
-  printf 'leaf isn'"'"'t on %s yet. Installing it with cargo install leaf-reader…\n' "$(uname -n)"
-  if ! "$cargo" install leaf-reader; then
+  printf 'leaf isn'"'"'t on %s yet. Installing it with cargo install leaf-reader --locked --git https://github.com/DeepanshuMishraa/leaf…\n' "$(uname -n)"
+  if ! "$cargo" install leaf-reader --locked --git https://github.com/DeepanshuMishraa/leaf; then
     printf '\nleaf couldn'"'"'t be built here. The output above says why.\n'
     printf 'Press enter to close.'; read -r _; exit 1
   fi
@@ -185,7 +185,7 @@ function M.setup(opts)
     local _, err = rex.exec.start(argv("rex", "place", ctx.block_id, label, "--", ...),
       { env = merged, detach = true })
     if err ~= nil then
-      error("leaf: couldn't start leaf (" .. tostring(err) .. "). Install it with `cargo install leaf-reader`.", 0)
+      error("leaf: couldn't start leaf (" .. tostring(err) .. "). Install it with `cargo install leaf-reader --locked --git https://github.com/DeepanshuMishraa/leaf`.", 0)
     end
   end
 

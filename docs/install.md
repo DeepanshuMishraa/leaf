@@ -23,8 +23,10 @@ Installs a prebuilt `leaf.exe` to `%LOCALAPPDATA%\Programs\leaf` and adds that f
 From source (Linux also needs `build-essential cmake pkg-config libclang-dev libasound2-dev libfontconfig1 zlib1g-dev`. On macOS, install CMake and the Xcode Command Line Tools. The iPhone Duo's hinge also needs Xcode's iOS Simulator SDK):
 
 ```sh
-cargo install leaf-reader
+cargo install leaf-reader --locked --git https://github.com/DeepanshuMishraa/leaf
 ```
+
+This builds `main` with the workspace crates and the versions in `Cargo.lock`. To build a release instead, add its tag, for example `--tag v0.22.0`. From a local checkout, run `cargo install --locked --path .`.
 
 On Windows, build from source in a Visual Studio developer prompt with the C++ workload. mupdf also needs LLVM: set `LIBCLANG_PATH` to its `bin` folder and `CC` to its `clang-cl.exe`, since its C uses initializers MSVC 14.3x rejects. mupdf 0.8.0 doesn't compile with MSVC yet (messense/mupdf-rs#284); until a release fixes it, patch in a copy that defines `max_align_t` as `f64`, as `.github/windows-setup.sh` does for the release build. `leaf sim` runs on macOS only and the 3D model viewer on macOS and Linux. `leaf browser` opens Terminal Browser when `terminal-browser` is on `PATH`, but `leaf browser setup` can't run its installer there, and the WebKit browser is macOS only. leaf keeps its data under `%USERPROFILE%\.config\leaf` and `%USERPROFILE%\.local\share\leaf`.
 

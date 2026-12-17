@@ -225,7 +225,8 @@ mod sheetkeys;
 #[path = "../extensions/builtin/sheets/sheetview.rs"]
 mod sheetview;
 // Only macOS runs `leaf sim`; elsewhere these are compiled but unused.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[path = "../extensions/builtin/sim/androidgrpc.rs"]
 mod androidgrpc;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

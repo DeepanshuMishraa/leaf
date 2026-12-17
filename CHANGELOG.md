@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A clean `cargo build` compiles the app alongside the PDF and 3D libraries. To install from source, run `cargo install leaf-reader --locked --git https://github.com/DeepanshuMishraa/leaf`. Rex uses the same command on a remote host without Leaf (#191).
 - `leaf config translate` prints a `[translate]` table to copy. In the reader, `w` and the `?` help screen name it when translation isn't set up, and `leaf config check` warns when the `key_env` variable holds nothing (#194).
 
 ## 0.22.0

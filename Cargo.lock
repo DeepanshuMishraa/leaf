@@ -2078,7 +2078,6 @@ dependencies = [
  "tokio-postgres-rustls",
  "toml",
  "tungstenite",
- "unicode-ident",
  "unicode-segmentation",
  "unicode-width",
  "ureq",
@@ -2098,6 +2097,9 @@ dependencies = [
 [[package]]
 name = "leaf-highlights"
 version = "0.22.0"
+dependencies = [
+ "unicode-ident",
+]
 
 [[package]]
 name = "leaf-models"

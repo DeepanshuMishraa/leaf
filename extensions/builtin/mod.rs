@@ -301,6 +301,27 @@ mod tests {
     }
 
     #[test]
+    fn automatic_model_dispatch_leaves_music_and_ambiguous_files_in_reader() {
+        assert_eq!(file(Path::new("scene.GlB")), Models);
+        for name in ["data.raw", "notes.X", "mesh.xml"] {
+            assert_eq!(file(Path::new(name)), Reader, "{name}");
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        assert_eq!(file(Path::new("scene.mesh.XML")), Models);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reel.ABC");
+        for (header, expected) in [
+            (&b"X:1\nK:D\nDFA"[..], Reader),
+            (b"Ogawa", Models),
+            (b"\x89HDF\r\n\x1a\n", Models),
+        ] {
+            std::fs::write(&path, header).unwrap();
+            assert_eq!(file(&path), expected);
+        }
+    }
+
+    #[test]
     fn the_most_specific_handler_wins_without_running_a_plugin() {
         for (name, feature) in [
             ("clock", Reader),
