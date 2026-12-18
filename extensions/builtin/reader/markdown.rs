@@ -306,10 +306,9 @@ impl Source for MarkdownSource {
             };
             return Some(image.into_rgba8());
         }
-        // An SVG is drawn at its own size or the width shown, whichever is
-        // smaller, so it stays sharp rather than being shrunk from a raster.
+        // The SVG's intrinsic size sets the layout, not the display resolution.
         let tree = crate::prmedia::svg(&bytes)?;
-        crate::prmedia::draw_svg(&tree, width.min(tree.size().width().ceil() as u32))
+        crate::prmedia::draw_svg(&tree, width)
     }
 
     fn is_themed_image(&self, id: &str) -> bool {
@@ -417,6 +416,20 @@ mod tests {
             let (text, _) = diagrams(&text, |_| panic!("no diagram"));
             assert!(matches!(text, Cow::Borrowed(_)));
         }
+    }
+
+    #[test]
+    fn markdown_svg_resolves_detail_smaller_than_an_intrinsic_pixel() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="4">
+            <rect width="0.5" height="4" fill="red"/>
+        </svg>"#;
+        let data = base64::engine::general_purpose::STANDARD.encode(svg);
+        let md = format!("![line](data:image/svg+xml;base64,{data})");
+        let doc = from_converted(String::new(), &md, Path::new("line.md"));
+        let pixels = doc.source.decode("0", 16).unwrap();
+        assert_eq!(pixels.dimensions(), (16, 8));
+        assert_eq!(pixels.get_pixel(0, 0).0, [255, 0, 0, 255]);
+        assert_eq!(pixels.get_pixel(1, 0).0[3], 0);
     }
 
     #[test]
