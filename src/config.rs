@@ -405,9 +405,50 @@ pub struct ReaderConfig {
     pub max_image_rows: u16,
     pub colorful_markdown: bool,
     pub hide_link_urls: bool,
+    /// What `leaf <file>` opens a PDF in.
+    pub pdf: Viewer,
+    /// What `leaf <file>` opens an HTML file in.
+    pub html: Viewer,
+}
+
+/// Where a PDF or HTML file opens: the reader, which reflows it to fit the
+/// terminal, or `leaf browser`, which keeps the page layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Viewer {
+    #[default]
+    Reader,
+    Browser,
+}
+
+/// The files `[reader] pdf` and `[reader] html` send to a viewer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Pdf,
+    Html,
+}
+
+impl Page {
+    /// The kind of page `path` is, by its extension in any case.
+    pub fn of(path: &Path) -> Option<Page> {
+        let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+        match extension.as_str() {
+            "pdf" => Some(Page::Pdf),
+            "html" | "htm" | "xhtml" | "xht" => Some(Page::Html),
+            _ => None,
+        }
+    }
 }
 
 impl ReaderConfig {
+    /// The viewer `[reader] pdf` or `[reader] html` picks for `page`.
+    pub fn viewer(&self, page: Page) -> Viewer {
+        match page {
+            Page::Pdf => self.pdf,
+            Page::Html => self.html,
+        }
+    }
+
     fn check(&self) -> Result<(), String> {
         if self.max_width == 0 {
             return Err("reader.max_width must be an integer from 1 through 65535".into());
@@ -426,6 +467,8 @@ impl Default for ReaderConfig {
             max_image_rows: DEFAULT_MAX_IMAGE_ROWS,
             colorful_markdown: false,
             hide_link_urls: false,
+            pdf: Viewer::Reader,
+            html: Viewer::Reader,
         }
     }
 }
@@ -775,7 +818,10 @@ impl KeysConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, check_simulator_enabled, settings_for, with_simulator_enabled};
+    use super::{
+        Config, Page, Viewer, check_simulator_enabled, parse, settings_for, with_simulator_enabled,
+    };
+    use std::path::Path;
 
     #[test]
     fn extension_settings_use_the_original_types_and_do_not_replace_legacy_values() {
@@ -1289,5 +1335,43 @@ mod tests {
         let config: Config = toml::from_str("[reader]\nmax_image_rows = 0").unwrap();
         let error = config.reader.check().unwrap_err();
         assert!(error.contains("reader.max_image_rows"), "{error}");
+    }
+
+    #[test]
+    fn pdf_and_html_open_in_the_reader_unless_set_to_the_browser() {
+        let default: Config = toml::from_str("").unwrap();
+        assert_eq!(default.reader.viewer(Page::Pdf), Viewer::Reader);
+        assert_eq!(default.reader.viewer(Page::Html), Viewer::Reader);
+        let config: Config = toml::from_str("[reader]\npdf = \"browser\"").unwrap();
+        assert_eq!(config.reader.viewer(Page::Pdf), Viewer::Browser);
+        assert_eq!(config.reader.viewer(Page::Html), Viewer::Reader);
+        let config = parse("[extensions.reader]\nhtml = \"browser\"", |id| {
+            id == "reader"
+        })
+        .unwrap();
+        assert_eq!(config.reader.viewer(Page::Html), Viewer::Browser);
+    }
+
+    #[test]
+    fn a_viewer_other_than_reader_or_browser_is_reported() {
+        let why = parse("[reader]\npdf = \"chrome\"", |_| false).unwrap_err();
+        assert!(why.contains("reader") && why.contains("browser"), "{why}");
+    }
+
+    #[test]
+    fn pages_are_told_apart_by_extension_in_any_case() {
+        for (name, page) in [
+            ("a.pdf", Some(Page::Pdf)),
+            ("A.PDF", Some(Page::Pdf)),
+            ("a.html", Some(Page::Html)),
+            ("a.HTM", Some(Page::Html)),
+            ("a.xhtml", Some(Page::Html)),
+            ("a.xht", Some(Page::Html)),
+            ("a.md", None),
+            ("pdf", None),
+            ("a.pdf.txt", None),
+        ] {
+            assert_eq!(Page::of(Path::new(name)), page, "{name}");
+        }
     }
 }

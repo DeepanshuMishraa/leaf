@@ -141,13 +141,19 @@ fn report(owner: u32, args: &[String]) {
     }
 }
 
-/// The arguments with the file in `leaf <file>` and `leaf open|git|board
-/// <file>` spelled from the root, the shapes the trust rules cover. Other
-/// arguments, such as a docs query, stay as typed.
+/// The arguments with the file in `leaf <file>`, `leaf open|git|board
+/// <file>` and `leaf [open] --browser|--reader <file>` spelled from the
+/// root, the shapes the trust rules cover. Other arguments, such as a docs
+/// query, stay as typed.
 fn rooted(args: &[String], cwd: Option<&Path>) -> Vec<String> {
+    let viewer = |arg: &String| matches!(arg.as_str(), "--browser" | "--reader");
     let file = match args {
         [_] => Some(0),
         [command, _] if matches!(command.as_str(), "open" | "git" | "board") => Some(1),
+        [flag, _] if viewer(flag) => Some(1),
+        [_, flag] if viewer(flag) => Some(0),
+        [command, flag, _] if command == "open" && viewer(flag) => Some(2),
+        [command, _, flag] if command == "open" && viewer(flag) => Some(1),
         _ => None,
     };
     args.iter()
@@ -441,6 +447,30 @@ mod tests {
             assert_eq!(rooted(&words(line), Some(&root)), words(line), "{line}");
         }
         assert_eq!(rooted(&words("./README.md"), None), words("./README.md"));
+    }
+
+    #[test]
+    fn the_file_beside_a_browser_or_reader_flag_is_reported_from_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::write(root.join("report.pdf"), "%PDF-1.7").unwrap();
+        let report = root.join("report.pdf").to_str().unwrap().to_owned();
+        for (line, expected) in [
+            ("--browser ./report.pdf", vec!["--browser", &report]),
+            ("./report.pdf --reader", vec![&report, "--reader"]),
+            (
+                "open --reader ./report.pdf",
+                vec!["open", "--reader", &report],
+            ),
+            (
+                "open ./report.pdf --browser",
+                vec!["open", &report, "--browser"],
+            ),
+        ] {
+            assert_eq!(rooted(&words(line), Some(&root)), expected, "{line}");
+        }
+        let typed = words("open --browser --type html ./report.pdf");
+        assert_eq!(rooted(&typed, Some(&root)), typed);
     }
 
     #[test]
