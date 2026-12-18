@@ -101,6 +101,12 @@ pub(crate) fn refine(args: &[String], resumes: bool) {
     }
 }
 
+/// Whether the terminal holds a live report for this command. A program
+/// that replaced leaf's process would leave it behind when it quits.
+pub(crate) fn live() -> bool {
+    LIVE.load(Ordering::SeqCst) != 0
+}
+
 /// Gives a built-in extension that runs in leaf's place the token and the
 /// live report's owner, so it can refine and clear that report.
 pub(crate) fn pass_to(command: &mut Command) {

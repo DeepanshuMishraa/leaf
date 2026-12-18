@@ -1192,7 +1192,9 @@ fn browser_page(
 
 /// `path` as a `file://` address spelled from the root. `.` and `..` are
 /// dropped by name rather than by following symlinks, so a page's relative
-/// links resolve from where it was named, as in the reader.
+/// links resolve from where it was named, as in the reader. When a symlinked
+/// folder before `..` makes that name another file, the address follows the
+/// symlinks instead, so the browser opens the file that was checked.
 fn file_address(path: &std::path::Path) -> Result<String, String> {
     let given = std::path::absolute(path)
         .map_err(|e| format!("couldn't find where {} is ({e}).", path.display()))?;
@@ -1205,6 +1207,11 @@ fn file_address(path: &std::path::Path) -> Result<String, String> {
             }
             part => spelled.push(part),
         }
+    }
+    if !same_file::is_same_file(&spelled, &given).unwrap_or(false)
+        && let Ok(resolved) = std::fs::canonicalize(&given)
+    {
+        spelled = resolved;
     }
     url::Url::from_file_path(&spelled)
         .map(String::from)
@@ -1570,12 +1577,34 @@ mod tests {
     fn file_addresses_drop_dot_and_dot_dot_by_name() {
         let address =
             file_address(std::path::Path::new("/srv/site/./pages/../index.html")).unwrap();
+        // Windows puts the current drive before a path that starts at `/`.
+        #[cfg(unix)]
         assert_eq!(address, "file:///srv/site/index.html");
+        #[cfg(not(unix))]
+        let _ = address;
         let relative = file_address(std::path::Path::new("report.pdf")).unwrap();
         let expected = std::env::current_dir().unwrap().join("report.pdf");
         assert_eq!(
             relative,
             url::Url::from_file_path(expected).unwrap().to_string()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_folder_before_dot_dot_still_opens_the_file_that_was_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let child = root.join("other/child");
+        std::fs::create_dir_all(&child).unwrap();
+        std::fs::create_dir_all(root.join("site")).unwrap();
+        std::fs::write(root.join("other/report.pdf"), "real").unwrap();
+        std::fs::write(root.join("site/report.pdf"), "decoy").unwrap();
+        std::os::unix::fs::symlink(&child, root.join("site/link")).unwrap();
+        let address = file_address(&root.join("site/link/../report.pdf")).unwrap();
+        let real = url::Url::from_file_path(root.join("other/report.pdf")).unwrap();
+        assert_eq!(address, real.to_string());
+        let named = file_address(&root.join("other/child/../report.pdf")).unwrap();
+        assert_eq!(named, real.to_string());
     }
 }
