@@ -55,6 +55,8 @@ Register-ArgumentCompleter -Native -CommandName leaf -ScriptBlock {
 
     $flags = @{
         'open'       = [ordered]@{
+            '--browser'      = 'Open the file in leaf browser'
+            '--reader'       = 'Open the file in the reader'
             '--database-url' = 'Open the PostgreSQL URL in DATABASE_URL'
             '--model'        = 'Open a local file as a 3D model on macOS or Linux'
             '--type'         = 'Read the file in this format, whatever its name'

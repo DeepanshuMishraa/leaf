@@ -38,6 +38,7 @@ leaf design hero.leaf        # a canvas for your agent's HTML designs (macOS)
 leaf plan plan.md            # review your agent's plan
 leaf rex install             # add leaf to Rex's command palette
 leaf browser                 # a browser in a pane
+leaf open --browser doc.pdf  # a PDF or HTML file with its page layout, in the browser
 leaf sim open                # an iOS or Android simulator in a pane (macOS)
 ```
 

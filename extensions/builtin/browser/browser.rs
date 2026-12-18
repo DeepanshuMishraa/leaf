@@ -437,6 +437,18 @@ fn run_in_place(command: &mut Command) -> std::io::Error {
     }
 }
 
+/// Runs `command` in leaf's place. While the terminal holds a Program Resume
+/// report for this view, leaf waits instead, so quitting the browser clears
+/// the report and a closed pane stays closed.
+fn hand_over(command: &mut Command) -> Result<ExitCode, std::io::Error> {
+    if crate::resume::live() {
+        return command
+            .status()
+            .map(|status| ExitCode::from(status.code().unwrap_or(1) as u8));
+    }
+    Err(run_in_place(command))
+}
+
 pub fn run(args: &[String]) -> ExitCode {
     if args == ["setup"] || args == ["install"] {
         return ExitCode::from(u8::from(!crate::browser_setup::offer(true)));
@@ -476,10 +488,16 @@ pub fn run(args: &[String]) -> ExitCode {
                     Err(error) => error,
                 }
             }
-            Ok(None) => run_in_place(&mut command),
+            Ok(None) => match hand_over(&mut command) {
+                Ok(code) => return code,
+                Err(error) => error,
+            },
             Err(error) => {
                 eprintln!("leaf: couldn't start the browser question panel ({error}).");
-                run_in_place(&mut command)
+                match hand_over(&mut command) {
+                    Ok(code) => return code,
+                    Err(error) => error,
+                }
             }
         };
         if error.kind() != ErrorKind::NotFound {

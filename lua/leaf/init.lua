@@ -116,6 +116,13 @@ local function trust_resume()
   for i, path in ipairs(file) do
     rules["leaf-file-" .. i] = { { "leaf", path } }
     rules["leaf-open-" .. i] = { { "leaf", "open", path } }
+    -- `leaf open --browser report.pdf` and the like pick a viewer for one file.
+    rules["leaf-viewer-" .. i] = {
+      { "leaf", "--browser", path },
+      { "leaf", "--reader", path },
+      { "leaf", "open", "--browser", path },
+      { "leaf", "open", "--reader", path },
+    }
     rules["leaf-git-" .. i] = { { "leaf", "git", path } }
     rules["leaf-board-" .. i] = { { "leaf", "board", path } }
   end

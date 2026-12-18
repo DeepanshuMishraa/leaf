@@ -41,6 +41,8 @@ max_width = 100            # reading column, default 76
 max_image_rows = 60        # tallest an inline figure or equation gets, in rows, default 28
 colorful_markdown = true   # heading and link colors from the terminal palette, default false
 hide_link_urls = true      # no URL after a link's label, default false
+pdf = "browser"            # "reader" (default) or "browser": where `leaf <file>` opens a local PDF
+html = "browser"           # the same for local .html, .htm, .xhtml and .xht files
 
 [translate]               # `w` translates the page; off until this table is set. Either engine sends the page's text out
 to = "zh-TW"              # the language, as a code or in words; a command takes it as {to}

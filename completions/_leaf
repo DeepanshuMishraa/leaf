@@ -92,6 +92,8 @@ _leaf() {
       (( CURRENT == 2 )) && compadd extensions
       # Any text file opens too, so every file is offered.
       _arguments \
+        '(--reader)--browser[open the file in leaf browser]' \
+        '(--browser)--reader[open the file in the reader]' \
         '--database-url[open the PostgreSQL URL in DATABASE_URL]' \
         '--model[open a local file as a 3D model on macOS or Linux]' \
         '--type=[read the file in this format, whatever its name]:format:(md rst html txt)' \

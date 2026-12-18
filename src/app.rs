@@ -316,6 +316,10 @@ fn usage() -> String {
             "[open] --type <md | rst | html | txt | language> <file>   read a file in a format its name doesn't show",
         ),
         (
+            Some(Browser),
+            "[open] --browser | --reader <file>   open a file in leaf browser or the reader, whatever [reader] pdf and html say",
+        ),
+        (
             Some(Models),
             "open --model <file>   open a local file as a 3D model on macOS or Linux",
         ),
@@ -756,6 +760,7 @@ pub fn launch(linked: Option<Dispatcher>) -> ExitCode {
             [flag, path, recent] if flag == "--list" && recent == "--recent" => {
                 list_documents(path, true)
             }
+            _ if rest.iter().any(|arg| is_viewer_flag(arg)) => viewer_open_command(rest),
             _ if rest.iter().any(|arg| is_type_flag(arg)) => typed_open_command(rest),
             [target] => open(target),
             _ => {
@@ -812,6 +817,7 @@ pub fn launch(linked: Option<Dispatcher>) -> ExitCode {
             println!("{}", usage());
             ExitCode::SUCCESS
         }
+        _ if args.iter().any(|arg| is_viewer_flag(arg)) => viewer_open_command(&args),
         _ if args.iter().any(|arg| is_type_flag(arg)) => typed_open_command(&args),
         target
             if rest.is_empty()
@@ -882,6 +888,11 @@ fn dispatch_with(
         return ExitCode::FAILURE;
     }
     resume::refine(args, feature.resumes(args));
+    run(feature, args, linked)
+}
+
+/// Runs `feature` linked into this leaf, or as its installed extension.
+fn run(feature: Feature, args: &[String], linked: Option<Dispatcher>) -> ExitCode {
     match linked {
         Some(run) if feature.linked() => run(feature, args),
         _ => match extstore::launch(feature, args) {
@@ -1043,10 +1054,173 @@ fn typed_open_command(args: &[String]) -> ExitCode {
     dispatch(Reader, &open)
 }
 
-fn open(first: &str) -> ExitCode {
-    let feature = builtin::target(first);
-    dispatch(feature, &["open".to_string(), first.to_owned()])
+fn is_viewer_flag(arg: &str) -> bool {
+    arg == "--browser" || arg == "--reader"
 }
+
+/// `leaf [open] --browser|--reader FILE`: opens one file in the viewer
+/// named, whatever `[reader] pdf` and `[reader] html` say.
+fn viewer_open_command(args: &[String]) -> ExitCode {
+    match viewer_open_args(args) {
+        Ok((target, viewer)) => open_in(&target, Some(viewer)),
+        Err(why) => {
+            eprintln!("leaf: {why}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// The file and the viewer in `--browser FILE`, `FILE --reader` and the
+/// like, as they follow `leaf` or `leaf open`.
+fn viewer_open_args(args: &[String]) -> Result<(String, config::Viewer), String> {
+    if args.iter().any(|arg| is_type_flag(arg)) {
+        return Err("`--type` reads a file in the reader, so it doesn't go with `--browser` or `--reader`. Drop one of them, as in `leaf open --browser report.html`.".into());
+    }
+    let (flags, rest): (Vec<&String>, Vec<&String>) =
+        args.iter().partition(|arg| is_viewer_flag(arg));
+    let viewer = match flags.as_slice() {
+        [flag] if flag.as_str() == "--browser" => config::Viewer::Browser,
+        [_] => config::Viewer::Reader,
+        _ => {
+            return Err(
+                "name one viewer, `--browser` or `--reader`, as in `leaf open --browser report.pdf`."
+                    .into(),
+            );
+        }
+    };
+    match rest.as_slice() {
+        [target] if !target.starts_with('-') => Ok(((*target).clone(), viewer)),
+        _ => Err("name one file, as in `leaf open --browser report.pdf`.".into()),
+    }
+}
+
+fn open(first: &str) -> ExitCode {
+    open_in(first, None)
+}
+
+/// Opens `target` in `chosen`, or where `[reader] pdf` and `[reader] html`
+/// send it when no viewer is named. The terminal is told the `leaf open`
+/// command, with the flag when one was given, so after a restart the same
+/// setting or flag picks the viewer again.
+fn open_in(target: &str, chosen: Option<config::Viewer>) -> ExitCode {
+    let settings = || config::load_for(Reader).ok().map(|config| config.reader);
+    let page = match browser_page(target, chosen, settings) {
+        Ok(page) => page,
+        Err(why) => {
+            eprintln!("leaf: {why}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let opened = ["open".to_owned(), target.to_owned()];
+    let reported: Vec<String> = match chosen {
+        None => opened.to_vec(),
+        Some(viewer) => vec![
+            "open".to_owned(),
+            viewer_flag(viewer).to_owned(),
+            target.to_owned(),
+        ],
+    };
+    let Some(page) = page else {
+        return dispatch_as(builtin::target(target), &opened, &reported);
+    };
+    if let Err(why) = Browser.require() {
+        eprintln!(
+            "leaf: {why} To read {target} in the reader instead, run `leaf open --reader {target}`."
+        );
+        return ExitCode::FAILURE;
+    }
+    dispatch_as(Browser, &["browser".to_owned(), page], &reported)
+}
+
+fn viewer_flag(viewer: config::Viewer) -> &'static str {
+    match viewer {
+        config::Viewer::Browser => "--browser",
+        config::Viewer::Reader => "--reader",
+    }
+}
+
+/// Runs `feature` with `args`, and reports `reported` to the terminal as
+/// the command that opens the same view again.
+fn dispatch_as(feature: Feature, args: &[String], reported: &[String]) -> ExitCode {
+    if let Err(why) = feature.require() {
+        eprintln!("leaf: {why}");
+        return ExitCode::FAILURE;
+    }
+    resume::refine(reported, feature.resumes(args));
+    run(feature, args, builtin::linked())
+}
+
+/// The address `leaf browser` opens for `target`, or `None` when it opens in
+/// its usual view. A web address stays as it is, and a local file becomes a
+/// `file://` address, since the browser doesn't run in this folder.
+/// `settings` is read only for a PDF or HTML file with no viewer named. A
+/// settings file that doesn't load leaves the file to the reader, which says
+/// what's wrong with it.
+fn browser_page(
+    target: &str,
+    chosen: Option<config::Viewer>,
+    settings: impl FnOnce() -> Option<config::ReaderConfig>,
+) -> Result<Option<String>, String> {
+    use config::Viewer;
+    let path = std::path::Path::new(target);
+    match chosen {
+        Some(Viewer::Reader) => return Ok(None),
+        Some(Viewer::Browser) if is_url(target) => return Ok(Some(target.to_owned())),
+        Some(Viewer::Browser) if path.is_dir() => {
+            return Err(format!(
+                "{target} is a folder, so nothing was opened. Name a file in it, as in `leaf open --browser {}`.",
+                path.join("index.html").display()
+            ));
+        }
+        Some(Viewer::Browser) if !path.is_file() => {
+            return Err(format!(
+                "{target} doesn't exist, so nothing was opened. Check the path, then run `leaf open --browser {target}` again."
+            ));
+        }
+        Some(Viewer::Browser) => {}
+        None => {
+            // Web addresses, database URLs and docs links keep their own
+            // route, even when a file by that name exists here.
+            let local = builtin::target(target) == Reader && path.is_file();
+            let Some(page) = config::Page::of(path).filter(|_| local) else {
+                return Ok(None);
+            };
+            if settings().is_none_or(|settings| settings.viewer(page) == Viewer::Reader) {
+                return Ok(None);
+            }
+        }
+    }
+    file_address(path).map(Some)
+}
+
+/// `path` as a `file://` address spelled from the root. `.` and `..` are
+/// dropped by name rather than by following symlinks, so a page's relative
+/// links resolve from where it was named, as in the reader. When a symlinked
+/// folder before `..` makes that name another file, the address follows the
+/// symlinks instead, so the browser opens the file that was checked.
+fn file_address(path: &std::path::Path) -> Result<String, String> {
+    let given = std::path::absolute(path)
+        .map_err(|e| format!("couldn't find where {} is ({e}).", path.display()))?;
+    let mut spelled = PathBuf::new();
+    for part in given.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                spelled.pop();
+            }
+            part => spelled.push(part),
+        }
+    }
+    if !same_file::is_same_file(&spelled, &given).unwrap_or(false)
+        && let Ok(resolved) = std::fs::canonicalize(&given)
+    {
+        spelled = resolved;
+    }
+    url::Url::from_file_path(&spelled)
+        .map(String::from)
+        .map_err(|()| format!("{} can't be written as a file address.", path.display()))
+}
+
 fn plugin_command(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
         // The plugin asks at load which actions to offer: the kinds open,
@@ -1250,5 +1424,190 @@ mod tests {
         }
         let refused = typed_open_args(&words("--type html https://example.com")).unwrap_err();
         assert!(refused.contains("Drop --type"), "{refused}");
+    }
+
+    #[test]
+    fn browser_or_reader_goes_before_or_after_the_file() {
+        use config::Viewer::{Browser, Reader};
+        for (args, viewer) in [
+            ("--browser report.pdf", Browser),
+            ("report.pdf --browser", Browser),
+            ("--reader report.pdf", Reader),
+            ("report.pdf --reader", Reader),
+        ] {
+            assert_eq!(
+                viewer_open_args(&words(args)),
+                Ok(("report.pdf".to_owned(), viewer)),
+                "{args}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_viewer_flag_without_one_file_or_with_type_or_both_flags_is_refused() {
+        for args in [
+            "--browser",
+            "--browser a.pdf b.pdf",
+            "--browser --reader a.pdf",
+            "--browser --browser a.pdf",
+            "--browser --model a.pdf",
+            "--browser --type html a.pdf",
+            "--reader --type=md NOTES",
+        ] {
+            assert!(viewer_open_args(&words(args)).is_err(), "{args}");
+        }
+    }
+
+    fn reader_with(pdf: config::Viewer, html: config::Viewer) -> Option<config::ReaderConfig> {
+        Some(config::ReaderConfig {
+            pdf,
+            html,
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn the_setting_sends_local_pdf_and_html_files_to_the_browser_as_file_addresses() {
+        use config::Viewer::{Browser, Reader};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for name in ["report.pdf", "Page.HTML", "notes.md", "my report.pdf"] {
+            std::fs::write(root.join(name), "x").unwrap();
+        }
+        let target = |name: &str| root.join(name).to_str().unwrap().to_owned();
+        let page = |name: &str, settings| browser_page(&target(name), None, || settings).unwrap();
+        let address = |name: &str| {
+            url::Url::from_file_path(root.join(name))
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(
+            page("report.pdf", reader_with(Browser, Reader)),
+            Some(address("report.pdf"))
+        );
+        assert_eq!(page("Page.HTML", reader_with(Browser, Reader)), None);
+        assert_eq!(
+            page("Page.HTML", reader_with(Reader, Browser)),
+            Some(address("Page.HTML"))
+        );
+        assert_eq!(page("report.pdf", reader_with(Reader, Browser)), None);
+        assert_eq!(page("notes.md", reader_with(Browser, Browser)), None);
+        let spaced = page("my report.pdf", reader_with(Browser, Browser)).unwrap();
+        assert!(
+            spaced.starts_with("file:///") && spaced.ends_with("/my%20report.pdf"),
+            "{spaced}"
+        );
+    }
+
+    #[test]
+    fn the_setting_leaves_missing_files_web_addresses_and_unread_settings_to_the_reader() {
+        use config::Viewer::Browser;
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("report.pdf");
+        std::fs::write(&pdf, "x").unwrap();
+        let missing = dir.path().join("missing.pdf");
+        for target in [
+            missing.to_str().unwrap(),
+            "https://example.com/report.pdf",
+            dir.path().to_str().unwrap(),
+        ] {
+            assert_eq!(
+                browser_page(target, None, || reader_with(Browser, Browser)),
+                Ok(None),
+                "{target}"
+            );
+        }
+        assert_eq!(browser_page(pdf.to_str().unwrap(), None, || None), Ok(None));
+    }
+
+    #[test]
+    fn a_named_viewer_wins_over_the_setting_and_the_setting_is_not_read() {
+        use config::Viewer::{Browser, Reader};
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("report.pdf");
+        let notes = dir.path().join("notes.txt");
+        std::fs::write(&pdf, "x").unwrap();
+        std::fs::write(&notes, "x").unwrap();
+        let unread = || -> Option<config::ReaderConfig> { panic!("the setting was read") };
+        assert_eq!(
+            browser_page(pdf.to_str().unwrap(), Some(Reader), unread),
+            Ok(None)
+        );
+        assert!(
+            browser_page(pdf.to_str().unwrap(), Some(Browser), unread)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            browser_page(notes.to_str().unwrap(), Some(Browser), unread)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            browser_page("https://example.com/", Some(Browser), unread),
+            Ok(Some("https://example.com/".to_owned()))
+        );
+    }
+
+    #[test]
+    fn browser_refuses_a_missing_file_or_a_folder_and_says_what_to_do() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.pdf");
+        let unread = || -> Option<config::ReaderConfig> { None };
+        let gone = browser_page(
+            missing.to_str().unwrap(),
+            Some(config::Viewer::Browser),
+            unread,
+        )
+        .unwrap_err();
+        assert!(
+            gone.contains("doesn't exist") && gone.contains("leaf open --browser"),
+            "{gone}"
+        );
+        let folder = browser_page(
+            dir.path().to_str().unwrap(),
+            Some(config::Viewer::Browser),
+            unread,
+        )
+        .unwrap_err();
+        assert!(
+            folder.contains("is a folder") && folder.contains("index.html"),
+            "{folder}"
+        );
+    }
+
+    #[test]
+    fn file_addresses_drop_dot_and_dot_dot_by_name() {
+        let address =
+            file_address(std::path::Path::new("/srv/site/./pages/../index.html")).unwrap();
+        // Windows puts the current drive before a path that starts at `/`.
+        #[cfg(unix)]
+        assert_eq!(address, "file:///srv/site/index.html");
+        #[cfg(not(unix))]
+        let _ = address;
+        let relative = file_address(std::path::Path::new("report.pdf")).unwrap();
+        let expected = std::env::current_dir().unwrap().join("report.pdf");
+        assert_eq!(
+            relative,
+            url::Url::from_file_path(expected).unwrap().to_string()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_folder_before_dot_dot_still_opens_the_file_that_was_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let child = root.join("other/child");
+        std::fs::create_dir_all(&child).unwrap();
+        std::fs::create_dir_all(root.join("site")).unwrap();
+        std::fs::write(root.join("other/report.pdf"), "real").unwrap();
+        std::fs::write(root.join("site/report.pdf"), "decoy").unwrap();
+        std::os::unix::fs::symlink(&child, root.join("site/link")).unwrap();
+        let address = file_address(&root.join("site/link/../report.pdf")).unwrap();
+        let real = url::Url::from_file_path(root.join("other/report.pdf")).unwrap();
+        assert_eq!(address, real.to_string());
+        let named = file_address(&root.join("other/child/../report.pdf")).unwrap();
+        assert_eq!(named, real.to_string());
     }
 }
