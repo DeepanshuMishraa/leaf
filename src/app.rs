@@ -1179,7 +1179,10 @@ fn browser_page(
         }
         Some(Viewer::Browser) => {}
         None => {
-            let Some(page) = config::Page::of(path).filter(|_| path.is_file()) else {
+            // Web addresses, database URLs and docs links keep their own
+            // route, even when a file by that name exists here.
+            let local = builtin::target(target) == Reader && path.is_file();
+            let Some(page) = config::Page::of(path).filter(|_| local) else {
                 return Ok(None);
             };
             if settings().is_none_or(|settings| settings.viewer(page) == Viewer::Reader) {
