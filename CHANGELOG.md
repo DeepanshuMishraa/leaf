@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The Markdown reader renders local and inline SVGs at the displayed width, up to the existing size limit.
 - `[reader] pdf = "browser"` and `[reader] html = "browser"` in `config.toml` open local PDF and HTML files in `leaf browser`, which keeps tables, columns and page layout, instead of the reader. `leaf <file>`, `leaf open <file>`, the home screen and **Leaf: Open Document…** in Rex follow them. `leaf open --browser FILE` and `leaf open --reader FILE` pick the viewer for one file. A Rex pane comes back in the same viewer after a restart, and `leaf rex install` trusts the flag forms (#197).
 - A clean `cargo build` compiles the app alongside the PDF and 3D libraries. To install from source, run `cargo install leaf-reader --locked --git https://github.com/DeepanshuMishraa/leaf` (#191).
 - Rex uses the remote host's Cargo registry by default. Set `LEAF_REX_INSTALL_SOURCE=github-first` on the host to try the latest release tag first, or `LEAF_REX_INSTALL_SOURCE=none` to prevent automatic installs (#191).
