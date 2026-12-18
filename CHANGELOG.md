@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.22.1
 
 - The Markdown reader renders local and inline SVGs at the displayed width, up to the existing size limit (#199).
 - `[reader] pdf = "browser"` and `[reader] html = "browser"` in `config.toml` open local PDF and HTML files in `leaf browser`, which keeps tables, columns and page layout, instead of the reader. `leaf <file>`, `leaf open <file>`, the home screen and **Leaf: Open Document…** in Rex follow them. `leaf open --browser FILE` and `leaf open --reader FILE` pick the viewer for one file. A Rex pane comes back in the same viewer after a restart, and `leaf rex install` trusts the flag forms (#197).

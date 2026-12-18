@@ -2024,7 +2024,7 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "leaf-app"
-version = "0.22.0"
+version = "0.22.1"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2090,21 +2090,21 @@ dependencies = [
 
 [[package]]
 name = "leaf-assets"
-version = "0.22.0"
+version = "0.22.1"
 dependencies = [
  "flate2",
 ]
 
 [[package]]
 name = "leaf-highlights"
-version = "0.22.0"
+version = "0.22.1"
 dependencies = [
  "unicode-ident",
 ]
 
 [[package]]
 name = "leaf-models"
-version = "0.22.0"
+version = "0.22.1"
 dependencies = [
  "asset-importer",
  "base64 0.22.1",
@@ -2128,7 +2128,7 @@ dependencies = [
 
 [[package]]
 name = "leaf-pdf"
-version = "0.22.0"
+version = "0.22.1"
 dependencies = [
  "font-kit",
  "image",
@@ -2139,7 +2139,7 @@ dependencies = [
 
 [[package]]
 name = "leaf-reader"
-version = "0.22.0"
+version = "0.22.1"
 dependencies = [
  "leaf-app",
  "leaf-models",
