@@ -749,6 +749,7 @@ pub struct ViewerOptions {
     pub on_page: Box<dyn FnMut(Progress)>,
     /// For documents without pages, where reading resumes: a place in the page text.
     pub start_anchor: Option<usize>,
+    pub(crate) start_heading: Option<String>,
     /// A session history position takes precedence over saved reading progress.
     pub(crate) start_viewport: Option<Viewport>,
     pub(crate) start_notice: Option<String>,
@@ -800,6 +801,7 @@ impl Default for ViewerOptions {
             on_first_draw: None,
             on_page: Box::new(|_| {}),
             start_anchor: None,
+            start_heading: None,
             start_viewport: None,
             start_notice: None,
             on_scroll: Box::new(|_| {}),
@@ -2213,6 +2215,10 @@ impl App {
             self.restore_picture_position(position);
         } else if let Some(anchor) = anchor {
             self.restore_anchor(anchor);
+        }
+        // Keep the restored position if the local heading is missing.
+        if let Some(tag) = self.options.start_heading.take() {
+            self.jump_to_topic(Jump::Heading(tag));
         }
         self.offset = match self.mode {
             Mode::Paged => self.offset.min(self.max_offset()),
@@ -10118,6 +10124,40 @@ mod tests {
             ]
         );
         assert!(s.app.pending_docs.is_none());
+    }
+
+    #[test]
+    fn a_local_heading_overrides_the_saved_position_only_once_and_a_miss_keeps_it() {
+        let text = format!(
+            "{}Saved passage\n\n## Setup\n\nFirst\n\n## Setup\n\nSecond\n\n{}",
+            "Before\n\n".repeat(20),
+            "After\n\n".repeat(20)
+        );
+        let doc = || Doc::whole("Notes", text.clone());
+        let mut original = Screen::new(doc(), 84, 14, ViewerOptions::default());
+        let laid = original.app.laid(0);
+        let saved = laid.text.iter().position(|&c| c == 'S').unwrap();
+        let open = |slug: &str| {
+            Screen::new(
+                doc(),
+                84,
+                14,
+                ViewerOptions {
+                    start_anchor: Some(saved),
+                    start_heading: Some(slug.into()),
+                    ..Default::default()
+                },
+            )
+        };
+        for (slug, index) in [("setup", 0), ("setup-1", 1)] {
+            let mut s = open(slug);
+            assert_eq!(s.app.offset, s.app.prefix(0) + laid.headings[index].row);
+            s.press(KeyCode::Char('g'));
+            assert_eq!(s.app.offset, 0);
+        }
+        let frame = open("missing").draw();
+        assert!(frame.trim_start().starts_with("Saved passage"), "{frame}");
+        assert!(frame.contains("section missing not found"), "{frame}");
     }
 
     #[test]

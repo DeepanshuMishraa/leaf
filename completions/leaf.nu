@@ -89,6 +89,7 @@ export extern "leaf open" [
   --database-url             # Open the PostgreSQL URL in DATABASE_URL
   --model                    # Open a local file as a 3D model on macOS or Linux
   --type: string@"nu-complete leaf types" # Read the file in this format, whatever its name
+  --heading: string          # Start at a heading in a local Markdown file
   ...documents: path@"nu-complete leaf open"
 ]
 

@@ -31,7 +31,7 @@ use diff_command::comments_json;
 use diff_command::{diff_options, diff_request};
 use reader_command::{OFFICE_LOADER, load_file, open_docs, open_with_ready};
 #[cfg(test)]
-use reader_command::{load, typed_open_args};
+use reader_command::{OpenOptions, load, reader_open_args};
 #[path = "../extensions/builtin/agents/agent.rs"]
 mod agent;
 #[path = "../extensions/builtin/agents/agentpick.rs"]
@@ -314,6 +314,10 @@ fn usage() -> String {
         (
             Some(Reader),
             "[open] --type <md | rst | html | txt | language> <file>   read a file in a format its name doesn't show",
+        ),
+        (
+            Some(Reader),
+            "[open] --heading <slug> <file>   start at a heading in a local Markdown file",
         ),
         (
             Some(Browser),
@@ -761,7 +765,7 @@ pub fn launch(linked: Option<Dispatcher>) -> ExitCode {
                 list_documents(path, true)
             }
             _ if rest.iter().any(|arg| is_viewer_flag(arg)) => viewer_open_command(rest),
-            _ if rest.iter().any(|arg| is_type_flag(arg)) => typed_open_command(rest),
+            _ if rest.iter().any(|arg| is_reader_flag(arg)) => dispatch(Reader, &args),
             [target] => open(target),
             _ => {
                 eprintln!("{}", usage());
@@ -818,7 +822,7 @@ pub fn launch(linked: Option<Dispatcher>) -> ExitCode {
             ExitCode::SUCCESS
         }
         _ if args.iter().any(|arg| is_viewer_flag(arg)) => viewer_open_command(&args),
-        _ if args.iter().any(|arg| is_type_flag(arg)) => typed_open_command(&args),
+        _ if args.iter().any(|arg| is_reader_flag(arg)) => reader_open_command(&args),
         target
             if rest.is_empty()
                 && !is_url(target)
@@ -1042,13 +1046,12 @@ fn ui_command(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn is_type_flag(arg: &str) -> bool {
-    arg == "--type" || arg.starts_with("--type=")
+fn is_reader_flag(arg: &str) -> bool {
+    matches!(arg.split('=').next(), Some("--type" | "--heading"))
 }
 
-/// `leaf [open] --type FORMAT FILE`: reads a file in a format its name
-/// doesn't show, such as a markdown file called NOTES.
-fn typed_open_command(args: &[String]) -> ExitCode {
+/// Supply the implicit `open` so both reader entry points see the same arguments.
+fn reader_open_command(args: &[String]) -> ExitCode {
     let mut open = vec!["open".to_owned()];
     open.extend_from_slice(args);
     dispatch(Reader, &open)
@@ -1073,8 +1076,11 @@ fn viewer_open_command(args: &[String]) -> ExitCode {
 /// The file and the viewer in `--browser FILE`, `FILE --reader` and the
 /// like, as they follow `leaf` or `leaf open`.
 fn viewer_open_args(args: &[String]) -> Result<(String, config::Viewer), String> {
-    if args.iter().any(|arg| is_type_flag(arg)) {
-        return Err("`--type` reads a file in the reader, so it doesn't go with `--browser` or `--reader`. Drop one of them, as in `leaf open --browser report.html`.".into());
+    if let Some(flag) = args.iter().find(|arg| is_reader_flag(arg)) {
+        let flag = flag.split('=').next().unwrap_or(flag);
+        return Err(format!(
+            "`{flag}` reads a file in the reader, so it doesn't go with `--browser` or `--reader`. Drop one of them, as in `leaf open --browser report.html`."
+        ));
     }
     let (flags, rest): (Vec<&String>, Vec<&String>) =
         args.iter().partition(|arg| is_viewer_flag(arg));
@@ -1405,10 +1411,16 @@ mod tests {
 
     #[test]
     fn type_goes_before_or_after_the_file_with_or_without_an_equals_sign() {
-        let expected = Ok(("NOTES".to_owned(), format::Format::Markdown));
-        assert_eq!(typed_open_args(&words("--type md NOTES")), expected);
-        assert_eq!(typed_open_args(&words("NOTES --type md")), expected);
-        assert_eq!(typed_open_args(&words("--type=md NOTES")), expected);
+        let expected = Ok((
+            "NOTES",
+            OpenOptions {
+                format: Some(format::Format::Markdown),
+                heading: None,
+            },
+        ));
+        assert_eq!(reader_open_args(&words("--type md NOTES")), expected);
+        assert_eq!(reader_open_args(&words("NOTES --type md")), expected);
+        assert_eq!(reader_open_args(&words("--type=md NOTES")), expected);
     }
 
     #[test]
@@ -1420,10 +1432,71 @@ mod tests {
             "--type md a b",
             "--type nope NOTES",
         ] {
-            assert!(typed_open_args(&words(args)).is_err(), "{args}");
+            assert!(reader_open_args(&words(args)).is_err(), "{args}");
         }
-        let refused = typed_open_args(&words("--type html https://example.com")).unwrap_err();
+        let refused = reader_open_args(&words("--type html https://example.com")).unwrap_err();
         assert!(refused.contains("Drop --type"), "{refused}");
+    }
+
+    #[test]
+    fn heading_keeps_the_filename_intact_and_respects_the_explicit_format() {
+        for (args, file, format) in [
+            ("--heading setup-1 a#b.md", "a#b.md", None),
+            (
+                "NOTES --heading=setup-1 --type md",
+                "NOTES",
+                Some(format::Format::Markdown),
+            ),
+            (
+                "--type=md --heading setup-1 NOTES",
+                "NOTES",
+                Some(format::Format::Markdown),
+            ),
+        ] {
+            assert_eq!(
+                reader_open_args(&words(args)),
+                Ok((
+                    file,
+                    OpenOptions {
+                        format,
+                        heading: Some("setup-1".into()),
+                    }
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn a_slug_starting_with_a_hyphen_uses_the_equals_form() {
+        let error = reader_open_args(&words("--heading -setup notes.md")).unwrap_err();
+        assert!(error.contains("--heading="), "{error}");
+        let (_, options) = reader_open_args(&words("--heading=-setup notes.md")).unwrap();
+        assert_eq!(options.heading.as_deref(), Some("-setup"));
+    }
+
+    #[test]
+    fn heading_requires_one_slug_and_one_local_markdown_file() {
+        for args in [
+            "--heading",
+            "--heading setup",
+            "notes.md --heading",
+            "--heading= notes.md",
+            "--heading --type md NOTES",
+            "--heading setup --heading=next notes.md",
+            "--heading setup notes.md other.md",
+            "--heading setup https://example.org/notes.md",
+            "--heading setup postgres://localhost/notes.md",
+            "--heading setup notes.txt",
+            "--heading setup --type html notes.md",
+            "--heading setup --type folder/notes.md",
+        ] {
+            assert!(reader_open_args(&words(args)).is_err(), "{args}");
+        }
+        for slug in ["", "  "] {
+            assert!(
+                reader_open_args(&["--heading".into(), slug.into(), "notes.md".into()]).is_err()
+            );
+        }
     }
 
     #[test]
@@ -1453,6 +1526,7 @@ mod tests {
             "--browser --model a.pdf",
             "--browser --type html a.pdf",
             "--reader --type=md NOTES",
+            "--browser --heading setup notes.md",
         ] {
             assert!(viewer_open_args(&words(args)).is_err(), "{args}");
         }

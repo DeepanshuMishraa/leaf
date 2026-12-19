@@ -14,6 +14,7 @@ complete -c leaf -n '__leaf_command open' -l reader -d 'Open the file in the rea
 complete -c leaf -n '__leaf_command open' -l database-url -d 'Open the PostgreSQL URL in DATABASE_URL'
 complete -c leaf -n '__leaf_command open' -l model -d 'Open a local file as a 3D model on macOS or Linux'
 complete -c leaf -n '__leaf_command open' -l type -x -a 'md rst html txt' -d 'Read the file in this format, whatever its name'
+complete -c leaf -n '__leaf_command open' -l heading -x -d 'Start at a heading in a local Markdown file'
 complete -c leaf -n __fish_use_subcommand -a docs -d 'Read documentation by name, topic or URL'
 complete -c leaf -n '__leaf_command docs' -l here -d 'Read in this pane'
 complete -c leaf -n __fish_use_subcommand -a diff -d 'Review a diff'

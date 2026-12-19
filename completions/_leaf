@@ -97,6 +97,7 @@ _leaf() {
         '--database-url[open the PostgreSQL URL in DATABASE_URL]' \
         '--model[open a local file as a 3D model on macOS or Linux]' \
         '--type=[read the file in this format, whatever its name]:format:(md rst html txt)' \
+        '--heading=[start at a heading in a local Markdown file]:slug:' \
         '*:document:_files'
       ;;
     diff)

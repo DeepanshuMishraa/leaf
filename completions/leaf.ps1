@@ -60,6 +60,7 @@ Register-ArgumentCompleter -Native -CommandName leaf -ScriptBlock {
             '--database-url' = 'Open the PostgreSQL URL in DATABASE_URL'
             '--model'        = 'Open a local file as a 3D model on macOS or Linux'
             '--type'         = 'Read the file in this format, whatever its name'
+            '--heading'      = 'Start at a heading in a local Markdown file'
         }
         'docs'       = [ordered]@{ '--here' = 'Read in this pane' }
         'diff'       = $diffFlags

@@ -341,6 +341,41 @@ fn recorded_rounds_keep_old_snapshots_and_save_the_live_reviewed_source() {
 }
 
 #[test]
+fn open_dispatches_the_heading_and_optional_format_to_the_reader() {
+    let fixture = Fixture::new();
+    let text = format!(
+        "{}## Transcript links\n\nTARGET-PASSAGE\n",
+        "Before\n\n".repeat(50)
+    );
+    fs::write(fixture.root.join("a#b.md"), &text).unwrap();
+    fs::write(fixture.root.join("NOTES"), &text).unwrap();
+    // OSC 7577 encodes each argument in base64. Only the initial open should jump.
+    for (args, resume_args) in [
+        (
+            &["open", "--heading", "transcript-links", "a#b.md"][..],
+            "b3Blbg==,YSNiLm1k", // open a#b.md
+        ),
+        (
+            &[
+                "open",
+                "--type",
+                "md",
+                "--heading=transcript-links",
+                "NOTES",
+            ][..],
+            "b3Blbg==,LS10eXBl,bWQ=,Tk9URVM=", // open --type md NOTES
+        ),
+    ] {
+        let mut reader = Review::start(&fixture, args, &[("OSC7577_TOKEN", "test-token".into())]);
+        reader.until("TARGET-PASSAGE");
+        let output = reader.finish(b"q");
+        let (_, report) = output.rsplit_once(":argv=").expect("a restart command");
+        let (_, arguments) = report.split_once(',').unwrap();
+        assert_eq!(arguments.split(':').next(), Some(resume_args));
+    }
+}
+
+#[test]
 fn reader_width_uses_settings_even_when_the_progress_store_fails() {
     let fixture = Fixture::new();
     fs::write(fixture.root.join("plan.md"), "A".repeat(90)).unwrap();

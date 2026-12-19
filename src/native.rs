@@ -134,7 +134,7 @@ pub fn office(args: &[String]) -> ExitCode {
         return crate::reader_command::serve_office(office::open(Path::new(target)));
     }
     let _ = OFFICE_LOADER.set(office::open);
-    open_with_ready(target, None, None, None)
+    open_with_ready(target, Default::default(), None, None)
 }
 pub fn sheets(args: &[String]) -> ExitCode {
     let [_, target] = args else { return invalid() };

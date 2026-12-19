@@ -5,6 +5,7 @@ See the [terminal document reader guide](https://leaf.dipxsy.app/terminal-docume
 ```sh
 leaf open paper.pdf
 leaf open notes.md
+leaf open --heading install README.md
 leaf open talk.pptx
 leaf open https://example.com/post
 leaf --type md NOTES       # read a file in a format its name doesn't show
@@ -13,6 +14,8 @@ leaf                       # pick a recent or nearby document
 ```
 
 Supports PDF, EPUB, Markdown (GitHub extensions, wikilinks, Mermaid, LaTeX math) and MDX, reStructuredText, saved HTML, pictures, Word, PowerPoint, Excel/ODS and CSV/TSV, and plays audio files. Any other text file (source code, scripts, config, logs) opens as code, colored by its language. `--type` reads a file in a format its name doesn't show: `leaf --type md NOTES` reads a markdown file called `NOTES`, and `--type py` colors a script as Python. It takes `md`, `rst`, `html`, `txt` or a language name, and the file keeps the format when it reloads. Links to PDFs, arXiv papers and raw Markdown open as such; other pages go through Readability.
+
+`--heading` opens a local Markdown file at a heading. Use the same slug as in a `leaf docs` link, without the `#`. For example, `setup` goes to the first `Setup` heading and `setup-1` to the second. If the heading is missing, leaf shows `section … not found` and keeps your place. For a file without an extension, use `leaf open --type md --heading setup NOTES`.
 
 The reader reflows a PDF or HTML page to fit the terminal, so tables, columns and page layout change. To check how a document is laid out, open it in `leaf browser` instead: Terminal Browser (Chromium) on Linux, or the built-in WebKit browser on macOS. `leaf open --browser report.pdf` does it for one file, and `leaf open --reader report.pdf` opens one in the reader. Set `pdf = "browser"` or `html = "browser"` under `[reader]` in `config.toml` to make it the default for local PDF and HTML files. `leaf <file>`, `leaf open <file>`, the home screen and **Leaf: Open Document…** in Rex follow the setting. Web addresses still open as articles; name one with `--browser` to open it in the browser.
 
