@@ -341,6 +341,26 @@ fn recorded_rounds_keep_old_snapshots_and_save_the_live_reviewed_source() {
 }
 
 #[test]
+fn open_dispatches_the_heading_and_optional_format_to_the_reader() {
+    let fixture = Fixture::new();
+    let text = format!(
+        "{}## Transcript links\n\nTARGET-PASSAGE\n",
+        "Before\n\n".repeat(50)
+    );
+    fs::write(fixture.root.join("a#b.md"), &text).unwrap();
+    fs::write(fixture.root.join("NOTES"), &text).unwrap();
+    let slug = "transcript-links";
+    for args in [
+        &["open", "--heading", slug, "a#b.md"][..],
+        &["open", "--type", "md", "--heading", slug, "NOTES"][..],
+    ] {
+        let mut reader = Review::start(&fixture, args, &[]);
+        reader.until("TARGET-PASSAGE");
+        reader.finish(b"q");
+    }
+}
+
+#[test]
 fn reader_width_uses_settings_even_when_the_progress_store_fails() {
     let fixture = Fixture::new();
     fs::write(fixture.root.join("plan.md"), "A".repeat(90)).unwrap();

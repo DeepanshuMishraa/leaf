@@ -4,7 +4,7 @@ use crate::{
     Feature::{Reader, Translate, Web},
     aloud_command, article, builtin, config, doc,
     doc::Doc,
-    docs, format, html, is_type_flag, is_url, markdown,
+    docs, format, html, is_reader_flag, is_url, markdown,
     native::invalid,
     office, pdf, pg, picture, progress,
     progress::Store,
@@ -29,7 +29,10 @@ pub fn reader(args: &[String]) -> ExitCode {
         let signal = Path::new(signal);
         let result = open_with_ready(
             path,
-            Some(format::Format::Markdown),
+            OpenOptions {
+                format: Some(format::Format::Markdown),
+                ..Default::default()
+            },
             Some(signal.join("ready")),
             None,
         );
@@ -52,8 +55,8 @@ pub fn reader(args: &[String]) -> ExitCode {
         },
 
         "voice" => aloud_command::voice_command(rest),
-        "open" if rest.iter().any(|arg| is_type_flag(arg)) => match typed_open_args(rest) {
-            Ok((target, format)) => open_with_ready(&target, Some(format), None, None),
+        "open" if rest.iter().any(|arg| is_reader_flag(arg)) => match reader_open_args(rest) {
+            Ok((target, options)) => open_with_ready(target, options, None, None),
             Err(why) => {
                 eprintln!("leaf: {why}");
                 ExitCode::from(2)
@@ -63,32 +66,54 @@ pub fn reader(args: &[String]) -> ExitCode {
             if let Some(url) = docs::recent_url(&rest[0]) {
                 return docs::command(&["--here".into(), url.into()]);
             }
-            open_with_ready(&rest[0], None, None, None)
+            open_with_ready(&rest[0], Default::default(), None, None)
         }
         _ => invalid(),
     }
 }
 
-/// Parses `[--type FORMAT | --type=FORMAT] FILE`, in either order, into the
-/// file and the format to read it in.
-pub(crate) fn typed_open_args(args: &[String]) -> Result<(String, format::Format), String> {
-    let mut format = None;
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct OpenOptions {
+    pub format: Option<format::Format>,
+    pub heading: Option<String>,
+}
+
+/// Reader flags can go on either side of the file, with or without `=`.
+pub(crate) fn reader_open_args(args: &[String]) -> Result<(&str, OpenOptions), String> {
+    let mut options = OpenOptions::default();
     let mut target = None;
-    let mut at = 0;
-    while at < args.len() {
-        let arg = &args[at];
-        at += 1;
-        let name = if arg == "--type" {
-            let name = args.get(at).filter(|name| !name.starts_with('-'));
-            at += 1;
-            name.cloned().ok_or(
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        if is_reader_flag(arg) {
+            let (flag, value) = match arg.split_once('=') {
+                Some((flag, value)) => (flag, Some(value)),
+                None => (arg, args.next().filter(|s| !s.starts_with('-'))),
+            };
+            if flag == "--heading" {
+                let slug = value
+                    .filter(|s| !s.trim().is_empty() && !pg::recognizes(s))
+                    .ok_or(
+                        "--heading needs a slug, as in `leaf open --heading setup README.md`.",
+                    )?;
+                if options.heading.is_some() {
+                    return Err("--heading is given twice. Name one heading.".into());
+                }
+                options.heading = Some(slug.to_owned());
+                continue;
+            }
+            if value.is_some_and(pg::recognizes) {
+                return Err("--type needs a file format. Open PostgreSQL with leaf open.".into());
+            }
+            let name = value.filter(|s| !s.contains(std::path::is_separator)).ok_or(
                 "--type needs a format, as in `leaf --type md NOTES`. Name md, rst, html, txt or a language such as py.",
-            )?
-        } else if let Some(name) = arg.strip_prefix("--type=") {
-            name.to_owned()
+            )?;
+            if options.format.is_some() {
+                return Err("--type is given twice. Name one format.".into());
+            }
+            options.format = Some(format::Format::parse(name).map_err(|e| e.to_string())?);
         } else if arg.starts_with('-') {
             return Err(format!(
-                "{arg} can't be used with --type. Open a file as in `leaf --type md NOTES`."
+                "{arg} isn't a reader option. Open a file as in `leaf open README.md`."
             ));
         } else if target.is_some() {
             let arg = if pg::recognizes(arg) {
@@ -100,28 +125,35 @@ pub(crate) fn typed_open_args(args: &[String]) -> Result<(String, format::Format
                 "leaf opens one file at a time, and {arg} is a second one. Open them one by one."
             ));
         } else {
-            target = Some(arg.clone());
-            continue;
+            target = Some(arg);
+        }
+    }
+    if options.heading.is_some() {
+        let target = target
+            .filter(|s| !s.is_empty() && !s.contains("://"))
+            .ok_or(
+                "--heading needs one local file, as in `leaf open --heading setup README.md`.",
+            )?;
+        let markdown = match options.format {
+            Some(format::Format::Markdown) => true,
+            Some(_) => false,
+            None => markdown::is_markdown(Path::new(target)),
         };
-        if pg::recognizes(&name) {
-            return Err("--type needs a file format. Open PostgreSQL with leaf open.".into());
+        if !markdown {
+            return Err("--heading needs Markdown. For a Markdown file without an extension, run `leaf open --type md --heading setup NOTES`.".into());
         }
-        if format.is_some() {
-            return Err("--type is given twice. Name one format.".to_owned());
-        }
-        format = Some(format::Format::parse(&name).map_err(|e| e.to_string())?);
+        return Ok((target, options));
     }
     let target = target.ok_or("--type needs a file to open, as in `leaf --type md NOTES`.")?;
-    if pg::recognizes(&target) {
+    if pg::recognizes(target) {
         return Err("Open PostgreSQL with leaf open and omit --type.".into());
     }
-    if is_url(&target) {
+    if is_url(target) {
         return Err(format!(
             "--type reads a file, and {target} is a web page. Drop --type to read it: `leaf open {target}`."
         ));
     }
-    let format = format.ok_or("--type needs a format.")?;
-    Ok((target, format))
+    Ok((target, options))
 }
 
 pub(crate) fn load(target: &str) -> Result<Doc, String> {
@@ -316,16 +348,18 @@ fn resume(
 
 pub(crate) fn open_docs(page: docs::Page) -> ExitCode {
     let url = page.guide.url.to_string();
-    open_with_ready(&url, None, None, Some(page))
+    open_with_ready(&url, Default::default(), None, Some(page))
 }
 
 pub(crate) fn open_with_ready(
     first: &str,
-    format: Option<format::Format>,
+    OpenOptions {
+        mut format,
+        mut heading,
+    }: OpenOptions,
     mut ready: Option<PathBuf>,
     docs: Option<docs::Page>,
 ) -> ExitCode {
-    let mut format = format;
     let config = match config::load_for(Reader) {
         Ok(config) => config,
         Err(error) => {
@@ -405,6 +439,7 @@ pub(crate) fn open_with_ready(
         options.picture_path = watch.as_ref().map(|_| source_path);
         options.watch = watch;
         options.start_viewport = viewport;
+        options.start_heading = heading.take();
         options.start_notice = notice;
         options.docs = guide.take();
         if let Some(ready) = ready.take() {

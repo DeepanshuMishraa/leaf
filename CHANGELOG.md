@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `leaf open --heading setup README.md` starts at the `Setup` heading. Use `setup-1` for the second one. If the heading is missing, leaf shows a notice and keeps your place.
+
 ## 0.22.1
 
 - The Markdown reader renders local and inline SVGs at the displayed width, up to the existing size limit (#199).
