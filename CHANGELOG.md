@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `leaf open --heading setup README.md` starts at the `Setup` heading. Use `setup-1` for the second one. If the heading is missing, leaf shows a notice and keeps your place.
+- `leaf open --heading setup README.md` starts at the `Setup` heading. Use `setup-1` for the second one. If the heading is missing, leaf shows a notice and keeps your place (#200).
 
 ## 0.22.1
 
