@@ -12,10 +12,16 @@ local open = assert(actions.leaf_browser)
 
 open({})
 assert(#command == 2 and command[1] == "leaf" and command[2] == "browser")
-for _, url in ipairs({ "http://localhost:3000", "https://example.org/a?b=1&c=2", "./local demo.html", "./setup" }) do
+for _, url in ipairs({
+  "http://localhost:3000", "https://example.org/a?b=1&c=2", "http://user@example.org:8080/",
+  "http://[::1]:3000/", "./local demo.html", "./setup", " ./leading space.html",
+}) do
   open({}, { url = url })
   assert(#command == 3 and command[3] == url)
 end
+
+open({}, { url = "  https://example.org/  " })
+assert(command[3] == "https://example.org/")
 
 open({ server = "remote" }, { url = "https://example.org" })
 assert(command[#command - 1] == "browser" and command[#command] == "https://example.org")
@@ -23,6 +29,7 @@ assert(command[#command - 1] == "browser" and command[#command] == "https://exam
 for _, url in ipairs({
   "setup", "install", "bar", "--webkit", "--overlay", "--check",
   "   ", "a\nb", "https:///path", "HTTP://", "http://bad host/",
+  " http://bad host/", "http://:80", "http://user@:80/", "http://user@/", "http://[]/",
 }) do
   command = nil
   local ok, err = pcall(open, {}, { url = url })
