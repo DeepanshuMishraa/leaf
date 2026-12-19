@@ -56,7 +56,18 @@ pub fn reader(args: &[String]) -> ExitCode {
 
         "voice" => aloud_command::voice_command(rest),
         "open" if rest.iter().any(|arg| is_reader_flag(arg)) => match reader_open_args(rest) {
-            Ok((target, options)) => open_with_ready(target, options, None, None),
+            Ok((target, options)) => {
+                if options.heading.is_some() {
+                    // A restarted pane should resume where reading stopped.
+                    let mut reported = vec!["open".into()];
+                    if options.format.is_some() {
+                        reported.extend(["--type".into(), "md".into()]);
+                    }
+                    reported.push(target.to_owned());
+                    crate::resume::refine(&reported, true);
+                }
+                open_with_ready(target, options, None, None)
+            }
             Err(why) => {
                 eprintln!("leaf: {why}");
                 ExitCode::from(2)
@@ -93,7 +104,7 @@ pub(crate) fn reader_open_args(args: &[String]) -> Result<(&str, OpenOptions), S
                 let slug = value
                     .filter(|s| !s.trim().is_empty() && !pg::recognizes(s))
                     .ok_or(
-                        "--heading needs a slug, as in `leaf open --heading setup README.md`.",
+                        "--heading needs a slug, as in `leaf open --heading install README.md`. For a slug starting with a hyphen, use `--heading=-setup`.",
                     )?;
                 if options.heading.is_some() {
                     return Err("--heading is given twice. Name one heading.".into());
@@ -132,7 +143,7 @@ pub(crate) fn reader_open_args(args: &[String]) -> Result<(&str, OpenOptions), S
         let target = target
             .filter(|s| !s.is_empty() && !s.contains("://"))
             .ok_or(
-                "--heading needs one local file, as in `leaf open --heading setup README.md`.",
+                "--heading needs one local file, as in `leaf open --heading install README.md`.",
             )?;
         let markdown = match options.format {
             Some(format::Format::Markdown) => true,

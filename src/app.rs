@@ -1467,6 +1467,14 @@ mod tests {
     }
 
     #[test]
+    fn a_slug_starting_with_a_hyphen_uses_the_equals_form() {
+        let error = reader_open_args(&words("--heading -setup notes.md")).unwrap_err();
+        assert!(error.contains("--heading="), "{error}");
+        let (_, options) = reader_open_args(&words("--heading=-setup notes.md")).unwrap();
+        assert_eq!(options.heading.as_deref(), Some("-setup"));
+    }
+
+    #[test]
     fn heading_requires_one_slug_and_one_local_markdown_file() {
         for args in [
             "--heading",

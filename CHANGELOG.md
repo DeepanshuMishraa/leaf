@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `leaf open --heading setup README.md` starts at the `Setup` heading. Use `setup-1` for the second one. If the heading is missing, leaf shows a notice and keeps your place (#200).
+- `leaf open --heading install README.md` starts at the `Install` heading. If the heading is missing, leaf shows a notice and keeps your place. After a restart, Rex reopens the file where you left off (#200).
 
 ## 0.22.1
 

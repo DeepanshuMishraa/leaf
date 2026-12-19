@@ -5,7 +5,7 @@ See the [terminal document reader guide](https://leaf.dipxsy.app/terminal-docume
 ```sh
 leaf open paper.pdf
 leaf open notes.md
-leaf open --heading setup README.md
+leaf open --heading install README.md
 leaf open talk.pptx
 leaf open https://example.com/post
 leaf --type md NOTES       # read a file in a format its name doesn't show
