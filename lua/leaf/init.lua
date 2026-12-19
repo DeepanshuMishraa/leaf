@@ -455,6 +455,33 @@ function M.setup(opts)
       -- and shows here, if the host is a Mac.
       local url = args and args.url
       if url ~= nil and url ~= "" then
+        -- The first argument to leaf browser can also select a command or mode.
+        -- A file with a reserved name can still be opened as ./setup, for example.
+        if url == "setup" or url == "install" or url == "bar" or url:sub(1, 1) == "-" then
+          error("leaf: expected a browser destination, not a command or option.", 0)
+        end
+        local trimmed = url:match("^%s*(.-)%s*$")
+        if url:find("%c") or trimmed == "" then
+          error("leaf: invalid browser destination.", 0)
+        end
+        local lower = trimmed:lower()
+        if lower:match("^https?:") then
+          -- The host sits after any user information and before any port.
+          local authority = lower:match("^https?://([^/?#]*)") or ""
+          local hostport = authority:match("^.*@(.*)$") or authority
+          local host, rest
+          if hostport:sub(1, 1) == "[" then
+            host, rest = hostport:match("^%[([^%]]+)%](.*)$")
+          else
+            host, rest = hostport:match("^([^:]*)(.*)$")
+          end
+          local port = rest and (rest == "" and "" or rest:match("^:(%d*)$"))
+          if not host or host == "" or not port or (port ~= "" and tonumber(port) > 65535)
+            or trimmed:find("%s") then
+            error("leaf: invalid browser destination.", 0)
+          end
+          url = trimmed
+        end
         open_pane(ctx, "browser", pane_command(ctx, "browser", url), cwd(ctx))
       else
         open_pane(ctx, "browser", pane_command(ctx, "browser"), cwd(ctx))
