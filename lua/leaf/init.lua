@@ -469,13 +469,15 @@ function M.setup(opts)
           -- The host sits after any user information and before any port.
           local authority = lower:match("^https?://([^/?#]*)") or ""
           local hostport = authority:match("^.*@(.*)$") or authority
-          local host
+          local host, rest
           if hostport:sub(1, 1) == "[" then
-            host = hostport:match("^%[([^%]]+)%]")
+            host, rest = hostport:match("^%[([^%]]+)%](.*)$")
           else
-            host = hostport:match("^[^:]*")
+            host, rest = hostport:match("^([^:]*)(.*)$")
           end
-          if not host or host == "" or trimmed:find("%s") then
+          local port = rest and (rest == "" and "" or rest:match("^:(%d*)$"))
+          if not host or host == "" or not port or (port ~= "" and tonumber(port) > 65535)
+            or trimmed:find("%s") then
             error("leaf: invalid browser destination.", 0)
           end
           url = trimmed

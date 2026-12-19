@@ -14,7 +14,7 @@ open({})
 assert(#command == 2 and command[1] == "leaf" and command[2] == "browser")
 for _, url in ipairs({
   "http://localhost:3000", "https://example.org/a?b=1&c=2", "http://user@example.org:8080/",
-  "http://[::1]:3000/", "./local demo.html", "./setup", " ./leading space.html",
+  "http://[::1]:3000/", "http://[::1]/", "http://example.org:65535", "./local demo.html", "./setup", " ./leading space.html",
 }) do
   open({}, { url = url })
   assert(#command == 3 and command[3] == url)
@@ -30,6 +30,7 @@ for _, url in ipairs({
   "setup", "install", "bar", "--webkit", "--overlay", "--check",
   "   ", "a\nb", "https:///path", "HTTP://", "http://bad host/",
   " http://bad host/", "http://:80", "http://user@:80/", "http://user@/", "http://[]/",
+  "http://[::1]garbage/", "http://example.org:bad/", "http://example.org:99999/", "http://example.org:80:80/",
 }) do
   command = nil
   local ok, err = pcall(open, {}, { url = url })
