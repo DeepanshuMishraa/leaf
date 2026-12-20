@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- `leaf sim list` and **Leaf: Open Simulator…** include iPad simulators. `leaf sim open <udid>` shows an iPad as a flat screen, with no model to download, and `leaf sim snapshot`, `tap` and `fill` work on it.
-- `cmd+left` or the rotate button turns an iPad in the simulator pane a quarter to the left. Touches, screenshots and `leaf sim` follow the turn.
+- `leaf sim list` and **Leaf: Open Simulator…** include iPad simulators. `leaf sim open <udid>` shows an iPad as a flat screen, with no model to download, and `leaf sim snapshot`, `tap` and `fill` work on it (#202).
+- `cmd+left` or the rotate button turns an iPad in the simulator pane a quarter to the left. Touches, screenshots and `leaf sim` follow the turn (#202).
 - `leaf open --heading install README.md` starts at the `Install` heading. If the heading is missing, leaf shows a notice and keeps your place. After a restart, Rex reopens the file where you left off (#200).
 
 ## 0.22.1
