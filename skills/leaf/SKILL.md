@@ -107,7 +107,7 @@ WebKit uses Safari's `cmd` shortcuts where the terminal passes them on (`cmd+l` 
 
 **Install it first.** The `sim` command is available on macOS. `leaf sim install` asks for iPhone or Android, lists that platform’s models, downloads them, checks each one's checksum, sets `[simulator] enabled = true` in leaf's config (`$XDG_CONFIG_HOME/leaf/config.toml`, else `~/.config/leaf/config.toml`) and has Rex reload, so **Leaf: Open Simulator…** appears in the palette (before that the palette offers **Leaf: Install Simulator…**). It asks on a terminal; from a tool with no terminal it refuses unless given `--yes`, so ask the person before you run `leaf sim install --yes`. Running it again only fetches what's missing. Use `--platform ios` or `--platform android` to choose in advance. `--yes` alone uses iOS.
 
-`leaf sim open <udid>` boots an installed iPhone Duo, iPhone 18 Pro Max or iPhone 17 Pro Max and shows its live screen on that phone's 3D model in the current Rex pane until it closes. `leaf sim list` shows those iPhones and available Android phone emulators. Use `--json` for tools. Open one beside you:
+`leaf sim open <udid>` boots an installed iPhone Duo, iPhone 18 Pro Max, iPhone 17 Pro Max or iPad and shows its live screen in the current Rex pane until it closes. A phone is drawn on its 3D model, an iPad as a flat screen. `leaf sim list` shows those iPhones, the iPads and available Android phone emulators. Use `--json` for tools. Open one beside you:
 
 ```bash
 rex split -s "$REX_SESSION" -b "$REX_BLOCK" --split=right --focus=false -- leaf sim open <udid>
@@ -116,6 +116,8 @@ rex split -s "$REX_SESSION" -b "$REX_BLOCK" --split=right --focus=false -- leaf 
 The person can also use **Leaf: Open Simulator…** in Rex's command palette. Add an iOS runtime in Xcode → Settings → Components if needed. A device leaf booted shuts down when its pane closes; the iPhone Duo always does.
 
 **iPhone Duo.** It starts folded, with iOS on its cover screen. `cmd+f` (or the book button) opens it: iOS's hinge moves with the model, the same way Xcode's Device Hub folds it, and iOS moves to the wide inner screen in landscape. Folding it shut locks the phone, as on the device; a tap on the cover wakes it. You can't fold it from the command line. Screenshots and coordinates follow whichever screen faces front, so take a new screenshot after the person folds or opens it. While it's moving, touches fail with a message to wait.
+
+**iPad.** It opens as a flat screen. `cmd+left` (or the rotate button) turns it a quarter to the left. From the command line, use `xcrun devicectl device orientation set --device <udid> landscapeLeft` (or `portrait`, `landscapeRight`, `portraitUpsideDown`). Screenshots and coordinates follow the turn, so take a new snapshot after it.
 
 **Driving it.** Follow the `leaf-sim` skill (`leaf agent skill leaf-sim` prints it). In short: read the screen as text, act on refs, read only what changed. Don't screenshot every step:
 
@@ -127,7 +129,7 @@ leaf sim snapshot -i --diff      # only what changed
 leaf sim launch Settings         # by name or bundle id
 ```
 
-These work on a booted iPhone Duo, 18 Pro Max or 17 Pro Max, in a Leaf pane or not, except anything that touches the iPhone Duo's screen (`tap`, `swipe`, `scroll`, `fill`, and `type` with a ref, which taps first): open it with `leaf sim open` first, since only its pane knows which screen faces front. With more than one booted, add `--device <udid>`. In a pane, the person sees a ring wherever you touch. Build and install apps with `xcodebuild` and `xcrun simctl install <udid> <app>` as usual.
+These work on a booted iPhone Duo, 18 Pro Max, 17 Pro Max or iPad, in a Leaf pane or not, except anything that touches the iPhone Duo's screen (`tap`, `swipe`, `scroll`, `fill`, and `type` with a ref, which taps first): open it with `leaf sim open` first, since only its pane knows which screen faces front. With more than one booted, add `--device <udid>`. In a pane, the person sees a ring wherever you touch. Build and install apps with `xcodebuild` and `xcrun simctl install <udid> <app>` as usual.
 
 **Android.** Install Android Emulator and SDK Platform-Tools and create a phone in Android Studio's Device Manager. Run `leaf sim list` for IDs such as `android-Pixel_8`, then `leaf sim open android-Pixel_8` in Rex. Closing the pane stops the emulator, even one that was already running. The `leaf-sim` skill covers accessibility commands on both platforms.
 

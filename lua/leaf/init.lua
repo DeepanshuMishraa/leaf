@@ -531,10 +531,10 @@ exit "$status"
     open_pane(ctx, "simulator", hold_on_failure(command), cwd(ctx))
   end
 
-  -- What to create for each platform when none of its phones is installed.
+  -- What to create for each platform when none of its devices is installed.
   local PLATFORMS = {
-    { id = "ios", title = "iOS", icon = "iphone", noun = "iPhone simulator",
-      missing = "Create an iPhone Duo, iPhone 18 Pro Max or iPhone 17 Pro Max in Xcode" },
+    { id = "ios", title = "iOS", icon = "iphone", noun = "iPhone or iPad simulator",
+      missing = "Create an iPhone Duo, iPhone 18 Pro Max, iPhone 17 Pro Max or iPad in Xcode" },
     { id = "android", title = "Android", icon = "smartphone", noun = "Android device",
       missing = "Connect a phone with ADB or create one in Android Studio’s Device Manager" },
   }

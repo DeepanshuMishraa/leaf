@@ -212,11 +212,16 @@ struct LiveScreen {
     /// The screen's size in screenshot pixels.
     let width: Int
     let height: Int
-    /// The open Duo's inner screen: its screenshot is landscape, the
-    /// framebuffer under it portrait.
-    let turned: Bool
+    /// How the framebuffer lies on the screenshot.
+    let turn: ScreenTurn
     /// What `info` reports: the device and, on the Duo, the screen in use.
     let info: [String: Any]
+
+    init(hid: HID, device: NSObject, surface: IOSurface, turn: ScreenTurn, info: [String: Any]) {
+        let size = turn.size(CGSize(width: surface.width, height: surface.height))
+        (self.hid, self.device, self.turn, self.info) = (hid, device, turn, info)
+        (width, height) = (Int(size.width), Int(size.height))
+    }
 }
 
 /// One request from `leaf sim`, from the pane's socket or headless. Coordinates are
@@ -242,11 +247,12 @@ enum Driver {
             guard let pair = value as? [Any], pair.count == 2,
                   let x = fraction(pair[0], width), let y = fraction(pair[1], height),
                   (0...1).contains(x), (0...1).contains(y) else { return nil }
-            return screen.turned ? CGPoint(x: y, y: 1 - x) : CGPoint(x: x, y: y)
+            return screen.turn.framebuffer(CGPoint(x: x, y: y))
         }
         let outside = "is outside the screen, which is \(width)×\(height) pixels with 0,0 at the top left"
         /// False when the request was worked out for a screen of another
-        /// size, as when the Duo folds between reading an element and touching it.
+        /// size, as when the Duo folds or an iPad turns between reading an
+        /// element and touching it.
         func sameScreen(_ action: [String: Any]) -> Bool {
             guard let size = action["size"] as? [NSNumber], size.count == 2 else { return true }
             return size[0].intValue == width && size[1].intValue == height
@@ -401,8 +407,10 @@ enum Headless {
         }
         // The smallest built-in screen: the only one, or the Duo's cover.
         let displays = CoreSim.builtInDisplays(of: device)
-        let surfaces = displays.compactMap(CoreSim.surface(of:))
-        guard let surface = surfaces.min(by: { $0.width * $0.height < $1.width * $1.height }) else {
+        let screens = displays.compactMap { display in
+            CoreSim.surface(of: display).map { (display: display, surface: $0) }
+        }
+        guard let (display, surface) = screens.min(by: { $0.surface.width * $0.surface.height < $1.surface.width * $1.surface.height }) else {
             return Driver.failed("Simulator \(udid) has no screen: it isn't booted, or is still starting. Boot it with `xcrun simctl boot \(udid)` (or open it in leaf) and wait for `xcrun simctl bootstatus \(udid)`, then try again.")
         }
         // The Duo's touches need a digitizer for the screen in front, which
@@ -419,7 +427,7 @@ enum Headless {
         }
         let name = environment["LEAF_SIM_NAME"] ?? ""
         let runtime = environment["LEAF_SIM_RUNTIME"] ?? ""
-        let screen = LiveScreen(hid: hid, device: device, width: surface.width, height: surface.height, turned: false,
+        let screen = LiveScreen(hid: hid, device: device, surface: surface, turn: CoreSim.turn(of: display),
                                 info: ["udid": udid, "name": name, "runtime": runtime])
         let reply = Driver.handle(request, on: screen) { _ in }
         // Let the last HID message leave before the process does.
