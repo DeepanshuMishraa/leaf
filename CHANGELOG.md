@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- When Git refuses an action in `leaf git`, the dialog is titled `git failed` and shows Git's message first. The password advice appears only for fetch, pull, push and signing failures, and read-only dialogs wrap at spaces, so words and suggested commands stay whole. When `d` can't delete an unmerged branch, the dialog offers `D` to force delete it (#203).
 - `leaf sim list` and **Leaf: Open Simulator…** include iPads. Run `leaf sim install --platform ios` to add the 3D iPad Pro model, or open a flat screen with `leaf sim open --2d <udid>`. The same `snapshot`, `tap` and `fill` commands work on iPads (#202).
 - `cmd+left` or the rotate button turns an iPad in the simulator pane a quarter to the left. Touches, screenshots and `leaf sim` follow the turn (#202).
 - `leaf open --heading install README.md` starts at the `Install` heading. If the heading is missing, leaf shows a notice and keeps your place. After a restart, Rex reopens the file where you left off (#200).

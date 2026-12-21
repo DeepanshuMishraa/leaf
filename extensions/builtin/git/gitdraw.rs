@@ -314,11 +314,20 @@ impl Workspace {
                     Some(Dialog::Menu(search)) => self.draw_search(f, search, true),
                     Some(Dialog::Find(search)) => self.draw_search(f, search, false),
                     Some(Dialog::Prompt(purpose, input)) => self.draw_prompt(f, purpose, input),
+                    Some(Dialog::Confirm(Confirm::Force(_), text, offset)) => {
+                        let pairs = [
+                            (self.keys.first(A::ForceDelete), "force delete"),
+                            ("esc".into(), "cancel"),
+                        ];
+                        self.draw_text(f, "branch not merged", text, *offset, &pairs)
+                    }
                     Some(Dialog::Confirm(_, text, offset)) => {
-                        self.draw_text(f, "confirm", text, *offset, true)
+                        let pairs = [("enter".into(), "confirm"), ("esc".into(), "cancel")];
+                        self.draw_text(f, "confirm", text, *offset, &pairs)
                     }
                     Some(Dialog::Report(title, text, offset)) => {
-                        self.draw_text(f, &title.to_lowercase(), text, *offset, false)
+                        let pairs = [("esc".into(), "close")];
+                        self.draw_text(f, &title.to_lowercase(), text, *offset, &pairs)
                     }
                     Some(Dialog::Blame(blame)) => self.draw_blame(f, blame),
                     _ => {}
@@ -1758,28 +1767,28 @@ impl Workspace {
         }
     }
 
-    fn draw_text(&mut self, f: &mut Frame, title: &str, text: &str, start: usize, confirm: bool) {
+    fn draw_text(
+        &mut self,
+        f: &mut Frame,
+        title: &str,
+        text: &str,
+        start: usize,
+        pairs: &[(String, &str)],
+    ) {
         let wrap = f.area().width.saturating_sub(2).min(76).saturating_sub(6);
         let body = text.lines().map(label).collect::<Vec<_>>().join("\n");
-        let content = TextBox::with(&body);
-        let chars: Vec<char> = body.chars().filter(|ch| *ch != '\r').collect();
-        let (rows, _) = content.wrap(wrap.into());
+        let rows = word_wrap(&body, wrap.into());
         let area = panel(f, title, 76, (rows.len().min(20) as u16 + 4).max(6));
         let height = area.height.saturating_sub(2);
         self.hit.scroll_end = rows.len().saturating_sub(height as usize);
         let lines = rows
-            .iter()
+            .into_iter()
             .skip(start.min(self.hit.scroll_end))
             .take(height.into())
-            .map(|&(from, to)| Line::from(chars[from..to].iter().collect::<String>()))
+            .map(Line::from)
             .collect::<Vec<_>>();
         f.render_widget(Paragraph::new(lines), Rect { height, ..area });
-        let pairs: Vec<(String, &str)> = if confirm {
-            vec![("enter".into(), "confirm"), ("esc".into(), "cancel")]
-        } else {
-            vec![("esc".into(), "close")]
-        };
-        let mut line = hints(&pairs, area.width.into());
+        let mut line = hints(pairs, area.width.into());
         if self.hit.scroll_end > 0 {
             line.push(Span::styled("↑↓ scroll", fg(DIM)));
         }
@@ -1939,9 +1948,68 @@ fn patch_heading(f: &mut Frame, area: Rect, text: &str, style: Style) -> Rect {
     below(area, height)
 }
 
+/// Splits read-only text into rows of at most `width` columns. Rows break
+/// at spaces, so words and the commands Git suggests stay whole, and a
+/// wrapped row never starts with the space it broke at. Only a word wider
+/// than a row breaks inside.
+fn word_wrap(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let mut row = String::new();
+        let mut used = 0;
+        let mut wrapped = false;
+        for (at, word) in line.split(' ').enumerate() {
+            let cells = word.width();
+            if at > 0 {
+                if used > 0 && used + 1 + cells > width {
+                    rows.push(std::mem::take(&mut row));
+                    used = 0;
+                    wrapped = true;
+                    if word.is_empty() {
+                        continue;
+                    }
+                } else if !(wrapped && used == 0) {
+                    row.push(' ');
+                    used += 1;
+                }
+            }
+            for ch in word.chars() {
+                let cells = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+                if used > 0 && used + cells > width {
+                    rows.push(std::mem::take(&mut row));
+                    used = 0;
+                    wrapped = true;
+                }
+                row.push(ch);
+                used += cells;
+            }
+        }
+        rows.push(row);
+    }
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_only_text_wraps_at_spaces_and_breaks_only_words_wider_than_a_row() {
+        let text = "error: the branch 'prototype/console-screen-groups' is not fully merged\n  hint: run it";
+        assert_eq!(
+            word_wrap(text, 40),
+            [
+                "error: the branch",
+                "'prototype/console-screen-groups' is not",
+                "fully merged",
+                "  hint: run it",
+            ]
+        );
+        assert_eq!(word_wrap("one  two", 3), ["one", "two"]);
+        assert_eq!(word_wrap("abcdefgh ij", 4), ["abcd", "efgh", "ij"]);
+        assert_eq!(word_wrap("a\n\nb", 4), ["a", "", "b"]);
+    }
 
     #[test]
     fn git_dates_shorten_to_a_number_and_a_unit() {

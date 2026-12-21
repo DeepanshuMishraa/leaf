@@ -36,6 +36,15 @@ pub enum Failed {
     /// Git wanted a password or passphrase and couldn't ask for one.
     #[error("Git needs a password or passphrase. Run the command again where Git can ask.")]
     Prompt,
+    /// Git ran and refused. Git's own words come first, then Leaf's.
+    #[error("{said}\n\n{advice}")]
+    Refused { said: String, advice: String },
+    /// `git branch -d` refused because the branch has commits that are in
+    /// neither its upstream nor HEAD.
+    #[error(
+        "{0} has commits that are not in its upstream or in HEAD. Press D to delete it anyway."
+    )]
+    Unmerged(String),
 }
 
 pub fn fail<T>(why: impl Into<String>) -> Result<T> {

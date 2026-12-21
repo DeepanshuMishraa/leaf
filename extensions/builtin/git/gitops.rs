@@ -835,6 +835,52 @@ impl Plan {
         self.action
     }
 
+    /// The same branch delete with `-D`, for after Git refused `-d`.
+    pub fn forced(&self, repo: &Checkout) -> Result<Self> {
+        let status = repo.status()?;
+        Self::prepare(repo, &status, Action::ForceDelete, self.item.as_ref(), "")
+    }
+
+    /// Operations that only change refs, remotes or the stash list. A
+    /// failure leaves the working files as they were.
+    fn keeps_worktree(&self) -> bool {
+        matches!(
+            self.action,
+            Action::Fetch
+                | Action::Push
+                | Action::ForcePush
+                | Action::DeleteBranch
+                | Action::ForceDelete
+                | Action::RenameBranch
+                | Action::Upstream
+                | Action::Tag
+                | Action::DeleteTag
+                | Action::PushTag
+                | Action::AddRemote
+                | Action::RemoveRemote
+        )
+    }
+
+    /// Only talking to a remote or signing a commit can ask for a password
+    /// or passphrase. Git names the signing program when signing fails.
+    fn may_need_credentials(&self, said: &str) -> bool {
+        let network = matches!(
+            self.action,
+            Action::Fetch
+                | Action::Pull
+                | Action::PullRebase
+                | Action::Push
+                | Action::ForcePush
+                | Action::PushTag
+                | Action::UpdateSubmodule
+        ) || self.args.first().is_some_and(|a| a == "push");
+        let said = said.to_lowercase();
+        network
+            || ["gpg", "ssh-keygen", "failed to sign"]
+                .iter()
+                .any(|word| said.contains(word))
+    }
+
     /// Safe, routine operations run at once. Anything that rewrites history,
     /// deletes saved work or merges asks first.
     pub fn needs_confirmation(&self) -> bool {
@@ -953,7 +999,7 @@ impl Plan {
         };
         let action = self.action.description().to_owned();
         command.envs(self.env.iter().map(|(k, v)| (k, v)));
-        command.args(self.args);
+        command.args(&self.args);
         if !capture {
             let exit = command.status().map_err(|source| Failed::Start {
                 action: action.clone(),
@@ -986,11 +1032,26 @@ impl Plan {
             if PROMPTS.iter().any(|p| said.contains(p)) {
                 return Err(Failed::Prompt);
             }
-            return fail(format!(
-                "Couldn't {action} ({}). The worktree has been refreshed; check it before retrying. If Git needs a password or passphrase, run the command in a shell once.\n\n{}",
-                output.status,
-                label_lines(&said)
-            ));
+            if self.action == Action::DeleteBranch
+                && self.args.first().is_some_and(|a| a == "branch")
+                && said.contains("not fully merged")
+                && let Some(Item::Branch { name, .. }) = &self.item
+            {
+                return Err(Failed::Unmerged(label(name)));
+            }
+            let mut advice = format!("Couldn't {action} ({}).", output.status);
+            if !self.keeps_worktree() {
+                advice.push_str(" Leaf refreshed the worktree. Check it before retrying.");
+            }
+            if self.may_need_credentials(&said) {
+                advice.push_str(
+                    " If Git needs a password or passphrase, run the command in a shell once.",
+                );
+            }
+            return Err(Failed::Refused {
+                said: label_lines(&said),
+                advice,
+            });
         }
         if matches!(
             self.action,
@@ -1477,6 +1538,38 @@ mod tests {
         f.git(&["stash", "push", "-u", "-m", "another"]);
         assert!(matches!(drop.execute(&f.repo, true), Err(Failed::Stale(_))));
         assert_eq!(f.git(&["stash", "list"]).lines().count(), 2);
+    }
+
+    #[test]
+    fn a_refused_local_action_shows_gits_words_first_without_the_password_advice() {
+        let f = Fixture::new();
+        f.base("one\n");
+        f.git(&["branch", "a-topic"]);
+        let error = prepare(&f, Action::RenameBranch, Tab::Branches, "main")
+            .execute(&f.repo, true)
+            .unwrap_err();
+        let Failed::Refused { said, advice } = &error else {
+            panic!("expected Git's refusal, got {error}");
+        };
+        assert!(said.contains("already exists"), "{said}");
+        assert!(error.to_string().starts_with(said.as_str()));
+        assert!(!advice.contains("password"), "{advice}");
+        assert!(!advice.contains("worktree"), "{advice}");
+    }
+
+    #[test]
+    fn a_refused_push_keeps_the_password_advice() {
+        let f = Fixture::new();
+        f.base("one\n");
+        let missing = f.repo.root.join("no-such-remote");
+        f.git(&["remote", "add", "origin", missing.to_str().unwrap()]);
+        let error = prepare(&f, Action::Push, Tab::Changes, "")
+            .execute(&f.repo, true)
+            .unwrap_err();
+        let Failed::Refused { advice, .. } = &error else {
+            panic!("expected Git's refusal, got {error}");
+        };
+        assert!(advice.contains("password or passphrase"), "{advice}");
     }
 
     #[test]

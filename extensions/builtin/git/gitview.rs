@@ -160,6 +160,8 @@ enum Task {
     Committed(Committed, Kind),
     /// Git wanted a password or passphrase. Run it again in the terminal.
     Terminal(Box<Plan>),
+    /// `git branch -d` refused an unmerged branch. Offer the force delete.
+    Unmerged(Box<Plan>, String),
     Blame(Box<Blame>),
     /// What a custom command printed.
     Output(String, String),
@@ -180,6 +182,9 @@ enum Input {
 
 enum Confirm {
     Git(Plan),
+    /// Force delete a branch Git refused to delete. Only the force delete
+    /// key confirms it.
+    Force(Plan),
     Discard(Live, Unit),
     /// Discard a folder's working edits, or delete its untracked files.
     Folder(Side, PathBuf),
@@ -557,6 +562,7 @@ impl Workspace {
                 }
                 Ok(Task::Done(text)) => self.toast(text),
                 Ok(Task::Terminal(plan)) => self.foreground = Some(Foreground::Operation(*plan)),
+                Ok(Task::Unmerged(plan, text)) => self.confirm(Confirm::Force(*plan), text),
                 Ok(Task::Blame(blame)) => self.dialog = Some(Dialog::Blame(blame)),
                 Ok(Task::Output(title, text)) => {
                     if text.trim().is_empty() {
@@ -694,7 +700,11 @@ impl Workspace {
         self.notice = Some((text.into(), Instant::now()));
     }
     fn error(&mut self, error: Failed) {
-        self.report("Check the worktree", &error.to_string());
+        let title = match error {
+            Failed::Refused { .. } => "Git failed",
+            _ => "Check the worktree",
+        };
+        self.report(title, &error.to_string());
     }
     fn report(&mut self, title: &str, text: &str) {
         self.dialog = Some(Dialog::Report(title.to_owned(), text.to_owned(), 0));
@@ -1099,6 +1109,12 @@ impl Workspace {
         let retry = plan.clone();
         self.begin(name, move |repo| match plan.execute(&repo, true) {
             Err(Failed::Prompt) => Ok(Task::Terminal(Box::new(retry))),
+            Err(Failed::Unmerged(name)) => {
+                let text = format!(
+                    "{name} has commits that are not in its upstream or in HEAD. Delete it anyway?"
+                );
+                Ok(Task::Unmerged(Box::new(retry.forced(&repo)?), text))
+            }
             done => Ok(Task::Done(done?)),
         });
     }
@@ -1107,7 +1123,7 @@ impl Workspace {
         match action {
             Confirm::Quit => self.quit = true,
             Confirm::Clear => self.session.notes.clear(),
-            Confirm::Git(plan) => self.run(plan),
+            Confirm::Git(plan) | Confirm::Force(plan) => self.run(plan),
             Confirm::Discard(live, unit) => self.begin("discarding", move |repo| {
                 let _lock = repo.write_lock()?;
                 live.discard(&repo, unit)?;
@@ -2015,6 +2031,14 @@ impl Workspace {
                 Edit::Typed => self.dialog = Some(Dialog::Prompt(kind, input)),
             },
             Some(Dialog::Commit(composer)) => self.compose(key, composer),
+            Some(Dialog::Confirm(Confirm::Force(plan), text, mut scroll)) => {
+                if pressed && self.keys.actions(&key).contains(&A::ForceDelete) {
+                    self.run(plan);
+                } else if !matches!(key.code, KeyCode::Esc | KeyCode::Char('n' | 'q')) {
+                    scroll_by(&mut scroll, key, self.hit.scroll_end);
+                    self.dialog = Some(Dialog::Confirm(Confirm::Force(plan), text, scroll));
+                }
+            }
             Some(Dialog::Confirm(action, text, mut scroll)) => match key.code {
                 KeyCode::Char('y') | KeyCode::Enter if pressed && key.modifiers.is_empty() => {
                     self.confirmed(action)?
@@ -2459,6 +2483,60 @@ mod tests {
             app.notice
         );
         assert!(app.notice.is_some());
+    }
+
+    fn finish(app: &mut Workspace) {
+        let start = Instant::now();
+        while app.task.is_some() && start.elapsed() < Duration::from_secs(20) {
+            app.update();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(app.task.is_none(), "the task didn't finish");
+    }
+
+    #[test]
+    fn a_refused_branch_delete_offers_the_force_delete_and_only_its_key_confirms() {
+        let f = Fixture::new();
+        f.base("old\n");
+        f.git(&["switch", "-qc", "a-topic"]);
+        f.file("file", "unmerged\n");
+        f.git(&["commit", "-qam", "unmerged"]);
+        f.git(&["switch", "-q", "main"]);
+        let mut app = workspace(&f);
+        app.switch(Tab::Branches);
+        load(&mut app);
+        let at = app
+            .items
+            .iter()
+            .position(|item| item.name() == "a-topic")
+            .unwrap();
+        app.index = at;
+        press(&mut app, KeyCode::Char('d'));
+        assert!(matches!(
+            &app.dialog,
+            Some(Dialog::Confirm(Confirm::Git(_), ..))
+        ));
+        press(&mut app, KeyCode::Enter);
+        finish(&mut app);
+        let Some(Dialog::Confirm(Confirm::Force(_), text, _)) = &app.dialog else {
+            panic!("expected the force delete offer, got {:?}", app.notice);
+        };
+        assert!(text.starts_with("a-topic has commits"), "{text}");
+        let drawn = screen(&mut app, 100, 30);
+        assert!(drawn.contains("branch not merged"), "{drawn}");
+        assert!(drawn.contains("force delete"), "{drawn}");
+        assert!(!drawn.contains("password"), "{drawn}");
+
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(
+            &app.dialog,
+            Some(Dialog::Confirm(Confirm::Force(_), ..))
+        ));
+        app.key(KeyEvent::new(KeyCode::Char('D'), KeyModifiers::SHIFT))
+            .unwrap();
+        finish(&mut app);
+        assert!(app.dialog.is_none(), "{:?}", app.notice);
+        assert!(!f.git(&["branch", "--list", "a-topic"]).contains("a-topic"));
     }
 
     #[test]
