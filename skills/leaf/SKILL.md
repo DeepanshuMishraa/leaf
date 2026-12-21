@@ -105,9 +105,9 @@ WebKit uses Safari's `cmd` shortcuts where the terminal passes them on (`cmd+l` 
 
 ## iOS and Android simulators (Rex, macOS 13+)
 
-**Install it first.** The `sim` command is available on macOS. `leaf sim install` asks for iPhone or Android, lists that platform’s models, downloads them, checks each one's checksum, sets `[simulator] enabled = true` in leaf's config (`$XDG_CONFIG_HOME/leaf/config.toml`, else `~/.config/leaf/config.toml`) and has Rex reload, so **Leaf: Open Simulator…** appears in the palette (before that the palette offers **Leaf: Install Simulator…**). It asks on a terminal; from a tool with no terminal it refuses unless given `--yes`, so ask the person before you run `leaf sim install --yes`. Running it again only fetches what's missing. Use `--platform ios` or `--platform android` to choose in advance. `--yes` alone uses iOS.
+**Install it first.** The `sim` command is available on macOS. `leaf sim install` asks for iOS (iPhone and iPad) or Android, lists that platform’s models, downloads them, checks each one's checksum, sets `[simulator] enabled = true` in leaf's config (`$XDG_CONFIG_HOME/leaf/config.toml`, else `~/.config/leaf/config.toml`) and has Rex reload, so **Leaf: Open Simulator…** appears in the palette (before that the palette offers **Leaf: Install Simulator…**). It asks on a terminal; from a tool with no terminal it refuses unless given `--yes`, so ask the person before you run `leaf sim install --yes`. Running it again only fetches what's missing. Use `--platform ios` or `--platform android` to choose in advance. `--yes` alone uses iOS.
 
-`leaf sim open <udid>` boots an installed iPhone Duo, iPhone 18 Pro Max, iPhone 17 Pro Max or iPad and shows its live screen in the current Rex pane until it closes. A phone is drawn on its 3D model, an iPad as a flat screen. `leaf sim list` shows those iPhones, the iPads and available Android phone emulators. Use `--json` for tools. Open one beside you:
+`leaf sim open <udid>` boots an installed iPhone Duo, iPhone 18 Pro Max, iPhone 17 Pro Max or iPad and shows its live screen in the current Rex pane until it closes. Devices open in 3D by default. Use `--2d` for a flat screen without downloading models. `leaf sim list` shows those iPhones, the iPads and available Android phone emulators. Use `--json` for tools. Open one beside you:
 
 ```bash
 rex split -s "$REX_SESSION" -b "$REX_BLOCK" --split=right --focus=false -- leaf sim open <udid>
@@ -117,7 +117,7 @@ The person can also use **Leaf: Open Simulator…** in Rex's command palette. Ad
 
 **iPhone Duo.** It starts folded, with iOS on its cover screen. `cmd+f` (or the book button) opens it: iOS's hinge moves with the model, the same way Xcode's Device Hub folds it, and iOS moves to the wide inner screen in landscape. Folding it shut locks the phone, as on the device; a tap on the cover wakes it. You can't fold it from the command line. Screenshots and coordinates follow whichever screen faces front, so take a new screenshot after the person folds or opens it. While it's moving, touches fail with a message to wait.
 
-**iPad.** It opens as a flat screen. `cmd+left` (or the rotate button) turns it a quarter to the left. From the command line, use `xcrun devicectl device orientation set --device <udid> landscapeLeft` (or `portrait`, `landscapeRight`, `portraitUpsideDown`). Screenshots and coordinates follow the turn, so take a new snapshot after it.
+**iPad.** All sizes use the iPad Pro model. Run `leaf sim install --platform ios` if an earlier install only downloaded iPhone models. `cmd+left` (or the rotate button) turns it a quarter to the left. From the command line, use `xcrun devicectl device orientation set --device <udid> landscapeLeft` (or `portrait`, `landscapeRight`, `portraitUpsideDown`). Screenshots and coordinates follow the turn, so take a new snapshot after it.
 
 **Driving it.** Follow the `leaf-sim` skill (`leaf agent skill leaf-sim` prints it). In short: read the screen as text, act on refs, read only what changed. Don't screenshot every step:
 

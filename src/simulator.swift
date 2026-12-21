@@ -1,4 +1,4 @@
-// Leaf's simulator pane: a live iOS or Android screen on a 3D phone, in a
+// Leaf's simulator pane: a live iOS or Android screen on a 3D device, in a
 // terminal pane (sim-surface.swift) or in a window kept over a Rex block
 // (pane.swift). The iPhone Duo
 // (LEAF_SIM_DUO=1) is drawn on a foldable model that swings open and shut.
@@ -6,7 +6,7 @@
 // way Xcode's Device Hub does, so iOS moves between the cover screen (folded)
 // and the inner one (open); the phone shows whichever faces front, and touches
 // go to a digitizer leaf registers for that screen. An iPad (LEAF_SIM_TABLET=1)
-// is a flat screen that turns with the device.
+// turns its whole body with the display.
 //
 // The screen is the simulator's own framebuffer: CoreSimulator hands out the
 // IOSurface it draws into, and a Metal texture over that surface is the
@@ -585,12 +585,14 @@ struct Fold {
     let foldedSize: CGSize
 }
 
-/// The 3D phone: leaf's iPhone model, turned to face +Z with its screen
+/// The device model, turned to face +Z with its screen
 /// centred on the origin and 1 unit tall, and the screen mesh given UVs that
 /// span the display, (0, 0) at its top left.
 struct Phone {
     let scene: SCNScene
-    /// Turn this to turn the phone.
+    /// The viewing angle stays independent of the iPad's orientation.
+    let tilt: SCNNode
+    /// Turns the body, glass and touch rings together about the screen normal.
     let pivot: SCNNode
     /// The main screen. In `pivot`'s space it spans ±width/2 across and
     /// ±0.5 up and down, at z = 0.
@@ -603,7 +605,7 @@ struct Phone {
     /// Present on the iPhone Duo.
     let fold: Fold?
 
-    /// A flat 2D screen with no 3D phone chassis (`--2d` / `--flat`).
+    /// A flat 2D screen with no chassis (`--2d` / `--flat`).
     static func flat(aspect: CGFloat = 9.0 / 20.0) -> Phone {
         let scene = SCNScene()
         let pivot = SCNNode()
@@ -628,6 +630,7 @@ struct Phone {
         let size = CGSize(width: aspect, height: 1.0)
         return Phone(
             scene: scene,
+            tilt: pivot,
             pivot: pivot,
             screen: Glass(nodes: [node], size: size),
             material: material,
@@ -637,7 +640,7 @@ struct Phone {
         )
     }
 
-    /// What leaf needs to know about one of its phone models.
+    /// What leaf needs to know about one of its device models.
     struct Model {
         /// The screen's material.
         let screenMaterial: String
@@ -664,6 +667,7 @@ struct Phone {
     /// leaf's models, by file name (Rust's `Body::model` picks one).
     static let models: [String: Model] = [
         "galaxy-s26-ultra.usdz": Model(screenMaterial: "Screen"),
+        "ipad-pro.usdz": Model(screenMaterial: "screen"),
         "iphone.usdz": Model(screenMaterial: "COLOUR_Cherry_Screen", onScreen: ["Front_Cam", "Front_Sensor"]),
         "iphone-duo-open.usdz": Model(screenMaterial: "COLOUR_Cherry_Screen", onScreen: ["Front_Cam", "Front_Sensor"]),
         "iphone-17-pro-max.usdz": Model(screenMaterial: "_7ProMax_Screen", facing: .minusZ, coverGlass: ["_7ProMax_glass"]),
@@ -725,12 +729,12 @@ struct Phone {
 
     static func load(_ url: URL, foldable: Bool) -> Result<Phone, SimFailure> {
         guard let model = models[url.lastPathComponent] else {
-            return .failure(SimFailure(message: "leaf doesn't know the phone model \(url.lastPathComponent). Update leaf and run `leaf sim install`; if it persists, please report it."))
+            return .failure(SimFailure(message: "leaf doesn't know the device model \(url.lastPathComponent). Update leaf and run `leaf sim install`. If it persists, please report it."))
         }
         let screenMaterial = model.screenMaterial
         let scene: SCNScene
         do { scene = try SCNScene(url: url, options: nil) } catch {
-            return .failure(SimFailure(message: "leaf's phone model at \(url.path) couldn't be read (\(error.localizedDescription)). Run `leaf sim install` to download it again."))
+            return .failure(SimFailure(message: "leaf's device model at \(url.path) couldn't be read (\(error.localizedDescription)). Run `leaf sim install` to download it again."))
         }
         if foldable {
             scene.rootNode.enumerateHierarchy { node, _ in
@@ -742,7 +746,7 @@ struct Phone {
         let backward = model.facing == .minusZ
         guard let screen = node(in: scene, material: screenMaterial),
               let (width, height) = mapUVs(screen, mirrored: backward) else {
-            return .failure(SimFailure(message: "leaf's phone model at \(url.path) has no screen mesh (material \(screenMaterial)). Run `leaf sim install` to download it again."))
+            return .failure(SimFailure(message: "leaf's device model at \(url.path) has no screen mesh (material \(screenMaterial)). Run `leaf sim install` to download it again."))
         }
         let (low, high) = screen.boundingBox
         let material = SCNMaterial()
@@ -804,7 +808,9 @@ struct Phone {
         holder.simdTransform = toFront * scale * move * worldToScreen
         let pivot = SCNNode()
         pivot.addChildNode(holder)
-        scene.rootNode.addChildNode(pivot)
+        let tilt = SCNNode()
+        tilt.addChildNode(pivot)
+        scene.rootNode.addChildNode(tilt)
         // Every mesh's box corners in `pivot`'s space. A node's own bounding
         // box doesn't follow its children's turns until a frame draws.
         func bodySize() -> CGSize {
@@ -825,7 +831,7 @@ struct Phone {
         let main = Glass(nodes: [screen], size: CGSize(width: CGFloat(width / height), height: 1))
 
         guard let cover else {
-            return .success(Phone(scene: scene, pivot: pivot, screen: main, material: material, dark: dark,
+            return .success(Phone(scene: scene, tilt: tilt, pivot: pivot, screen: main, material: material, dark: dark,
                                   size: bodySize(), fold: nil))
         }
         let (hinges, moved) = splitAtHinge(holder)
@@ -843,7 +849,7 @@ struct Phone {
                         openPosition: openPosition, foldedPosition: openPosition - coverCenter,
                         openSize: openSize, foldedSize: foldedSize)
         let screenNodes = [screen] + (moved[ObjectIdentifier(screen)].map { [$0] } ?? [])
-        return .success(Phone(scene: scene, pivot: pivot, screen: Glass(nodes: screenNodes, size: main.size),
+        return .success(Phone(scene: scene, tilt: tilt, pivot: pivot, screen: Glass(nodes: screenNodes, size: main.size),
                               material: material, dark: dark, size: openSize, fold: fold))
     }
 
@@ -1083,8 +1089,7 @@ struct Orbit {
     }
 }
 
-/// A flat screen turning in the hand: it starts where the last turn left it
-/// and eases upright.
+/// A screen turning in the hand, easing from its last angle to the new one.
 struct Swing {
     static let duration: TimeInterval = 0.45
     /// Radians from upright at the start, counterclockwise.
@@ -1145,7 +1150,7 @@ enum Chassis {
     case phone
     /// The foldable iPhone Duo, folded or open.
     case duo(Pose)
-    /// An iPad: no body, only its screen, which turns.
+    /// An iPad turns with its display.
     case tablet
 
     enum Pose { case folded, open }
@@ -1648,7 +1653,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     /// How the iPad was last turned from here. iOS draws some apps another
     /// way round, so this can differ from `screenTurn`.
     var heldTurn: ScreenTurn?
-    /// A flat screen's swing into a new turn, while it lasts.
+    /// The swing into a new turn, while it lasts.
     var swing: Swing?
     var hid: HID?
     private var didShutDown = false
@@ -1817,7 +1822,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
             switch button {
             case fold: shown = pose != nil
             case rotate: shown = isTablet
-            case turn: shown = !isTablet
+            case turn: shown = !isTablet || !flat
             default: shown = true
             }
             button.isHidden = !shown
@@ -1844,7 +1849,8 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         rotate.isEnabled = canRotate
         ask.isEnabled = !didShutDown
         turn.isEnabled = !flat
-        turn.setSymbol(orbit.front ? "rotate.3d" : "iphone", label: orbit.front ? "Turn in 3D (⌘0)" : "Face Front (⌘0)")
+        let frontSymbol = isTablet ? "ipad" : "iphone"
+        turn.setSymbol(orbit.front ? "rotate.3d" : frontSymbol, label: orbit.front ? "Turn in 3D (⌘0)" : "Face Front (⌘0)")
         let open = pose == .open
         fold.setSymbol(open ? "book.closed" : "book",
                        label: open ? "Fold iPhone Duo (⌘F)" : "Expand iPhone Duo (⌘F)")
@@ -1892,22 +1898,23 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     /// The whole body's size now, screen heights.
     var bodySize: CGSize {
         guard let phone else { return .zero }
-        if swing != nil {
-            // The room a screen part way round takes up.
-            let angle = CGFloat(phone.pivot.simdEulerAngles.z), across = abs(cos(angle)), up = abs(sin(angle))
-            return CGSize(width: phone.size.width * across + phone.size.height * up,
-                          height: phone.size.width * up + phone.size.height * across)
+        if flat || isTablet {
+            // Include the iPad's aspect adjustment and turns part way round.
+            let m = phone.pivot.transform
+            return CGSize(width: phone.size.width * abs(m.m11) + phone.size.height * abs(m.m21),
+                          height: phone.size.width * abs(m.m12) + phone.size.height * abs(m.m22))
         }
         guard let fold = phone.fold else { return phone.size }
         return pose == .folded ? fold.foldedSize : fold.openSize
     }
 
-    /// How the framebuffer lies on the glass. A flat screen turns with iOS. A
-    /// 3D phone stays put, as it does in the hand, but the Duo's inner screen
+    /// A flat screen turns its texture. A 3D iPad turns the glass itself,
+    /// leaving the framebuffer in its native coordinates. The Duo's inner screen
     /// is portrait in its framebuffer and held landscape, with the
     /// framebuffer's top along the picture's right.
     var glassTurn: ScreenTurn {
         if flat { return screenTurn }
+        if isTablet { return .top }
         guard let glass, let surface else { return .top }
         return (surface.width < surface.height) != (glass.size.width < glass.size.height) ? .right : .top
     }
@@ -1926,7 +1933,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     /// the middle with black beside it.
     var picture: CGRect {
         let whole = CGRect(x: 0, y: 0, width: 1, height: 1)
-        guard let glass, let size = frameSize, size.width > 0, size.height > 0 else { return whole }
+        guard !isTablet, let glass, let size = frameSize, size.width > 0, size.height > 0 else { return whole }
         let turned = glassTurn.size(size)
         let ratio = (turned.width / turned.height) / (glass.size.width / glass.size.height)
         if abs(ratio - 1) < 0.1 { return whole }
@@ -1937,7 +1944,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     let flat = ProcessInfo.processInfo.environment["LEAF_SIM_FLAT"] == "1"
 
     /// Lights the glass in use and darkens the rest.
-    func dressGlass() {
+    func dressGlass(at time: TimeInterval = CACurrentMediaTime()) {
         if flat, var current = phone, let size = frameSize, size.width > 0, size.height > 0 {
             let turned = glassTurn.size(size)
             let aspect = turned.width / turned.height
@@ -1949,10 +1956,15 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
                 current.screen = Glass(nodes: current.screen.nodes, size: updated)
                 current.size = updated
                 self.phone = current
-                frameCamera()
             }
         }
         guard let phone, let live = glass else { return }
+        if isTablet && !flat, let size = frameSize, size.width > 0, size.height > 0 {
+            // One Pro body fits every iPad. Scale the bezel with the glass
+            // so the live pixels stay square, even on the narrower mini.
+            phone.pivot.simdScale.x = Float(size.width / size.height / live.size.width)
+        }
+        if flat || isTablet { swingScreen(at: time) }
         for glass in [phone.screen] + (phone.fold.map { [$0.cover] } ?? []) {
             let lit = glass.nodes.first === live.nodes.first
             for node in glass.nodes { node.geometry?.materials = [lit ? phone.material : phone.dark] }
@@ -1989,7 +2001,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         } else if let url = modelURL() {
             loaded = Phone.load(url, foldable: pose != nil)
         } else {
-            fail(SimFailure(message: "leaf didn't say which 3D phone to draw. Run `leaf sim install`, then open the simulator again with `leaf sim open` (or pass `--2d`)."))
+            fail(SimFailure(message: "leaf didn't say which 3D device to draw. Run `leaf sim install`, then open the simulator again with `leaf sim open` (or pass `--2d`)."))
             return
         }
         switch loaded {
@@ -2098,23 +2110,20 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     }
 
     func applyOrbit(animated: Bool) {
-        guard let phone else { return }
-        if flat {
-            phone.pivot.simdEulerAngles = SIMD3(0, 0, 0)
-            return
-        }
+        guard let phone, !flat else { return }
         SCNTransaction.begin()
         SCNTransaction.animationDuration = animated ? 0.45 : 0
         SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        phone.pivot.simdEulerAngles = SIMD3(Float(orbit.pitch), Float(orbit.yaw), 0)
+        phone.tilt.simdEulerAngles = SIMD3(Float(orbit.pitch), Float(orbit.yaw), 0)
         SCNTransaction.commit()
     }
 
-    /// Puts the flat screen where its swing has it at `time`.
+    /// A flat screen finishes upright. A 3D iPad stays turned with iOS.
     func swingScreen(at time: TimeInterval) {
-        guard let phone, let swing else { return }
-        let angle = swing.angle(at: time)
-        phone.pivot.simdEulerAngles.z = Float(angle ?? 0)
+        guard let phone else { return }
+        let angle = swing?.angle(at: time)
+        let target = flat ? 0 : CGFloat(ScreenTurn.top.quarters(to: screenTurn)) * .pi / 2
+        phone.pivot.simdEulerAngles.z = Float(target + (angle ?? 0))
         if angle == nil { self.swing = nil }
         frameCamera()
     }
@@ -2125,10 +2134,8 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         let nativeView = terminalSurface == nil && shown
         if phoneView.rendersContinuously != nativeView { phoneView.rendersContinuously = nativeView }
         guard phone != nil, nativeView || terminalSurface != nil else { return }
-        if flat {
-            if swing != nil { swingScreen(at: CACurrentMediaTime()) }
-            return
-        }
+        if swing != nil { swingScreen(at: CACurrentMediaTime()) }
+        if flat { return }
         if case .turning = dragging { return }
         let speed = hypot(orbit.velocity.x, orbit.velocity.y)
         if speed > 0.0004 {
@@ -2143,7 +2150,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         guard terminalSurface == nil, !orbit.front, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
               Date().timeIntervalSince(orbit.lastTouched) > 2.5 else { return }
         let time = CACurrentMediaTime()
-        phone?.pivot.simdEulerAngles = SIMD3(Float(orbit.pitch + 0.03 * sin(time * 0.5)),
+        phone?.tilt.simdEulerAngles = SIMD3(Float(orbit.pitch + 0.03 * sin(time * 0.5)),
                                              Float(orbit.yaw + 0.06 * sin(time * 0.37)), 0)
     }
 
@@ -2781,16 +2788,17 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         swing(to: turn)
     }
 
-    /// Shows the picture `turn` round. A flat screen swings there from where it is.
+    /// Continue a turn from the current angle, even if another turn just started.
     func swing(to turn: ScreenTurn, at time: TimeInterval = CACurrentMediaTime()) {
         let quarters = screenTurn.quarters(to: turn)
         screenTurn = turn
-        if flat, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        if (flat || isTablet), !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             let left = swing?.angle(at: time) ?? 0
             swing = Swing(from: left - CGFloat(quarters) * .pi / 2, start: time)
+        } else {
+            swing = nil
         }
-        dressGlass()
-        swingScreen(at: time)
+        dressGlass(at: time)
         terminalSurface?.chromeChanged()
     }
 

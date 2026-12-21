@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Test an iPhone or Android app in Leaf | Leaf</title>
+<title>Test an iPhone, iPad or Android app in Leaf | Leaf</title>
 <meta name="description" content="Set up a device, read its screen and test an app from a terminal.">
 <meta name="robots" content="max-image-preview:large">
 <link rel="canonical" href="https://leaf.dipxsy.app/docs/simulators">
@@ -16,7 +16,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Leaf">
 <meta property="og:url" content="https://leaf.dipxsy.app/docs/simulators">
-<meta property="og:title" content="Test an iPhone or Android app in Leaf | Leaf">
+<meta property="og:title" content="Test an iPhone, iPad or Android app in Leaf | Leaf">
 <meta property="og:description" content="Set up a device, read its screen and test an app from a terminal.">
 <meta property="og:image" content="https://leaf.dipxsy.app/shots/simulator.webp">
 <meta property="og:image:type" content="image/webp">
@@ -45,18 +45,20 @@
     <a class="other" href="/docs">← All guides</a>
     <img class="decal" src="/art/puzzle.webp" alt="">
     <article>
-      <h1>Test an iPhone or Android app in Leaf</h1>
+      <h1>Test an iPhone, iPad or Android app in Leaf</h1>
 
       <p class="lede">Leaf runs the simulator on a Mac and shows the screen in a Rex pane. You can interact with the device directly or give an agent short accessibility snapshots instead of a screenshot for every step.</p>
 
-      <h2 id="ios">Prepare an iPhone</h2>
+      <h2 id="ios">Prepare an iPhone or iPad</h2>
 
-      <p>Install Xcode and an iOS Simulator runtime. Leaf supports the iPhone Duo, iPhone 18 Pro Max and iPhone 17 Pro Max. Use the installer to choose phone models, then list the devices that are actually available.</p>
+      <p>Install Xcode and an iOS Simulator runtime. Leaf supports the iPhone Duo, iPhone 18 Pro Max, iPhone 17 Pro Max and every iPad. Choose iOS in the installer. If you already have the iPhone models, run it again to add the iPad.</p>
 
       <pre><code>leaf sim install
 leaf sim list</code></pre>
 
       <p>In Rex, choose <strong>Leaf: Open Simulator…</strong> and pick a device. From a Rex pane, run <code>leaf sim open &lt;id&gt;</code> with an ID from the list. For a flat display without 3D models, use <code>flat = true</code> in the <code>[simulator]</code> section of <a href="/docs/configuration">config.toml</a>.</p>
+
+      <p>Press <kbd>cmd+left</kbd> to rotate the iPad and <kbd>cmd+0</kbd> to switch between front and angled views. Leaf fits the same 3D body to each screen size. The model adapts <a href="https://sketchfab.com/3d-models/apple-ipad-pro-e5ffb3c80b2d4d6690249f8ee2bdafbe">Apple iPad Pro by DatSketch</a> under <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a>, with the Pencil and wallpaper removed and the glass prepared for the live display.</p>
 
       <figure>
         <img src="/shots/simulator.webp" width="1600" height="1058" loading="lazy" decoding="async" alt="An iPhone simulator in a Rex pane beside a coding agent.">

@@ -57,12 +57,12 @@ precondition(ScreenTurn.left.framebuffer(.zero) == CGPoint(x: 1, y: 0))
 precondition(ScreenTurn.left.picture(CGRect(x: 0.5, y: 0, width: 0.5, height: 0.25))
     == CGRect(x: 0, y: 0, width: 0.25, height: 0.5))
 
-// Only an iPad has the rotate button, in place of the 3D one.
+// An iPad always has Rotate Left. In 3D it also has Face Front.
 pane.layout()
 precondition(pane.rotate.isHidden && !pane.turn.isHidden)
 pane.chassis = .tablet
 pane.layout()
-precondition(!pane.rotate.isHidden && pane.turn.isHidden && pane.fold.isHidden)
+precondition(!pane.rotate.isHidden && pane.turn.isHidden == flat && pane.fold.isHidden)
 
 if flat {
     // Paint the framebuffer's top left quarter white and the rest black, and

@@ -129,6 +129,63 @@ scroll(1, flags: .maskAlternate)
 precondition(pane.orbit.zoom == 0.5 && pane.orbit.pitch != pitch)
 print("Simulator wheel zoom changes camera distance and preserves Option-scroll orbit.")
 
+// The iPad turns the body, with the texture and hit coordinates fixed to
+// its glass. Try a 4:3 display and a mini on the same model.
+let tablet = try Phone.load(models.appendingPathComponent("ipad-pro.usdz"), foldable: false).get()
+pane.chassis = .tablet
+pane.phone = tablet
+pane.phoneView.scene = tablet.scene
+renderer.scene = tablet.scene
+tablet.scene.rootNode.addChildNode(camera)
+pane.phoneView.pointOfView = camera
+renderer.pointOfView = camera
+pane.orbit = Orbit(yaw: 0, pitch: 0)
+let viewport = CGSize(width: 400, height: 400)
+pane.phoneView.frame.size = viewport
+for (width, height) in [(96, 128), (148, 226)] {
+    guard let frame = IOSurface(properties: [
+        .width: width, .height: height, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA
+    ]) else { fatalError("Could not create the iPad framebuffer") }
+    IOSurfaceLock(frame, [], nil)
+    for y in 0..<height {
+        let row = IOSurfaceGetBaseAddress(frame).advanced(by: y * IOSurfaceGetBytesPerRow(frame))
+            .assumingMemoryBound(to: UInt32.self)
+        for x in 0..<width { row[x] = x < width / 2 && y < height / 2 ? 0xffff_ffff : 0xff00_0000 }
+    }
+    IOSurfaceUnlock(frame, [], nil)
+    pane.show(frame)
+    let aspect = CGFloat(width) / CGFloat(height)
+    precondition(abs(tablet.screen.size.width * CGFloat(tablet.pivot.simdScale.x) - aspect) < 0.001)
+    for turn in [ScreenTurn.left, .bottom, .right, .top] {
+        pane.swing(to: turn, at: 1)
+        pane.swingScreen(at: 2)
+        pane.applyOrbit(animated: false)
+        precondition(pane.glassTurn == .top && pane.screenshotTurn == turn)
+        precondition((pane.bodySize.width > pane.bodySize.height) == (turn == .left || turn == .right))
+        let image = renderer.snapshot(atTime: 0, with: viewport, antialiasingMode: .none)
+        guard let data = image.tiffRepresentation, let pixels = NSBitmapImageRep(data: data) else {
+            fatalError("Could not read the iPad render")
+        }
+        guard let lens = camera.camera else { fatalError("Missing camera") }
+        let screenHeight = 1 / (2 * tan(lens.fieldOfView * .pi / 360) * CGFloat(camera.simdPosition.z))
+        for x in [0.25, 0.75] {
+            for y in [0.25, 0.75] {
+                let at = turn.picture(CGPoint(x: 0.5 + (x - 0.5) * aspect * screenHeight,
+                                              y: 0.5 + (y - 0.5) * screenHeight))
+                let color = pixels.colorAt(x: Int(at.x * CGFloat(pixels.pixelsWide)), y: Int(at.y * CGFloat(pixels.pixelsHigh)))
+                let lit = (color?.usingColorSpace(.deviceRGB)?.redComponent ?? 0) > 0.5
+                precondition(lit == (x < 0.5 && y < 0.5), "iPad screen rotated incorrectly at \(turn)")
+                let point = CGPoint(x: at.x * viewport.width, y: (1 - at.y) * viewport.height)
+                guard let hit = renderer.hitTest(point, options: nil).first, tablet.screen.contains(hit.node) else {
+                    fatalError("Touch missed the iPad glass at \(turn)")
+                }
+                let uv = hit.textureCoordinates(withMappingChannel: 0)
+                precondition(abs(uv.x - x) < 0.01 && abs(uv.y - y) < 0.01, "Touch offset at \(turn): \(uv)")
+            }
+        }
+    }
+}
+print("The iPad body, live screen and touches stay aligned in all four orientations.")
 
 // Android can expose the boot-complete property before SystemUI accepts the
 // decoration command. In that interval the pane must keep using ADB frames.

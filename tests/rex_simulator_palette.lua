@@ -2,6 +2,7 @@
 local actions = {}
 local devices, choice, dismissed, picker, command
 local iphone = { id = "iphone-id", detail = "booted" }
+local ipad = { id = "ipad-id", title = "iPad Air", detail = "" }
 local pixel_8 = { id = "android-Pixel_8", detail = "" }
 local pixel_9 = { id = "android-Pixel_9", detail = "booted" }
 local adb_phone = { id = "adb-127.0.0.1:15555", detail = "booted" }
@@ -68,6 +69,15 @@ assert(command == nil and #asked == 2, "Cancelling the device must not open a pa
 devices = { iphone }
 local ok, failure = run("android")
 assert(not ok and failure:find("no Android device found", 1, true))
+
+devices = { iphone, ipad, pixel_8 }
+assert(run("ios", ipad.id))
+assert(#asked[2].items == 2 and asked[2].items[2] == ipad)
+assert(command[#command] == ipad.id, "An iPad can be selected alongside a running iPhone")
+
+devices = { ipad }
+assert(run("ios"))
+assert(#asked == 1 and command[#command] == ipad.id, "A sole iPad opens directly")
 
 devices = { iphone, adb_phone }
 assert(run("android"))

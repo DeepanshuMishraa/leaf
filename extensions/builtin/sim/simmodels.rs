@@ -1,4 +1,4 @@
-//! The simulator pane's 3D phones. They aren't shipped inside leaf, or kept
+//! The simulator pane's 3D devices. They aren't shipped inside leaf, or kept
 //! in its repository, so nobody downloads them just by upgrading:
 //! `leaf sim install` lists them, asks, downloads them from leaf's model
 //! store, checks each against its size and checksum, and turns the simulator
@@ -28,6 +28,10 @@
 //! - iphone-17-pro-max.usdz: the iPhone 17 Pro Max in silver, supplied by
 //!   leaf's author. Screen _7ProMax_Screen, facing -Z, under cover glass
 //!   _7ProMax_glass.
+//! - ipad-pro.usdz: "Apple iPad Pro" by DatSketch, CC BY-NC 4.0.
+//!   https://sketchfab.com/3d-models/apple-ipad-pro-e5ffb3c80b2d4d6690249f8ee2bdafbe
+//!   Pencil and wallpaper removed, scale and materials adjusted, screen
+//!   mesh baked onto its local XY plane facing +Z. Material: screen.
 //! - galaxy-s26-ultra.usdz: the Galaxy model supplied for the Android pane.
 //!   Screen material Screen, facing +Z on the mesh's local XY plane.
 
@@ -45,42 +49,48 @@ use crate::spinner;
 const STORE: &str = "https://leaf-models.dipxsy.app/v1";
 const USER_AGENT: &str = concat!("leaf/", env!("CARGO_PKG_VERSION"));
 
-/// One phone model in the store.
+/// One device model in the store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Model {
     /// Its file name, in the store and on disk.
     pub file: &'static str,
-    /// The phone it is drawn for.
-    pub phones: &'static str,
+    /// The devices it is drawn for.
+    pub devices: &'static str,
     pub bytes: u64,
     pub sha256: &'static str,
 }
 
 /// Models downloaded by the iOS install option.
-const IOS_MODELS: [Model; 3] = [
+const IOS_MODELS: [Model; 4] = [
     Model {
         file: "iphone-duo-open.usdz",
-        phones: "iPhone Duo (folds and opens)",
+        devices: "iPhone Duo (folds and opens)",
         bytes: 5_518_334,
         sha256: "35a0d21666ba69c778678c85625eb1e630302c078808fe0c2b47b49f5a04daab",
     },
     Model {
         file: "iphone.usdz",
-        phones: "iPhone 18 Pro Max",
+        devices: "iPhone 18 Pro Max",
         bytes: 2_018_308,
         sha256: "6d25abe9fa1e05e0fac98e18055071cf638212700a5e186b19aea54d464cc04d",
     },
     Model {
         file: "iphone-17-pro-max.usdz",
-        phones: "iPhone 17 Pro Max",
+        devices: "iPhone 17 Pro Max",
         bytes: 5_347_715,
         sha256: "47f01e5ec7d22832d392389606617d6c5fe4a184f04212fbc7acfb9ae82f7a2c",
+    },
+    Model {
+        file: "ipad-pro.usdz",
+        devices: "iPad Pro (all iPads)",
+        bytes: 1_434_104,
+        sha256: "3d5214281ec2d0ed0de5d280f6803244ebca6279a85a620ba8cefbd2a5b4c3db",
     },
 ];
 
 pub const GALAXY: Model = Model {
     file: "galaxy-s26-ultra.usdz",
-    phones: "Galaxy S26 Ultra",
+    devices: "Galaxy S26 Ultra",
     bytes: 5_079_819,
     sha256: "92acc696248a28a1d15685a23e88c7e3bfd2553d2ba1773e84a7ee34b0034658",
 };
@@ -239,7 +249,7 @@ fn missing(models: &[Model]) -> Result<Vec<Model>, ModelsFailed> {
 }
 
 /// The installed model `file`, or None when that file isn't one leaf ships
-/// or it isn't on disk whole. A phone never borrows another phone's model.
+/// or it isn't on disk whole.
 pub fn path(file: &str) -> Result<Option<PathBuf>, ModelsFailed> {
     let Some(model) = all_models().find(|model| model.file == file) else {
         return Ok(None);
@@ -266,7 +276,7 @@ pub fn install(platform: Option<Platform>, yes: bool) -> Result<(), ModelsFailed
     println!("{} simulator models\n", platform.name());
     let width = models
         .iter()
-        .map(|model| model.phones.len())
+        .map(|model| model.devices.len())
         .max()
         .unwrap_or(0);
     for model in models {
@@ -277,9 +287,13 @@ pub fn install(platform: Option<Platform>, yes: bool) -> Result<(), ModelsFailed
         };
         println!(
             "  {:<width$}  {:>8}{state}",
-            model.phones,
+            model.devices,
             spinner::megabytes(model.bytes)
         );
+    }
+    if platform == Platform::Ios {
+        println!("\n  iPad Pro adapted from DatSketch’s model (CC BY-NC 4.0, noncommercial use).");
+        println!("  https://creativecommons.org/licenses/by-nc/4.0/");
     }
     if missing.is_empty() {
         println!("\nAll installed in {}.", dir.display());
@@ -299,7 +313,7 @@ pub fn install(platform: Option<Platform>, yes: bool) -> Result<(), ModelsFailed
             cause,
         })?;
         for model in &missing {
-            spinner::step(&format!("Downloading {}", model.phones), |spinner| {
+            spinner::step(&format!("Downloading {}", model.devices), |spinner| {
                 fetch(model, |got| {
                     spinner.detail(format!(
                         "({} of {})",
@@ -363,7 +377,7 @@ fn select_platform() -> Result<Platform, ModelsFailed> {
     let result = (|| {
         loop {
             for (platform, number, label, color) in [
-                (Platform::Ios, "1", "iPhone (iOS)", Color::Blue),
+                (Platform::Ios, "1", "iPhone and iPad (iOS)", Color::Blue),
                 (Platform::Android, "2", "Android", Color::Green),
             ] {
                 let cursor = if selected == platform { "❯" } else { " " };
@@ -531,7 +545,7 @@ mod tests {
         let bytes = b"leaf model bytes";
         let right = Model {
             file: "model.usdz",
-            phones: "test",
+            devices: "test",
             bytes: bytes.len() as u64,
             // `printf 'leaf model bytes' | shasum -a 256`
             sha256: "263bcf23644ae362f22c13b0a08b0f27087d056a2ac5b82c6a72378bc47fc79f",
