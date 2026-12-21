@@ -64,18 +64,18 @@ img { display: block; max-width: 100%; }
   align-items: center;
   gap: 6px;
   width: fit-content;
-  margin: 14px auto 0;
-  padding: 4px 12px;
+  margin: 0 auto 30px;
+  padding: 6px 15px;
   border: 1px solid var(--rule);
   border-radius: 999px;
   background: var(--surface);
-  font-size: 12.5px;
+  font-size: 13.5px;
   color: var(--muted);
   white-space: nowrap;
   transition: color .2s, border-color .2s;
 }
-.sponsored span { display: inline-flex; align-items: center; gap: 5px; font-size: 13.5px; font-weight: 610; color: var(--ink); }
-.sponsored img { width: 13px; height: 13px; }
+.sponsored span { display: inline-flex; align-items: center; gap: 6px; font-size: 14.5px; font-weight: 610; color: var(--ink); }
+.sponsored img { width: 14px; height: 14px; }
 .sponsored:hover { color: var(--ink); border-color: var(--muted); }
 .mast, .identity, .brand, .mast nav, .mast nav a, .mast summary, .actions, #github, .button, .command, #backers, #backers a {
   display: flex;

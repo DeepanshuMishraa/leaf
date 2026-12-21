@@ -151,7 +151,7 @@ class LeafSite(unittest.TestCase):
             page.evaluate("document.fonts.ready")
             self.assertEqual(page.evaluate("document.documentElement.scrollWidth"), 375, path)
 
-    def test_the_neon_sponsor_pill_sits_above_the_hero_and_follows_the_theme(self):
+    def test_the_neon_sponsor_pill_sits_between_the_nav_and_headline_and_follows_the_theme(self):
         page = self.page
         for scheme, logo in (("light", "/art/neon-logomark-light-color.svg"), ("dark", "/art/neon-logomark-dark-color.svg")):
             page.emulate_media(color_scheme=scheme)
@@ -161,7 +161,10 @@ class LeafSite(unittest.TestCase):
             expect(pill).to_have_text("Sponsored by Neon")
             page.wait_for_function("document.querySelector('.sponsored img').naturalWidth > 0")
             self.assertTrue(page.evaluate("document.querySelector('.sponsored img').currentSrc").endswith(logo))
-            self.assertLess(pill.bounding_box()["y"], page.locator(".mast").bounding_box()["y"])
+            mast = page.locator(".mast").bounding_box()
+            box = pill.bounding_box()
+            self.assertGreater(box["y"], mast["y"] + mast["height"])
+            self.assertLess(box["y"] + box["height"], page.locator("#headline").bounding_box()["y"])
 
     def test_every_page_follows_device_theme_changes_without_a_toggle(self):
         page = self.page
