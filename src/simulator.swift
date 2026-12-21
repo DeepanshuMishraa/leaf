@@ -1653,6 +1653,12 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     /// How the iPad was last turned from here. iOS draws some apps another
     /// way round, so this can differ from `screenTurn`.
     var heldTurn: ScreenTurn?
+    /// Counts leaf's turn requests, so only the latest one's answer counts.
+    var rotation = 0
+    /// Whether the latest turn request is still waiting for `devicectl`.
+    var rotating = false
+    /// The error the latest failed turn showed, to clear once a turn works.
+    var rotationError: String?
     /// The swing into a new turn, while it lasts.
     var swing: Swing?
     var hid: HID?
@@ -2178,10 +2184,21 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         guard canRotate else { return }
         let wanted = (heldTurn ?? screenTurn).turnedLeft
         heldTurn = wanted
+        rotation += 1
+        rotating = true
+        let request = rotation
         xcrun(["devicectl", "device", "orientation", "set", "--device", udid, wanted.deviceOrientation]) { [weak self] status, output in
-            guard let self, status != 0 else { return }
+            guard let self, request == self.rotation else { return }
+            self.rotating = false
+            guard status != 0 else {
+                if let error = self.rotationError, self.statusLabel.stringValue == error { self.showStatus("", busy: false) }
+                self.rotationError = nil
+                return
+            }
             self.heldTurn = nil
-            self.showStatus("\(self.name) didn't rotate: \(Simulator.lastLine(output) ?? "devicectl exited with \(status)"). Rotating needs an Xcode with `xcrun devicectl device orientation`; check with `xcodebuild -version` and update Xcode if it's missing.", busy: false)
+            let error = "\(self.name) didn't rotate: \(Simulator.lastLine(output) ?? "devicectl exited with \(status)"). Rotating needs an Xcode with `xcrun devicectl device orientation`; check with `xcodebuild -version` and update Xcode if it's missing."
+            self.rotationError = error
+            self.showStatus(error, busy: false)
         }
     }
 
@@ -2785,6 +2802,11 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         guard let display else { return }
         let turn = CoreSim.turn(of: display)
         guard turn != screenTurn else { return }
+        // A turn leaf didn't ask for, with none of its own in flight, came
+        // from another program, so the iPad is held that way now. An app
+        // that only runs one way round doesn't turn at all, so `heldTurn`
+        // still differs from `screenTurn` for it.
+        if let heldTurn, turn != heldTurn, !rotating { self.heldTurn = nil }
         swing(to: turn)
     }
 
