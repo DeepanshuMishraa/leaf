@@ -19,7 +19,7 @@ Optional, at `$XDG_CONFIG_HOME/leaf/config.toml` (default `~/.config/leaf/config
 
 ```toml
 [simulator]
-flat = true    # default false; draws a flat screen without downloading phone models
+flat = true    # default false; draws a flat screen without downloading 3D models
 stay_awake = false          # keep an Android device awake while plugged in
 turn_screen_off = false     # turn off the physical screen while mirroring
 # screen_off_timeout = 600  # temporary device screen timeout in seconds

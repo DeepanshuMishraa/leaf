@@ -490,7 +490,7 @@ function M.setup(opts)
   })
 
   -- The simulator pane runs on macOS only, and only once `leaf sim install`
-  -- has downloaded its 3D iPhones and set `[simulator] enabled = true` in
+  -- has downloaded its models and set `[simulator] enabled = true` in
   -- leaf's config. Until then the palette offers the install instead; after
   -- it, leaf has Rex reload this file.
   -- Asks leaf, which reads config.toml with its own TOML parser, so any
@@ -531,10 +531,10 @@ exit "$status"
     open_pane(ctx, "simulator", hold_on_failure(command), cwd(ctx))
   end
 
-  -- What to create for each platform when none of its phones is installed.
+  -- What to create for each platform when none of its devices is installed.
   local PLATFORMS = {
-    { id = "ios", title = "iOS", icon = "iphone", noun = "iPhone simulator",
-      missing = "Create an iPhone Duo, iPhone 18 Pro Max or iPhone 17 Pro Max in Xcode" },
+    { id = "ios", title = "iOS", icon = "iphone", noun = "iPhone or iPad simulator",
+      missing = "Create an iPhone Duo, iPhone 18 Pro Max, iPhone 17 Pro Max or iPad in Xcode" },
     { id = "android", title = "Android", icon = "smartphone", noun = "Android device",
       missing = "Connect a phone with ADB or create one in Android Studio’s Device Manager" },
   }
@@ -546,8 +546,8 @@ exit "$status"
     return "ios"
   end
 
-  -- Asks for iOS or Android, then for one of that platform's phones. A sole
-  -- phone opens without the second question. The udid, or nil when the
+  -- Asks for iOS or Android, then for one of that platform's devices. A sole
+  -- device opens without the second question. The udid, or nil when the
   -- person cancelled.
   local function pick_simulator()
     local fail = "Rex couldn't show the simulator picker. Run `leaf sim list`, then"
@@ -606,10 +606,10 @@ exit "$status"
     action("sim", {
       name = "leaf_simulator",
       title = "Leaf: Open Simulator…",
-      description = "Choose iOS or Android, then an installed simulator, and open it on a 3D phone in a pane"
-        .. " beside this one. Your agent can tap, swipe and type on it with `leaf sim`.",
+      description = "Open an iPhone, iPad or Android simulator in a pane beside this one."
+        .. " Your agent can tap, swipe and type on it with `leaf sim`.",
       category = "Leaf",
-      keywords = "leaf simulator ios iphone xcode android emulator adb pixel galaxy device app simctl 3d",
+      keywords = "leaf simulator ios iphone ipad xcode android emulator adb pixel galaxy device app simctl 3d",
       args = { udid = "string?" },
       run = function(ctx, args)
         local udid = args and args.udid
@@ -633,13 +633,13 @@ exit "$status"
     action("sim", {
       name = "leaf_simulator_install",
       title = "Leaf: Install Simulator…",
-      description = "Choose iPhone (iOS) or Android and download its 3D phone models."
+      description = "Download 3D models for iPhone and iPad (iOS) or Android."
         .. " Leaf: Open Simulator… opens them here after install.",
       category = "Leaf",
-      keywords = "leaf simulator ios iphone xcode android emulator install download 3d models",
+      keywords = "leaf simulator ios iphone ipad xcode android emulator install download 3d models",
       run = function(ctx)
         if ctx.server ~= nil then
-          error("leaf: Install Simulator… downloads the 3D phones on this Mac. In a session on a remote host,"
+          error("leaf: Install Simulator… downloads the 3D models on this Mac. In a session on a remote host,"
             .. " run `leaf sim install` in a pane there.", 0)
         end
         -- Kept open after leaf exits, so its last words can be read.

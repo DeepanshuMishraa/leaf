@@ -248,7 +248,7 @@ final class SimSurface {
 
     private func mouse(_ request: [String: Any], at point: CGPoint) {
         let buttons = [simulator.home, simulator.lock, simulator.turn, simulator.fold,
-                       simulator.ask, simulator.close, simulator.askCard.send]
+                       simulator.rotate, simulator.ask, simulator.close, simulator.askCard.send]
         let button = buttons.first { button in
             !button.isHidden && button.superview?.isHidden == false && button.isEnabled
                 && button.bounds.contains(button.convert(point, from: nil))
@@ -307,6 +307,7 @@ final class SimSurface {
             case ("-", false): simulator.zoomOut(); return
             default: break
             }
+            if name == "left", !shift, simulator.isTablet, !simulator.askShown { simulator.rotateLeft(); return }
         }
         if simulator.askShown {
             let field = simulator.askCard.field

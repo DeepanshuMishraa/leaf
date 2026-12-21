@@ -1,13 +1,13 @@
 ---
 name: leaf-sim
-description: Drive a booted iOS Simulator or Android Emulator from the command line with leaf. Read the screen as a short list of elements with refs (@e3), tap, type, scroll, wait and launch apps, without screenshots. Use when asked to open, use, test, click through or check an iPhone or Android app or screen in a simulator, to reproduce a bug, or to fill in a form or walk an app flow. On macOS with Xcode for iOS or Android SDK tools for Android.
+description: Drive a booted iOS Simulator or Android Emulator from the command line with leaf. Read the screen as a short list of elements with refs (@e3), tap, type, scroll, wait and launch apps, without screenshots. Use when asked to open, use, test, click through or check an iPhone, iPad or Android app or screen in a simulator, to reproduce a bug, or to fill in a form or walk an app flow. On macOS with Xcode for iOS or Android SDK tools for Android.
 ---
 
 # Drive an iOS or Android simulator
 
 `leaf sim` reads the simulator's screen through the platform's accessibility tree. It prints one line per element, and each line has a ref you act on. A snapshot is a few hundred tokens and takes about a second. A screenshot costs thousands of tokens and you'd still have to guess coordinates, so take screenshots only when you need to see pixels.
 
-On iOS it drives a booted iPhone Duo, iPhone 18 Pro Max or iPhone 17 Pro Max: one open in a Leaf pane (the person sees a ring where you touch), Simulator.app's, or one booted with `xcrun simctl boot`. Other iPhones are left out. With more than one booted, add `--device <id>` to every command (`leaf sim list` shows the ids).
+On iOS it drives a booted iPhone Duo, iPhone 18 Pro Max, iPhone 17 Pro Max or any iPad: one open in a Leaf pane (the person sees a ring where you touch), Simulator.app's, or one booted with `xcrun simctl boot`. Other iPhones are left out. With more than one booted, add `--device <id>` to every command (`leaf sim list` shows the ids).
 
 On Android, install Android Emulator and SDK Platform-Tools, and create a phone AVD in Android Studio's Device Manager. If you installed the SDK to a custom directory, set `ANDROID_HOME` to it. Run `leaf sim install --platform android` to get the 3D Galaxy model for Rex. `leaf sim list` shows Android IDs such as `android-Pixel_8`. Open one with `leaf sim open android-Pixel_8` in Rex, or drive an emulator that is already booted.
 
@@ -81,6 +81,7 @@ On iOS, `type` uses a US keyboard. For other characters, `xcrun simctl pbcopy <u
 - **An app you just terminated** sometimes launches in the background. `launch` says so; tap its icon on the home screen instead.
 - **A simulator that's still booting**: don't snapshot it yet. Reading the screen while iOS starts up can leave its accessibility stuck, and every `leaf sim` read then fails with "didn't say which app is in front" until the simulator restarts. After `xcrun simctl boot <udid>`, wait for `xcrun simctl bootstatus <udid> -b` to finish, then give it about 30 seconds before the first snapshot (a screenshot is safe meanwhile). If reads keep failing on a screen you can see in a screenshot, run `xcrun simctl shutdown <udid>` and `xcrun simctl boot <udid>`, wait the same way, and try again.
 - **The iPhone Duo** has two screens, and only its Leaf pane knows which one faces front, so whatever touches the screen needs it open in a pane: `tap`, `swipe`, `scroll`, `fill`, and `type` with a ref (both tap first). Snapshots, `type` without a ref, keys and buttons work without one.
+- **An iPad** uses the iPad Pro model from `leaf sim install --platform ios`. Rotate it with `cmd+left` in Rex or `xcrun devicectl device orientation set --device <udid> landscapeLeft` (or `portrait`, `landscapeRight`, `portraitUpsideDown`). Coordinates follow the turn, so take a new snapshot after it.
 - `leaf sim info` prints the device, its udid and its screen size.
 
 ## Your own app
@@ -97,4 +98,4 @@ leaf sim launch MyApp
 
 Give controls accessibility identifiers (`.accessibilityIdentifier("save")` in SwiftUI). They show up as `#save` and keep refs stable when labels change. Missing labels in a snapshot are also missing for VoiceOver users, so they're worth reporting.
 
-Run `leaf sim open <id>` inside a Rex pane to show the 3D phone with Kitty graphics and keep Rex's pane shortcuts. From a non-interactive shell, use the `rex split` command in the `leaf` skill to launch it in a new pane with a terminal. Use `leaf sim open --overlay <id>` for the floating window.
+Run `leaf sim open <id>` inside a Rex pane to show the 3D device with Kitty graphics and keep Rex's pane shortcuts. From a non-interactive shell, use the `rex split` command in the `leaf` skill to launch it in a new pane with a terminal. Use `leaf sim open --overlay <id>` for the floating window.

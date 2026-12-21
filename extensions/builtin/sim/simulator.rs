@@ -1,10 +1,10 @@
-//! `leaf sim`: iOS and Android devices on 3D phones in a Rex pane on macOS.
+//! `leaf sim`: iOS and Android devices in a Rex pane on macOS.
 //! Android Emulator runs through ADB (androidsim.rs).
 //!
 //! The pane is a native helper (src/simulator.swift with src/sim-surface.swift,
-//! compiled by build.rs and embedded here; see src/helper.rs), unpacked with
-//! the iPhone and iPhone Duo models beside it. It boots the device, shows its
-//! live screen and sends touches and keys. It also listens on a Unix socket, one per
+//! compiled by build.rs and embedded here; see src/helper.rs). It loads the
+//! downloaded model, boots the device, shows its live screen and sends
+//! touches and keys. It also listens on a Unix socket, one per
 //! device, which `leaf sim snapshot|tap|swipe|type|key|button|info` talk to.
 //! With no pane on a booted device, those run the helper headless
 //! (`leaf-sim-host --drive`), one request each. `screenshot`, `open-url`
@@ -38,7 +38,7 @@ const USAGE: &str = "Usage: leaf sim install [--platform ios|android] [--yes]   
        leaf sim list [--json]            installed iOS and Android simulators
        leaf sim open [--2d] [--overlay] [--stay-awake] [--turn-screen-off] [--screen-off-timeout <secs>]
                      [--power-off-on-close] [--scrcpy-arg <key=value>] [udid]
-                                         show one in this pane (3D phone by default, or flat 2D);
+                                         show one in this pane (3D by default, or flat 2D);
                                          with no udid, the only one installed, or choose by number
        leaf sim info                     the device and its screen size in pixels
        leaf sim snapshot [-i] [--diff]   the screen's elements, each with a ref (@e3) to act on;
@@ -67,14 +67,14 @@ pub struct Device {
     pub runtime: String,
     /// simctl's state: "Booted", "Shutdown", "Booting"…
     pub state: String,
-    /// The 3D body the pane draws it on.
+    /// The body the pane draws it on.
     #[serde(skip)]
     body: Body,
     #[serde(skip)]
     version: Vec<u32>,
 }
 
-/// Which 3D phone the pane draws a simulator on.
+/// The 3D model to draw unless flat mode was requested.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Body {
     /// The foldable iPhone Duo, which opens and shuts.
@@ -83,18 +83,21 @@ enum Body {
     ProMax18,
     /// The iPhone 17 Pro Max.
     ProMax17,
+    /// All iPads share the Pro body, fitted to each display.
+    IPad,
     Galaxy,
 }
 
 impl Body {
     /// The body for a simctl device type identifier, such as
     /// `com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max`.
-    /// None for every phone leaf doesn't offer.
+    /// None for every device leaf doesn't offer.
     fn for_device_type(identifier: &str) -> Option<Body> {
         match identifier.rsplit('.').next().unwrap_or_default() {
             "iPhone-Duo" => Some(Body::Duo),
             "iPhone-18-Pro-Max" => Some(Body::ProMax18),
             "iPhone-17-Pro-Max" => Some(Body::ProMax17),
+            name if name == "iPad" || name.starts_with("iPad-") => Some(Body::IPad),
             _ => None,
         }
     }
@@ -106,16 +109,17 @@ impl Body {
             "iPhone Duo" => Some(Body::Duo),
             "iPhone 18 Pro Max" => Some(Body::ProMax18),
             "iPhone 17 Pro Max" => Some(Body::ProMax17),
+            name if name == "iPad" || name.starts_with("iPad ") => Some(Body::IPad),
             _ => None,
         }
     }
 
-    /// Its model's file name beside the helper (see `helper`).
     fn model(self) -> &'static str {
         match self {
             Body::Duo => "iphone-duo-open.usdz",
             Body::ProMax18 => "iphone.usdz",
             Body::ProMax17 => "iphone-17-pro-max.usdz",
+            Body::IPad => "ipad-pro.usdz",
             Body::Galaxy => crate::simmodels::GALAXY.file,
         }
     }
@@ -195,8 +199,8 @@ fn runtime(identifier: &str) -> Option<(&str, Vec<u32>)> {
     (!version.is_empty()).then_some((platform, version))
 }
 
-/// The iPhones in `simctl list devices available -j` output: booted first,
-/// then the newest iOS, then by name.
+/// The iPhones and iPads in `simctl list devices available -j` output: booted
+/// first, then iPhones before iPads, then the newest iOS, then by name.
 fn parse_devices(json: &str) -> Result<Vec<Device>, String> {
     let listing: Listing = serde_json::from_str(json)
         .map_err(|e| format!("simctl's device list couldn't be read ({e})"))?;
@@ -238,6 +242,7 @@ fn parse_devices(json: &str) -> Result<Vec<Device>, String> {
     devices.sort_by(|a, b| {
         b.booted()
             .cmp(&a.booted())
+            .then_with(|| (a.body == Body::IPad).cmp(&(b.body == Body::IPad)))
             .then_with(|| b.version.cmp(&a.version))
             .then_with(|| a.name.cmp(&b.name))
     });
@@ -335,7 +340,7 @@ pub fn devices() -> Result<Vec<Device>, String> {
     Ok(devices)
 }
 
-const NONE_INSTALLED: &str = "No supported simulators are installed. Create an iPhone Duo, iPhone 18 Pro Max or iPhone 17 Pro Max in Xcode, or create an Android phone in Android Studio’s Device Manager.";
+const NONE_INSTALLED: &str = "No supported simulators are installed. Create an iPhone Duo, iPhone 18 Pro Max, iPhone 17 Pro Max or iPad in Xcode, or create an Android phone in Android Studio’s Device Manager.";
 
 const ADB_PANE_PREFIX: &str = "adb-pane-";
 
@@ -1085,7 +1090,7 @@ fn answer(device: &Device, line: &str) -> Reply {
     }
 }
 
-/// The helper on disk, with the Duo's hinge helper beside it. The phone
+/// The helper on disk, with the Duo's hinge helper beside it. The device
 /// models are downloaded apart, by `leaf sim install` (see simmodels.rs).
 fn helper() -> Result<PathBuf, String> {
     if SIM_HOST.is_empty() {
@@ -1274,8 +1279,7 @@ fn open(
             device.name
         ));
     }
-    let flat = sim_cfg.flat || options.flat;
-    let model = if flat {
+    let model = if sim_cfg.flat || options.flat {
         None
     } else {
         Some(crate::simmodels::path(device.body.model())?.ok_or_else(|| {
@@ -1336,11 +1340,10 @@ fn open(
     if !scrcpy_args.is_empty() {
         command.env("LEAF_SIM_SCRCPY_ARGS", scrcpy_args.join("\n"));
     }
-    if flat {
-        command.env("LEAF_SIM_FLAT", "1");
-    } else if let Some(model) = model {
-        command.env("LEAF_SIM_MODEL", model);
-    }
+    match model {
+        Some(model) => command.env("LEAF_SIM_MODEL", model),
+        None => command.env("LEAF_SIM_FLAT", "1"),
+    };
     // Hold the Android boot guard until the pane exits.
     let android_boot = if androidsim::parse_id(&device.udid).is_some() {
         let boot = androidsim::Boot::open(&device.udid, &socket_dir()?)?;
@@ -1360,6 +1363,11 @@ fn open(
         command.env("LEAF_SIM_DUO", "1");
     } else {
         command.env_remove("LEAF_SIM_DUO");
+    }
+    if device.body == Body::IPad {
+        command.env("LEAF_SIM_TABLET", "1");
+    } else {
+        command.env_remove("LEAF_SIM_TABLET");
     }
     if !overlay {
         let title = format!("leaf sim · {}", device.name)
@@ -1902,7 +1910,7 @@ mod tests {
     }}"#;
 
     #[test]
-    fn lists_available_iphones_booted_then_newest() {
+    fn lists_booted_then_iphones_by_newest_then_ipads() {
         let devices = parse_devices(LISTING).expect("parses");
         let names: Vec<(&str, &str)> = devices
             .iter()
@@ -1914,6 +1922,7 @@ mod tests {
                 ("iPhone 18 Pro Max", "iOS 26.1"),
                 ("iPhone Duo", "iOS 27.2"),
                 ("iPhone 17 Pro Max", "iOS 18.6"),
+                ("iPad Air 11-inch (M3)", "iOS 26.1"),
             ]
         );
         assert!(devices[0].booted());
@@ -1977,6 +1986,10 @@ mod tests {
         assert_eq!(body("iPhone-Duo"), Some(Body::Duo));
         assert_eq!(body("iPhone-18-Pro-Max"), Some(Body::ProMax18));
         assert_eq!(body("iPhone-17-Pro-Max"), Some(Body::ProMax17));
+        // Xcode has spelled iPad identifiers several ways.
+        assert_eq!(body("iPad-Pro-13-inch-M5-12GB"), Some(Body::IPad));
+        assert_eq!(body("iPad--9th-generation-"), Some(Body::IPad));
+        assert_eq!(body("iPad-Pro"), Some(Body::IPad));
         assert_eq!(body("iPhone-18-Pro"), None);
         assert_eq!(body("iPhone-17-Pro"), None);
         assert_eq!(body("iPhone-Air"), None);
@@ -1986,11 +1999,14 @@ mod tests {
         assert_eq!(Body::for_name("iPhone Duo"), Some(Body::Duo));
         assert_eq!(Body::for_name("iPhone 18 Pro"), None);
         assert_eq!(Body::for_name("iPhone 17 Pro Max"), Some(Body::ProMax17));
-        // Each body's model is one `leaf sim install` downloads.
+        assert_eq!(Body::for_name("iPad (A16)"), Some(Body::IPad));
+        assert_eq!(Body::IPad.model(), "ipad-pro.usdz");
+        // Each device's model is one `leaf sim install` downloads.
         for (body, platform) in [
             (Body::Duo, Platform::Ios),
             (Body::ProMax18, Platform::Ios),
             (Body::ProMax17, Platform::Ios),
+            (Body::IPad, Platform::Ios),
             (Body::Galaxy, Platform::Android),
         ] {
             assert!(
@@ -1998,7 +2014,7 @@ mod tests {
                     .models()
                     .iter()
                     .any(|model| model.file == body.model()),
-                "{body:?}'s {} is missing from the {platform:?} install",
+                "{body:?}'s {:?} is missing from the {platform:?} install",
                 body.model()
             );
         }
