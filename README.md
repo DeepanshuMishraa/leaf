@@ -4,6 +4,8 @@
 
 # leaf
 
+<a href="https://neon.com"><img src="https://img.shields.io/badge/Sponsored_by_Neon-000000?style=for-the-badge&logo=data:image/svg%2Bxml;base64,PHN2ZyB3aWR0aD0iNjQiIGhlaWdodD0iNjQiIHZpZXdCb3g9IjAgMCA2NCA2NCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPHBhdGggZD0iTTYzIDAuMDE3NzkwOVY2My41NTI2TDM4LjQxNzggNDIuMjUwMVY2My41NTI2SDBWMEw2MyAwLjAxNzc5MDlaTTcuNzIyNTEgNTUuODM4OUgzMC42OTUzVjI1LjMyMzhMNTUuMjc3OSA0Ny4wNDc2VjcuNzI5MjJMNy43MjI1MSA3LjcxNTU5VjU1LjgzODlaIiBmaWxsPSIjMzRENTlBIi8%2BCjwvc3ZnPgo%3D" alt="Sponsored by Neon"></a>
+
 Read PDFs, Markdown, office files and web articles in the terminal, review diffs and pull requests, sketch on a whiteboard, and review your coding agent's plans.
 
 <a href="https://leaf.dipxsy.app/sponsor"><img src="https://img.shields.io/badge/Sponsor-%E2%9D%A4-db61a2?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="Sponsor"></a>
@@ -43,6 +45,33 @@ leaf sim open                # an iOS or Android simulator in a pane (macOS)
 ```
 
 Press `?` in any view to see its keys. Run `leaf --help` for every command.
+
+## Connect a Neon database to Leaf
+
+Leaf opens a [Neon](https://neon.com) database in the same viewer as other PostgreSQL databases. It needs the `postgres` extension, which the Standard install includes. On a Reader or Custom install, run `leaf extension install postgres` first.
+
+1. In the Neon Console, open your project and click **Connect**. Pick the branch, database and role, then copy the connection string. It looks like this, with your own role, password and host:
+
+   ```
+   postgresql://alex:AbC123dEf@ep-cool-darkness-a1b2c3d4-pooler.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require
+   ```
+
+2. Put the string in `DATABASE_URL` and open it. `read -rs` reads what you paste without showing it, so the password stays out of your shell history and the process list:
+
+   ```sh
+   read -rs DATABASE_URL && export DATABASE_URL   # paste the string, then press Enter
+   leaf open --database-url
+   ```
+
+   `leaf open 'postgresql://…'` also works, but it saves the password in your shell history.
+
+3. The viewer opens with your database name at the top of the sidebar and your tables under Tables. Pick a table to see its rows. Press `x` to open the SQL drawer with a query for that table, and `ctrl+r` to run it. Queries run read-only.
+
+Keep `sslmode=require` and `channel_binding=require` as Neon gives them. Neon accepts only encrypted connections, so don't use `sslmode=disable`. Leaf always checks Neon's certificate and hostname against your system's trusted certificates, so you don't need `sslrootcert`.
+
+If Leaf says `Could not connect to PostgreSQL`, check the host and your network. If it says `PostgreSQL refused authentication`, copy the string from Neon again.
+
+The connection string holds your password. Don't commit it, paste it into issues or chat, or share screenshots of it. If it leaks, reset the role's password in Neon. See [Databases](docs/databases.md) for the viewer's keys.
 
 ## Documentation
 
