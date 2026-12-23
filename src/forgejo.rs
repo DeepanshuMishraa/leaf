@@ -5,9 +5,9 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::io::{AsyncRead, AsyncReadExt};
 use url::{Position, Url};
 
+use crate::forgenet::{AGENT, DIAGNOSTIC_BYTES, MAX_JSON_BYTES, run_cli};
 use crate::pr::{
     self, Detail, Ended, Ending, Entry, Event, EventKind, Host, Kind, Mergeability, PrRef,
     Reviewer, SearchResults, State, Status, Verdict,
@@ -16,45 +16,19 @@ use crate::pr::{
 const CODEBERG: &str = "codeberg.org";
 const PAGE_LIMIT: usize = 50;
 const MAX_PAGES: usize = 3;
-const MAX_JSON_BYTES: u64 = 8 * 1024 * 1024;
 const FJ_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const FJ_DIFF_TIMEOUT: Duration = Duration::from_secs(12);
-const FJ_DIAGNOSTIC_BYTES: u64 = 64 * 1024;
 pub(crate) const READ_ONLY: &str =
     "Forgejo is read-only in leaf. Open this page in your browser to make changes.";
 
 static FJ: LazyLock<bool> = LazyLock::new(|| {
     let mut command = fj();
     command.arg("version");
-    run_cli(command, FJ_PROBE_TIMEOUT, FJ_DIAGNOSTIC_BYTES).is_ok_and(|out| out.status.success())
+    run_cli(command, FJ_PROBE_TIMEOUT, DIAGNOSTIC_BYTES).is_ok_and(|out| out.status.success())
 });
 
 static CONFIGURED: LazyLock<Option<Instance>> =
     LazyLock::new(|| Instance::configured(std::env::var("FORGEJO_HOST").ok()?.trim()));
-
-static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
-    use ureq::tls::{Certificate, RootCerts, TlsConfig};
-
-    // Self-hosted instances can use a CA installed on the local system.
-    let native = rustls_native_certs::load_native_certs().certs;
-    let tls = if native.is_empty() {
-        TlsConfig::default()
-    } else {
-        let roots = native
-            .iter()
-            .map(|cert| Certificate::from_der(cert.as_ref()).to_owned());
-        TlsConfig::builder()
-            .root_certs(RootCerts::from(roots))
-            .build()
-    };
-    ureq::Agent::config_builder()
-        .tls_config(tls)
-        .max_redirects(0)
-        .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_secs(12)))
-        .build()
-        .into()
-});
 
 /// An HTTPS authority, including the port when it isn't the default.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -490,64 +464,6 @@ fn fj_diff_args(instance: &Instance, repo: &str, number: u64) -> [String; 6] {
     ]
 }
 
-fn run_cli(command: Command, timeout: Duration, limit: u64) -> Result<Output, String> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| e.to_string())?;
-    runtime.block_on(async {
-        use futures_util::future::try_join;
-        let mut child = tokio::process::Command::from(command)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-        // Drain both pipes while waiting. Dropping the timed-out future also
-        // drops its pipes, even if a wrapper left them open in a subprocess.
-        let done = async {
-            let read = try_join(
-                read_cli(stdout, limit, "stdout"),
-                read_cli(stderr, FJ_DIAGNOSTIC_BYTES, "stderr"),
-            );
-            let wait = async { child.wait().await.map_err(|e| e.to_string()) };
-            let ((stdout, stderr), status) = try_join(read, wait).await?;
-            Ok(Output {
-                status,
-                stdout,
-                stderr,
-            })
-        };
-        let failure = match tokio::time::timeout(timeout, done).await {
-            Ok(Ok(output)) => return Ok(output),
-            Ok(Err(cause)) => cause,
-            Err(_) => format!("timed out after {} seconds", timeout.as_secs_f64()),
-        };
-        let _ = child.start_kill();
-        let _ = child.wait().await;
-        Err(failure)
-    })
-}
-
-async fn read_cli(
-    pipe: Option<impl AsyncRead + Unpin>,
-    limit: u64,
-    name: &str,
-) -> Result<Vec<u8>, String> {
-    let mut bytes = Vec::new();
-    let pipe = pipe.ok_or_else(|| format!("could not capture {name}"))?;
-    pipe.take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .await
-        .map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > limit {
-        return Err(format!("{name} exceeded the {limit}-byte limit"));
-    }
-    Ok(bytes)
-}
-
 fn cli_patch(instance: &Instance, repo: &str, number: u64, limit: u64) -> Result<String, String> {
     let mut command = fj();
     command.args(fj_diff_args(instance, repo, number));
@@ -796,7 +712,7 @@ fn detail(
         let at = item["commit"]["committer"]["date"]
             .as_str()
             .unwrap_or_else(|| item["created"].as_str().unwrap_or_default());
-        let at = utc(at);
+        let at = pr::utc(at);
         Some(Event {
             id: Some(sha.clone()),
             at,
@@ -889,40 +805,7 @@ fn detail(
 }
 
 fn date(value: &Value, key: &str) -> String {
-    utc(value[key].as_str().unwrap_or_default())
-}
-
-fn utc(stamp: &str) -> String {
-    // The viewer reads UTC dates. Forgejo can send the server's local offset.
-    let Some(instant) = stamp.get(19..).and_then(|zone| {
-        let zone = zone.trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
-        let [sign @ (b'+' | b'-'), _, _, b':', _, _] = zone.as_bytes() else {
-            return None;
-        };
-        let hours = zone[1..3].parse::<i64>().ok()?;
-        let minutes = zone[4..6].parse::<i64>().ok()?;
-        let offset = if *sign == b'+' {
-            hours * 3600 + minutes * 60
-        } else {
-            -(hours * 3600 + minutes * 60)
-        };
-        Some(pr::seconds(stamp)? - offset)
-    }) else {
-        return stamp.to_owned();
-    };
-    // Invert the viewer's civil date calculation after applying the offset.
-    let days = instant.div_euclid(86_400) + 719_468;
-    let era = days.div_euclid(146_097);
-    let doe = days.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    let seconds = instant.rem_euclid(86_400);
-    let (hour, minute, second) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+    pr::utc(value[key].as_str().unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -946,13 +829,6 @@ mod tests {
                 "diff"
             ]
         );
-    }
-
-    #[test]
-    fn server_dates_are_converted_to_utc_even_when_the_day_changes() {
-        assert_eq!(utc("2026-01-01T00:38:46.25+01:00"), "2025-12-31T23:38:46Z");
-        assert_eq!(utc("2024-02-29T22:08:46-05:30"), "2024-03-01T03:38:46Z");
-        assert_eq!(utc("2026-12-02T15:38:46Z"), "2026-12-02T15:38:46Z");
     }
 
     #[test]
@@ -1322,29 +1198,6 @@ mod tests {
         assert!(results.entries.is_empty());
         assert!(results.truncated);
         thread.join().unwrap();
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn the_cli_deadline_stops_a_stalled_process() {
-        let mut command = Command::new("sh");
-        command.args(["-c", "exec sleep 30"]);
-        let err = run_cli(command, Duration::from_millis(50), 100).unwrap_err();
-        assert!(err.contains("timed out"), "{err}");
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn the_cli_stops_when_either_pipe_exceeds_its_limit() {
-        for (script, stream) in [
-            ("while :; do printf '1234567890'; done", "stdout"),
-            ("while :; do printf '1234567890' >&2; done", "stderr"),
-        ] {
-            let mut command = Command::new("sh");
-            command.args(["-c", script]);
-            let err = run_cli(command, Duration::from_secs(5), 64).unwrap_err();
-            assert!(err.starts_with(stream), "{err}");
-        }
     }
 
     #[test]

@@ -2122,6 +2122,39 @@ pub fn seconds(iso: &str) -> Option<i64> {
     Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
 }
 
+pub(crate) fn utc(stamp: &str) -> String {
+    // The viewer reads UTC dates. Forgejo and GitLab can send a local offset.
+    let Some(instant) = stamp.get(19..).and_then(|zone| {
+        let zone = zone.trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
+        let [sign @ (b'+' | b'-'), _, _, b':', _, _] = zone.as_bytes() else {
+            return None;
+        };
+        let hours = zone[1..3].parse::<i64>().ok()?;
+        let minutes = zone[4..6].parse::<i64>().ok()?;
+        let offset = if *sign == b'+' {
+            hours * 3600 + minutes * 60
+        } else {
+            -(hours * 3600 + minutes * 60)
+        };
+        Some(seconds(stamp)? - offset)
+    }) else {
+        return stamp.to_owned();
+    };
+    // Invert the viewer's civil date calculation after applying the offset.
+    let days = instant.div_euclid(86_400) + 719_468;
+    let era = days.div_euclid(146_097);
+    let doe = days.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    let seconds = instant.rem_euclid(86_400);
+    let (hour, minute, second) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
 pub fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2148,6 +2181,13 @@ pub fn ago(iso: &str, now: i64) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn server_dates_are_converted_to_utc_even_when_the_day_changes() {
+        assert_eq!(utc("2026-01-01T00:38:46.25+01:00"), "2025-12-31T23:38:46Z");
+        assert_eq!(utc("2024-02-29T22:08:46-05:30"), "2024-03-01T03:38:46Z");
+        assert_eq!(utc("2026-12-02T15:38:46Z"), "2026-12-02T15:38:46Z");
+    }
 
     #[test]
     fn an_item_is_named_the_way_its_forge_writes_it() {

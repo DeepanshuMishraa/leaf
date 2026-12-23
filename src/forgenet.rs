@@ -1,0 +1,122 @@
+//! How leaf reaches a self-hosted forge: its CLI, run with a time and size
+//! limit, and an HTTP agent that trusts the system's certificates.
+//! `forgejo` and `gitlab` build their requests on it.
+
+use std::process::{Command, Output, Stdio};
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use tokio::io::{AsyncRead, AsyncReadExt};
+
+pub(crate) const MAX_JSON_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const DIAGNOSTIC_BYTES: u64 = 64 * 1024;
+
+pub(crate) static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    use ureq::tls::{Certificate, RootCerts, TlsConfig};
+
+    // Self-hosted instances can use a CA installed on the local system.
+    let native = rustls_native_certs::load_native_certs().certs;
+    let tls = if native.is_empty() {
+        TlsConfig::default()
+    } else {
+        let roots = native
+            .iter()
+            .map(|cert| Certificate::from_der(cert.as_ref()).to_owned());
+        TlsConfig::builder()
+            .root_certs(RootCerts::from(roots))
+            .build()
+    };
+    ureq::Agent::config_builder()
+        .tls_config(tls)
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(12)))
+        .build()
+        .into()
+});
+
+pub(crate) fn run_cli(command: Command, timeout: Duration, limit: u64) -> Result<Output, String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    runtime.block_on(async {
+        use futures_util::future::try_join;
+        let mut child = tokio::process::Command::from(command)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        // Drain both pipes while waiting. Dropping the timed-out future also
+        // drops its pipes, even if a wrapper left them open in a subprocess.
+        let done = async {
+            let read = try_join(
+                read_cli(stdout, limit, "stdout"),
+                read_cli(stderr, DIAGNOSTIC_BYTES, "stderr"),
+            );
+            let wait = async { child.wait().await.map_err(|e| e.to_string()) };
+            let ((stdout, stderr), status) = try_join(read, wait).await?;
+            Ok(Output {
+                status,
+                stdout,
+                stderr,
+            })
+        };
+        let failure = match tokio::time::timeout(timeout, done).await {
+            Ok(Ok(output)) => return Ok(output),
+            Ok(Err(cause)) => cause,
+            Err(_) => format!("timed out after {} seconds", timeout.as_secs_f64()),
+        };
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+        Err(failure)
+    })
+}
+
+async fn read_cli(
+    pipe: Option<impl AsyncRead + Unpin>,
+    limit: u64,
+    name: &str,
+) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    let pipe = pipe.ok_or_else(|| format!("could not capture {name}"))?;
+    pipe.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > limit {
+        return Err(format!("{name} exceeded the {limit}-byte limit"));
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn the_cli_deadline_stops_a_stalled_process() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "exec sleep 30"]);
+        let err = run_cli(command, Duration::from_millis(50), 100).unwrap_err();
+        assert!(err.contains("timed out"), "{err}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_cli_stops_when_either_pipe_exceeds_its_limit() {
+        for (script, stream) in [
+            ("while :; do printf '1234567890'; done", "stdout"),
+            ("while :; do printf '1234567890' >&2; done", "stderr"),
+        ] {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            let err = run_cli(command, Duration::from_secs(5), 64).unwrap_err();
+            assert!(err.starts_with(stream), "{err}");
+        }
+    }
+}

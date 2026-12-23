@@ -112,6 +112,7 @@ mod find;
 mod follow;
 mod font;
 mod forgejo;
+mod forgenet;
 mod format;
 #[path = "../extensions/builtin/aloud/gec.rs"]
 mod gec;
