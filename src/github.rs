@@ -225,6 +225,10 @@ pub enum GithubFailed {
         "Could not reach {forge} ({cause}). Check your connection and the link, then try again."
     )]
     Network { forge: &'static str, cause: String },
+    #[error(
+        "{forge} answered HTTP {status} and sent the request to another address. Leaf didn't send your token on to it. If the project was renamed or moved, open its current link."
+    )]
+    Redirected { forge: &'static str, status: u16 },
     #[error("{forge} returned HTTP {status} while {what}. {hint}")]
     Http {
         forge: &'static str,
@@ -678,19 +682,19 @@ fn gitlab_diff(resource: &Resource) -> Result<String, GithubFailed> {
     };
 
     let url = resource.diff_url();
-    let page =
-        http_get_forge(&url, "text/plain", Forge::GitLab, &resource.host).and_then(|patch| {
-            // GitLab answers a project it won't show with a page rather than an
-            // error, and a token doesn't change that: the sign-in page comes back.
-            if patch.trim().is_empty() || patch.starts_with("diff --git") {
-                Ok(patch)
-            } else {
-                Err(GithubFailed::NotDiff {
-                    forge: Forge::GitLab.title(),
-                    url,
-                })
-            }
-        });
+    let page = http_get_with(&url, "text/plain", Forge::GitLab, None).and_then(|patch| {
+        // GitLab answers a project it won't show with a page rather than an
+        // error, and a token doesn't change that: the sign-in page comes back.
+        // So the page request sends none, and follows redirects as before.
+        if patch.trim().is_empty() || patch.starts_with("diff --git") {
+            Ok(patch)
+        } else {
+            Err(GithubFailed::NotDiff {
+                forge: Forge::GitLab.title(),
+                url,
+            })
+        }
+    });
 
     match (refused, page) {
         // With a token the API is the one that knows why, so it leads.
@@ -1189,25 +1193,44 @@ fn http_get_forge(
     forge: Forge,
     host: &str,
 ) -> Result<String, GithubFailed> {
+    let credential = match forge {
+        Forge::GitHub => token().map(|token| ("authorization", format!("Bearer {token}"))),
+        Forge::GitLab => gitlab_token(host).map(|token| ("private-token", token)),
+        Forge::Forgejo => unreachable!("Forgejo uses its own API client"),
+    };
+    http_get_with(url, accept, forge, credential)
+}
+
+/// A request to `forge` that sends `credential`, a header name and its value.
+/// It is a plain `ureq::get`, with one difference for a GitLab token: that
+/// request doesn't follow redirects, because the new address may be another
+/// host and the header would go with it.
+fn http_get_with(
+    url: &str,
+    accept: &str,
+    forge: Forge,
+    credential: Option<(&'static str, String)>,
+) -> Result<String, GithubFailed> {
+    let guarded = forge == Forge::GitLab && credential.is_some();
     let mut request = ureq::get(url)
         .header("user-agent", "leaf-reader (diff)")
         .header("accept", accept);
-    match forge {
-        Forge::GitHub => {
-            if let Some(token) = token() {
-                request = request.header("authorization", &format!("Bearer {token}"));
-            }
-        }
-        Forge::GitLab => {
-            if let Some(token) = gitlab_token(host) {
-                request = request.header("private-token", &token);
-            }
-        }
-        Forge::Forgejo => unreachable!("Forgejo uses its own API client"),
+    if guarded {
+        request = request.config().max_redirects(0).build();
+    }
+    if let Some((name, value)) = &credential {
+        request = request.header(*name, value);
     }
     let response = request
         .call()
         .map_err(|e| http_failure(e, "fetching the diff", forge))?;
+    let status = response.status().as_u16();
+    if guarded && matches!(status, 301 | 302 | 303 | 307 | 308) {
+        return Err(GithubFailed::Redirected {
+            forge: forge.title(),
+            status,
+        });
+    }
     let bytes = response
         .into_body()
         .with_config()
@@ -2384,5 +2407,154 @@ mod tests {
             bare_host("evil.test/x?u=http://gitlab.com"),
             Some("evil.test".into())
         );
+    }
+
+    /// Answers one request with `response`, and returns the request it read.
+    fn serve_once(response: String) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let thread = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut seen = Vec::new();
+            let mut chunk = [0; 1024];
+            while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                let read = stream.read(&mut chunk).unwrap();
+                seen.extend_from_slice(&chunk[..read]);
+            }
+            stream.write_all(response.as_bytes()).unwrap();
+            String::from_utf8(seen).unwrap()
+        });
+        (address, thread)
+    }
+
+    /// A listener that nothing should reach: the redirect's destination. It
+    /// answers a request if one comes, so a leak fails the test and doesn't
+    /// hang it, and returns the request it saw, if any.
+    fn untouched() -> (String, std::thread::JoinHandle<Option<String>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let thread = std::thread::spawn(move || {
+            for _ in 0..40 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    stream.set_nonblocking(false).unwrap();
+                    let mut chunk = [0; 2048];
+                    let read = stream.read(&mut chunk).unwrap_or(0);
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    );
+                    return Some(String::from_utf8_lossy(&chunk[..read]).into_owned());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            None
+        });
+        (address, thread)
+    }
+
+    fn redirect_to(location: &str) -> String {
+        format!(
+            "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+    }
+
+    #[test]
+    fn a_gitlab_token_is_not_sent_on_after_a_redirect() {
+        let (elsewhere, watcher) = untouched();
+        let (address, served) = serve_once(redirect_to(&format!("{elsewhere}/other")));
+        let failed = http_get_with(
+            &format!("{address}/api/v4/x"),
+            "text/plain",
+            Forge::GitLab,
+            Some(("private-token", "fixture-token".to_owned())),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            failed,
+            GithubFailed::Redirected { status: 302, .. }
+        ));
+        let message = failed.to_string();
+        assert!(message.contains("didn't send your token on"), "{message}");
+        assert!(message.contains("current link"), "{message}");
+        assert!(
+            served
+                .join()
+                .unwrap()
+                .to_ascii_lowercase()
+                .contains("private-token: fixture-token")
+        );
+        // The second address got no request, so nothing was sent to it.
+        assert_eq!(watcher.join().unwrap(), None);
+    }
+
+    #[test]
+    fn a_request_without_a_gitlab_token_still_follows_a_redirect() {
+        let (elsewhere, served_there) = serve_once(
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_owned(),
+        );
+        let (address, served) = serve_once(redirect_to(&format!("{elsewhere}/other")));
+        let body = http_get_with(&format!("{address}/x"), "text/plain", Forge::GitLab, None);
+        assert_eq!(body.unwrap(), "ok");
+        served.join().unwrap();
+        served_there.join().unwrap();
+    }
+
+    #[test]
+    fn a_github_request_follows_a_redirect_with_its_token_as_before() {
+        let (elsewhere, served_there) = serve_once(
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_owned(),
+        );
+        let (address, served) = serve_once(redirect_to(&format!("{elsewhere}/other")));
+        let credential = Some(("authorization", "Bearer fixture-token".to_owned()));
+        let body = http_get_with(
+            &format!("{address}/x"),
+            "text/plain",
+            Forge::GitHub,
+            credential,
+        );
+        assert_eq!(body.unwrap(), "ok");
+        served.join().unwrap();
+        served_there.join().unwrap();
+    }
+
+    #[test]
+    fn only_a_request_with_a_gitlab_token_reports_a_redirect() {
+        let not_modified =
+            "HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let (address, served) = serve_once(not_modified.to_owned());
+        let credential = Some(("authorization", "Bearer fixture-token".to_owned()));
+        let body = http_get_with(
+            &format!("{address}/x"),
+            "text/plain",
+            Forge::GitHub,
+            credential,
+        );
+        assert_eq!(body.unwrap(), "");
+        served.join().unwrap();
+        let (address, served) = serve_once(not_modified.to_owned());
+        let body = http_get_with(&format!("{address}/x"), "text/plain", Forge::GitLab, None);
+        assert_eq!(body.unwrap(), "");
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn a_bad_status_with_a_gitlab_token_is_the_usual_http_failure() {
+        let missing =
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnope";
+        let (address, served) = serve_once(missing.to_owned());
+        let failed = http_get_with(
+            &format!("{address}/x"),
+            "text/plain",
+            Forge::GitLab,
+            Some(("private-token", "fixture-token".to_owned())),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(failed, GithubFailed::Http { status: 404, .. }),
+            "{failed}"
+        );
+        served.join().unwrap();
     }
 }
