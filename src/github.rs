@@ -56,6 +56,28 @@ impl Forge {
         }
     }
 
+    /// The sign before a pull request's number.
+    pub fn sign(self) -> char {
+        match self {
+            Forge::GitHub | Forge::Forgejo => '#',
+            Forge::GitLab => '!',
+        }
+    }
+
+    pub fn pull_noun(self) -> &'static str {
+        match self {
+            Forge::GitHub | Forge::Forgejo => "pull request",
+            Forge::GitLab => "merge request",
+        }
+    }
+
+    pub fn pulls_title(self) -> &'static str {
+        match self {
+            Forge::GitHub | Forge::Forgejo => "Pull requests",
+            Forge::GitLab => "Merge requests",
+        }
+    }
+
     /// The path segment that names a pull request.
     fn pull_segment(self) -> &'static str {
         match self {
@@ -375,10 +397,7 @@ impl Resource {
         match &self.page {
             Page::Pull { number, .. } => {
                 // Each forge writes a pull request's number its own way.
-                let sign = match self.forge {
-                    Forge::GitHub | Forge::Forgejo => '#',
-                    Forge::GitLab => '!',
-                };
+                let sign = self.forge.sign();
                 format!("{project}{sign}{number}")
             }
             Page::Commit { sha, .. } => {

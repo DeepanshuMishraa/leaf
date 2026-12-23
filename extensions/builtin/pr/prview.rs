@@ -1626,8 +1626,9 @@ impl App {
             return;
         }
         let shown = match self.page.as_ref().map(|p| &p.detail) {
-            Some(Load::Ready(detail)) => prstatus::Report::of(detail)
-                .map(|report| report.sequence(&format!("#{} {}", detail.pr.number, detail.title))),
+            Some(Load::Ready(detail)) => prstatus::Report::of(detail).map(|report| {
+                report.sequence(&format!("{} {}", detail.pr.number_label(), detail.title))
+            }),
             _ => None,
         };
         if shown == self.status {
@@ -1975,7 +1976,7 @@ impl App {
             // Letters filter the list, so copying the number takes ctrl.
             Some(PrListAction::CopyNumber) => {
                 if let Some(pr) = &picked {
-                    let number = format!("#{}", pr.number);
+                    let number = pr.number_label();
                     copy(&number);
                     list.note = Some(format!("Copied {number}"));
                 }
@@ -2320,7 +2321,7 @@ impl App {
                 page.toast = Some(format!("Copied {url}"));
             }
             A::CopyNumber => {
-                let number = format!("#{}", page.pr.number);
+                let number = page.pr.number_label();
                 copy(&number);
                 page.toast = Some(format!("Copied {number}"));
             }
@@ -2847,7 +2848,10 @@ fn draw_list(
                             if picked { bold } else { Style::default() },
                         ),
                     ],
-                    vec![Span::styled(format!("{name} #{}", entry.pr.number), dim)],
+                    vec![Span::styled(
+                        format!("{name} {}", entry.pr.number_label()),
+                        dim,
+                    )],
                     w,
                 ),
                 Some(index),
@@ -4149,7 +4153,7 @@ fn checks_tab(
     if detail.checks.is_empty() {
         return (
             vec![Line::from(Span::styled(
-                if detail.pr.read_only() {
+                if !detail.pr.loads_checks() {
                     "Leaf doesn't load Forgejo checks yet. Open this PR in your browser to see them."
                 } else {
                     "No checks ran on this pull request."
@@ -5138,7 +5142,7 @@ mod tests {
             PrRef {
                 repo: "o/r".into(),
                 number: 1,
-                instance: None,
+                host: pr::Host::GitHub,
             },
             Kind::Pull,
             Load::Ready(detail(State::Open)),
@@ -5239,7 +5243,7 @@ mod tests {
             PrRef {
                 repo: "o/r".into(),
                 number: 1,
-                instance: None,
+                host: pr::Host::GitHub,
             },
             Kind::Pull,
             Load::Loading,
@@ -5292,7 +5296,7 @@ mod tests {
             pr: PrRef {
                 repo: "o/r".into(),
                 number: 7,
-                instance: None,
+                host: pr::Host::GitHub,
             },
             kind: Kind::Pull,
             assignees: Vec::new(),
@@ -5816,7 +5820,7 @@ mod tests {
             PrRef {
                 repo: "o/r".into(),
                 number: 1,
-                instance: None,
+                host: pr::Host::GitHub,
             },
             Kind::Pull,
             Load::Loading,
@@ -5865,7 +5869,7 @@ mod tests {
             PrRef {
                 repo: "o/r".into(),
                 number: 1,
-                instance: None,
+                host: pr::Host::GitHub,
             },
             Kind::Pull,
             Load::Loading,
@@ -6048,7 +6052,7 @@ mod tests {
         let pr = PrRef {
             repo: "o/r".into(),
             number: 1,
-            instance: None,
+            host: pr::Host::GitHub,
         };
         let mut page = Page::new(pr.clone(), Kind::Pull, Load::Ready(detail(State::Open)));
         assert_eq!(page.step(1, false), Step::Tab(Tab::Timeline));
@@ -6084,7 +6088,7 @@ mod tests {
         let pr = PrRef {
             repo: "o/r".into(),
             number: 1,
-            instance: None,
+            host: pr::Host::GitHub,
         };
         let mut page = Page::new(pr, Kind::Pull, Load::Ready(d));
         page.show(Tab::Comments);
@@ -6197,7 +6201,7 @@ mod tests {
             pr: PrRef {
                 repo: "o/r".into(),
                 number,
-                instance: None,
+                host: pr::Host::GitHub,
             },
             title: title.into(),
             author: "me".into(),
@@ -6309,7 +6313,7 @@ mod tests {
             pr: PrRef {
                 repo: "o/r".into(),
                 number,
-                instance: None,
+                host: pr::Host::GitHub,
             },
             title: format!("row {number}"),
             author: "me".into(),
@@ -6321,11 +6325,14 @@ mod tests {
 
     #[test]
     fn a_partial_merged_list_does_not_claim_the_repository_has_no_merges() {
-        let instance = crate::forgejo::parse_link("https://codeberg.org/o/r/pulls/7")
-            .unwrap()
-            .0
-            .instance
-            .unwrap();
+        let pr::Host::Forgejo(instance) =
+            crate::forgejo::parse_link("https://codeberg.org/o/r/pulls/7")
+                .unwrap()
+                .0
+                .host
+        else {
+            unreachable!("a Codeberg link is on Forgejo")
+        };
         let mut list = list_of(vec![Slot {
             source: Source::ForgejoRepo {
                 instance,
@@ -6363,11 +6370,14 @@ mod tests {
 
     #[test]
     fn partial_list_warning_follows_the_displayed_rows_through_refreshes() {
-        let instance = crate::forgejo::parse_link("https://codeberg.org/o/r/pulls/7")
-            .unwrap()
-            .0
-            .instance
-            .unwrap();
+        let pr::Host::Forgejo(instance) =
+            crate::forgejo::parse_link("https://codeberg.org/o/r/pulls/7")
+                .unwrap()
+                .0
+                .host
+        else {
+            unreachable!("a Codeberg link is on Forgejo")
+        };
         let mut list = list_of(vec![Slot {
             source: Source::ForgejoRepo {
                 instance,
@@ -6582,7 +6592,7 @@ mod tests {
             pr: PrRef {
                 repo: "o/leaf".into(),
                 number,
-                instance: None,
+                host: pr::Host::GitHub,
             },
             title: title.into(),
             author: "me".into(),
@@ -6640,7 +6650,7 @@ mod tests {
             pr: PrRef {
                 repo: "o/r".into(),
                 number,
-                instance: None,
+                host: pr::Host::GitHub,
             },
             title: title.into(),
             author: "someone".into(),
@@ -6711,7 +6721,7 @@ mod tests {
             pr: PrRef {
                 repo: "o/r".into(),
                 number: 1,
-                instance: None,
+                host: pr::Host::GitHub,
             },
             title: String::new(),
             author: String::new(),
@@ -6741,7 +6751,7 @@ mod tests {
             PrRef {
                 repo: "o/r".into(),
                 number: 1,
-                instance: None,
+                host: pr::Host::GitHub,
             },
             Kind::Pull,
             Load::Loading,
@@ -6778,7 +6788,7 @@ mod tests {
             PrRef {
                 repo: "o/r".into(),
                 number: 1,
-                instance: None,
+                host: pr::Host::GitHub,
             },
             Kind::Pull,
             Load::Loading,

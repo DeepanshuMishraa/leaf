@@ -9,8 +9,8 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use url::{Position, Url};
 
 use crate::pr::{
-    self, Detail, Ended, Ending, Entry, Event, EventKind, Kind, Mergeability, PrRef, Reviewer,
-    SearchResults, State, Status, Verdict,
+    self, Detail, Ended, Ending, Entry, Event, EventKind, Host, Kind, Mergeability, PrRef,
+    Reviewer, SearchResults, State, Status, Verdict,
 };
 
 const CODEBERG: &str = "codeberg.org";
@@ -156,7 +156,7 @@ fn link(input: &str, configured: Option<&Instance>) -> Option<(PrRef, Kind)> {
         PrRef {
             repo,
             number,
-            instance: Some(instance),
+            host: Host::Forgejo(instance),
         },
         kind,
     ))
@@ -226,7 +226,7 @@ pub(crate) fn parse_short(target: &str, instance: &Instance, here: &str) -> Opti
     Some(PrRef {
         repo,
         number,
-        instance: Some(instance.clone()),
+        host: Host::Forgejo(instance.clone()),
     })
 }
 
@@ -646,7 +646,7 @@ fn entry(
         pr: PrRef {
             repo: repo.to_owned(),
             number,
-            instance: Some(instance.clone()),
+            host: Host::Forgejo(instance.clone()),
         },
         title: pr::text(item, "title"),
         author: pr::login(item, "user"),

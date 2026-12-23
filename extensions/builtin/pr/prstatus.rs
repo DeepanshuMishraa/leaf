@@ -49,7 +49,7 @@ impl Report {
         let statuses: Vec<CheckStatus> = detail.checks.iter().map(|c| c.status).collect();
         // leaf doesn't load a read-only forge's checks (Forgejo), so its
         // empty list says nothing about them.
-        let checks = if detail.pr.read_only() {
+        let checks = if !detail.pr.loads_checks() {
             Checks::Unread
         } else {
             Checks::Read(&statuses)
