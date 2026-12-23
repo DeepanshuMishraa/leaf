@@ -2232,7 +2232,11 @@ mod tests {
             .iter()
             .filter(|figure| figure.href.starts_with("https://img.shields.io/"))
             .collect();
-        assert_eq!(badges.len(), 3, "{:?}", laid.figures);
+        assert_eq!(badges.len(), 4, "{:?}", laid.figures);
+        let (neon, badges) = badges.split_first().unwrap();
+        assert_eq!(neon.link, Some(Link::Url("https://neon.com".into())));
+        assert_eq!(neon.x, (80 - 15) / 2);
+        assert!(neon.top + (neon.rows as usize) < badges[0].top);
         for (badge, url) in badges.iter().zip([
             "https://leaf.dipxsy.app/sponsor",
             "https://leaf.dipxsy.app",
@@ -2249,7 +2253,8 @@ mod tests {
             .iter()
             .filter(|figure| figure.href.starts_with("https://img.shields.io/"))
             .collect();
-        assert_eq!(badges.len(), 3);
+        assert_eq!(badges.len(), 4);
+        let badges = &badges[1..];
         assert_eq!(badges[0].top, badges[1].top);
         assert_eq!(badges[2].top, badges[0].top + badges[0].rows as usize);
     }
