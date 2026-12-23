@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Review pull requests and issues | Leaf</title>
-<meta name="description" content="Read a discussion, inspect checks and review code on GitHub or Forgejo.">
+<meta name="description" content="Read a discussion, inspect checks and review code on GitHub, GitLab or Forgejo.">
 <meta name="robots" content="max-image-preview:large">
 <link rel="canonical" href="https://leaf.dipxsy.app/docs/pull-requests">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
@@ -17,7 +17,7 @@
 <meta property="og:site_name" content="Leaf">
 <meta property="og:url" content="https://leaf.dipxsy.app/docs/pull-requests">
 <meta property="og:title" content="Review pull requests and issues | Leaf">
-<meta property="og:description" content="Read a discussion, inspect checks and review code on GitHub or Forgejo.">
+<meta property="og:description" content="Read a discussion, inspect checks and review code on GitHub, GitLab or Forgejo.">
 <meta property="og:image" content="https://leaf.dipxsy.app/shots/pr.webp">
 <meta property="og:image:type" content="image/webp">
 <meta property="og:image:width" content="1600">
@@ -47,7 +47,7 @@
     <article>
       <h1>Review pull requests and issues</h1>
 
-      <p class="lede">Check the discussion, code and jobs before deciding whether to approve a change. Leaf uses the GitHub CLI for GitHub reviews and can also read pull requests and issues from Forgejo hosts.</p>
+      <p class="lede">Check the discussion, code and jobs before deciding whether to approve a change. Leaf uses the GitHub CLI for GitHub reviews and can also read merge requests from GitLab and pull requests and issues from Forgejo hosts.</p>
 
       <h2 id="inbox">Open the queue</h2>
 
@@ -78,6 +78,14 @@ leaf pr owner/repo#12</code></pre>
       <h2 id="actions">Keep local notes separate</h2>
 
       <p>A note in Leaf is not an approval. Check the destination before sending feedback. On GitHub, <kbd>c</kbd> starts a comment, <kbd>a</kbd> approves and <kbd>m</kbd> offers merge methods when the action is available. Rerunning jobs from Checks uses <kbd>r</kbd>. Only perform these actions when you mean to change the remote item.</p>
+
+      <h2 id="gitlab">Read GitLab merge requests</h2>
+
+      <p>In a GitLab checkout, <code>leaf pr</code> lists the project’s merge requests and the ones you wrote, were asked to review or are assigned to. Outside one it lists GitHub, or Forgejo in a Forgejo checkout, so pass a merge request link, or <code>group/project!12</code> for gitlab.com (not in a Forgejo checkout).</p>
+
+      <p>Signed out, you see the project’s list and public projects. Your own lists and private projects need <code>glab</code> signed in, or a <code>GITLAB_TOKEN</code> (or <code>GL_TOKEN</code>) with <code>read_api</code>. Leaf knows a host by itself when <code>gitlab</code> is one of its parts between dots, such as <code>gitlab.example.com</code>. For another name, such as <code>gitlab-prod.example.com</code>, set <code>GITLAB_HOST</code>.</p>
+
+      <p>GitLab support is read-only and does not load issues or pipelines. Press <kbd>o</kbd> to continue in a browser.</p>
 
       <h2 id="forgejo">Read a Forgejo repository</h2>
 

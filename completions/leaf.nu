@@ -117,7 +117,7 @@ export extern "leaf diff" [
 
 # Pull requests and issues that concern you
 export extern "leaf pr" [
-  ...targets: string         # Pull request or issue link
+  ...targets: string         # Pull request, merge request or issue link
 ]
 
 # Review a plan block by block and send a verdict

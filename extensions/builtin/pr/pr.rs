@@ -41,7 +41,7 @@ pub enum PrFailed {
     )]
     BadTarget { target: String },
     #[error(
-        "#{number} needs a repository, and this folder isn't a GitHub repository. Use owner/repo#{number} or the pull request's link. In a self-hosted GitLab on a name without `gitlab` in it, set GITLAB_HOST to that name."
+        "#{number} needs a repository, and this folder isn't a GitHub repository. Use owner/repo#{number} or the pull request's link. For a self-hosted GitLab on a name without `gitlab` between dots, such as gitlab-prod.example.com, set GITLAB_HOST to that name."
     )]
     NoRepo { number: u64 },
     #[error(
@@ -57,7 +57,7 @@ pub enum PrFailed {
     )]
     GitLabIssue,
     #[error(
-        "!{number} needs a project, and this folder isn't a GitLab checkout. Use 'group/project!{number}' or the merge request's link. For a self-hosted GitLab on a name without `gitlab` in it, set GITLAB_HOST to that name."
+        "!{number} needs a project, and this folder isn't a GitLab checkout. Use 'group/project!{number}' or the merge request's link. For a self-hosted GitLab on a name without `gitlab` between dots, such as gitlab-prod.example.com, set GITLAB_HOST to that name."
     )]
     NoProject { number: u64 },
 }

@@ -6,9 +6,29 @@ leaf pr 12
 leaf pr owner/repo#12
 ```
 
-Tabs for summary, timeline, comments, code and checks. Merge, approve, comment, close and re-run jobs from the terminal. Needs `gh` signed in.
+Tabs for summary, timeline, comments, code and checks. Merge, approve, comment, close and re-run jobs from the terminal. On GitHub this needs `gh` signed in.
 
 In Rex, the tab and session picker show the open pull request's state: a spinner while checks run, an error when one fails, blocked when it conflicts with or is behind its base, and done when it's ready to merge. leaf reads the pull request again every 10 seconds, so the state follows CI.
+
+## GitLab
+
+In a GitLab checkout, `leaf pr` lists the project's merge requests. It also lists the ones on that GitLab that you wrote, that wait for your review or that are assigned to you. A review you have answered leaves the open list. In a fork, the list is that of the `upstream` remote's project when there is one.
+
+Outside a GitLab checkout, `leaf pr` lists GitHub, or Forgejo in a Forgejo checkout. To open a merge request from there, pass its link. Outside a Forgejo checkout you can also write `group/project!12` for a project on gitlab.com.
+
+```sh
+leaf pr 12
+leaf pr 'group/project!12'
+leaf pr https://gitlab.com/group/project/-/merge_requests/12
+```
+
+Quote a target with `!`, because some shells read it as history. For a self-hosted project outside its checkout, use the link.
+
+Browse the summary, timeline, comments and diff. GitLab is read-only in Leaf, and its issues and pipelines are not loaded yet. Press `o` to open the merge request in your browser.
+
+Signed out, you see the project's list and public projects. Your own lists ask you to sign in, and so do private projects. Leaf uses `glab` when it's installed and signed in. Otherwise set `GITLAB_TOKEN` (or `GL_TOKEN`) to a token with `read_api`.
+
+Leaf knows a host by itself when `gitlab` is one of its parts between dots, such as `gitlab.example.com`. For any other name, such as `gitlab-prod.example.com`, set `GITLAB_HOST` to that name. Leaf sends your sign-in only to those hosts. A host with a port needs the token, because `glab` doesn't accept one. Leaf needs GitLab 17.4 or later.
 
 ## Forgejo
 
