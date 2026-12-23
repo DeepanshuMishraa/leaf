@@ -9,6 +9,8 @@ leaf diff changes.patch
 leaf diff https://github.com/owner/repo/pull/12
 ```
 
+`leaf diff` and `leaf review` work in Git, Jujutsu (`jj`) and Sapling (`sl`) checkouts. Working and branch diffs include untracked files. In Sapling, files deleted outside `sl` are read from `sl status` too. Jujutsu and Sapling have no staging area, so `--staged` needs Git.
+
 Side-by-side by default; `i` switches to one column. `c` comments on a line or range, `ctrl+enter` sends it to your agent, `ctrl+g` posts it to GitHub. GitLab merge requests work too (via `glab` or `GITLAB_TOKEN`). `leaf comments --json` exports saved comments.
 
 Press `/`, type text and press `enter` to search added, removed and context lines across all files, including folded ones. Search ignores case. Every match is highlighted. The current one is underlined and the footer shows its position, such as `2/5`. `n` and `N` jump to the next and previous match. `esc` clears the search and restores `n` and `N` to moving between files. With the outline open, `/` filters its entries instead.
