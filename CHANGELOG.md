@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.22.2
 
 - `leaf diff` and `leaf review` work in Sapling (`sl`) checkouts. They show working changes, untracked files and files deleted outside `sl` from `sl status`, revisions and revsets, and `--branch` from the base bookmark's common ancestor. Sapling has no staging area, so `--staged` asks for a Git checkout (#205).
 - When Git refuses an action in `leaf git`, the dialog is titled `git failed` and shows Git's message first. The password advice appears only for fetch, pull, push and signing failures, and read-only dialogs wrap at spaces, so words and suggested commands stay whole. When `d` can't delete an unmerged branch, the dialog offers `D` to force delete it (#203).
