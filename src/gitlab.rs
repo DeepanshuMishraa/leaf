@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use crate::forgenet::{AGENT, MAX_JSON_BYTES, run_cli};
 use crate::github;
 use crate::pr::{
-    self, Detail, Event, EventKind, InlineComments, Kind, Mergeability, PrRef, Reviewer, State,
-    Verdict,
+    self, Detail, Ended, Ending, Entry, Event, EventKind, Host, InlineComments, Kind, Mergeability,
+    PrRef, Reviewer, SearchResults, State, Status, Verdict,
 };
 
 const GLAB_TIMEOUT: Duration = Duration::from_secs(12);
@@ -47,6 +47,10 @@ pub enum GitLabFailed {
         cause: String,
         said: String,
     },
+    #[error(
+        "GitLab at {host} answered with more than 8 MiB, which is more than leaf reads. Open the page in your browser.{said}"
+    )]
+    TooBig { host: String, said: String },
     #[error(
         "GitLab at {host} doesn't know something leaf asks for ({cause}). Leaf needs GitLab 17.4 or later. Open the page in your browser.{said}"
     )]
@@ -97,6 +101,8 @@ struct Answer {
     me: Option<String>,
     /// Why `glab` didn't answer, to add to a later failure.
     said: String,
+    /// Whether `glab` timed out or didn't start, not that it refused.
+    glab_down: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -109,12 +115,36 @@ enum Next {
 /// projects, so its answer stands unless leaf has a token to do better.
 fn after_glab(answer: Result<Value, String>, has_token: bool) -> Next {
     match answer {
+        // An error answer has no data either, so it is read before sign-in.
+        Ok(json) if has_token && json["errors"].get(0).is_some() => Next::AskApi(
+            json["errors"][0]["message"]
+                .as_str()
+                .unwrap_or("it gave an error")
+                .to_owned(),
+        ),
         Ok(json) if has_token && json["data"]["currentUser"].is_null() => {
             Next::AskApi("it isn't signed in to this host".to_owned())
         }
         Ok(json) => Next::Use(json),
         Err(cause) => Next::AskApi(cause),
     }
+}
+
+/// Why `glab` didn't answer, ahead of `note` and the advice. `glab_down` is
+/// whether it didn't run or finish, which a second try can mend; a refused
+/// sign-in it can't.
+fn glab_lead(said: &str, glab_down: bool, note: &str) -> String {
+    let retry = if glab_down { " Try again." } else { "" };
+    match said.trim() {
+        "" => String::new(),
+        said => format!("{said}.{note}{retry} "),
+    }
+}
+
+/// Why `glab` didn't answer, and what it said.
+struct GlabFailed {
+    cause: String,
+    down: bool,
 }
 
 fn glab_args(host: &str, query: &str, variables: &[(&str, &str)]) -> Vec<String> {
@@ -175,11 +205,33 @@ impl Client {
             next: match &answer.me {
                 Some(me) => format!("Check the link, and that {me} can open it."),
                 None => format!(
-                    "Check the link. If it's private, sign in. {}",
+                    "{}Check the link. If it's private, sign in. {}",
+                    glab_lead(
+                        &answer.said,
+                        answer.glab_down,
+                        " Leaf then asked without it, so a private project can look missing."
+                    ),
                     self.sign_in()
                 ),
             },
-            said: answer.said.clone(),
+            said: if answer.me.is_some() {
+                answer.said.clone()
+            } else {
+                String::new()
+            },
+        }
+    }
+
+    /// The failure for a list that needs a sign-in the answer didn't have.
+    fn signed_out(&self, answer: &Answer) -> GitLabFailed {
+        GitLabFailed::SignIn {
+            host: self.host.clone(),
+            next: format!(
+                "{}{}",
+                glab_lead(&answer.said, answer.glab_down, ""),
+                self.sign_in()
+            ),
+            said: String::new(),
         }
     }
 
@@ -193,27 +245,34 @@ impl Client {
 
     fn ask(&self, query: &str, variables: &[(&str, &str)]) -> Result<Answer, GitLabFailed> {
         let mut said = String::new();
+        let mut glab_down = false;
         if self.glab {
-            match after_glab(self.over_glab(query, variables), self.token.is_some()) {
-                Next::Use(json) => return self.answer(json, said),
+            let found = self.over_glab(query, variables);
+            glab_down = matches!(&found, Err(failed) if failed.down);
+            match after_glab(found.map_err(|failed| failed.cause), self.token.is_some()) {
+                Next::Use(json) => return self.answer(json, said, false),
                 Next::AskApi(cause) => said = format!(" `glab` said: {cause}"),
             }
         }
         let json = self.over_http(query, variables, &said)?;
-        self.answer(json, said)
+        self.answer(json, said, glab_down)
     }
 
-    fn over_glab(&self, query: &str, variables: &[(&str, &str)]) -> Result<Value, String> {
+    fn over_glab(&self, query: &str, variables: &[(&str, &str)]) -> Result<Value, GlabFailed> {
+        let refused = |cause: String| GlabFailed { cause, down: false };
         let mut command = Command::new("glab");
         command
             .args(glab_args(&self.host, query, variables))
             .env("NO_COLOR", "1")
             .stdin(Stdio::null());
-        let output = run_cli(command, GLAB_TIMEOUT, MAX_JSON_BYTES)?;
+        let output = run_cli(command, GLAB_TIMEOUT, MAX_JSON_BYTES)
+            .map_err(|cause| GlabFailed { cause, down: true })?;
         if !output.status.success() {
-            return Err(glab_cause(&String::from_utf8_lossy(&output.stderr)));
+            return Err(refused(glab_cause(&String::from_utf8_lossy(
+                &output.stderr,
+            ))));
         }
-        serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())
+        serde_json::from_slice(&output.stdout).map_err(|e| refused(e.to_string()))
     }
 
     fn over_http(
@@ -266,11 +325,22 @@ impl Client {
             .with_config()
             .limit(MAX_JSON_BYTES)
             .read_to_vec()
-            .map_err(read)?;
+            .map_err(|cause| match cause {
+                ureq::Error::BodyExceedsLimit(_) => GitLabFailed::TooBig {
+                    host: self.host.clone(),
+                    said: said.to_owned(),
+                },
+                other => read(other),
+            })?;
         serde_json::from_slice(&bytes).map_err(|e| self.unreadable(e, said))
     }
 
-    fn answer(&self, mut json: Value, said: String) -> Result<Answer, GitLabFailed> {
+    fn answer(
+        &self,
+        mut json: Value,
+        said: String,
+        glab_down: bool,
+    ) -> Result<Answer, GitLabFailed> {
         if let Some(error) = json["errors"].get(0) {
             let cause = error["message"].as_str().unwrap_or("no reason").to_owned();
             let old = matches!(
@@ -292,7 +362,12 @@ impl Client {
             return Err(self.unreadable("it holds no data", &said));
         }
         let me = data["currentUser"]["username"].as_str().map(str::to_owned);
-        Ok(Answer { data, me, said })
+        Ok(Answer {
+            data,
+            me,
+            said,
+            glab_down,
+        })
     }
 }
 
@@ -381,6 +456,175 @@ fn view_with(client: &Client, pr: &PrRef) -> Result<Detail, GitLabFailed> {
             .iter()
             .any(|thread| following(&thread["notes"]).more);
     Ok(detail(pr.clone(), page, &threads, partial))
+}
+
+const ROWS: &str = "fragment rows on MergeRequestConnection { pageInfo { hasNextPage endCursor } nodes { iid title draft updatedAt mergedAt author { username } project { fullPath } } }";
+
+/// One search the list is made of, all on the checkout's GitLab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Search {
+    Branch { project: String, branch: String },
+    Project(String),
+    Authored,
+    Reviewing,
+    Assigned,
+}
+
+/// This branch's (a default branch has none of its own), this project's,
+/// yours, those waiting on your review and those assigned to you.
+pub(crate) fn searches(project: &str, branch: Option<&str>) -> Vec<Search> {
+    let mut out = Vec::new();
+    if let Some(branch) = branch.filter(|branch| !matches!(*branch, "main" | "master")) {
+        out.push(Search::Branch {
+            project: project.to_owned(),
+            branch: branch.to_owned(),
+        });
+    }
+    out.extend([
+        Search::Project(project.to_owned()),
+        Search::Authored,
+        Search::Reviewing,
+        Search::Assigned,
+    ]);
+    out
+}
+
+impl Search {
+    fn query(&self, status: Status) -> String {
+        let (state, sort) = match status {
+            Status::Open => ("opened", "UPDATED_DESC"),
+            Status::Done => ("merged", "MERGED_AT_DESC"),
+        };
+        let page = format!("state: {state}, sort: {sort}, first: 100, after: $after");
+        let mine = |field: &str, filter: &str| {
+            format!(
+                "query($after: String) {{ currentUser {{ username rows: {field}({page}{filter}) {{ ...rows }} }} }} {ROWS}"
+            )
+        };
+        match self {
+            Search::Branch { .. } => format!(
+                "query($project: ID!, $branch: String!, $after: String) {{ currentUser {{ username }} project(fullPath: $project) {{ rows: mergeRequests({page}, sourceBranches: [$branch]) {{ ...rows }} }} }} {ROWS}"
+            ),
+            Search::Project(_) => format!(
+                "query($project: ID!, $after: String) {{ currentUser {{ username }} project(fullPath: $project) {{ rows: mergeRequests({page}) {{ ...rows }} }} }} {ROWS}"
+            ),
+            Search::Authored => mine("authoredMergeRequests", ""),
+            // A request leaves once it's answered, so done ones are all you reviewed.
+            Search::Reviewing => mine(
+                "reviewRequestedMergeRequests",
+                match status {
+                    Status::Open => ", reviewStates: [UNREVIEWED, REVIEW_STARTED, UNAPPROVED]",
+                    Status::Done => "",
+                },
+            ),
+            Search::Assigned => mine("assignedMergeRequests", ""),
+        }
+    }
+
+    fn project(&self) -> Option<&str> {
+        match self {
+            Search::Branch { project, .. } | Search::Project(project) => Some(project),
+            Search::Authored | Search::Reviewing | Search::Assigned => None,
+        }
+    }
+
+    fn variables(&self) -> Vec<(&str, &str)> {
+        match self {
+            Search::Branch { project, branch } => {
+                vec![("project", project), ("branch", branch)]
+            }
+            Search::Project(project) => vec![("project", project)],
+            Search::Authored | Search::Reviewing | Search::Assigned => Vec::new(),
+        }
+    }
+}
+
+pub(crate) fn search(
+    host: &str,
+    search: &Search,
+    status: Status,
+) -> Result<SearchResults, GitLabFailed> {
+    search_with(&Client::new(host), search, status)
+}
+
+fn search_with(
+    client: &Client,
+    search: &Search,
+    status: Status,
+) -> Result<SearchResults, GitLabFailed> {
+    let query = search.query(status);
+    let pages = match status {
+        Status::Open => 1,
+        Status::Done => MAX_PAGES,
+    };
+    let mut entries = Vec::new();
+    let mut more = false;
+    let mut after: Option<String> = None;
+    for page in 0..pages {
+        let mut variables = search.variables();
+        if let Some(after) = &after {
+            variables.push(("after", after));
+        }
+        // What was read is still useful when a later page fails or has no
+        // list. `more` stays set, so the list says it's partial.
+        let answer = match client.ask(&query, &variables) {
+            Ok(answer) => answer,
+            Err(_) if page > 0 => break,
+            Err(failed) => return Err(failed),
+        };
+        let owner = match search.project() {
+            Some(project) if !answer.data["project"].is_object() => {
+                if page > 0 {
+                    break;
+                }
+                return Err(client.missing(project.to_owned(), &answer));
+            }
+            Some(_) => &answer.data["project"],
+            None if answer.me.is_none() => {
+                if page > 0 {
+                    break;
+                }
+                return Err(client.signed_out(&answer));
+            }
+            None => &answer.data["currentUser"],
+        };
+        let rows = &owner["rows"];
+        if !rows.is_object() {
+            if page > 0 {
+                break;
+            }
+            return Err(client.unreadable("it holds no list of merge requests", &answer.said));
+        }
+        entries.extend(nodes(rows).filter_map(|row| entry(&client.host, row)));
+        let next = following(rows);
+        more = next.more;
+        after = next.cursor;
+        if after.is_none() {
+            break;
+        }
+    }
+    Ok(SearchResults {
+        entries,
+        truncated: more,
+    })
+}
+
+fn entry(host: &str, row: &Value) -> Option<Entry> {
+    Some(Entry {
+        pr: PrRef {
+            repo: row["project"]["fullPath"].as_str()?.to_owned(),
+            number: row["iid"].as_str()?.parse().ok()?,
+            host: Host::GitLab(host.to_owned()),
+        },
+        title: pr::text(row, "title"),
+        author: user(&row["author"]),
+        updated: pr::utc(&pr::text(row, "updatedAt")),
+        draft: row["draft"] == true,
+        ended: row["mergedAt"].as_str().map(|at| Ended {
+            how: Ending::Merged,
+            at: pr::utc(at),
+        }),
+    })
 }
 
 fn mergeability(status: &str) -> Mergeability {
@@ -571,15 +815,38 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
-
-    use crate::pr::Host;
+    use std::sync::Arc;
 
     /// Answers each request in turn, and returns the requests it read.
     fn mock(
         answers: Vec<(&'static str, String)>,
     ) -> (String, std::thread::JoinHandle<Vec<String>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (base, _, thread) = serve(answers);
+        (base, thread)
+    }
+
+    /// Like `mock`, and also gives back the listener, which stays open, so a
+    /// test can tell whether a request came that it has no answer for.
+    fn mock_open(
+        answers: Vec<(&'static str, String)>,
+    ) -> (
+        String,
+        Arc<TcpListener>,
+        std::thread::JoinHandle<Vec<String>>,
+    ) {
+        serve(answers)
+    }
+
+    fn serve(
+        answers: Vec<(&'static str, String)>,
+    ) -> (
+        String,
+        Arc<TcpListener>,
+        std::thread::JoinHandle<Vec<String>>,
+    ) {
+        let listener = Arc::new(TcpListener::bind("127.0.0.1:0").unwrap());
         let base = format!("http://{}", listener.local_addr().unwrap());
+        let open = Arc::clone(&listener);
         let thread = std::thread::spawn(move || {
             answers
                 .into_iter()
@@ -617,7 +884,7 @@ mod tests {
                 })
                 .collect()
         });
-        (base, thread)
+        (base, open, thread)
     }
 
     fn client(base: String, token: Option<&str>) -> Client {
@@ -1172,5 +1439,371 @@ mod tests {
         assert_eq!(d.labels, ["bug"]);
         assert!(d.reviewers.is_empty());
         assert_eq!(d.timeline.len(), 3);
+    }
+
+    fn row(number: u64, project: &str) -> Value {
+        json!({
+            "iid": number.to_string(), "title": format!("row {number}"), "draft": number == 2,
+            "updatedAt": "2026-12-02T08:00:00Z", "mergedAt": null,
+            "author": {"username": "ann"}, "project": {"fullPath": project}
+        })
+    }
+
+    fn rows(rows: Vec<Value>, next: Option<&str>) -> Value {
+        json!({"pageInfo": {"hasNextPage": next.is_some(), "endCursor": next}, "nodes": rows})
+    }
+
+    fn project_rows(list: Value) -> String {
+        json!({"data": {"currentUser": null, "project": {"rows": list}}}).to_string()
+    }
+
+    #[test]
+    fn the_list_leads_with_the_branch_and_ends_with_yours() {
+        let project = || "group/app".to_owned();
+        assert_eq!(
+            searches("group/app", Some("cache")),
+            [
+                Search::Branch {
+                    project: project(),
+                    branch: "cache".into()
+                },
+                Search::Project(project()),
+                Search::Authored,
+                Search::Reviewing,
+                Search::Assigned,
+            ]
+        );
+        for branch in [None, Some("main"), Some("master")] {
+            assert_eq!(searches("group/app", branch)[0], Search::Project(project()));
+        }
+    }
+
+    #[test]
+    fn an_answered_review_leaves_the_open_list_only() {
+        let open = Search::Reviewing.query(Status::Open);
+        assert!(open.contains("state: opened"));
+        assert!(open.contains("reviewStates: [UNREVIEWED, REVIEW_STARTED, UNAPPROVED]"));
+        let done = Search::Reviewing.query(Status::Done);
+        assert!(done.contains("state: merged") && done.contains("MERGED_AT_DESC"));
+        assert!(!done.contains("reviewStates"));
+    }
+
+    #[test]
+    fn every_search_asks_who_you_are() {
+        for search in every_search() {
+            for status in [Status::Open, Status::Done] {
+                assert!(search.query(status).contains("currentUser { username"));
+            }
+        }
+    }
+
+    fn every_search() -> [Search; 5] {
+        [
+            Search::Branch {
+                project: "g/p".into(),
+                branch: "b".into(),
+            },
+            Search::Project("g/p".into()),
+            Search::Authored,
+            Search::Reviewing,
+            Search::Assigned,
+        ]
+    }
+
+    #[test]
+    fn open_lists_sort_by_update_and_done_ones_by_merge() {
+        for search in every_search() {
+            let open = search.query(Status::Open);
+            assert!(
+                open.contains("state: opened, sort: UPDATED_DESC,"),
+                "{open}"
+            );
+            let done = search.query(Status::Done);
+            assert!(
+                done.contains("state: merged, sort: MERGED_AT_DESC,"),
+                "{done}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_branch_search_sends_its_names_as_variables() {
+        let branch = r#"fix/"quote" }{ brace"#;
+        let search = Search::Branch {
+            project: "group/app".into(),
+            branch: branch.into(),
+        };
+        let query = search.query(Status::Open);
+        assert!(query.contains("sourceBranches: [$branch]"), "{query}");
+        assert!(!query.contains("quote"), "{query}");
+        let (base, server) = mock(vec![(
+            "200 OK",
+            project_rows(rows(vec![row(1, "group/app")], None)),
+        )]);
+        search_with(&client(base, None), &search, Status::Open).unwrap();
+        let sent = server.join().unwrap().remove(0);
+        let body: Value = serde_json::from_str(sent.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(body["variables"]["project"], "group/app");
+        assert_eq!(body["variables"]["branch"], branch);
+    }
+
+    #[test]
+    fn rows_from_nested_projects_keep_their_own_path() {
+        let list = rows(vec![row(1, "group/app"), row(2, "group/deep/er/lib")], None);
+        let (base, server) = mock(vec![("200 OK", project_rows(list))]);
+        let found = search_with(
+            &client(base, None),
+            &Search::Project("group/app".into()),
+            Status::Open,
+        )
+        .unwrap();
+        assert!(!found.truncated);
+        assert_eq!(found.entries[1].pr.label(), "group/deep/er/lib!2");
+        assert!(found.entries[1].draft && !found.entries[0].draft);
+        assert!(server.join().unwrap()[0].contains(r#""project":"group/app""#));
+    }
+
+    #[test]
+    fn an_open_list_reads_one_page_and_says_when_there_is_more() {
+        let (base, server) = mock(vec![(
+            "200 OK",
+            project_rows(rows(vec![row(1, "g/p")], Some("MORE"))),
+        )]);
+        let found = search_with(
+            &client(base, None),
+            &Search::Project("g/p".into()),
+            Status::Open,
+        )
+        .unwrap();
+        assert!(found.truncated);
+        assert_eq!(server.join().unwrap().len(), 1);
+    }
+
+    fn merged(number: u64) -> Value {
+        let mut merged = row(number, "g/p");
+        merged["mergedAt"] = json!("2026-12-03T08:00:00Z");
+        merged
+    }
+
+    /// A merged list read from `answers`, and the requests it took.
+    fn done(answers: Vec<(&'static str, String)>) -> (SearchResults, Vec<String>) {
+        let (base, server) = mock(answers);
+        let found = search_with(
+            &client(base, None),
+            &Search::Project("g/p".into()),
+            Status::Done,
+        )
+        .unwrap();
+        (found, server.join().unwrap())
+    }
+
+    #[test]
+    fn a_merged_list_keeps_its_rows_when_a_later_page_fails() {
+        let (found, _) = done(vec![
+            ("200 OK", project_rows(rows(vec![merged(1)], Some("MORE")))),
+            ("502 Bad Gateway", String::new()),
+        ]);
+        assert!(found.truncated);
+        assert_eq!(
+            found.entries[0].ended,
+            Some(Ended {
+                how: Ending::Merged,
+                at: "2026-12-03T08:00:00Z".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_merged_list_keeps_its_rows_when_a_later_page_has_no_project() {
+        let lost = json!({"data": {"currentUser": null, "project": null}}).to_string();
+        let (found, _) = done(vec![
+            ("200 OK", project_rows(rows(vec![merged(1)], Some("MORE")))),
+            ("200 OK", lost),
+        ]);
+        assert!(found.truncated);
+        assert_eq!(found.entries.len(), 1);
+    }
+
+    #[test]
+    fn a_merged_list_keeps_its_rows_when_a_later_page_has_no_rows() {
+        let (found, _) = done(vec![
+            ("200 OK", project_rows(rows(vec![merged(1)], Some("MORE")))),
+            ("200 OK", project_rows(Value::Null)),
+        ]);
+        assert!(found.truncated);
+        assert_eq!(found.entries.len(), 1);
+    }
+
+    #[test]
+    fn a_merged_list_reads_each_page_from_where_the_last_ended() {
+        let (found, requests) = done(vec![
+            (
+                "200 OK",
+                project_rows(rows(vec![merged(1)], Some("CURSOR"))),
+            ),
+            ("200 OK", project_rows(rows(vec![merged(2)], None))),
+        ]);
+        assert!(!found.truncated);
+        assert_eq!(found.entries.len(), 2);
+        assert_eq!(requests.len(), 2);
+        assert!(!requests[0].contains(r#""after""#), "{}", requests[0]);
+        assert!(
+            requests[1].contains(r#""after":"CURSOR""#),
+            "{}",
+            requests[1]
+        );
+    }
+
+    #[test]
+    fn a_merged_list_reads_three_pages_at_most() {
+        let page = |number, next| {
+            (
+                "200 OK",
+                project_rows(rows(vec![merged(number)], Some(next))),
+            )
+        };
+        let (base, listener, server) =
+            mock_open(vec![page(1, "ONE"), page(2, "TWO"), page(3, "THREE")]);
+        let found = search_with(
+            &client(base, None),
+            &Search::Project("g/p".into()),
+            Status::Done,
+        )
+        .unwrap();
+        assert_eq!(server.join().unwrap().len(), 3);
+        assert!(found.truncated);
+        assert_eq!(found.entries.len(), 3);
+        // A fourth request would be waiting to be accepted.
+        listener.set_nonblocking(true).unwrap();
+        let fourth = listener.accept().err().map(|e| e.kind());
+        assert_eq!(fourth, Some(std::io::ErrorKind::WouldBlock));
+    }
+
+    #[test]
+    fn more_rows_without_a_place_to_continue_are_truncated() {
+        let mut list = rows(vec![merged(1)], None);
+        list["pageInfo"]["hasNextPage"] = json!(true);
+        let (found, _) = done(vec![("200 OK", project_rows(list))]);
+        assert!(found.truncated);
+        assert_eq!(found.entries.len(), 1);
+    }
+
+    #[test]
+    fn a_first_page_without_rows_is_an_error_not_an_empty_list() {
+        let (base, server) = mock(vec![("200 OK", project_rows(Value::Null))]);
+        let failed = search_with(
+            &client(base, None),
+            &Search::Project("g/p".into()),
+            Status::Open,
+        )
+        .err()
+        .expect("no rows");
+        assert!(
+            matches!(failed, GitLabFailed::Unreadable { .. }),
+            "{failed}"
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn your_own_lists_ask_you_to_sign_in() {
+        let signed_out = json!({"data": {"currentUser": null}}).to_string();
+        let (base, server) = mock(vec![("200 OK", signed_out)]);
+        let failed = search_with(&client(base, None), &Search::Authored, Status::Open)
+            .err()
+            .expect("signed out");
+        assert!(matches!(failed, GitLabFailed::SignIn { .. }), "{failed}");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_project_you_cannot_see_is_named() {
+        let none = json!({"data": {"currentUser": {"username": "ann"}, "project": null}});
+        let (base, server) = mock(vec![("200 OK", none.to_string())]);
+        let failed = search_with(
+            &client(base, None),
+            &Search::Project("group/app".into()),
+            Status::Open,
+        )
+        .err()
+        .expect("missing");
+        let text = failed.to_string();
+        assert!(text.contains("group/app") && text.contains("ann"), "{text}");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn an_answer_with_errors_is_not_called_signed_out() {
+        let errors = json!({"errors": [{"message": "Timeout on validation"}], "data": null});
+        assert_eq!(
+            after_glab(Ok(errors), true),
+            Next::AskApi("Timeout on validation".into())
+        );
+    }
+
+    #[test]
+    fn an_answer_over_the_limit_is_said_to_be_too_big() {
+        let big = "x".repeat(MAX_JSON_BYTES as usize + 1024);
+        let (base, thread) = mock(vec![("200 OK", big)]);
+        let failed = client(base, Some("fixture-token"))
+            .ask("{ x }", &[])
+            .err()
+            .expect("too big");
+        let _ = thread.join();
+        let text = failed.to_string();
+        assert!(text.contains("8 MiB"), "{text}");
+        assert!(!text.contains("Could not reach"), "{text}");
+    }
+
+    fn glab_said(me: Option<&str>, said: &str, glab_down: bool) -> Answer {
+        Answer {
+            data: json!({}),
+            me: me.map(str::to_owned),
+            said: format!(" `glab` said: {said}"),
+            glab_down,
+        }
+    }
+
+    #[test]
+    fn a_glab_failure_leads_when_a_private_project_looks_missing() {
+        let host = client("https://gitlab.example.com".into(), None);
+        let answer = glab_said(None, "timed out after 12 seconds", true);
+        let text = host.missing("g/p".into(), &answer).to_string();
+        let lead = text.find("timed out after 12 seconds").expect(&text);
+        assert!(lead < text.find("sign in").expect(&text), "{text}");
+        assert!(
+            text.contains("look missing") && text.contains("Try again"),
+            "{text}"
+        );
+        assert!(text.matches("timed out").count() == 1, "{text}");
+        // Signed in through the API, the answer is the API's, with the note after.
+        let answer = glab_said(Some("ann"), "timed out after 12 seconds", true);
+        let text = host.missing("g/p".into(), &answer).to_string();
+        assert!(
+            text.contains("ann") && text.ends_with("12 seconds"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn try_again_is_said_only_when_glab_did_not_run() {
+        let host = client("https://gitlab.example.com".into(), None);
+        let refused = glab_said(None, "401 Unauthorized", false);
+        let text = host.missing("g/p".into(), &refused).to_string();
+        assert!(text.contains("401 Unauthorized"), "{text}");
+        assert!(!text.contains("Try again"), "{text}");
+        let text = host.signed_out(&refused).to_string();
+        assert!(!text.contains("Try again"), "{text}");
+    }
+
+    #[test]
+    fn the_sign_in_message_is_about_your_lists_not_a_missing_project() {
+        let host = client("https://gitlab.example.com".into(), None);
+        let down = glab_said(None, "timed out after 12 seconds", true);
+        let text = host.signed_out(&down).to_string();
+        assert!(text.contains("timed out after 12 seconds"), "{text}");
+        assert!(text.contains("Try again"), "{text}");
+        assert!(!text.contains("look missing"), "{text}");
+        assert!(text.matches("timed out").count() == 1, "{text}");
     }
 }
