@@ -16,6 +16,8 @@ use crate::github;
 const MAX_PATCH_BYTES: usize = 96 * 1024 * 1024;
 /// An untracked file larger than this is named but not shown.
 pub(crate) const MAX_UNTRACKED_BYTES: u64 = 2 * 1024 * 1024;
+/// How a line naming a changed binary file starts in `sl diff`.
+const SL_BINARY_MARKER: &str = "Binary file ";
 /// Enough to tell text from binary.
 const SNIFF_BYTES: usize = 8192;
 
@@ -474,7 +476,10 @@ impl<'a> Builder<'a> {
         } else if text.starts_with("old mode ") || text.starts_with("new mode ") {
             self.note("mode changed");
             self.identity(text);
-        } else if text.starts_with("Binary files ") || text.starts_with("GIT binary patch") {
+        } else if text.starts_with(SL_BINARY_MARKER)
+            || text.starts_with("Binary files ")
+            || text.starts_with("GIT binary patch")
+        {
             if let Some(file) = self.file {
                 self.files[file].binary = true;
                 self.files[file].note = Some("binary file, not shown".to_owned());
@@ -795,11 +800,15 @@ pub enum DiffFailed {
     )]
     JjMissing,
     #[error(
-        "{path} isn't inside a Git or Jujutsu repository, so there is no diff to show. `leaf diff` compares files tracked by Git or Jujutsu; run it inside a repository, or pass a path that is."
+        "Sapling (`sl`) isn't installed, so there is no diff to show. Install Sapling (https://sapling-scm.com/), then run `leaf diff` again."
+    )]
+    SlMissing,
+    #[error(
+        "{path} isn't inside a Git, Jujutsu or Sapling repository, so there is no diff to show. `leaf diff` compares files tracked by Git, Jujutsu or Sapling; run it inside a repository, or pass a path that is."
     )]
     NotRepo { path: PathBuf },
-    #[error("Jujutsu has no staging area. Run `leaf diff` to view working-copy changes.")]
-    NoStaging,
+    #[error("{0} has no staging area. Run `leaf diff` to view working-copy changes.")]
+    NoStaging(&'static str),
     #[error("`{command}` failed: {cause}")]
     Git { command: String, cause: String },
     #[error(
@@ -811,7 +820,7 @@ pub enum DiffFailed {
     )]
     Read { path: PathBuf, cause: String },
     #[error(
-        "No base branch to compare with: the repository has no origin/HEAD, origin/main, main, origin/master or master. Pass `leaf diff --base <ref>` naming what to compare against."
+        "No base branch to compare with: this repository has no known main branch. Pass `leaf diff --base <ref>` naming what to compare against."
     )]
     NoBase,
     #[error(transparent)]
@@ -823,24 +832,38 @@ pub enum DiffFailed {
 pub enum RepoKind {
     Git,
     Jj,
+    Sl,
 }
 
-/// A Git or Jujutsu repository, found from any path inside it.
+impl RepoKind {
+    fn name(self) -> &'static str {
+        match self {
+            RepoKind::Git => "Git",
+            RepoKind::Jj => "Jujutsu",
+            RepoKind::Sl => "Sapling",
+        }
+    }
+}
+
+/// A Git, Jujutsu or Sapling repository, found from any path inside it.
 #[derive(Debug, Clone)]
 pub struct Repo {
     pub root: PathBuf,
     pub kind: RepoKind,
 }
 
-fn jj_workspace_root(start: &Path) -> Option<PathBuf> {
+fn nearest_marker(start: &Path) -> Option<(RepoKind, PathBuf)> {
     let resolved = std::fs::canonicalize(start).unwrap_or_else(|_| start.to_owned());
     for dir in resolved.ancestors() {
         if dir.join(".jj").is_dir() {
-            return Some(dir.to_owned());
+            return Some((RepoKind::Jj, dir.to_owned()));
+        }
+        if dir.join(".sl").is_dir() {
+            return Some((RepoKind::Sl, dir.to_owned()));
         }
         let git = dir.join(".git");
         if git.is_dir() || git.is_file() {
-            break;
+            return Some((RepoKind::Git, dir.to_owned()));
         }
     }
     None
@@ -849,6 +872,10 @@ fn jj_workspace_root(start: &Path) -> Option<PathBuf> {
 fn jj_fileset_path(path: &str) -> String {
     let escaped = path.replace('\\', "\\\\").replace('"', "\\\"");
     format!("root:\"{escaped}\"")
+}
+
+fn sl_path_pattern(path: &str) -> String {
+    format!("path:{path}")
 }
 
 impl Repo {
@@ -862,38 +889,92 @@ impl Repo {
         } else {
             start
         };
-        if let Some(workspace_root) = jj_workspace_root(start) {
-            match Command::new("jj")
-                .arg("--repository")
-                .arg(workspace_root)
-                .arg("root")
-                .output()
-            {
-                Ok(output) if output.status.success() => {
-                    let root = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-                    let root = std::fs::canonicalize(&root).unwrap_or_else(|_| PathBuf::from(root));
+        match nearest_marker(start) {
+            Some((RepoKind::Jj, marker)) => Self::discover_jj(start, &marker),
+            Some((RepoKind::Sl, marker)) => Self::discover_sl(&marker),
+            _ => Self::discover_git(start),
+        }
+    }
+
+    fn discover_jj(start: &Path, workspace_root: &Path) -> Result<Self, DiffFailed> {
+        match Command::new("jj")
+            .arg("--repository")
+            .arg(workspace_root)
+            .arg("root")
+            .output()
+        {
+            Ok(output) if output.status.success() => {
+                let root = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+                let root = std::fs::canonicalize(&root).unwrap_or_else(|_| PathBuf::from(root));
+                Ok(Repo {
+                    root,
+                    kind: RepoKind::Jj,
+                })
+            }
+            Ok(_) => Self::discover_git(start),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // Fall back to Git if this is a colocated repo; otherwise report JjMissing.
+                if let Ok(git_repo) = Self::discover_git(start) {
+                    return Ok(git_repo);
+                }
+                Err(DiffFailed::JjMissing)
+            }
+            Err(e) => Err(DiffFailed::Git {
+                command: "jj root".to_owned(),
+                cause: e.to_string(),
+            }),
+        }
+    }
+
+    /// Sapling reads an enclosing Git repository when it can't read the nearer
+    /// `.sl`, so only a root that is `workspace_root` counts.
+    fn discover_sl(workspace_root: &Path) -> Result<Self, DiffFailed> {
+        let workspace_root = &std::fs::canonicalize(workspace_root.join("."))
+            .unwrap_or_else(|_| workspace_root.to_owned());
+        let failed = |cause: String| DiffFailed::Git {
+            command: format!("sl --cwd {} root", workspace_root.display()),
+            cause,
+        };
+        let error = match Command::new("sl")
+            .arg("--cwd")
+            .arg(workspace_root)
+            .arg("root")
+            .output()
+        {
+            Ok(output) if output.status.success() => {
+                let root = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+                let root = std::fs::canonicalize(&root).unwrap_or_else(|_| PathBuf::from(root));
+                if root == *workspace_root {
                     return Ok(Repo {
                         root,
-                        kind: RepoKind::Jj,
+                        kind: RepoKind::Sl,
                     });
                 }
-                Ok(_) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    // Fall back to Git if this is a colocated repo; otherwise report JjMissing.
-                    if let Ok(git_repo) = Self::discover_git(start) {
-                        return Ok(git_repo);
-                    }
-                    return Err(DiffFailed::JjMissing);
-                }
-                Err(e) => {
-                    return Err(DiffFailed::Git {
-                        command: "jj root".to_owned(),
-                        cause: e.to_string(),
-                    });
-                }
+                failed(format!(
+                    "Sapling can't read the .sl directory there and found {} instead",
+                    root.display()
+                ))
             }
-        }
-        Self::discover_git(start)
+            Ok(output) => {
+                let cause = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+                failed(if cause.is_empty() {
+                    format!("exited with {}", output.status)
+                } else {
+                    cause
+                })
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => DiffFailed::SlMissing,
+            Err(e) => return Err(failed(e.to_string())),
+        };
+        Self::git_at(workspace_root).ok_or(error)
+    }
+
+    /// The Git repository whose root is exactly `root`. One that only encloses
+    /// `root` is a different checkout, so it can't stand in for this one.
+    fn git_at(root: &Path) -> Option<Self> {
+        Self::discover_git(root)
+            .ok()
+            .filter(|repo| repo.root == root)
     }
 
     fn discover_git(start: &Path) -> Result<Self, DiffFailed> {
@@ -950,6 +1031,20 @@ impl Repo {
                 let label = label.trim();
                 (!label.is_empty()).then(|| label.to_owned())
             }
+            RepoKind::Sl => {
+                let bookmarks = self
+                    .sl_text(&["log", "-r", ".", "-T", "{bookmarks}"])
+                    .ok()?;
+                let bookmarks = bookmarks.trim();
+                if !bookmarks.is_empty() {
+                    return Some(bookmarks.to_owned());
+                }
+                let node = self
+                    .sl_text(&["log", "-r", ".", "-T", "{node|short}"])
+                    .ok()?;
+                let node = node.trim();
+                (!node.is_empty()).then(|| node.to_owned())
+            }
         }
     }
 
@@ -958,7 +1053,7 @@ impl Repo {
             RepoKind::Git => self
                 .git_text(&["rev-parse", "--verify", "--quiet", "HEAD"])
                 .is_ok(),
-            RepoKind::Jj => true,
+            RepoKind::Jj | RepoKind::Sl => true,
         }
     }
 
@@ -987,6 +1082,9 @@ impl Repo {
                     "--limit",
                     "1",
                 ])
+                .is_ok_and(|out| !out.trim().is_empty()),
+            RepoKind::Sl => self
+                .sl_text(&["log", "-r", spec, "-l", "1", "-T", "{node}\n"])
                 .is_ok_and(|out| !out.trim().is_empty()),
         }
     }
@@ -1034,6 +1132,17 @@ impl Repo {
                 self.has_rev("trunk() ~ root()")
                     .then(|| "trunk()".to_owned())
             }
+            RepoKind::Sl => [
+                "remote/main",
+                "remote/master",
+                "main",
+                "master",
+                "remote/trunk",
+                "trunk",
+            ]
+            .into_iter()
+            .find(|base| self.has_rev(base))
+            .map(str::to_owned),
         }
     }
 
@@ -1049,6 +1158,7 @@ impl Repo {
                 Ok(patch)
             }
             RepoKind::Jj => self.jj_diff(&[], paths),
+            RepoKind::Sl => self.sl_working_patch(".", paths),
         }
     }
 
@@ -1061,7 +1171,7 @@ impl Repo {
                     self.diff(&["diff", "--cached"], paths)
                 }
             }
-            RepoKind::Jj => Err(DiffFailed::NoStaging),
+            RepoKind::Jj | RepoKind::Sl => Err(DiffFailed::NoStaging(self.kind.name())),
         }
     }
 
@@ -1069,6 +1179,16 @@ impl Repo {
         match self.kind {
             RepoKind::Git => self.diff(&["diff", spec], paths),
             RepoKind::Jj => self.jj_diff(&["-r", spec], paths),
+            RepoKind::Sl => {
+                let mut patch = self.sl_diff(&["-r", spec], paths)?;
+                // One revision is compared with the working copy. More than one
+                // is compared first to last, and the working copy has no part.
+                if patch.contains(SL_BINARY_MARKER) && self.sl_names_one_rev(spec)? {
+                    patch = self.stamp_sl_binaries(&patch);
+                }
+                patch.push_str(&self.sl_status_patch(spec, paths, false)?);
+                Ok(patch)
+            }
         }
     }
 
@@ -1122,6 +1242,25 @@ impl Repo {
                 let patch = self.jj_diff(&["--from", &from, "--to", "@"], paths)?;
                 Ok((patch, base))
             }
+            RepoKind::Sl => {
+                if !self.has_rev(&base) {
+                    return Err(DiffFailed::Git {
+                        command: format!("sl log -r {base}"),
+                        cause: format!(
+                            "{base} is not a bookmark, commit, or revset in this repository"
+                        ),
+                    });
+                }
+                let from = format!("ancestor(({base}), .)");
+                if !self.has_rev(&from) {
+                    return Err(DiffFailed::Git {
+                        command: format!("sl log -r {from}"),
+                        cause: format!("this checkout and {base} have no common ancestor"),
+                    });
+                }
+                let patch = self.sl_working_patch(&from, paths)?;
+                Ok((patch, base))
+            }
         }
     }
 
@@ -1161,6 +1300,87 @@ impl Repo {
                 },
             })?;
         Self::collect_child(child, command).map(patch_text)
+    }
+
+    fn sl_diff(&self, extra: &[&str], paths: &[String]) -> Result<String, DiffFailed> {
+        let mut args = vec![
+            "diff".to_owned(),
+            "--git".to_owned(),
+            "--nodates".to_owned(),
+            "--config".to_owned(),
+            "diff.nobinary=True".to_owned(),
+        ];
+        args.extend(extra.iter().map(|arg| (*arg).to_owned()));
+        if !paths.is_empty() {
+            args.push("--".to_owned());
+            args.extend(paths.iter().map(|path| sl_path_pattern(path)));
+        }
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.sl_text(&refs)
+    }
+
+    /// Changes between `baseline` and the working copy, including untracked files.
+    fn sl_working_patch(&self, baseline: &str, paths: &[String]) -> Result<String, DiffFailed> {
+        let mut patch = self.stamp_sl_binaries(&self.sl_diff(&["-r", baseline], paths)?);
+        patch.push_str(&self.sl_status_patch(baseline, paths, true)?);
+        Ok(patch)
+    }
+
+    fn sl_names_one_rev(&self, spec: &str) -> Result<bool, DiffFailed> {
+        let revs = self.sl_text(&["log", "-r", spec, "-l", "2", "-T", "{node}\n"])?;
+        Ok(revs.lines().count() == 1)
+    }
+
+    /// Sapling prints the same marker for every version of a binary file, so
+    /// leaf stamps the working copy's content, and a viewed mark then lapses
+    /// when the file changes.
+    fn stamp_sl_binaries(&self, patch: &str) -> String {
+        let mut out = String::with_capacity(patch.len());
+        for line in patch.split_inclusive('\n') {
+            if let Some(path) = line
+                .strip_prefix(SL_BINARY_MARKER)
+                .and_then(|rest| rest.trim_end().strip_suffix(" has changed"))
+                && let Some(stamp) = content_stamp(&self.root.join(path))
+            {
+                let _ = writeln!(out, "index 0000000..{stamp}");
+            }
+            out.push_str(line);
+        }
+        out
+    }
+
+    fn sl_text(&self, args: &[&str]) -> Result<String, DiffFailed> {
+        self.sl_bytes(args).map(patch_text)
+    }
+
+    fn sl_command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new("sl");
+        command
+            .current_dir(&self.root)
+            .arg("--cwd")
+            .arg(&self.root)
+            .env("HGPLAIN", "1")
+            .env("PAGER", "cat")
+            .args(args)
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn sl_bytes(&self, args: &[&str]) -> Result<Vec<u8>, DiffFailed> {
+        let command = format!("sl --cwd {} {}", self.root.display(), args.join(" "));
+        let child = self
+            .sl_command(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::NotFound => DiffFailed::SlMissing,
+                _ => DiffFailed::Git {
+                    command: command.clone(),
+                    cause: e.to_string(),
+                },
+            })?;
+        Self::collect_child(child, command)
     }
 
     fn diff(&self, base: &[&str], paths: &[String]) -> Result<String, DiffFailed> {
@@ -1207,6 +1427,92 @@ impl Repo {
             synth_untracked(&self.root, &path, &mut patch);
         }
         Ok(patch)
+    }
+
+    /// Sapling's `sl diff` omits untracked files and files deleted outside
+    /// `sl`; `sl status` names both. When `spec` compares two commits, `sl
+    /// status` names no deleted files, because the working copy has no part.
+    fn sl_status_patch(
+        &self,
+        spec: &str,
+        paths: &[String],
+        include_untracked: bool,
+    ) -> Result<String, DiffFailed> {
+        let mut args = vec![
+            "status".to_owned(),
+            "--rev".to_owned(),
+            spec.to_owned(),
+            "--root-relative".to_owned(),
+            "--deleted".to_owned(),
+            "--no-status".to_owned(),
+            "--print0".to_owned(),
+        ];
+        if include_untracked {
+            args.push("--unknown".to_owned());
+        }
+        if !paths.is_empty() {
+            args.push("--".to_owned());
+            args.extend(paths.iter().map(|path| sl_path_pattern(path)));
+        }
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let list = self.sl_bytes(&refs)?;
+        let mut patch = String::new();
+        for raw in list.split(|byte| *byte == 0) {
+            if raw.is_empty() {
+                continue;
+            }
+            let path = String::from_utf8_lossy(raw);
+            if std::fs::symlink_metadata(self.root.join(&*path)).is_ok() {
+                if include_untracked {
+                    synth_untracked(&self.root, &path, &mut patch);
+                }
+            } else {
+                self.sl_deleted_file(spec, &path, &mut patch)?;
+            }
+        }
+        Ok(patch)
+    }
+
+    /// Adds the removal of `path` as it was in `baseline`. A file that isn't in
+    /// `baseline` was added and removed since, so it has no net change.
+    fn sl_deleted_file(
+        &self,
+        baseline: &str,
+        path: &str,
+        patch: &mut String,
+    ) -> Result<(), DiffFailed> {
+        let pattern = sl_path_pattern(path);
+        match self.sl_bytes(&["cat", "-r", baseline, "--", &pattern]) {
+            Ok(bytes) => synth_deleted(path, &bytes, patch),
+            Err(DiffFailed::Git { .. }) if !self.sl_has_file(baseline, path)? => {}
+            Err(e) => return Err(e),
+        }
+        Ok(())
+    }
+
+    /// Whether `path` is in `rev`. `sl files` exits with 1 when nothing matches
+    /// and with another code when it fails.
+    fn sl_has_file(&self, rev: &str, path: &str) -> Result<bool, DiffFailed> {
+        let pattern = sl_path_pattern(path);
+        let args = ["files", "-r", rev, "--", &pattern];
+        let failed = |cause: String| DiffFailed::Git {
+            command: format!("sl --cwd {} {}", self.root.display(), args.join(" ")),
+            cause,
+        };
+        let output = self
+            .sl_command(&args)
+            .output()
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::NotFound => DiffFailed::SlMissing,
+                _ => failed(e.to_string()),
+            })?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(failed(
+                String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            )),
+        }
     }
 
     fn git_text(&self, args: &[&str]) -> Result<String, DiffFailed> {
@@ -1289,6 +1595,42 @@ impl Repo {
     }
 }
 
+/// Adds a deleted-file patch for `path`, using its bytes in the baseline.
+fn synth_deleted(path: &str, bytes: &[u8], patch: &mut String) {
+    let old = quote_path(&format!("a/{path}"));
+    let new = quote_path(&format!("b/{path}"));
+    let _ = writeln!(patch, "diff --git {old} {new}");
+    let _ = writeln!(patch, "deleted file mode 100644");
+    if bytes.len() as u64 > MAX_UNTRACKED_BYTES {
+        let _ = writeln!(
+            patch,
+            "leaf: {} MB file, too large to show",
+            bytes.len() / (1024 * 1024)
+        );
+        return;
+    }
+    if bytes.iter().take(SNIFF_BYTES).any(|byte| *byte == 0) {
+        let _ = writeln!(patch, "Binary files {old} and /dev/null differ");
+        return;
+    }
+    let _ = writeln!(patch, "--- {old}");
+    let _ = writeln!(patch, "+++ /dev/null");
+    let text = String::from_utf8_lossy(bytes);
+    if text.is_empty() {
+        return;
+    }
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let _ = writeln!(patch, "@@ -1,{} +0,0 @@", lines.len());
+    for line in &lines {
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let _ = writeln!(patch, "-{line}");
+    }
+    if !text.ends_with('\n') {
+        let _ = writeln!(patch, "\\ No newline at end of file");
+    }
+}
+
 /// Adds a new-file patch for `path`, which Git doesn't track yet.
 fn synth_untracked(root: &Path, path: &str, patch: &mut String) {
     let full = root.join(path);
@@ -1316,12 +1658,7 @@ fn synth_untracked(root: &Path, path: &str, patch: &mut String) {
     // too-large one itself, and a viewed mark then lapses when it changes:
     // by its content, or for a file too large to read, its size and time.
     if metadata.len() > MAX_UNTRACKED_BYTES {
-        let modified = metadata
-            .modified()
-            .ok()
-            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |at| at.as_nanos());
-        let _ = writeln!(patch, "index 0000000..{:x}-{modified:x}", metadata.len());
+        let _ = writeln!(patch, "index 0000000..{}", large_file_stamp(&metadata));
         let _ = writeln!(
             patch,
             "leaf: {} MB file, too large to show",
@@ -1342,6 +1679,29 @@ fn synth_untracked(root: &Path, path: &str, patch: &mut String) {
         return;
     }
     synth_added_lines(&String::from_utf8_lossy(&bytes), patch);
+}
+
+/// Tells versions of the file at `full` apart: by its content, or for a file
+/// too large to read, its size and time.
+fn content_stamp(full: &Path) -> Option<String> {
+    let metadata = std::fs::symlink_metadata(full).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    if metadata.len() > MAX_UNTRACKED_BYTES {
+        return Some(large_file_stamp(&metadata));
+    }
+    let bytes = std::fs::read(full).ok()?;
+    Some(format!("{:016x}", crate::plugin::fnv1a_bytes(&bytes)))
+}
+
+fn large_file_stamp(metadata: &std::fs::Metadata) -> String {
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |at| at.as_nanos());
+    format!("{:x}-{modified:x}", metadata.len())
 }
 
 fn synth_added_lines(text: &str, patch: &mut String) {
@@ -1864,12 +2224,30 @@ new file mode 100644
     }
 
     #[test]
+    fn a_sapling_binary_file_marker_parses_as_binary() {
+        let patch = "diff --git a/data.bin b/data.bin\nBinary file data.bin has changed\n";
+        let diff = Diff::parse(patch.to_owned());
+        assert_eq!(diff.files().len(), 1);
+        assert_eq!(diff.files()[0].path(), "data.bin");
+        assert!(diff.files()[0].binary);
+        assert_eq!(
+            diff.files()[0].note.as_deref(),
+            Some("binary file, not shown")
+        );
+    }
+
+    #[test]
     fn jj_fileset_paths_escape_quotes_and_backslashes() {
         assert_eq!(jj_fileset_path("src/main.rs"), "root:\"src/main.rs\"");
         assert_eq!(
             jj_fileset_path("dir/a \"b\"\\c.txt"),
             "root:\"dir/a \\\"b\\\"\\\\c.txt\""
         );
+    }
+
+    #[test]
+    fn sapling_paths_stay_literal_patterns() {
+        assert_eq!(sl_path_pattern("[ab]/a.txt"), "path:[ab]/a.txt");
     }
 
     fn jj_test_repo(colocation: &str) -> Option<(tempfile::TempDir, Repo)> {
@@ -1975,7 +2353,282 @@ new file mode 100644
         assert_eq!(branch.files().len(), 2);
 
         // Staging area is explicitly unsupported in Jujutsu.
-        assert!(matches!(repo.staged_patch(&[]), Err(DiffFailed::NoStaging)));
+        assert!(matches!(
+            repo.staged_patch(&[]),
+            Err(DiffFailed::NoStaging("Jujutsu"))
+        ));
+    }
+
+    fn sl_test_repo() -> Option<(tempfile::TempDir, Repo)> {
+        if Command::new("sl")
+            .arg("--version")
+            .output()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            return None;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let status = Command::new("sl")
+            .current_dir(dir.path())
+            .arg("init")
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let repo = Repo::discover(dir.path()).unwrap();
+        assert_eq!(repo.kind, RepoKind::Sl);
+        {
+            use std::io::Write as _;
+            let mut config = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(repo.root.join(".sl/config"))
+                .unwrap();
+            writeln!(config, "[ui]\nusername = Leaf <leaf@example.com>").unwrap();
+        }
+        Some((dir, repo))
+    }
+
+    #[test]
+    fn sl_discovery_uses_the_checkout_root_unless_git_is_closer() {
+        let Some((dir, workspace)) = sl_test_repo() else {
+            return;
+        };
+        let nested = dir.path().join("nested");
+        let file = nested.join("file.txt");
+        std::fs::create_dir(&nested).unwrap();
+        std::fs::write(&file, "hello\n").unwrap();
+
+        for start in [&nested, &file] {
+            let found = Repo::discover(start).unwrap();
+            assert_eq!(found.kind, RepoKind::Sl);
+            assert_eq!(found.root, workspace.root);
+        }
+
+        let status = Command::new("git")
+            .args(["init", "--quiet"])
+            .arg(&nested)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let found = Repo::discover(&file).unwrap();
+        assert_eq!(found.kind, RepoKind::Git);
+        assert_eq!(found.root, nested.canonicalize().unwrap());
+    }
+
+    #[test]
+    fn sl_repo_supports_working_range_branch_and_path_diffs() {
+        let Some((_dir, repo)) = sl_test_repo() else {
+            return;
+        };
+        std::fs::create_dir(repo.root.join("a")).unwrap();
+        let tracked = repo.root.join("a/tracked.txt");
+        std::fs::write(&tracked, "before\n").unwrap();
+        repo.sl_text(&["commit", "-A", "-m", "init"]).unwrap();
+        repo.sl_text(&["bookmark", "--inactive", "main"]).unwrap();
+        assert!(repo.branch().is_some());
+
+        std::fs::write(&tracked, "after\n").unwrap();
+        std::fs::write(repo.root.join("added.txt"), "hello\n").unwrap();
+        std::fs::write(repo.root.join("a/new.txt"), "new\n").unwrap();
+
+        let working = Diff::parse(repo.working_patch(&[]).unwrap());
+        assert_eq!(working.files().len(), 3);
+
+        for (path, expected) in [
+            ("a", vec!["a/new.txt", "a/tracked.txt"]),
+            ("a/tracked.txt", vec!["a/tracked.txt"]),
+        ] {
+            let filtered = Diff::parse(repo.working_patch(&[path.to_owned()]).unwrap());
+            let mut paths: Vec<_> = filtered.files().iter().map(|file| file.path()).collect();
+            paths.sort();
+            assert_eq!(paths, expected);
+        }
+
+        assert!(repo.has_rev("."));
+        assert!(!repo.has_rev("no-such-bookmark-xyz"));
+        let current = Diff::parse(repo.range_patch(".", &[]).unwrap());
+        assert_eq!(current.files().len(), 1);
+        assert_eq!(current.files()[0].path(), "a/tracked.txt");
+
+        let (branch_raw, base) = repo.branch_patch(None, &[]).unwrap();
+        assert_eq!(base, "main");
+        let branch = Diff::parse(branch_raw);
+        assert_eq!(branch.files().len(), 3);
+
+        assert!(matches!(
+            repo.staged_patch(&[]),
+            Err(DiffFailed::NoStaging("Sapling"))
+        ));
+
+        std::fs::write(repo.root.join("data.bin"), b"\0old").unwrap();
+        repo.sl_text(&["commit", "-A", "-m", "second"]).unwrap();
+        std::fs::write(repo.root.join("data.bin"), b"\0new").unwrap();
+        let binary = Diff::parse(repo.range_patch(".", &[]).unwrap());
+        assert_eq!(binary.files().len(), 1);
+        assert_eq!(binary.files()[0].path(), "data.bin");
+        assert!(binary.files()[0].binary);
+    }
+
+    #[test]
+    fn a_sapling_checkout_never_falls_back_to_an_enclosing_git_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let git_init = |path: &Path| {
+            let status = Command::new("git")
+                .args(["init", "--quiet"])
+                .arg(path)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+        git_init(dir.path());
+        // Sapling can't read a checkout with an unknown requirement.
+        let checkout = dir.path().join("checkout");
+        std::fs::create_dir_all(checkout.join(".sl")).unwrap();
+        std::fs::write(checkout.join(".sl/requires"), "leaf-test-unknown\n").unwrap();
+        assert!(matches!(
+            Repo::discover(&checkout),
+            Err(DiffFailed::SlMissing | DiffFailed::Git { .. })
+        ));
+
+        git_init(&checkout);
+        let found = Repo::discover(&checkout).unwrap();
+        assert_eq!(found.kind, RepoKind::Git);
+        assert_eq!(found.root, checkout.canonicalize().unwrap());
+    }
+
+    #[test]
+    fn sl_deletions_outside_sl_stay_out_of_ranges_between_commits() {
+        let Some((_dir, repo)) = sl_test_repo() else {
+            return;
+        };
+        let kept = repo.root.join("kept.txt");
+        std::fs::write(&kept, "kept\n").unwrap();
+        repo.sl_text(&["commit", "-A", "-m", "first"]).unwrap();
+        std::fs::write(repo.root.join("second.txt"), "second\n").unwrap();
+        repo.sl_text(&["commit", "-A", "-m", "second"]).unwrap();
+        std::fs::remove_file(&kept).unwrap();
+
+        for spec in ["desc(first):desc(second)", "desc(first)::desc(second)"] {
+            let range = Diff::parse(repo.range_patch(spec, &[]).unwrap());
+            let paths: Vec<_> = range.files().iter().map(|file| file.path()).collect();
+            assert_eq!(paths, ["second.txt"], "{spec}");
+        }
+    }
+
+    #[test]
+    fn sl_deletions_outside_sl_show_the_content_of_the_comparison_baseline() {
+        let Some((_dir, repo)) = sl_test_repo() else {
+            return;
+        };
+        let changed = repo.root.join("changed.txt");
+        let later = repo.root.join("later.txt");
+        std::fs::write(&changed, "old\n").unwrap();
+        repo.sl_text(&["commit", "-A", "-m", "first"]).unwrap();
+        repo.sl_text(&["bookmark", "--inactive", "main"]).unwrap();
+        std::fs::write(&changed, "new\n").unwrap();
+        std::fs::write(&later, "later\n").unwrap();
+        repo.sl_text(&["commit", "-A", "-m", "second"]).unwrap();
+        std::fs::remove_file(&changed).unwrap();
+        std::fs::remove_file(&later).unwrap();
+
+        let (branch, _) = repo.branch_patch(None, &[]).unwrap();
+        for patch in [branch, repo.range_patch("main", &[]).unwrap()] {
+            assert!(patch.contains("\n-old\n"), "{patch}");
+            assert!(!patch.contains("-new"), "{patch}");
+            assert!(!patch.contains("later.txt"), "{patch}");
+        }
+        let working = repo.working_patch(&[]).unwrap();
+        assert!(working.contains("\n-new\n"), "{working}");
+        assert!(working.contains("\n-later\n"), "{working}");
+    }
+
+    #[test]
+    fn sl_reports_a_deleted_file_it_cannot_read() {
+        let Some((_dir, repo)) = sl_test_repo() else {
+            return;
+        };
+        std::fs::write(repo.root.join("tracked.txt"), "one\n").unwrap();
+        repo.sl_text(&["commit", "-A", "-m", "init"]).unwrap();
+        let mut patch = String::new();
+        assert!(matches!(
+            repo.sl_deleted_file("no-such-rev", "tracked.txt", &mut patch),
+            Err(DiffFailed::Git { .. })
+        ));
+        repo.sl_deleted_file(".", "absent.txt", &mut patch).unwrap();
+        assert!(patch.is_empty());
+    }
+
+    #[test]
+    fn sl_binary_files_change_identity_with_their_content() {
+        let Some((_dir, repo)) = sl_test_repo() else {
+            return;
+        };
+        let binary = repo.root.join("my data.bin");
+        std::fs::write(&binary, b"\0old").unwrap();
+        repo.sl_text(&["commit", "-A", "-m", "init"]).unwrap();
+        repo.sl_text(&["bookmark", "--inactive", "main"]).unwrap();
+        let identities = || {
+            [
+                repo.working_patch(&[]).unwrap(),
+                repo.range_patch(".", &[]).unwrap(),
+                repo.branch_patch(None, &[]).unwrap().0,
+            ]
+            .map(|patch| Diff::parse(patch).files()[0].identity.clone())
+        };
+        std::fs::write(&binary, b"\0one").unwrap();
+        let one = identities();
+        assert_eq!(one, identities());
+        std::fs::write(&binary, b"\0two").unwrap();
+        for (before, after) in one.iter().zip(identities()) {
+            assert_ne!(*before, after);
+        }
+    }
+
+    #[test]
+    fn sl_shows_untracked_files_before_the_first_commit() {
+        let Some((_dir, repo)) = sl_test_repo() else {
+            return;
+        };
+        std::fs::write(repo.root.join("new.txt"), "new\n").unwrap();
+        let working = Diff::parse(repo.working_patch(&[]).unwrap());
+        assert_eq!(working.files().len(), 1);
+        assert_eq!(working.files()[0].path(), "new.txt");
+    }
+
+    #[test]
+    fn sl_includes_files_deleted_outside_sl_in_working_and_range_diffs() {
+        let Some((_dir, repo)) = sl_test_repo() else {
+            return;
+        };
+        let tracked = repo.root.join("tracked.txt");
+        std::fs::write(&tracked, "one\ntwo\n").unwrap();
+        repo.sl_text(&["commit", "-A", "-m", "init"]).unwrap();
+        repo.sl_text(&["bookmark", "--inactive", "main"]).unwrap();
+
+        std::fs::remove_file(&tracked).unwrap();
+        let working = Diff::parse(repo.working_patch(&[]).unwrap());
+        assert_eq!(working.files().len(), 1);
+        assert_eq!(working.files()[0].path(), "tracked.txt");
+        assert_eq!(working.files()[0].removed, 2);
+        assert_eq!(working.files()[0].note.as_deref(), Some("deleted"));
+
+        let range = Diff::parse(repo.range_patch(".", &[]).unwrap());
+        assert_eq!(range.files().len(), 1);
+        assert_eq!(range.files()[0].path(), "tracked.txt");
+        assert_eq!(range.files()[0].removed, 2);
+
+        std::fs::write(repo.root.join("new.txt"), "new\n").unwrap();
+        let range = Diff::parse(repo.range_patch(".", &[]).unwrap());
+        assert_eq!(range.files().len(), 1);
+        let working = Diff::parse(repo.working_patch(&[]).unwrap());
+        assert_eq!(working.files().len(), 2);
+
+        std::fs::write(repo.root.join("temp.txt"), "temp\n").unwrap();
+        repo.sl_text(&["add", "temp.txt"]).unwrap();
+        std::fs::remove_file(repo.root.join("temp.txt")).unwrap();
+        let temp = Diff::parse(repo.working_patch(&["temp.txt".to_owned()]).unwrap());
+        assert!(temp.files().is_empty());
     }
 
     #[test]

@@ -148,10 +148,18 @@ impl Checkout {
             }
             Err(error) => return Err(error.into()),
         };
-        if repo.kind != RepoKind::Git {
-            return fail(
-                "This is a Jujutsu workspace. Use leaf diff here, or run leaf git in a Git checkout.",
-            );
+        match repo.kind {
+            RepoKind::Git => {}
+            RepoKind::Jj => {
+                return fail(
+                    "This is a Jujutsu workspace. Use leaf diff here, or run leaf git in a Git checkout.",
+                );
+            }
+            RepoKind::Sl => {
+                return fail(
+                    "This is a Sapling checkout. Use leaf diff here, or run leaf git in a Git checkout.",
+                );
+            }
         }
         let root = repo.root;
         let start = start.canonicalize().map_err(|e| {
