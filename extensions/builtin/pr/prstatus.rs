@@ -6,6 +6,7 @@
 //! detail it reads, sends it when it changes, and clears it when no open
 //! pull request is on screen or leaf quits.
 
+use crate::github::Forge;
 use crate::pr::{CheckStatus, Detail, Kind, Mergeability, State};
 
 /// The record's id, beside `leaf/reader` and `leaf/diff`.
@@ -47,10 +48,10 @@ impl Report {
     /// that's merged or closed.
     pub fn of(detail: &Detail) -> Option<Report> {
         let statuses: Vec<CheckStatus> = detail.checks.iter().map(|c| c.status).collect();
-        // leaf doesn't load a read-only forge's checks (Forgejo), so its
-        // empty list says nothing about them.
+        // leaf doesn't load a read-only forge's checks (Forgejo, GitLab), so
+        // its empty list says nothing about them.
         let checks = if !detail.pr.loads_checks() {
-            Checks::Unread
+            Checks::Unread(detail.pr.host.forge())
         } else {
             Checks::Read(&statuses)
         };
@@ -77,15 +78,20 @@ impl Report {
         }
         let checks = match checks {
             Checks::Read(checks) => checks,
-            // Only conflicts are known, so "ready" would claim too much.
-            Checks::Unread => {
+            // The checks aren't known, so "ready" would claim too much.
+            Checks::Unread(forge) => {
+                let gitlab = forge == Forge::GitLab;
                 let msg = match mergeability {
+                    Mergeability::Ready if gitlab => crate::gitlab::CAN_MERGE.to_owned(),
                     Mergeability::Ready => "No merge conflicts reported".to_owned(),
                     Mergeability::Conflicts => format!("Conflicts with {base}"),
+                    Mergeability::Behind if gitlab => format!("Behind {base}"),
+                    Mergeability::Blocked if gitlab => crate::gitlab::BLOCKED.to_owned(),
                     _ => "Not known yet whether it can merge".to_owned(),
                 };
                 let phase = match mergeability {
                     Mergeability::Conflicts => Phase::Blocked,
+                    Mergeability::Behind if gitlab => Phase::Blocked,
                     _ => Phase::Idle,
                 };
                 return Some(Report {
@@ -148,7 +154,7 @@ impl Report {
 #[derive(Debug, Clone, Copy)]
 enum Checks<'a> {
     Read(&'a [CheckStatus]),
-    Unread,
+    Unread(Forge),
 }
 
 impl Report {
@@ -196,7 +202,7 @@ mod tests {
         let clean = Report::from_parts(
             Kind::Pull,
             State::Open,
-            Checks::Unread,
+            Checks::Unread(Forge::Forgejo),
             Mergeability::Ready,
             "main",
         );
@@ -207,6 +213,34 @@ mod tests {
                 progress: None,
                 msg: "No merge conflicts reported".into(),
             })
+        );
+    }
+
+    #[test]
+    fn gitlab_reports_what_it_said_and_never_that_it_is_done() {
+        let report = |mergeability| {
+            Report::from_parts(
+                Kind::Pull,
+                State::Open,
+                Checks::Unread(Forge::GitLab),
+                mergeability,
+                "main",
+            )
+            .map(|r| (r.phase, r.msg))
+            .unwrap()
+        };
+        assert_eq!(
+            report(Mergeability::Ready),
+            (Phase::Idle, "GitLab says it can merge".into())
+        );
+        assert_eq!(report(Mergeability::Blocked).0, Phase::Idle);
+        assert_eq!(
+            report(Mergeability::Behind),
+            (Phase::Blocked, "Behind main".into())
+        );
+        assert_eq!(
+            report(Mergeability::Conflicts),
+            (Phase::Blocked, "Conflicts with main".into())
         );
     }
 
@@ -277,7 +311,7 @@ mod tests {
         let issue = Report::from_parts(
             Kind::Issue,
             State::Open,
-            Checks::Unread,
+            Checks::Unread(Forge::Forgejo),
             Mergeability::Unknown,
             "",
         );

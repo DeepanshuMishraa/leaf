@@ -41,6 +41,7 @@ use crate::art;
 use crate::config::KeysConfig;
 use crate::diff;
 use crate::diffview::Leave;
+use crate::github::Forge;
 use crate::keymap::Keymap;
 use crate::look::Look;
 use crate::news::News;
@@ -444,6 +445,21 @@ impl List {
         if self.status != status {
             self.status = status;
             self.reset_pick();
+        }
+    }
+
+    /// The tabs with a search behind them. GitLab's list has no issues.
+    fn kinds(&self) -> Vec<Kind> {
+        [Kind::Pull, Kind::Issue]
+            .into_iter()
+            .filter(|kind| self.slots.iter().any(|slot| slot.source.kind() == *kind))
+            .collect()
+    }
+
+    fn title(&self, kind: Kind) -> &'static str {
+        match (kind, self.slots.first()) {
+            (Kind::Pull, Some(slot)) => slot.source.forge().pulls_title(),
+            _ => kind.title(),
         }
     }
 
@@ -1973,10 +1989,12 @@ impl App {
         match action.filter(|_| !typing) {
             // Two tabs, so either arrow flips between them.
             Some(PrListAction::SwitchKind) => {
-                list.show(match list.kind {
-                    Kind::Pull => Kind::Issue,
-                    Kind::Issue => Kind::Pull,
-                });
+                if list.kinds().len() > 1 {
+                    list.show(match list.kind {
+                        Kind::Pull => Kind::Issue,
+                        Kind::Issue => Kind::Pull,
+                    });
+                }
                 return Ok(true);
             }
             // Tab flips open rows and done ones: merged or closed.
@@ -2178,7 +2196,13 @@ impl App {
             }
         }
         if refused && let Some(page) = &mut self.page {
-            page.toast = Some(crate::forgejo::READ_ONLY.to_owned());
+            page.toast = Some(
+                match page.pr.host.forge() {
+                    Forge::GitLab => crate::gitlab::READ_ONLY,
+                    _ => crate::forgejo::READ_ONLY,
+                }
+                .to_owned(),
+            );
         }
         Ok(true)
     }
@@ -2646,9 +2670,9 @@ fn draw_list(
     let mut tabs = Vec::new();
     list.tab_hits.clear();
     let mut at = x;
-    for kind in [Kind::Pull, Kind::Issue] {
+    for kind in list.kinds() {
         let on = kind == list.kind;
-        let label = kind.title();
+        let label = list.title(kind);
         let count = list.all(kind).len();
         let width = label.width() as u16;
         list.tab_hits
@@ -2731,8 +2755,10 @@ fn draw_list(
     // a sparkline of the last twelve weeks.
     let truncated = list.truncated();
     let mut aside = Vec::new();
+    if truncated {
+        aside.push(Span::styled("Partial list", dim));
+    }
     match list.status {
-        _ if truncated => aside.push(Span::styled("Partial list", dim)),
         Status::Open if list.me.is_some() => {
             for relation in Relation::ALL {
                 if entries.iter().any(|e| list.relation(e) == relation) {
@@ -2748,6 +2774,7 @@ fn draw_list(
             }
         }
         Status::Open => {}
+        Status::Done if truncated => {}
         Status::Done => {
             let weeks = weekly(&list.all(list.kind), now, SPARK_WEEKS);
             let most = weeks.iter().copied().max().unwrap_or(0);
@@ -2805,7 +2832,7 @@ fn draw_list(
     if total == 0 {
         list.shown.clear();
         list.selection = None;
-        let what = list.kind.title().to_lowercase();
+        let what = list.title(list.kind).to_lowercase();
         let state = list.status.label(list.kind).to_lowercase();
         let text = if list.loading() {
             let your = if list.has_scope_switch() { "your " } else { "" };
@@ -2941,6 +2968,13 @@ fn draw_list(
 
     let flip = list.status.other().label(list.kind).to_lowercase();
     let scope = list.scope.other().label().to_lowercase();
+    let copy_number = format!(
+        "copy {}",
+        list.slots
+            .first()
+            .map_or(Forge::GitHub, |slot| slot.source.forge())
+            .sign()
+    );
     let footer = match (list.failure(), &list.note) {
         (_, Some(note)) => Line::from(Span::styled(clip(note, w), dim)),
         (Some(e), None) if total > 0 => Line::from(Span::styled(clip(&e, w), dim)),
@@ -2953,13 +2987,15 @@ fn draw_list(
             if list.has_scope_switch() {
                 offers.push((keys.first(PrListAction::Scope), &scope));
             }
-            offers.extend([
-                (
+            if list.kinds().len() > 1 {
+                offers.push((
                     keys.label(PrListAction::SwitchKind).replace('/', ""),
                     "pulls · issues",
-                ),
+                ));
+            }
+            offers.extend([
                 ("type".to_owned(), "filter"),
-                (keys.first(PrListAction::CopyNumber), "copy #"),
+                (keys.first(PrListAction::CopyNumber), &copy_number),
                 (keys.first(PrListAction::Reload), "reload"),
                 ("esc".to_owned(), "quit"),
             ]);
@@ -3602,7 +3638,7 @@ fn draw_page(
     }
     footer(f, page, area, x, width, keys);
     if let Mode::Help = page.mode {
-        draw_help(f, area, page.kind, page.pr.read_only(), ink, keys);
+        draw_help(f, area, page.kind, page.pr.host.forge(), ink, keys);
     }
 }
 
@@ -3759,8 +3795,9 @@ fn footer(f: &mut Frame, page: &Page, area: Rect, x: u16, width: u16, keys: &Key
 }
 
 /// The keys as `[keys.pr]` binds them, so a rebound key shows here too.
-fn help_rows(kind: Kind, read_only: bool, keys: &Keymap<PrAction>) -> Vec<(String, &'static str)> {
+fn help_rows(kind: Kind, forge: Forge, keys: &Keymap<PrAction>) -> Vec<(String, &'static str)> {
     use PrAction as A;
+    let read_only = forge.read_only();
     let first = |action| keys.first(action);
     let join = |actions: &[PrAction]| {
         actions
@@ -3809,7 +3846,14 @@ fn help_rows(kind: Kind, read_only: bool, keys: &Keymap<PrAction>) -> Vec<(Strin
             ("drag".to_owned(), "select text; it's copied"),
             (first(A::Expand), "expand long comments and quotes"),
             (on_comments, "pick the next or previous comment"),
-            (first(A::Open), "open on Forgejo"),
+            (
+                first(A::Open),
+                if forge == Forge::GitLab {
+                    "open on GitLab"
+                } else {
+                    "open on Forgejo"
+                },
+            ),
             (join(&[A::Copy, A::CopyNumber]), "copy the link, number"),
             (first(A::Reload), "reload"),
             (quit, "back to the list, or quit"),
@@ -3894,11 +3938,11 @@ fn draw_help(
     f: &mut Frame,
     area: Rect,
     kind: Kind,
-    read_only: bool,
+    forge: Forge,
     ink: Option<art::Ink>,
     keymap: &Keymap<PrAction>,
 ) {
-    let keys = help_rows(kind, read_only, keymap);
+    let keys = help_rows(kind, forge, keymap);
     let column = keys
         .iter()
         .map(|(key, _)| key.width())
@@ -4028,12 +4072,15 @@ fn summary(detail: &Detail, width: usize, gallery: &mut Gallery, heading_color: 
         return with_description(lines, detail, width, gallery, heading_color);
     }
 
+    let gitlab = detail.pr.host.forge() == Forge::GitLab;
     let (status, color) = match (detail.state, detail.mergeability) {
         (State::Merged, _) => ("Merged".to_owned(), PURPLE),
         (State::Closed | State::Completed | State::NotPlanned, _) => {
             ("Closed without merging".to_owned(), RED)
         }
         (State::Draft, _) => ("Draft".to_owned(), DIM),
+        (_, Mergeability::Ready) if gitlab => (crate::gitlab::CAN_MERGE.to_owned(), GREEN),
+        (_, Mergeability::Blocked) if gitlab => (crate::gitlab::BLOCKED.to_owned(), YELLOW),
         (_, Mergeability::Ready) if detail.pr.read_only() => {
             ("No merge conflicts reported".to_owned(), GREEN)
         }
@@ -4184,10 +4231,12 @@ fn checks_tab(
     if detail.checks.is_empty() {
         return (
             vec![Line::from(Span::styled(
-                if !detail.pr.loads_checks() {
-                    "Leaf doesn't load Forgejo checks yet. Open this PR in your browser to see them."
-                } else {
-                    "No checks ran on this pull request."
+                match detail.pr.host.forge() {
+                    Forge::GitHub => "No checks ran on this pull request.",
+                    Forge::GitLab => crate::gitlab::NO_PIPELINES,
+                    Forge::Forgejo => {
+                        "Leaf doesn't load Forgejo checks yet. Open this PR in your browser to see them."
+                    }
                 },
                 dim,
             ))],
@@ -4922,7 +4971,7 @@ fn comments(
         return listed;
     }
     let subject = match detail.kind {
-        Kind::Pull => "pull request",
+        Kind::Pull => detail.pr.host.forge().pull_noun(),
         Kind::Issue => "issue",
     };
     let empty = vec![Line::from(Span::styled(
@@ -4961,7 +5010,7 @@ fn events(
     let mut figures = Vec::new();
     let indent = 4u16;
     let subject = match detail.kind {
-        Kind::Pull => "pull request",
+        Kind::Pull => detail.pr.host.forge().pull_noun(),
         Kind::Issue => "issue",
     };
     let closed = match detail.state {
@@ -4980,7 +5029,7 @@ fn events(
         let rail = if picked { accent } else { dim };
         let when = Span::styled(pr::ago(&event.at, now), dim);
         let actor = Span::styled(event.actor.clone(), bold);
-        let (glyph, color, what, body): (&str, Color, Vec<Span<'static>>, Option<String>) =
+        let (glyph, color, mut what, body): (&str, Color, Vec<Span<'static>>, Option<String>) =
             match &event.kind {
                 EventKind::Opened => (
                     "●",
@@ -5044,6 +5093,9 @@ fn events(
                     None,
                 ),
             };
+        if event.resolved {
+            what.push(Span::styled(" · resolved", dim));
+        }
         // The picked comment stands out: a pointer for its glyph, a thick
         // blue rail down its body, and a reminder of what enter does, but
         // only when that fits without cutting the header's own words.
@@ -5567,7 +5619,7 @@ mod tests {
     fn forgejo_help_offers_the_browser_instead_of_write_actions() {
         let keys = KeysConfig::default();
         for kind in [Kind::Pull, Kind::Issue] {
-            let help = help_rows(kind, true, &keys.pr);
+            let help = help_rows(kind, Forge::Forgejo, &keys.pr);
             assert!(help.iter().any(|(_, text)| *text == "open on Forgejo"));
             assert!(!help.iter().any(|(_, text)| text.contains("reply")
                 || text.contains("approve")
@@ -6959,5 +7011,386 @@ mod tests {
     fn spread_puts_the_right_side_flush_right() {
         let line = spread(vec![Span::raw("left")], vec![Span::raw("right")], 12);
         assert_eq!(plain(&line), "left   right");
+    }
+
+    fn screen(width: u16, height: u16, draw: impl FnOnce(&mut Frame)) -> String {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+        terminal.draw(draw).unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect()
+    }
+
+    fn forgejo_ref(number: u64) -> PrRef {
+        crate::forgejo::parse_link(&format!("https://codeberg.org/o/r/pulls/{number}"))
+            .unwrap()
+            .0
+    }
+
+    #[test]
+    fn a_github_list_keeps_its_tabs_legend_and_footer() {
+        let mut list = list_of(live_rows());
+        let drawn = screen(120, 20, |f| {
+            draw_list(f, &mut list, 0, None, &Keymap::default())
+        });
+        assert!(drawn.contains("Pull requests"), "{drawn}");
+        assert!(drawn.contains("Issues"), "{drawn}");
+        assert!(drawn.contains("pulls · issues"), "{drawn}");
+        assert!(drawn.contains("copy #"), "{drawn}");
+        assert!(drawn.contains(Relation::Outgoing.label()), "{drawn}");
+        list.show(Kind::Issue);
+        let drawn = screen(120, 20, |f| {
+            draw_list(f, &mut list, 0, None, &Keymap::default())
+        });
+        assert!(drawn.contains("Issues"), "{drawn}");
+    }
+
+    #[test]
+    fn a_loading_github_list_says_pull_requests() {
+        let mut list = list_of(vec![Slot {
+            source: Source::Authored(Kind::Pull),
+            status: Status::Open,
+            results: None,
+            fetch: Fetch::Loading,
+            background: false,
+        }]);
+        let drawn = screen(120, 20, |f| {
+            draw_list(f, &mut list, 0, None, &Keymap::default())
+        });
+        assert!(drawn.contains("Loading your open pull requests"), "{drawn}");
+    }
+
+    #[test]
+    fn a_github_page_keeps_its_words() {
+        let words = |mergeability| {
+            let mut d = detail(State::Open);
+            d.mergeability = mergeability;
+            texts(&summary(&d, 80, &mut Gallery::plain(), TEST_HEADING_COLOR).lines).join("\n")
+        };
+        assert!(words(Mergeability::Ready).contains("Ready to merge"));
+        assert!(words(Mergeability::Blocked).contains("Blocked by required reviews or checks"));
+        assert!(words(Mergeability::Unknown).contains("Checking mergeability…"));
+
+        let mut d = detail(State::Open);
+        d.checks.clear();
+        let (lines, _) = checks_tab(&d, 0, 80, 0);
+        assert_eq!(texts(&lines), ["No checks ran on this pull request."]);
+
+        d.timeline.truncate(1);
+        let empty = comments(
+            &d,
+            80,
+            0,
+            None,
+            true,
+            &mut Gallery::plain(),
+            TEST_HEADING_COLOR,
+        );
+        assert_eq!(
+            texts(&empty.lines),
+            ["No comments on this pull request yet. c writes the first one."]
+        );
+
+        let keys = KeysConfig::default();
+        let help = help_rows(Kind::Pull, Forge::GitHub, &keys.pr);
+        assert!(
+            help.iter()
+                .any(|(_, t)| *t == "open on GitHub, or the picked check")
+        );
+        let help = help_rows(Kind::Issue, Forge::GitHub, &keys.pr);
+        assert!(help.iter().any(|(_, t)| *t == "open on GitHub"));
+    }
+
+    #[test]
+    fn a_forgejo_page_keeps_its_words() {
+        let mut d = detail(State::Open);
+        d.pr = forgejo_ref(7);
+        d.checks.clear();
+        let status = |d: &Detail| {
+            texts(&summary(d, 80, &mut Gallery::plain(), TEST_HEADING_COLOR).lines).join("\n")
+        };
+        assert!(status(&d).contains("No merge conflicts reported"));
+        d.mergeability = Mergeability::Unknown;
+        assert!(status(&d).contains("Mergeability not reported"));
+        let (lines, _) = checks_tab(&d, 0, 100, 0);
+        assert_eq!(
+            texts(&lines),
+            ["Leaf doesn't load Forgejo checks yet. Open this PR in your browser to see them."]
+        );
+        d.timeline.truncate(1);
+        let empty = comments(
+            &d,
+            80,
+            0,
+            None,
+            true,
+            &mut Gallery::plain(),
+            TEST_HEADING_COLOR,
+        );
+        assert_eq!(
+            texts(&empty.lines),
+            ["No comments on this pull request yet."]
+        );
+    }
+
+    #[test]
+    fn a_forgejo_list_keeps_its_tabs_and_footer() {
+        let pr::Host::Forgejo(instance) = forgejo_ref(1).host else {
+            unreachable!("a Codeberg link is on Forgejo")
+        };
+        let mut list = list_of(
+            [Kind::Pull, Kind::Issue]
+                .map(|kind| Slot {
+                    source: Source::ForgejoRepo {
+                        instance: instance.clone(),
+                        repo: "o/r".into(),
+                        kind,
+                    },
+                    status: Status::Open,
+                    results: None,
+                    fetch: Fetch::Loading,
+                    background: false,
+                })
+                .into(),
+        );
+        list.searched(
+            0,
+            Ok(SearchResults {
+                entries: vec![live_row(1)],
+                truncated: false,
+            }),
+        );
+        let drawn = screen(120, 20, |f| {
+            draw_list(f, &mut list, 0, None, &Keymap::default())
+        });
+        assert!(drawn.contains("Pull requests"), "{drawn}");
+        assert!(drawn.contains("pulls · issues"), "{drawn}");
+        assert!(drawn.contains("copy #"), "{drawn}");
+    }
+
+    fn gitlab_ref(number: u64) -> PrRef {
+        PrRef {
+            repo: "group/app".into(),
+            number,
+            host: pr::Host::GitLab("gitlab.example.com".into()),
+        }
+    }
+
+    fn gitlab_detail(state: State) -> Detail {
+        let mut detail = detail(state);
+        detail.pr = gitlab_ref(7);
+        detail.checks.clear();
+        detail.can_write = false;
+        detail
+    }
+
+    fn gitlab_list(truncated: bool) -> List {
+        let mut row = live_row(1);
+        row.pr = gitlab_ref(1);
+        let mut list = list_of(vec![Slot {
+            source: Source::GitLab {
+                host: "gitlab.example.com".into(),
+                search: crate::gitlab::Search::Project("group/app".into()),
+            },
+            status: Status::Open,
+            results: None,
+            fetch: Fetch::Loading,
+            background: false,
+        }]);
+        list.searched(
+            0,
+            Ok(SearchResults {
+                entries: vec![row],
+                truncated,
+            }),
+        );
+        list
+    }
+
+    #[test]
+    fn a_gitlab_list_shows_merge_requests_and_no_issues_tab() {
+        let mut list = gitlab_list(false);
+        let drawn = screen(100, 20, |f| {
+            draw_list(f, &mut list, 0, None, &Keymap::default())
+        });
+        assert!(drawn.contains("Merge requests"), "{drawn}");
+        assert!(drawn.contains("app !1"), "{drawn}");
+        for wrong in ["Issues", "Pull requests", "issues", "pulls", "copy #"] {
+            assert!(!drawn.contains(wrong), "{wrong}: {drawn}");
+        }
+        assert!(drawn.contains("copy !"), "{drawn}");
+        assert_eq!(list.kinds(), [Kind::Pull]);
+    }
+
+    #[test]
+    fn a_loading_gitlab_list_says_merge_requests() {
+        let mut list = list_of(vec![Slot {
+            source: Source::GitLab {
+                host: "gitlab.example.com".into(),
+                search: crate::gitlab::Search::Project("group/app".into()),
+            },
+            status: Status::Open,
+            results: None,
+            fetch: Fetch::Loading,
+            background: false,
+        }]);
+        let drawn = screen(120, 20, |f| {
+            draw_list(f, &mut list, 0, None, &Keymap::default())
+        });
+        assert!(
+            drawn.contains("Loading your open merge requests"),
+            "{drawn}"
+        );
+        assert!(!drawn.contains("pull request"), "{drawn}");
+    }
+
+    #[test]
+    fn the_kind_key_does_nothing_on_a_gitlab_list_and_switches_a_github_one() {
+        let backend = ratatui::backend::CrosstermBackend::new(io::stdout());
+        let options = ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Fixed(Rect::new(0, 0, 90, 30)),
+        };
+        let mut terminal = ratatui::Terminal::with_options(backend, options).unwrap();
+        let mut app = app_with_page(detail(State::Open));
+        app.page = None;
+
+        app.list = Some(list_of(live_rows()));
+        let right = KeyEvent::from(KeyCode::Right);
+        assert_eq!(app.keys.pr_list.actions(&right), [PrListAction::SwitchKind]);
+        assert!(app.key(right, &mut terminal).unwrap());
+        assert_eq!(app.list.as_ref().unwrap().kind, Kind::Issue);
+
+        app.list = Some(gitlab_list(false));
+        assert!(app.key(right, &mut terminal).unwrap());
+        let mut list = app.list.take().unwrap();
+        assert_eq!(list.kind, Kind::Pull);
+        let drawn = screen(100, 20, |f| {
+            draw_list(f, &mut list, 0, None, &Keymap::default())
+        });
+        assert!(drawn.contains("app !1"), "{drawn}");
+    }
+
+    #[test]
+    fn a_partial_gitlab_list_keeps_its_color_legend() {
+        let mut list = gitlab_list(true);
+        let drawn = screen(120, 20, |f| {
+            draw_list(f, &mut list, 0, None, &Keymap::default())
+        });
+        assert!(drawn.contains("Partial list"), "{drawn}");
+        assert!(drawn.contains(Relation::Outgoing.label()), "{drawn}");
+    }
+
+    #[test]
+    fn a_gitlab_page_never_names_another_forge() {
+        let mut d = gitlab_detail(State::Open);
+        d.timeline[0].resolved = true;
+        for mergeability in [
+            Mergeability::Ready,
+            Mergeability::Blocked,
+            Mergeability::Behind,
+            Mergeability::Conflicts,
+            Mergeability::Unknown,
+        ] {
+            d.mergeability = mergeability;
+            let mut app = app_with_page(d.clone());
+            for tab in Tab::ALL {
+                app.page.as_mut().unwrap().show(tab);
+                let drawn = screen(100, 40, |f| app.draw(f));
+                for wrong in ["GitHub", "Forgejo", "pull request"] {
+                    assert!(!drawn.contains(wrong), "{wrong} on {tab:?}: {drawn}");
+                }
+            }
+        }
+        let help = help_rows(Kind::Pull, Forge::GitLab, &KeysConfig::default().pr);
+        assert!(help.iter().any(|(_, text)| *text == "open on GitLab"));
+        let mut app = app_with_page(d);
+        app.page.as_mut().unwrap().mode = Mode::Help;
+        let drawn = screen(100, 40, |f| app.draw(f));
+        assert!(drawn.contains("open on GitLab"), "{drawn}");
+        for wrong in ["GitHub", "Forgejo", "pull request"] {
+            assert!(!drawn.contains(wrong), "{wrong} in help: {drawn}");
+        }
+    }
+
+    #[test]
+    fn a_gitlab_page_says_what_gitlab_said_about_merging() {
+        let words = |mergeability| {
+            let mut d = gitlab_detail(State::Open);
+            d.mergeability = mergeability;
+            texts(&summary(&d, 100, &mut Gallery::plain(), TEST_HEADING_COLOR).lines).join("\n")
+        };
+        assert!(words(Mergeability::Ready).contains(crate::gitlab::CAN_MERGE));
+        assert!(words(Mergeability::Blocked).contains(crate::gitlab::BLOCKED));
+        let (lines, _) = checks_tab(&gitlab_detail(State::Open), 0, 200, 0);
+        assert_eq!(texts(&lines), [crate::gitlab::NO_PIPELINES]);
+        let mut d = gitlab_detail(State::Open);
+        d.timeline.truncate(1);
+        let empty = comments(
+            &d,
+            80,
+            0,
+            None,
+            true,
+            &mut Gallery::plain(),
+            TEST_HEADING_COLOR,
+        );
+        assert_eq!(
+            texts(&empty.lines),
+            ["No comments on this merge request yet."]
+        );
+    }
+
+    #[test]
+    fn a_gitlab_write_key_names_gitlab_in_the_refusal() {
+        let mut app = app_with_page(gitlab_detail(State::Open));
+        let backend = ratatui::backend::CrosstermBackend::new(io::stdout());
+        let options = ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Fixed(Rect::new(0, 0, 90, 30)),
+        };
+        let mut terminal = ratatui::Terminal::with_options(backend, options).unwrap();
+        assert!(
+            app.page_key(
+                KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE),
+                &mut terminal
+            )
+            .unwrap()
+        );
+        let page = app.page.as_ref().unwrap();
+        assert_eq!(page.toast.as_deref(), Some(crate::gitlab::READ_ONLY));
+    }
+
+    #[test]
+    fn a_resolved_thread_is_marked_and_an_open_one_is_not() {
+        let mut d = gitlab_detail(State::Open);
+        let comment = |id: &str, resolved| pr::Event {
+            id: Some(id.into()),
+            at: "2026-11-12T03:10:00Z".into(),
+            actor: "bo".into(),
+            kind: EventKind::Inline {
+                path: format!("src/{id}.rs:3"),
+                body: "Why?".into(),
+            },
+            resolved,
+        };
+        d.timeline = vec![comment("done", true), comment("todo", false)];
+        let lines = comments(
+            &d,
+            80,
+            0,
+            None,
+            true,
+            &mut Gallery::plain(),
+            TEST_HEADING_COLOR,
+        )
+        .lines;
+        let text = texts(&lines);
+        let line = |id: &str| text.iter().find(|l| l.contains(id)).unwrap();
+        assert!(line("src/done.rs:3").contains("· resolved"));
+        assert!(!line("src/todo.rs:3").contains("resolved"));
     }
 }
