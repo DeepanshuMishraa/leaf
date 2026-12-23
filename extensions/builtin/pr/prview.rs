@@ -2584,6 +2584,7 @@ fn verdict_glyph(verdict: Verdict) -> (&'static str, Color) {
         Verdict::Requested => ("●", YELLOW),
         Verdict::Commented => ("○", DIM),
         Verdict::Dismissed => ("–", DIM),
+        Verdict::Withdrawn => ("–", DIM),
     }
 }
 
@@ -3336,6 +3337,9 @@ fn draw_page(
         pr::InlineComments::Complete => None,
         pr::InlineComments::Stale => Some("Line comments not refreshed. Showing saved results."),
         pr::InlineComments::Unavailable => Some("Line comments unavailable"),
+        pr::InlineComments::Partial => {
+            Some("Showing part of the activity. Open it in your browser for the rest.")
+        }
     };
     header.push(inline_notice.map_or_else(Line::default, |notice| {
         Line::from(Span::styled(notice, Style::default().fg(YELLOW)))
@@ -5348,6 +5352,7 @@ mod tests {
                     at: "2026-11-12T03:00:00Z".into(),
                     actor: "marcos".into(),
                     kind: EventKind::Opened,
+                    resolved: false,
                 },
                 pr::Event {
                     id: None,
@@ -5356,6 +5361,7 @@ mod tests {
                     kind: EventKind::Comment {
                         body: (1..=30).map(|n| format!("line {n}\n\n")).collect(),
                     },
+                    resolved: false,
                 },
             ],
         }
@@ -5946,6 +5952,7 @@ mod tests {
                 sha: "abc1234".into(),
                 headline: "fix it".into(),
             },
+            resolved: false,
         });
         let Listed { lines, starts, .. } = comments(
             &d,
@@ -6021,6 +6028,10 @@ mod tests {
         for (status, notice) in [
             (pr::InlineComments::Unavailable, "Line comments unavailable"),
             (pr::InlineComments::Stale, "Line comments not refreshed"),
+            (
+                pr::InlineComments::Partial,
+                "Showing part of the activity. Open it in your browser for the rest.",
+            ),
         ] {
             let page = app.page.as_mut().unwrap();
             let Load::Ready(detail) = &page.detail else {
@@ -6084,6 +6095,7 @@ mod tests {
             kind: EventKind::Comment {
                 body: "Second thought".into(),
             },
+            resolved: false,
         });
         let pr = PrRef {
             repo: "o/r".into(),

@@ -756,6 +756,8 @@ pub enum Verdict {
     ChangesRequested,
     Commented,
     Dismissed,
+    /// Approved, then took the approval back.
+    Withdrawn,
 }
 
 impl Verdict {
@@ -776,6 +778,7 @@ impl Verdict {
             Verdict::ChangesRequested => "requested changes",
             Verdict::Commented => "commented",
             Verdict::Dismissed => "dismissed",
+            Verdict::Withdrawn => "withdrew approval",
         }
     }
 }
@@ -829,6 +832,8 @@ pub struct Event {
     pub at: String,
     pub actor: String,
     pub kind: EventKind,
+    /// Whether its thread is resolved. Only GitLab's are read.
+    pub resolved: bool,
 }
 
 impl Event {
@@ -862,6 +867,8 @@ pub(crate) enum InlineComments {
     Complete,
     Stale,
     Unavailable,
+    /// The forge has more than leaf reads.
+    Partial,
 }
 
 /// A pull request or issue read in full. An issue leaves the branch, size,
@@ -1948,6 +1955,7 @@ fn timeline(page: &Value, inline: &Value, author: &str, created: &str, state: St
         at: created.to_owned(),
         actor: author.to_owned(),
         kind: EventKind::Opened,
+        resolved: false,
     }];
     for commit in array(page, "commits") {
         let actor = array(commit, "authors")
@@ -1967,6 +1975,7 @@ fn timeline(page: &Value, inline: &Value, author: &str, created: &str, state: St
                 sha: sha.chars().take(7).collect(),
                 headline: text(commit, "messageHeadline"),
             },
+            resolved: false,
         });
     }
     for comment in array(page, "comments") {
@@ -1977,6 +1986,7 @@ fn timeline(page: &Value, inline: &Value, author: &str, created: &str, state: St
             kind: EventKind::Comment {
                 body: text(comment, "body"),
             },
+            resolved: false,
         });
     }
     for review in array(page, "reviews") {
@@ -1993,6 +2003,7 @@ fn timeline(page: &Value, inline: &Value, author: &str, created: &str, state: St
             at: text(review, "submittedAt"),
             actor: login(review, "author"),
             kind: EventKind::Review { verdict, body },
+            resolved: false,
         });
     }
     for comment in inline.as_array().map(Vec::as_slice).unwrap_or_default() {
@@ -2007,6 +2018,7 @@ fn timeline(page: &Value, inline: &Value, author: &str, created: &str, state: St
                 path: text(comment, "path"),
                 body: text(comment, "body"),
             },
+            resolved: false,
         });
     }
     match state {
@@ -2015,12 +2027,14 @@ fn timeline(page: &Value, inline: &Value, author: &str, created: &str, state: St
             at: text(page, "mergedAt"),
             actor: String::new(),
             kind: EventKind::Merged,
+            resolved: false,
         }),
         State::Closed | State::Completed | State::NotPlanned => events.push(Event {
             id: None,
             at: text(page, "closedAt"),
             actor: String::new(),
             kind: EventKind::Closed,
+            resolved: false,
         }),
         State::Open | State::Draft => {}
     }

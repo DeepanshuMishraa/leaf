@@ -8,6 +8,10 @@ use serde_json::{Value, json};
 
 use crate::forgenet::{AGENT, MAX_JSON_BYTES, run_cli};
 use crate::github;
+use crate::pr::{
+    self, Detail, Event, EventKind, InlineComments, Kind, Mergeability, PrRef, Reviewer, State,
+    Verdict,
+};
 
 const GLAB_TIMEOUT: Duration = Duration::from_secs(12);
 pub(crate) const READ_ONLY: &str =
@@ -163,6 +167,22 @@ impl Client {
         sign_in(&self.host, github::gitlab_trusts(&self.host))
     }
 
+    /// GitLab answers a page that isn't there and one you can't see the same.
+    fn missing(&self, what: String, answer: &Answer) -> GitLabFailed {
+        GitLabFailed::Missing {
+            host: self.host.clone(),
+            what,
+            next: match &answer.me {
+                Some(me) => format!("Check the link, and that {me} can open it."),
+                None => format!(
+                    "Check the link. If it's private, sign in. {}",
+                    self.sign_in()
+                ),
+            },
+            said: answer.said.clone(),
+        }
+    }
+
     fn unreadable(&self, cause: impl ToString, said: &str) -> GitLabFailed {
         GitLabFailed::Unreadable {
             host: self.host.clone(),
@@ -283,11 +303,276 @@ pub(crate) fn viewer(host: &str) -> Result<Option<String>, GitLabFailed> {
         .me)
 }
 
+/// How many pages of 100 threads, or of 100 done rows, leaf reads.
+const MAX_PAGES: usize = 3;
+
+const VIEW: &str = "query($project: ID!, $iid: String!, $after: String) { currentUser { username } project(fullPath: $project) { mergeRequest(iid: $iid) { iid title description state draft createdAt updatedAt mergedAt closedAt author { username } mergeUser { username } sourceBranch targetBranch diffHeadSha detailedMergeStatus diffStatsSummary { additions deletions } labels(first: 100) { nodes { title } } reviewers(first: 100) { nodes { username mergeRequestInteraction { reviewState } } } approvedBy(first: 100) { nodes { username } } commits(first: 100) { pageInfo { hasNextPage } nodes { sha shortId title committedDate author { username } authorName } } ...threads } } } ";
+const MORE_THREADS: &str = "query($project: ID!, $iid: String!, $after: String) { currentUser { username } project(fullPath: $project) { mergeRequest(iid: $iid) { ...threads } } } ";
+const THREADS: &str = "fragment threads on MergeRequest { discussions(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { resolved notes(first: 100) { pageInfo { hasNextPage } nodes { id system body createdAt author { username } systemNoteMetadata { action } position { newPath oldPath newLine oldLine } } } } } }";
+
+/// The items of a list. GitLab can send a `null` among them, which is skipped.
+fn nodes(connection: &Value) -> impl Iterator<Item = &Value> {
+    pr::array(connection, "nodes")
+        .iter()
+        .filter(|node| !node.is_null())
+}
+
+/// What follows a list.
+struct Following {
+    /// Whether GitLab has more, whatever else it sent.
+    more: bool,
+    /// Where the next page starts.
+    cursor: Option<String>,
+}
+
+fn following(connection: &Value) -> Following {
+    let info = &connection["pageInfo"];
+    let more = info["hasNextPage"] == true;
+    Following {
+        more,
+        cursor: info["endCursor"]
+            .as_str()
+            .filter(|_| more)
+            .map(str::to_owned),
+    }
+}
+
+/// A person's username. GitLab sends no person for a deleted account.
+fn user(person: &Value) -> String {
+    person["username"].as_str().unwrap_or("ghost").to_owned()
+}
+
+pub(crate) fn view(pr: &PrRef, host: &str) -> Result<Detail, GitLabFailed> {
+    view_with(&Client::new(host), pr)
+}
+
+fn view_with(client: &Client, pr: &PrRef) -> Result<Detail, GitLabFailed> {
+    let number = pr.number.to_string();
+    let variables = [("project", pr.repo.as_str()), ("iid", number.as_str())];
+    let answer = client.ask(&format!("{VIEW}{THREADS}"), &variables)?;
+    let page = &answer.data["project"]["mergeRequest"];
+    if !page.is_object() {
+        return Err(client.missing(pr.label(), &answer));
+    }
+    let mut threads: Vec<Value> = nodes(&page["discussions"]).cloned().collect();
+    let mut next = following(&page["discussions"]);
+    for _ in 1..MAX_PAGES {
+        let Some(after) = &next.cursor else { break };
+        let [project, iid] = variables;
+        // What was read is still useful when a later page fails. `next` stays
+        // set, so the view says it's partial. A page that has no list is no
+        // better.
+        let Ok(more) = client.ask(
+            &format!("{MORE_THREADS}{THREADS}"),
+            &[project, iid, ("after", after)],
+        ) else {
+            break;
+        };
+        let list = &more.data["project"]["mergeRequest"]["discussions"];
+        if !list.is_object() {
+            break;
+        }
+        threads.extend(nodes(list).cloned());
+        next = following(list);
+    }
+    let partial = next.more
+        || following(&page["commits"]).more
+        || threads
+            .iter()
+            .any(|thread| following(&thread["notes"]).more);
+    Ok(detail(pr.clone(), page, &threads, partial))
+}
+
+fn mergeability(status: &str) -> Mergeability {
+    match status {
+        "MERGEABLE" => Mergeability::Ready,
+        "CONFLICT" => Mergeability::Conflicts,
+        "NEED_REBASE" => Mergeability::Behind,
+        "BLOCKED_STATUS"
+        | "CI_MUST_PASS"
+        | "CI_STILL_RUNNING"
+        | "COMMITS_STATUS"
+        | "DISCUSSIONS_NOT_RESOLVED"
+        | "DRAFT_STATUS"
+        | "EXTERNAL_STATUS_CHECKS"
+        | "JIRA_ASSOCIATION"
+        | "LOCKED_LFS_FILES"
+        | "LOCKED_PATHS"
+        | "MERGE_TIME"
+        | "NOT_APPROVED"
+        | "NOT_OPEN"
+        | "REQUESTED_CHANGES"
+        | "SECURITY_POLICIES_VIOLATIONS"
+        | "SECURITY_POLICY_PIPELINE_CHECK"
+        | "TITLE_NOT_MATCHING" => Mergeability::Blocked,
+        // Still being worked out, or newer than leaf.
+        _ => Mergeability::Unknown,
+    }
+}
+
+/// `path:line` for a note on the diff. A removed line has only its old place,
+/// and a note on a whole file or a picture has no line.
+fn place(position: &Value) -> Option<String> {
+    let at = |path: &str, line: &str| {
+        let path = position[path].as_str()?;
+        Some(match position[line].as_u64() {
+            Some(line) => format!("{path}:{line}"),
+            None => path.to_owned(),
+        })
+    };
+    if position["newLine"].is_null() && !position["oldLine"].is_null() {
+        at("oldPath", "oldLine")
+    } else {
+        at("newPath", "newLine").or_else(|| at("oldPath", "oldLine"))
+    }
+}
+
+fn note_event(note: &Value, resolved: bool) -> Option<Event> {
+    let body = pr::text(note, "body");
+    let kind = if note["system"] == true {
+        let verdict = match note["systemNoteMetadata"]["action"].as_str()? {
+            "approved" => Verdict::Approved,
+            "unapproved" => Verdict::Withdrawn,
+            "requested_changes" => Verdict::ChangesRequested,
+            _ => return None,
+        };
+        EventKind::Review {
+            verdict,
+            body: String::new(),
+        }
+    } else if let Some(path) = place(&note["position"]) {
+        EventKind::Inline { path, body }
+    } else {
+        EventKind::Comment { body }
+    };
+    Some(Event {
+        id: note["id"]
+            .as_str()
+            .and_then(|id| id.rsplit('/').next())
+            .map(str::to_owned),
+        at: pr::utc(&pr::text(note, "createdAt")),
+        actor: user(&note["author"]),
+        kind,
+        resolved,
+    })
+}
+
+fn detail(pr: PrRef, page: &Value, threads: &[Value], partial: bool) -> Detail {
+    let state = match (page["state"].as_str(), &page["draft"]) {
+        (Some("merged"), _) => State::Merged,
+        (Some("closed"), _) => State::Closed,
+        (_, Value::Bool(true)) => State::Draft,
+        _ => State::Open,
+    };
+    let date = |key: &str| pr::utc(&pr::text(page, key));
+    let author = user(&page["author"]);
+    let mut timeline = vec![Event {
+        id: None,
+        at: date("createdAt"),
+        actor: author.clone(),
+        kind: EventKind::Opened,
+        resolved: false,
+    }];
+    // GitLab lists commits newest first. Reversed, commits made in the same
+    // second keep their order through the sort below.
+    let mut commits: Vec<&Value> = nodes(&page["commits"]).collect();
+    commits.reverse();
+    timeline.extend(commits.into_iter().map(|commit| {
+        let sha = pr::text(commit, "sha");
+        Event {
+            id: Some(sha).filter(|sha| !sha.is_empty()),
+            at: pr::utc(&pr::text(commit, "committedDate")),
+            actor: commit["author"]["username"]
+                .as_str()
+                .map_or_else(|| pr::text(commit, "authorName"), str::to_owned),
+            kind: EventKind::Commit {
+                sha: pr::text(commit, "shortId"),
+                headline: pr::text(commit, "title"),
+            },
+            resolved: false,
+        }
+    }));
+    timeline.extend(threads.iter().flat_map(|thread| {
+        let resolved = thread["resolved"] == true;
+        nodes(&thread["notes"]).filter_map(move |note| note_event(note, resolved))
+    }));
+    let ending = match state {
+        State::Merged => Some(("mergedAt", user(&page["mergeUser"]), EventKind::Merged)),
+        State::Closed => Some(("closedAt", String::new(), EventKind::Closed)),
+        _ => None,
+    };
+    if let Some((at, actor, kind)) = ending {
+        timeline.push(Event {
+            id: None,
+            at: date(at),
+            actor,
+            kind,
+            resolved: false,
+        });
+    }
+    // A commit can be older than the merge request, which still opens the list.
+    timeline[1..].sort_by_key(|event| pr::seconds(&event.at));
+
+    let mut reviewers: Vec<Reviewer> = nodes(&page["reviewers"])
+        .map(|person| Reviewer {
+            login: user(person),
+            verdict: match person["mergeRequestInteraction"]["reviewState"].as_str() {
+                Some("APPROVED") => Verdict::Approved,
+                Some("REQUESTED_CHANGES") => Verdict::ChangesRequested,
+                Some("REVIEWED") => Verdict::Commented,
+                _ => Verdict::Requested,
+            },
+        })
+        .collect();
+    for person in nodes(&page["approvedBy"]) {
+        let login = user(person);
+        if !reviewers.iter().any(|reviewer| reviewer.login == login) {
+            reviewers.push(Reviewer {
+                login,
+                verdict: Verdict::Approved,
+            });
+        }
+    }
+
+    Detail {
+        pr,
+        kind: Kind::Pull,
+        assignees: Vec::new(),
+        title: pr::text(page, "title"),
+        body: pr::text(page, "description"),
+        state,
+        author,
+        updated: date("updatedAt"),
+        base: pr::text(page, "targetBranch"),
+        head: pr::text(page, "sourceBranch"),
+        head_sha: pr::text(page, "diffHeadSha"),
+        additions: pr::number(&page["diffStatsSummary"], "additions"),
+        deletions: pr::number(&page["diffStatsSummary"], "deletions"),
+        labels: nodes(&page["labels"])
+            .map(|label| pr::text(label, "title"))
+            .collect(),
+        reviewers,
+        checks: Vec::new(),
+        mergeability: mergeability(&pr::text(page, "detailedMergeStatus")),
+        methods: Vec::new(),
+        can_write: false,
+        media: Default::default(),
+        timeline,
+        inline_comments: if partial {
+            InlineComments::Partial
+        } else {
+            InlineComments::Complete
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
+
+    use crate::pr::Host;
 
     /// Answers each request in turn, and returns the requests it read.
     fn mock(
@@ -517,5 +802,375 @@ mod tests {
             assert!(!ported.glab && ported.token.is_some(), "{host}");
             assert_eq!(ported.base, format!("https://{host}"));
         }
+    }
+
+    fn merge_request() -> PrRef {
+        PrRef {
+            repo: "group/app".into(),
+            number: 7,
+            host: Host::GitLab("gitlab.example.com".into()),
+        }
+    }
+
+    fn note(id: u64, author: &str, at: &str, body: &str) -> Value {
+        json!({
+            "id": format!("gid://gitlab/Note/{id}"), "system": false, "body": body,
+            "createdAt": at, "author": {"username": author},
+            "systemNoteMetadata": null, "position": null
+        })
+    }
+
+    fn system(id: u64, author: &str, at: &str, action: &str) -> Value {
+        let mut note = note(id, author, at, "words GitLab wrote");
+        note["system"] = json!(true);
+        note["systemNoteMetadata"] = json!({"action": action});
+        note
+    }
+
+    fn thread(resolved: bool, notes: Vec<Value>) -> Value {
+        json!({"resolved": resolved, "notes": {"pageInfo": {"hasNextPage": false}, "nodes": notes}})
+    }
+
+    fn page() -> Value {
+        json!({
+            "iid": "7", "title": "Add a cache", "description": "Why.",
+            "state": "opened", "draft": false,
+            "createdAt": "2026-12-01T08:00:00Z", "updatedAt": "2026-12-02T08:00:00Z",
+            "mergedAt": null, "closedAt": null,
+            "author": {"username": "ann"}, "mergeUser": null,
+            "sourceBranch": "cache", "targetBranch": "main", "diffHeadSha": "abcdef0123",
+            "detailedMergeStatus": "NOT_APPROVED",
+            "diffStatsSummary": {"additions": 5, "deletions": 2},
+            "labels": {"nodes": [{"title": "type::feature"}]},
+            "reviewers": {"nodes": [
+                {"username": "bo", "mergeRequestInteraction": {"reviewState": "REQUESTED_CHANGES"}},
+                {"username": "cy", "mergeRequestInteraction": {"reviewState": "UNREVIEWED"}},
+                {"username": "di", "mergeRequestInteraction": {"reviewState": "REVIEWED"}}
+            ]},
+            "approvedBy": {"nodes": [{"username": "eve"}]},
+            "commits": {"pageInfo": {"hasNextPage": false}, "nodes": [{
+                "sha": "abcdef0123", "shortId": "abcdef01", "title": "Add it",
+                "committedDate": "2026-12-01T09:30:00+01:00",
+                "author": null, "authorName": "Ann Example"
+            }]},
+            "discussions": {"pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": []}
+        })
+    }
+
+    fn read(page: Value, threads: Vec<Value>) -> Detail {
+        detail(merge_request(), &page, &threads, false)
+    }
+
+    #[test]
+    fn a_merge_request_reads_into_its_parts() {
+        let d = read(page(), Vec::new());
+        assert_eq!((d.state, d.kind), (State::Open, Kind::Pull));
+        assert_eq!((d.additions, d.deletions), (5, 2));
+        assert_eq!((d.base.as_str(), d.head.as_str()), ("main", "cache"));
+        assert_eq!(d.head_sha, "abcdef0123");
+        assert_eq!(d.labels, ["type::feature"]);
+        let reviewers: Vec<_> = d
+            .reviewers
+            .iter()
+            .map(|r| (r.login.as_str(), r.verdict))
+            .collect();
+        assert_eq!(
+            reviewers,
+            [
+                ("bo", Verdict::ChangesRequested),
+                ("cy", Verdict::Requested),
+                ("di", Verdict::Commented),
+                ("eve", Verdict::Approved),
+            ]
+        );
+        assert!(!d.can_write && d.methods.is_empty() && d.checks.is_empty());
+        // The commit's local time is read as UTC.
+        assert_eq!(d.timeline[1].at, "2026-12-01T08:30:00Z");
+        assert_eq!(d.timeline[1].actor, "Ann Example");
+    }
+
+    #[test]
+    fn states_and_endings_read_from_gitlab() {
+        let mut merged = page();
+        merged["state"] = json!("merged");
+        merged["mergedAt"] = json!("2026-12-03T08:00:00Z");
+        let d = read(merged, Vec::new());
+        assert_eq!(d.state, State::Merged);
+        assert_eq!(d.timeline.last().unwrap().kind, EventKind::Merged);
+
+        let mut closed = page();
+        closed["state"] = json!("closed");
+        closed["closedAt"] = json!("2026-12-03T08:00:00Z");
+        let d = read(closed, Vec::new());
+        assert_eq!(d.state, State::Closed);
+        assert_eq!(d.timeline.last().unwrap().kind, EventKind::Closed);
+
+        let mut draft = page();
+        draft["draft"] = json!(true);
+        assert_eq!(read(draft, Vec::new()).state, State::Draft);
+        // Locked is the moment while GitLab merges it.
+        let mut locked = page();
+        locked["state"] = json!("locked");
+        assert_eq!(read(locked, Vec::new()).state, State::Open);
+    }
+
+    #[test]
+    fn a_thread_becomes_comments_with_their_place_and_whether_it_is_resolved() {
+        let mut line = note(1, "bo", "2026-12-01T10:00:00Z", "Why here?");
+        line["position"] =
+            json!({"newPath": "src/a.rs", "oldPath": "src/a.rs", "newLine": 12, "oldLine": null});
+        let mut removed = note(3, "bo", "2026-12-01T12:00:00Z", "Keep this");
+        removed["position"] = json!({"newPath": "src/new.rs", "oldPath": "src/old.rs", "newLine": null, "oldLine": 4});
+        let mut whole_file = note(4, "bo", "2026-12-01T13:00:00Z", "Nice picture");
+        whole_file["position"] =
+            json!({"newPath": "a.png", "oldPath": "a.png", "newLine": null, "oldLine": null});
+        let d = read(
+            page(),
+            vec![
+                thread(
+                    true,
+                    vec![line, note(2, "ann", "2026-12-01T11:00:00Z", "Moved")],
+                ),
+                thread(false, vec![removed]),
+                thread(false, vec![whole_file]),
+            ],
+        );
+        let shown: Vec<_> = d.timeline[2..]
+            .iter()
+            .map(|event| match &event.kind {
+                EventKind::Inline { path, .. } => (path.as_str(), event.resolved),
+                EventKind::Comment { body } => (body.as_str(), event.resolved),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("src/a.rs:12", true),
+                ("Moved", true),
+                ("src/old.rs:4", false),
+                ("a.png", false),
+            ]
+        );
+        assert_eq!(d.timeline[2].id.as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn only_review_system_notes_are_shown() {
+        let at = "2026-12-01T10:00:00Z";
+        let d = read(
+            page(),
+            [
+                "approved",
+                "unapproved",
+                "requested_changes",
+                "label",
+                "commit",
+                "reviewed",
+            ]
+            .into_iter()
+            .zip(1..)
+            .map(|(action, id)| thread(false, vec![system(id, "bo", at, action)]))
+            .collect(),
+        );
+        let verdicts: Vec<_> = d
+            .timeline
+            .iter()
+            .filter_map(|event| match &event.kind {
+                EventKind::Review { verdict, body } => {
+                    assert!(body.is_empty());
+                    Some(*verdict)
+                }
+                EventKind::Comment { .. } => panic!("a system note is not a comment"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            verdicts,
+            [
+                Verdict::Approved,
+                Verdict::Withdrawn,
+                Verdict::ChangesRequested
+            ]
+        );
+    }
+
+    #[test]
+    fn a_deleted_persons_words_are_kept() {
+        let mut gone = note(1, "x", "2026-12-01T10:00:00Z", "Still here");
+        gone["author"] = Value::Null;
+        let mut page = page();
+        page["author"] = Value::Null;
+        let d = read(page, vec![thread(false, vec![gone])]);
+        assert_eq!(d.author, "ghost");
+        assert_eq!(d.timeline.last().unwrap().actor, "ghost");
+    }
+
+    #[test]
+    fn each_merge_status_says_what_leaf_knows() {
+        for (status, expected) in [
+            ("MERGEABLE", Mergeability::Ready),
+            ("CONFLICT", Mergeability::Conflicts),
+            ("NEED_REBASE", Mergeability::Behind),
+            ("CHECKING", Mergeability::Unknown),
+            ("UNCHECKED", Mergeability::Unknown),
+            ("PREPARING", Mergeability::Unknown),
+            ("APPROVALS_SYNCING", Mergeability::Unknown),
+            ("NOT_APPROVED", Mergeability::Blocked),
+            ("DISCUSSIONS_NOT_RESOLVED", Mergeability::Blocked),
+            ("CI_STILL_RUNNING", Mergeability::Blocked),
+            ("A_STATUS_FROM_NEXT_YEAR", Mergeability::Unknown),
+        ] {
+            assert_eq!(mergeability(status), expected, "{status}");
+        }
+    }
+
+    fn answer(mut page: Value, threads: Vec<Value>, next: Option<&str>) -> String {
+        page["discussions"] = json!({
+            "pageInfo": {"hasNextPage": next.is_some(), "endCursor": next},
+            "nodes": threads
+        });
+        json!({"data": {"currentUser": null, "project": {"mergeRequest": page}}}).to_string()
+    }
+
+    #[test]
+    fn later_threads_are_read_from_where_the_last_page_ended() {
+        let first = thread(false, vec![note(1, "bo", "2026-12-01T10:00:00Z", "One")]);
+        let second = thread(false, vec![note(2, "bo", "2026-12-01T11:00:00Z", "Two")]);
+        let (base, server) = mock(vec![
+            ("200 OK", answer(page(), vec![first], Some("CURSOR"))),
+            ("200 OK", answer(json!({}), vec![second], None)),
+        ]);
+        let d = view_with(&client(base, None), &merge_request()).unwrap();
+        assert_eq!(d.inline_comments, pr::InlineComments::Complete);
+        assert_eq!(d.timeline.len(), 4);
+        let requests = server.join().unwrap();
+        assert!(!requests[0].contains("CURSOR"));
+        assert!(requests[1].contains(r#""after":"CURSOR""#));
+        assert!(!requests[1].contains("description"));
+    }
+
+    #[test]
+    fn a_long_merge_request_says_it_is_partial() {
+        let more = || ("200 OK", answer(page(), Vec::new(), Some("MORE")));
+        let (base, server) = mock(vec![more(), more(), more()]);
+        let d = view_with(&client(base, None), &merge_request()).unwrap();
+        assert_eq!(d.inline_comments, pr::InlineComments::Partial);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_later_page_that_fails_keeps_what_was_read() {
+        let first = thread(false, vec![note(1, "bo", "2026-12-01T10:00:00Z", "One")]);
+        let (base, server) = mock(vec![
+            ("200 OK", answer(page(), vec![first], Some("MORE"))),
+            ("502 Bad Gateway", String::new()),
+        ]);
+        let d = view_with(&client(base, None), &merge_request()).unwrap();
+        assert_eq!(d.inline_comments, pr::InlineComments::Partial);
+        assert_eq!(d.timeline.len(), 3);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_missing_merge_request_names_it_and_how_to_sign_in() {
+        for project in [Value::Null, json!({"mergeRequest": null})] {
+            let body = json!({"data": {"currentUser": null, "project": project}}).to_string();
+            let (base, server) = mock(vec![("200 OK", body)]);
+            let failed = view_with(&client(base, None), &merge_request()).unwrap_err();
+            let text = failed.to_string();
+            assert!(text.contains("group/app!7"), "{text}");
+            assert!(text.contains("glab auth login"), "{text}");
+            server.join().unwrap();
+        }
+    }
+
+    fn viewed(answers: Vec<String>) -> Detail {
+        let (base, server) = mock(answers.into_iter().map(|a| ("200 OK", a)).collect());
+        let d = view_with(&client(base, None), &merge_request()).unwrap();
+        server.join().unwrap();
+        d
+    }
+
+    fn one_thread() -> Value {
+        thread(false, vec![note(1, "bo", "2026-12-01T10:00:00Z", "One")])
+    }
+
+    #[test]
+    fn a_later_page_without_a_merge_request_is_partial() {
+        for project in [
+            Value::Null,
+            json!({"mergeRequest": null}),
+            json!({"mergeRequest": {"discussions": null}}),
+        ] {
+            let lost = json!({"data": {"currentUser": null, "project": project}}).to_string();
+            let d = viewed(vec![answer(page(), vec![one_thread()], Some("MORE")), lost]);
+            assert_eq!(d.inline_comments, pr::InlineComments::Partial);
+            assert_eq!(d.timeline.len(), 3);
+        }
+    }
+
+    #[test]
+    fn more_threads_without_a_place_to_continue_are_partial() {
+        let mut first = page();
+        first["discussions"] = json!({
+            "pageInfo": {"hasNextPage": true, "endCursor": null},
+            "nodes": [one_thread()]
+        });
+        let body = json!({"data": {"currentUser": null, "project": {"mergeRequest": first}}});
+        let d = viewed(vec![body.to_string()]);
+        assert_eq!(d.inline_comments, pr::InlineComments::Partial);
+        assert_eq!(d.timeline.len(), 3);
+    }
+
+    #[test]
+    fn another_page_of_commits_or_of_one_threads_notes_is_partial() {
+        let mut commits = page();
+        commits["commits"]["pageInfo"]["hasNextPage"] = json!(true);
+        let d = viewed(vec![answer(commits, Vec::new(), None)]);
+        assert_eq!(d.inline_comments, pr::InlineComments::Partial);
+
+        let mut long = one_thread();
+        long["notes"]["pageInfo"]["hasNextPage"] = json!(true);
+        let d = viewed(vec![answer(page(), vec![long], None)]);
+        assert_eq!(d.inline_comments, pr::InlineComments::Partial);
+    }
+
+    #[test]
+    fn commits_made_in_the_same_second_read_oldest_first() {
+        // GitLab lists commits newest first.
+        let commit = |title: &str| {
+            json!({
+                "sha": title, "shortId": title, "title": title,
+                "committedDate": "2026-12-01T09:30:00Z", "author": null, "authorName": "Ann"
+            })
+        };
+        let mut rebased = page();
+        rebased["commits"]["nodes"] = json!([commit("second"), commit("first")]);
+        let d = read(rebased, Vec::new());
+        let headlines: Vec<_> = d.timeline[1..]
+            .iter()
+            .map(|event| match &event.kind {
+                EventKind::Commit { headline, .. } => headline.as_str(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(headlines, ["first", "second"]);
+    }
+
+    #[test]
+    fn a_null_in_a_list_is_skipped() {
+        let mut gappy = page();
+        gappy["labels"]["nodes"] = json!([null, {"title": "bug"}]);
+        gappy["reviewers"]["nodes"] = json!([null]);
+        gappy["approvedBy"]["nodes"] = json!([null]);
+        let commit = gappy["commits"]["nodes"][0].clone();
+        gappy["commits"]["nodes"] = json!([null, commit]);
+        let mut half = one_thread();
+        half["notes"]["nodes"] = json!([null, note(2, "bo", "2026-12-01T10:00:00Z", "Two")]);
+        let d = read(gappy, vec![Value::Null, half]);
+        assert_eq!(d.labels, ["bug"]);
+        assert!(d.reviewers.is_empty());
+        assert_eq!(d.timeline.len(), 3);
     }
 }

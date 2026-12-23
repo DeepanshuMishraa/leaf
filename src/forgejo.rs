@@ -659,6 +659,7 @@ fn detail(
         at: date(page, "created_at"),
         actor: author.clone(),
         kind: EventKind::Opened,
+        resolved: false,
     }];
     events.extend(timeline.iter().filter_map(|item| {
         let kind = match item["type"].as_str()? {
@@ -674,6 +675,7 @@ fn detail(
             at: date(item, "created_at"),
             actor: pr::login(item, "user"),
             kind,
+            resolved: false,
         })
     }));
     if !state.is_open() {
@@ -693,6 +695,7 @@ fn detail(
                 at,
                 actor,
                 kind,
+                resolved: false,
             });
         }
     }
@@ -718,6 +721,7 @@ fn detail(
             at,
             actor,
             kind: EventKind::Commit { sha, headline },
+            resolved: false,
         })
     }));
     let mut reviewers: Vec<Reviewer> = pr::array(page, "requested_reviewers")
@@ -760,6 +764,7 @@ fn detail(
                 verdict,
                 body: pr::text(item, "body"),
             },
+            resolved: false,
         });
     }
     for (login, (_, verdict)) in latest {
