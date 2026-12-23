@@ -334,7 +334,14 @@ impl Scope {
     fn holds(self, source: &Source) -> bool {
         match self {
             Scope::All => true,
-            Scope::Assigned => matches!(source, Source::Assigned(_)),
+            Scope::Assigned => matches!(
+                source,
+                Source::Assigned(_)
+                    | Source::GitLab {
+                        search: crate::gitlab::Search::Assigned,
+                        ..
+                    }
+            ),
         }
     }
 }
@@ -1097,6 +1104,24 @@ impl App {
                     .collect(),
                 None,
             ),
+            Some(Checkout::GitLab { host, project }) => {
+                let (tx, asked) = (self.tx.clone(), host.clone());
+                std::thread::spawn(move || {
+                    if let Ok(Some(me)) = crate::gitlab::viewer(&asked) {
+                        let _ = tx.send(Msg::Me(me));
+                    }
+                });
+                (
+                    crate::gitlab::searches(project, self.branch.as_deref())
+                        .into_iter()
+                        .map(|search| Source::GitLab {
+                            host: host.clone(),
+                            search,
+                        })
+                        .collect(),
+                    None,
+                )
+            }
             here => {
                 let repo = match here {
                     Some(Checkout::GitHub(repo)) => Some(repo.as_str()),
@@ -2296,7 +2321,7 @@ impl App {
                         .to_owned(),
                 );
                 std::thread::spawn(move || {
-                    if let Err(error) = pr::open_forgejo_url(&url) {
+                    if let Err(error) = pr::open_url(&url) {
                         let _ = tx.send(Msg::BrowserFailed(pr, kind, error.to_string()));
                     }
                 });
@@ -3399,6 +3424,8 @@ fn draw_page(
         }
         _ => 0,
     };
+    // Pictures fetched while this page is laid out may be kept only as it allows.
+    gallery.draw_for(page.pr.host.forge());
     let heading_color = look.colors().heading_color();
     let key = (
         width,
@@ -5141,6 +5168,23 @@ fn markdown(text: &str, width: u16, indent: u16, heading_color: Color) -> Vec<Li
 #[cfg(test)]
 mod tests {
     #[test]
+    fn the_assigned_scope_holds_a_gitlab_assigned_search_only() {
+        let on = |search| Source::GitLab {
+            host: "gitlab.example.com".into(),
+            search,
+        };
+        assert!(Scope::Assigned.holds(&on(crate::gitlab::Search::Assigned)));
+        for search in [
+            crate::gitlab::Search::Authored,
+            crate::gitlab::Search::Reviewing,
+            crate::gitlab::Search::Project("a/b".into()),
+        ] {
+            assert!(!Scope::Assigned.holds(&on(search.clone())));
+            assert!(Scope::All.holds(&on(search)));
+        }
+    }
+
+    #[test]
     fn a_refresh_closes_the_log_when_its_check_is_gone() {
         let mut page = Page::new(
             PrRef {
@@ -5391,6 +5435,25 @@ mod tests {
             now: 0,
             keys: KeysConfig::default(),
             status: None,
+        }
+    }
+
+    #[test]
+    fn a_page_tells_the_gallery_which_cache_its_pictures_may_use() {
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 30))
+            .expect("test terminal");
+        for (host, cache) in [
+            (
+                pr::Host::GitLab("gitlab.example.com".into()),
+                prmedia::Cache::Memory,
+            ),
+            (pr::Host::GitHub, prmedia::Cache::Disk),
+        ] {
+            let mut detail = detail(State::Open);
+            detail.pr.host = host;
+            let mut app = app_with_page(detail);
+            terminal.draw(|f| app.draw(f)).expect("draws");
+            assert_eq!(app.gallery.cache(), cache);
         }
     }
 

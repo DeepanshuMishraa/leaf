@@ -817,16 +817,20 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::Arc;
 
+    /// How long the mock waits for each request before the test fails.
+    const REQUEST_LIMIT: Duration = Duration::from_secs(30);
+
     /// Answers each request in turn, and returns the requests it read.
     fn mock(
         answers: Vec<(&'static str, String)>,
     ) -> (String, std::thread::JoinHandle<Vec<String>>) {
-        let (base, _, thread) = serve(answers);
+        let (base, _, thread) = mock_open(answers);
         (base, thread)
     }
 
     /// Like `mock`, and also gives back the listener, which stays open, so a
-    /// test can tell whether a request came that it has no answer for.
+    /// test can tell whether a request came that it has no answer for. A
+    /// request that doesn't come in `REQUEST_LIMIT` fails the test.
     fn mock_open(
         answers: Vec<(&'static str, String)>,
     ) -> (
@@ -834,24 +838,29 @@ mod tests {
         Arc<TcpListener>,
         std::thread::JoinHandle<Vec<String>>,
     ) {
-        serve(answers)
-    }
-
-    fn serve(
-        answers: Vec<(&'static str, String)>,
-    ) -> (
-        String,
-        Arc<TcpListener>,
-        std::thread::JoinHandle<Vec<String>>,
-    ) {
         let listener = Arc::new(TcpListener::bind("127.0.0.1:0").unwrap());
+        listener.set_nonblocking(true).unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let open = Arc::clone(&listener);
         let thread = std::thread::spawn(move || {
             answers
                 .into_iter()
                 .map(|(status, body)| {
-                    let (mut stream, _) = listener.accept().unwrap();
+                    let waiting = std::time::Instant::now();
+                    let (mut stream, _) = loop {
+                        match listener.accept() {
+                            Ok(accepted) => break accepted,
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                                assert!(
+                                    waiting.elapsed() < REQUEST_LIMIT,
+                                    "no request came in {REQUEST_LIMIT:?}"
+                                );
+                                std::thread::sleep(Duration::from_millis(2));
+                            }
+                            Err(e) => panic!("accept failed: {e}"),
+                        }
+                    };
+                    stream.set_nonblocking(false).unwrap();
                     stream
                         .set_read_timeout(Some(Duration::from_secs(5)))
                         .unwrap();
@@ -1674,7 +1683,6 @@ mod tests {
         assert!(found.truncated);
         assert_eq!(found.entries.len(), 3);
         // A fourth request would be waiting to be accepted.
-        listener.set_nonblocking(true).unwrap();
         let fourth = listener.accept().err().map(|e| e.kind());
         assert_eq!(fourth, Some(std::io::ErrorKind::WouldBlock));
     }

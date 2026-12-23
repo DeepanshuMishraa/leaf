@@ -71,6 +71,11 @@ impl Forge {
         }
     }
 
+    /// Whether leaf only reads this forge: it changes nothing on GitLab or Forgejo.
+    pub fn read_only(self) -> bool {
+        self != Forge::GitHub
+    }
+
     pub fn pulls_title(self) -> &'static str {
         match self {
             Forge::GitHub | Forge::Forgejo => "Pull requests",
@@ -542,7 +547,7 @@ fn page_of(forge: Forge, project: String, tail: &str) -> Option<Page> {
 
 /// A repository path such as `owner/name` or `group/subgroup/project`, with no
 /// empty segment. GitLab nests a project as deep as its groups are.
-fn clean_project(project: &str) -> Option<String> {
+pub(crate) fn clean_project(project: &str) -> Option<String> {
     let project = project.trim().trim_matches('/');
     let whole = !project.is_empty() && project.split('/').all(|part| !part.is_empty());
     whole.then(|| project.to_owned())
@@ -555,6 +560,52 @@ fn halves(project: &str) -> (&str, &str) {
 
 fn is_sha(sha: &str) -> bool {
     (7..=40).contains(&sha.len()) && sha.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Whether a link is to a GitLab issue, which `leaf pr` doesn't read.
+pub(crate) fn is_gitlab_issue_link(url: &str) -> bool {
+    is_gitlab_issue_link_in(url, &configured_gitlab_hosts())
+}
+
+fn is_gitlab_issue_link_in(url: &str, configured: &[String]) -> bool {
+    let url = url.trim();
+    let rest = strip_scheme(url);
+    // Without a scheme, text is a link only when its first part is a host
+    // with a dot or a port: `group/issues/app!3` is a target.
+    let first = rest.split('/').next().unwrap_or("");
+    if rest.len() == url.len() && !first.contains(['.', ':']) {
+        return false;
+    }
+    // The host is read as a link's is, so credentials can't name another.
+    let Some(host) = bare_host(url) else {
+        return false;
+    };
+    let path = rest.find('/').map_or("", |at| &rest[at..]);
+    let path = path.split(['?', '#']).next().unwrap_or(path);
+    match forge_of_hosts(&host, configured) {
+        Some(Forge::GitHub) => false,
+        // A host that is GitLab by name or by setting also has the older form.
+        Some(Forge::GitLab) => is_issue_path(path, true),
+        Some(Forge::Forgejo) | None => is_issue_path(path, false),
+    }
+}
+
+/// Whether a path is a project (a group and a name, nested as deep as its
+/// groups are) followed by `issues/<number>` or `work_items/<number>`, and
+/// maybe more. `/-/` comes before it, and `older` allows it to be left out.
+fn is_issue_path(path: &str, older: bool) -> bool {
+    let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    parts.windows(2).enumerate().any(|(at, pair)| {
+        let [page, number] = pair else { return false };
+        let dashed = at > 0 && parts[at - 1] == "-";
+        let project = &parts[..at - usize::from(dashed)];
+        matches!(*page, "issues" | "work_items")
+            && !number.is_empty()
+            && number.chars().all(|c| c.is_ascii_digit())
+            && (dashed || older)
+            && project.len() >= 2
+            && project.iter().all(|part| !part.is_empty() && *part != "-")
+    })
 }
 
 /// A diff fetched from a forge, and where it came from.
@@ -2506,6 +2557,55 @@ mod tests {
             bare_host("evil.test/x?u=http://gitlab.com"),
             Some("evil.test".into())
         );
+    }
+
+    #[test]
+    fn a_gitlab_issue_link_is_told_from_a_merge_request_and_a_github_issue() {
+        let configured = ["code.example.com".to_owned()];
+        for url in [
+            "https://gitlab.com/a/b/-/issues/12",
+            "https://gitlab.example.com:8443/a/b/c/-/work_items/3#note_1",
+            // Without a scheme, as a merge request link may be written.
+            "gitlab.com/a/b/-/issues/12",
+            // The older form, on a host that is GitLab by name or by setting.
+            "https://gitlab.com/a/b/issues/12",
+            "gitlab.com/a/b/issues/12?x=1",
+            "https://gitlab.com/a/b/issues/12/designs#x",
+            "https://gitlab.com/a/b/-/work_items/12?x=1",
+            "localhost:8080/a/b/-/issues/12",
+            "https://code.example.com/a/b/issues/12",
+            // A host that says nothing is read by its `/-/`, as in a link.
+            "https://other.example.com/a/b/-/issues/12",
+        ] {
+            assert!(is_gitlab_issue_link_in(url, &configured), "{url}");
+        }
+        for url in [
+            "https://gitlab.com/a/b/-/merge_requests/12",
+            "https://gitlab.com/a/b/merge_requests/12",
+            // An `issues` folder in a repository, or a name that isn't an issue's number.
+            "https://gitlab.com/a/b/-/blob/main/issues/x",
+            "https://gitlab.com/a/b/-/blob/main/issues/12",
+            "https://gitlab.com/a/b/-/tree/main/work_items/3",
+            "https://gitlab.com/a/b/issues/x",
+            "https://gitlab.com/a/b/-/issues/",
+            // A project has a group and a name.
+            "https://gitlab.com/issues/12",
+            // A target, not a link: its first part has no dot or port.
+            "gitlab/issues/app!3",
+            "gitlab/issues/12",
+            "https://github.com/a/b/issues/12",
+            "github.com/a/b/issues/12",
+            // GitHub is GitHub, whatever its path says.
+            "https://github.com/a/-/issues/12",
+            "https://gitlab.com@github.com/a/b/-/issues/12",
+            "https://gitlab.com\\@evil.test/a/b/-/issues/12",
+            // A host that says nothing, and isn't named, has no older form.
+            "https://other.example.com/a/b/issues/12",
+            "https://codeberg.org/a/b/issues/12",
+            "12",
+        ] {
+            assert!(!is_gitlab_issue_link_in(url, &configured), "{url}");
+        }
     }
 
     /// Answers one request with `response`, and returns the request it read.
