@@ -105,15 +105,79 @@ fn parse_hosts(list: &str) -> Vec<String> {
 
 /// A host on its own: lower case, without a scheme, credentials, a port or a
 /// path. `user:password@host` names `host`, and `gitlab.com@evil.test` names
-/// `evil.test`, which is where the request would actually go.
+/// `evil.test`, which is where the request would actually go. A host that
+/// isn't a plain name is `None`: see [`plain_authority`].
 fn bare_host(host: &str) -> Option<String> {
     let host = host.trim().to_ascii_lowercase();
-    let host = host
-        .trim_start_matches("https://")
-        .trim_start_matches("http://");
-    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
-    let host = host.split(['/', ':']).next().unwrap_or("");
-    (!host.is_empty()).then(|| host.to_owned())
+    // The authority ends at the first `/`; an `@` in the path isn't its own.
+    let authority = strip_scheme(&host).split('/').next().unwrap_or("");
+    plain_authority(after_credentials(authority)?).map(str::to_owned)
+}
+
+/// The text after a `scheme://`, if it starts with one. A `://` further in,
+/// such as in a path, isn't a scheme and is left alone.
+fn strip_scheme(text: &str) -> &str {
+    match text.split_once("://") {
+        Some((scheme, rest))
+            if !scheme.is_empty()
+                && scheme
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')) =>
+        {
+            rest
+        }
+        _ => text,
+    }
+}
+
+/// The host and port of an authority, after its credentials: the last `@`
+/// wins. Credentials that hold `?`, `#` or `\` make it `None`, because a URL
+/// parser ends the authority there and goes to the host before the `@`.
+fn after_credentials(authority: &str) -> Option<&str> {
+    match authority.rsplit_once('@') {
+        Some((credentials, _)) if credentials.contains(['?', '#', '\\']) => None,
+        Some((_, host)) => Some(host),
+        None => Some(authority),
+    }
+}
+
+/// The host name of an authority, `host[:port]`, if every URL parser reads
+/// it the same way: a name of ASCII letters, digits, `-`, `.` and `_`, or an
+/// IPv6 address in brackets, then an optional port that fits a `u16` (empty
+/// is none). Anything else (`?`, `#`, `\`, `%`, a space, an empty name) is
+/// refused, because parsers end the host at some of those and a check that
+/// doesn't would approve one host and reach another.
+fn plain_authority(text: &str) -> Option<&str> {
+    let (name, port) = if let Some(rest) = text.strip_prefix('[') {
+        let (inner, after) = rest.split_once(']')?;
+        let address = inner.contains(':')
+            && inner
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.'));
+        if !address {
+            return None;
+        }
+        let port = match after {
+            "" => None,
+            after => Some(after.strip_prefix(':')?),
+        };
+        (&text[..inner.len() + 2], port)
+    } else {
+        let (name, port) = text
+            .split_once(':')
+            .map_or((text, None), |(n, p)| (n, Some(p)));
+        let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_');
+        if name.is_empty() || !name.chars().all(plain) {
+            return None;
+        }
+        (name, port)
+    };
+    // An empty port, as in `host:`, is no port.
+    let port_fits = port.is_none_or(|digits| {
+        digits.is_empty()
+            || (digits.bytes().all(|b| b.is_ascii_digit()) && digits.parse::<u16>().is_ok())
+    });
+    port_fits.then_some(name)
 }
 
 /// The authority a link names, as written and lower case, without credentials
@@ -121,9 +185,8 @@ fn bare_host(host: &str) -> Option<String> {
 /// without the port is what decides the forge, in [`bare_host`].
 fn authority_with_port(text: &str) -> Option<String> {
     let text = text.trim().to_ascii_lowercase();
-    let name = text.split(':').next().unwrap_or("");
-    let plain = !text.contains([' ', '\t']);
-    (plain && !name.is_empty()).then_some(text)
+    plain_authority(&text)?;
+    Some(text.strip_suffix(':').unwrap_or(&text).to_owned())
 }
 
 /// The host and the path below it, from a remote over any of git's schemes:
@@ -2198,5 +2261,128 @@ mod tests {
     fn json_strings_are_escaped() {
         assert_eq!(json_escape("a\"b\nc\\d"), "a\\\"b\\nc\\\\d");
         assert_eq!(json_escape("tab\there"), "tab\\there");
+    }
+
+    #[test]
+    fn a_host_that_is_not_a_plain_name_is_refused_everywhere() {
+        // A URL parser ends the host at `?` or `#`, so the first two reach
+        // evil.test while a check that stops at `/` sees a gitlab.com name.
+        // The rest are malformed, and parsers don't read them alike.
+        for url in [
+            "https://evil.test?.gitlab.com/g/p/-/merge_requests/1",
+            "https://evil.test#.gitlab.com/g/p/-/merge_requests/1",
+            "https://evil.test\\.gitlab.com/g/p/-/merge_requests/1",
+            "https://github.com?.gitlab.com/o/r/pull/1",
+            "https://evil%2etest.gitlab.com/g/p/-/merge_requests/1",
+            "https://evil test.gitlab.com/g/p/-/merge_requests/1",
+            "https://gitlab.example.com:99999/g/p/-/merge_requests/1",
+            "https:///g/p/-/merge_requests/1",
+        ] {
+            assert_eq!(Resource::parse_url(url), None, "{url}");
+            assert_eq!(host_and_path(url), None, "{url}");
+        }
+        for host in [
+            "evil.test?.gitlab.com",
+            "evil.test#.gitlab.com",
+            "evil.test\\.gitlab.com",
+            "gitlab.com:70000",
+            "",
+        ] {
+            assert!(!is_gitlab_host(host, &["evil.test".to_owned()]), "{host}");
+        }
+        let remote = "git@evil.test#.gitlab.com:g/p";
+        assert_eq!(host_and_path(remote), None);
+        // Well-formed hosts still pass.
+        assert_eq!(
+            bare_host("https://user@Gitlab.Example.com:8443/g/p"),
+            Some("gitlab.example.com".into())
+        );
+        assert_eq!(
+            bare_host("my_host-1.example.com"),
+            Some("my_host-1.example.com".into())
+        );
+    }
+
+    #[test]
+    fn an_ipv6_host_is_one_host_with_or_without_a_port() {
+        let named = parse_hosts("https://[2001:db8::1]");
+        assert_eq!(named, ["[2001:db8::1]"]);
+        assert!(is_gitlab_host("[2001:db8::1]", &named));
+        assert!(is_gitlab_host("[2001:db8::1]:8443", &named));
+        assert!(!is_gitlab_host("[2001:db8::2]", &named));
+        assert_eq!(
+            bare_host("https://user@[2001:db8::1]:8443/x"),
+            Some("[2001:db8::1]".into())
+        );
+        assert_eq!(
+            host_and_path("ssh://git@[2001:db8::1]:2222/g/p.git"),
+            Some(("[2001:db8::1]".into(), "g/p.git".into()))
+        );
+        assert_eq!(
+            Resource::parse_url("https://[2001:db8::1]:8443/g/p/-/merge_requests/1"),
+            gitlab("[2001:db8::1]:8443", pull("g/p", 1))
+        );
+        assert_eq!(bare_host("[2001:db8::1"), None);
+        assert_eq!(bare_host("[2001:db8::1]x"), None);
+    }
+
+    #[test]
+    fn credentials_that_end_the_host_early_are_refused() {
+        // A URL parser ends the authority at `?`, `#` or `\`, even before an
+        // `@`, so `evil.test?@gitlab.com` reaches evil.test. `u:p?x` isn't a
+        // host at all, and parsers don't read it alike.
+        for credentials in ["evil.test?", "evil.test#", "evil.test\\", "u:p?x"] {
+            let authority = format!("{credentials}@gitlab.com");
+            assert_eq!(bare_host(&authority), None, "{authority}");
+            assert!(!is_gitlab_host(&authority, &[]), "{authority}");
+            let remote = format!("https://{authority}/g/p");
+            assert_eq!(host_and_path(&remote), None, "{remote}");
+            // An scp-like remote has no password, and its first `:` ends
+            // the host, so only user names are tried there.
+            if !credentials.contains(':') {
+                let scp = format!("{authority}:g/p");
+                assert_eq!(host_and_path(&scp), None, "{scp}");
+            }
+        }
+        // Ordinary credentials, even with an `@` in the password, still work.
+        assert_eq!(bare_host("user:p@ss@gitlab.com"), Some("gitlab.com".into()));
+        assert_eq!(
+            host_and_path("https://user:p@ss@gitlab.example.com/g/p.git"),
+            Some(("gitlab.example.com".into(), "g/p.git".into()))
+        );
+    }
+
+    #[test]
+    fn an_empty_port_is_no_port() {
+        assert_eq!(
+            Resource::parse_url("https://gitlab.com:/g/p/-/merge_requests/1"),
+            gitlab("gitlab.com", pull("g/p", 1))
+        );
+        assert_eq!(
+            host_and_path("ssh://git@gitlab.com:/g/p"),
+            Some(("gitlab.com".into(), "g/p".into()))
+        );
+        assert_eq!(
+            authority_with_port("gitlab.com:"),
+            Some("gitlab.com".into())
+        );
+        assert_eq!(bare_host("gitlab.com:"), Some("gitlab.com".into()));
+    }
+
+    #[test]
+    fn a_configured_host_may_carry_any_scheme() {
+        assert_eq!(
+            parse_hosts("ssh://git@host.example.com"),
+            ["host.example.com"]
+        );
+        assert_eq!(
+            parse_hosts("git+ssh://host.example.com:2222/x"),
+            ["host.example.com"]
+        );
+        // Only a scheme is stripped: a later `://` in a path names nothing.
+        assert_eq!(
+            bare_host("evil.test/x?u=http://gitlab.com"),
+            Some("evil.test".into())
+        );
     }
 }
