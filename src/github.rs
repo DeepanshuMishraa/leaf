@@ -1407,7 +1407,43 @@ fn token() -> Option<String> {
     })
 }
 
-fn gitlab_token(host: &str) -> Option<String> {
+/// Whether `glab`'s sign-in or a GitLab token may be used on this host.
+pub(crate) fn gitlab_trusts(host: &str) -> bool {
+    is_gitlab_host(host, &configured_gitlab_hosts())
+}
+
+pub(crate) fn glab_installed() -> bool {
+    *GLAB
+}
+
+/// The host, with its port, that serves the pages of a GitLab remote.
+pub(crate) fn gitlab_web_host(remote: &str) -> Option<String> {
+    web_host_in(remote, &std::env::var("GITLAB_HOST").unwrap_or_default())
+}
+
+fn web_host_in(remote: &str, setting: &str) -> Option<String> {
+    let authority = |text: &str| {
+        let text = text.trim();
+        let text = strip_scheme(text).split('/').next()?;
+        let text = after_credentials(text)?;
+        authority_with_port(text.trim_end_matches(":443"))
+    };
+    if remote
+        .get(..8)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+    {
+        return authority(remote);
+    }
+    // Any other scheme's port isn't the web's.
+    let (host, _) = host_and_path(remote)?;
+    setting
+        .split([',', ';', ' '])
+        .filter_map(authority)
+        .find(|named| bare_host(named).as_deref() == Some(host.as_str()))
+        .or(Some(host))
+}
+
+pub(crate) fn gitlab_token(host: &str) -> Option<String> {
     let token = ["GITLAB_TOKEN", "GL_TOKEN"].into_iter().find_map(|name| {
         std::env::var(name)
             .ok()
@@ -2306,6 +2342,30 @@ mod tests {
     }
 
     #[test]
+    fn a_gitlab_remote_names_the_host_that_serves_its_pages() {
+        let web = |remote| web_host_in(remote, "https://code.example.com:8443, git.example.org");
+        // An HTTPS remote's port serves the pages too.
+        assert_eq!(
+            web("https://user:secret@gitlab.example.com:8443/g/p.git").as_deref(),
+            Some("gitlab.example.com:8443")
+        );
+        assert_eq!(
+            web("https://gitlab.com:443/g/p.git").as_deref(),
+            Some("gitlab.com")
+        );
+        // An SSH remote's port is SSH's own, so GITLAB_HOST gives the web port.
+        assert_eq!(
+            web("ssh://git@code.example.com:2222/g/p.git").as_deref(),
+            Some("code.example.com:8443")
+        );
+        assert_eq!(
+            web("git@git.example.org:g/p.git").as_deref(),
+            Some("git.example.org")
+        );
+        assert_eq!(web("git@gitlab.com:g/p.git").as_deref(), Some("gitlab.com"));
+    }
+
+    #[test]
     fn a_host_that_is_not_a_plain_name_is_refused_everywhere() {
         // A URL parser ends the host at `?` or `#`, so the first two reach
         // evil.test while a check that stops at `/` sees a gitlab.com name.
@@ -2322,6 +2382,7 @@ mod tests {
         ] {
             assert_eq!(Resource::parse_url(url), None, "{url}");
             assert_eq!(host_and_path(url), None, "{url}");
+            assert_eq!(web_host_in(url, ""), None, "{url}");
         }
         for host in [
             "evil.test?.gitlab.com",
@@ -2334,6 +2395,7 @@ mod tests {
         }
         let remote = "git@evil.test#.gitlab.com:g/p";
         assert_eq!(host_and_path(remote), None);
+        assert_eq!(web_host_in(remote, ""), None);
         // Well-formed hosts still pass.
         assert_eq!(
             bare_host("https://user@Gitlab.Example.com:8443/g/p"),
@@ -2369,6 +2431,14 @@ mod tests {
     }
 
     #[test]
+    fn a_remote_scheme_is_read_without_case() {
+        assert_eq!(
+            web_host_in("HTTPS://gitlab.example.com:8443/g/p", "").as_deref(),
+            Some("gitlab.example.com:8443")
+        );
+    }
+
+    #[test]
     fn credentials_that_end_the_host_early_are_refused() {
         // A URL parser ends the authority at `?`, `#` or `\`, even before an
         // `@`, so `evil.test?@gitlab.com` reaches evil.test. `u:p?x` isn't a
@@ -2379,11 +2449,13 @@ mod tests {
             assert!(!is_gitlab_host(&authority, &[]), "{authority}");
             let remote = format!("https://{authority}/g/p");
             assert_eq!(host_and_path(&remote), None, "{remote}");
+            assert_eq!(web_host_in(&remote, ""), None, "{remote}");
             // An scp-like remote has no password, and its first `:` ends
             // the host, so only user names are tried there.
             if !credentials.contains(':') {
                 let scp = format!("{authority}:g/p");
                 assert_eq!(host_and_path(&scp), None, "{scp}");
+                assert_eq!(web_host_in(&scp, ""), None, "{scp}");
             }
         }
         // Ordinary credentials, even with an `@` in the password, still work.
@@ -2391,6 +2463,10 @@ mod tests {
         assert_eq!(
             host_and_path("https://user:p@ss@gitlab.example.com/g/p.git"),
             Some(("gitlab.example.com".into(), "g/p.git".into()))
+        );
+        assert_eq!(
+            web_host_in("https://user:p@ss@gitlab.example.com:8443/g/p", "").as_deref(),
+            Some("gitlab.example.com:8443")
         );
     }
 
@@ -2407,6 +2483,10 @@ mod tests {
         assert_eq!(
             authority_with_port("gitlab.com:"),
             Some("gitlab.com".into())
+        );
+        assert_eq!(
+            web_host_in("https://gitlab.com:/g/p", "").as_deref(),
+            Some("gitlab.com")
         );
         assert_eq!(bare_host("gitlab.com:"), Some("gitlab.com".into()));
     }

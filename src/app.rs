@@ -127,6 +127,7 @@ mod gitgraph;
 mod github;
 #[path = "../extensions/builtin/git/gitkeys.rs"]
 mod gitkeys;
+mod gitlab;
 #[path = "../extensions/builtin/git/gitlist.rs"]
 mod gitlist;
 #[path = "../extensions/builtin/git/gitops.rs"]
