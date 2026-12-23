@@ -314,23 +314,35 @@ pub(crate) fn diff_request(
     }
 
     let cwd = std::env::current_dir().unwrap_or_default();
-    let discover = |start: &Path| diff::Repo::discover(start).ok();
+    // A patch file or a link needs no repository, so a failure to read one is
+    // kept until something asks for it.
+    let mut unreadable = None;
+    let mut discover = |start: &Path| match diff::Repo::discover(start) {
+        Ok(repo) => Some(repo),
+        Err(diff::DiffFailed::NotRepo { .. }) => None,
+        Err(e) => {
+            unreadable = Some(e.to_string());
+            None
+        }
+    };
     let repo = paths
         .first()
-        .map(Path::new)
-        .and_then(discover)
+        .and_then(|path| discover(Path::new(path)))
         .or_else(|| discover(&cwd));
+    let no_repo = |path: &Path| {
+        unreadable.clone().unwrap_or_else(|| {
+            diff::DiffFailed::NotRepo {
+                path: path.to_owned(),
+            }
+            .to_string()
+        })
+    };
 
     // A name that isn't on disk may still be a branch or commit.
     let mut files = Vec::new();
     for path in paths {
         if Path::new(&path).exists() {
-            let repo = repo.as_ref().ok_or_else(|| {
-                diff::DiffFailed::NotRepo {
-                    path: Path::new(&path).to_owned(),
-                }
-                .to_string()
-            })?;
+            let repo = repo.as_ref().ok_or_else(|| no_repo(Path::new(&path)))?;
             let canonical = std::fs::canonicalize(&path).map_err(|e| {
                 format!(
                     "Could not read {path} ({e}). Check that it exists and is readable, then try again."
@@ -358,6 +370,11 @@ pub(crate) fn diff_request(
             )?;
             continue;
         }
+        if repo.is_none()
+            && let Some(cause) = &unreadable
+        {
+            return Err(cause.clone());
+        }
         return Err(format!(
             "{path} is not a file, a directory, a revision in this repository, or a GitHub link. Check the path, or pass a revision with `--range {path}`."
         ));
@@ -372,7 +389,7 @@ pub(crate) fn diff_request(
             | diff::Origin::Range { .. }
     );
     if local && repo.is_none() {
-        return Err(diff::DiffFailed::NotRepo { path: cwd }.to_string());
+        return Err(no_repo(&cwd));
     }
     Ok((
         diff::Request {
