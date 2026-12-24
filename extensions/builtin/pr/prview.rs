@@ -3946,7 +3946,7 @@ fn help_rows(kind: Kind, forge: Forge, keys: &Keymap<PrAction>) -> Vec<(String, 
     );
     let on_comments = format!("{} on Comments", keys.pair(A::Down, A::Up));
     let quit = join(&[A::Quit, A::Escape]);
-    let rows = match (kind, read_only) {
+    let mut rows = match (kind, read_only) {
         (kind, true) => vec![
             (
                 tabs,
@@ -4043,6 +4043,15 @@ fn help_rows(kind: Kind, forge: Forge, keys: &Keymap<PrAction>) -> Vec<(String, 
             (quit, "back to the list, or quit"),
         ],
     };
+    if forge == Forge::GitLab && kind == Kind::Pull {
+        let job = format!(
+            "{}{}, {}",
+            keys.arrow(A::Up),
+            keys.arrow(A::Down),
+            first(A::OpenCheck)
+        );
+        rows.insert(1, (job, "Checks: pick a job, open it"));
+    }
     // An action left with no key has nothing to show.
     rows.into_iter()
         .filter(|(keys, _)| !keys.trim_matches([',', ' ']).is_empty())
@@ -7535,6 +7544,32 @@ mod tests {
         d.checks[0].status = CheckStatus::NeedsStart;
         assert!(!jobs_due(&d, later));
         assert!(!jobs_due(&gitlab_detail(State::Open), None));
+    }
+
+    #[test]
+    fn a_read_that_just_ended_or_is_under_way_starts_no_other() {
+        let mut app = app_with_page(piped(901, "RUNNING"));
+        let key = (gitlab_ref(7), 901);
+        app.jobs.inflight.insert(key.clone());
+        app.want_jobs();
+        assert!(app.jobs.ended.is_empty() && app.jobs.inflight.len() == 1);
+        let unit = job_row("unit", "test", CheckStatus::Running);
+        app.jobs_arrived(key.0, key.1, Ok(jobs_read("RUNNING", vec![unit])));
+        app.want_jobs();
+        assert!(app.jobs.inflight.is_empty(), "it waits before the next");
+    }
+
+    #[test]
+    fn gitlab_help_says_how_to_pick_and_open_a_job() {
+        let keys = KeysConfig::default().pr;
+        let row = ("↑↓, o".to_owned(), "Checks: pick a job, open it");
+        assert!(help_rows(Kind::Pull, Forge::GitLab, &keys).contains(&row));
+        // Forgejo's checks aren't loaded, so there's nothing to pick.
+        assert!(!help_rows(Kind::Pull, Forge::Forgejo, &keys).contains(&row));
+        let mut app = app_with_page(gitlab_detail(State::Open));
+        app.page.as_mut().unwrap().mode = Mode::Help;
+        let drawn = screen(100, 40, |f| app.draw(f));
+        assert!(drawn.contains(row.1), "{drawn}");
     }
 
     #[test]
