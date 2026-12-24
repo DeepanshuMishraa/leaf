@@ -38,6 +38,32 @@ pub(crate) static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
         .into()
 });
 
+/// How long to wait before each new try in [`past_renewal`].
+const RENEWAL_WAITS: [Duration; 3] = [
+    Duration::from_millis(300),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+];
+
+/// Asks `glab`, and asks again if it lost a race to renew its sign-in. An
+/// expired sign-in can be renewed once, so of several `glab`s started
+/// together one renews it and the rest fail with `invalid_grant`, until the
+/// first has saved the new one.
+pub(crate) fn past_renewal<T, E>(
+    mut ask: impl FnMut() -> Result<T, E>,
+    cause: impl Fn(&E) -> String,
+) -> Result<T, E> {
+    let mut answer = ask();
+    for wait in RENEWAL_WAITS {
+        match &answer {
+            Err(failed) if cause(failed).contains("invalid_grant") => std::thread::sleep(wait),
+            _ => break,
+        }
+        answer = ask();
+    }
+    answer
+}
+
 pub(crate) fn run_cli(command: Command, timeout: Duration, limit: u64) -> Result<Output, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -99,6 +125,26 @@ async fn read_cli(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lost_sign_in_renewal_is_asked_again_and_other_failures_are_not() {
+        let run = |answers: &[Result<u8, &'static str>]| {
+            let mut asked = 0;
+            let answer = past_renewal(
+                || {
+                    asked += 1;
+                    answers[asked - 1]
+                },
+                |failed| (*failed).to_owned(),
+            );
+            (answer, asked)
+        };
+        let lost = Err("oauth2: \"invalid_grant\".");
+        assert_eq!(run(&[lost, Ok(1)]), (Ok(1), 2));
+        assert_eq!(run(&[Err("no such project")]), (Err("no such project"), 1));
+        // A sign-in that is really over still ends.
+        assert_eq!(run(&[lost, lost, lost, lost]), (lost, 4));
+    }
 
     #[test]
     #[cfg(unix)]

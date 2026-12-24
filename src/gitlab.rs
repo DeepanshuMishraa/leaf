@@ -8,7 +8,7 @@ use std::time::Duration;
 use regex::Regex;
 use serde_json::{Value, json};
 
-use crate::forgenet::{AGENT, MAX_JSON_BYTES, run_cli};
+use crate::forgenet::{AGENT, MAX_JSON_BYTES, past_renewal, run_cli};
 use crate::github;
 use crate::pr::{
     self, Detail, Ended, Ending, Entry, Event, EventKind, Host, InlineComments, Kind, Mergeability,
@@ -254,7 +254,10 @@ impl Client {
         let mut said = String::new();
         let mut glab_down = false;
         if self.glab {
-            let found = self.over_glab(query, variables);
+            let found = past_renewal(
+                || self.over_glab(query, variables),
+                |failed| failed.cause.clone(),
+            );
             glab_down = matches!(&found, Err(failed) if failed.down);
             match after_glab(found.map_err(|failed| failed.cause), self.token.is_some()) {
                 Next::Use(json) => return self.answer(json, said, false),

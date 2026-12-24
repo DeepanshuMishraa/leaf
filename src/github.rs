@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 use crate::comment::{Anchor, Side};
 use crate::diff::Repo;
 use crate::forgejo;
-use crate::forgenet::SYSTEM_TLS;
+use crate::forgenet::{SYSTEM_TLS, past_renewal};
 
 /// A diff larger than this is refused rather than held in memory.
 const MAX_BYTES: u64 = 96 * 1024 * 1024;
@@ -1375,7 +1375,7 @@ fn gh_in(dir: Option<&std::path::Path>, args: &[&str]) -> Result<String, GithubF
 }
 
 fn glab_in(args: &[&str]) -> Result<String, GithubFailed> {
-    tool_in("glab", None, args)
+    past_renewal(|| tool_in("glab", None, args), |failed| failed.to_string())
 }
 
 /// Runs a forge's CLI. Its own words are kept, so a signed-out `glab` explains
