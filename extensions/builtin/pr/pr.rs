@@ -427,6 +427,23 @@ pub enum CheckStatus {
     Failed,
     Running,
     Skipped,
+    // Only GitLab's jobs have the states below.
+    /// Waiting for a runner, or for the jobs before it.
+    Queued,
+    /// The pipeline waits until a person starts it.
+    NeedsStart,
+    /// It failed, and the pipeline allows that.
+    AllowedFailure,
+    Canceled,
+    /// A person can start it, and nothing waits for it.
+    Manual,
+}
+
+impl CheckStatus {
+    /// Whether it will still change without anyone's help.
+    pub fn going(self) -> bool {
+        matches!(self, CheckStatus::Running | CheckStatus::Queued)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -439,9 +456,13 @@ pub struct Check {
     pub url: Option<String>,
     pub started: String,
     pub completed: String,
-    /// The Actions run and job, read from the details link.
+    /// The Actions run and job, or GitLab's pipeline and job.
     pub run_id: Option<u64>,
     pub job_id: Option<u64>,
+    /// The GitLab project the job is in, which can be a fork. `None` for GitHub.
+    pub project: Option<String>,
+    /// What to say in place of how long it took; empty when there's nothing.
+    pub note: String,
 }
 
 impl Check {
@@ -567,6 +588,11 @@ impl JobLog {
 /// Whether any check is still running, whatever else failed.
 pub fn any_running(checks: &[Check]) -> bool {
     checks.iter().any(|c| c.status == CheckStatus::Running)
+}
+
+/// Whether any check will still change by itself.
+pub fn any_going(checks: &[Check]) -> bool {
+    checks.iter().any(|c| c.status.going())
 }
 
 /// How many of a step's last lines are kept; the error is nearly always at the end.
@@ -772,7 +798,8 @@ pub fn describe_checks(checks: &[Check]) -> String {
     }
     let total = checks.len();
     let count = |status| checks.iter().filter(|c| c.status == status).count();
-    let (failed, running) = (count(CheckStatus::Failed), count(CheckStatus::Running));
+    let failed = count(CheckStatus::Failed);
+    let running = checks.iter().filter(|c| c.status.going()).count();
     let mut parts = Vec::new();
     if running > 0 {
         parts.push(format!("{running} of {total} running"));
@@ -785,24 +812,31 @@ pub fn describe_checks(checks: &[Check]) -> String {
         });
     }
     if parts.is_empty() {
-        let passed = count(CheckStatus::Passed);
-        return if passed + count(CheckStatus::Skipped) == total {
-            "All checks passed".to_owned()
+        let (waiting, canceled) = (count(CheckStatus::NeedsStart), count(CheckStatus::Canceled));
+        return if waiting > 0 {
+            format!("{waiting} waiting to be started")
+        } else if canceled > 0 {
+            format!("{canceled} of {total} canceled")
         } else {
-            format!("{passed} of {total} passing")
+            "All checks passed".to_owned()
         };
     }
     parts.join(" · ")
 }
 
-/// The worst of the checks: failing beats running beats passing.
+/// The worst of the checks: failing beats running, which beats passing.
 pub fn checks_status(checks: &[Check]) -> Option<CheckStatus> {
+    let any = |status| checks.iter().any(|c| c.status == status);
     if checks.is_empty() {
         None
-    } else if checks.iter().any(|c| c.status == CheckStatus::Failed) {
+    } else if any(CheckStatus::Failed) {
         Some(CheckStatus::Failed)
-    } else if checks.iter().any(|c| c.status == CheckStatus::Running) {
+    } else if any_going(checks) {
         Some(CheckStatus::Running)
+    } else if any(CheckStatus::NeedsStart) {
+        Some(CheckStatus::NeedsStart)
+    } else if any(CheckStatus::Canceled) {
+        Some(CheckStatus::Canceled)
     } else {
         Some(CheckStatus::Passed)
     }
@@ -2078,6 +2112,8 @@ fn parse_check(check: &Value) -> Check {
         completed: text(check, "completedAt"),
         run_id,
         job_id,
+        project: None,
+        note: String::new(),
     }
 }
 
@@ -2939,6 +2975,8 @@ mod tests {
             completed: String::new(),
             run_id: None,
             job_id: None,
+            project: None,
+            note: String::new(),
         }
     }
 
@@ -3055,6 +3093,8 @@ mod tests {
             completed: String::new(),
             run_id: None,
             job_id: None,
+            project: None,
+            note: String::new(),
         };
         assert_eq!(describe_checks(&[]), "No checks");
         assert_eq!(
@@ -3073,6 +3113,38 @@ mod tests {
             checks_status(&[check(CheckStatus::Running), check(CheckStatus::Passed)]),
             Some(CheckStatus::Running)
         );
+    }
+
+    #[test]
+    fn gitlab_job_states_add_up_to_what_a_person_must_know() {
+        use CheckStatus::*;
+        let sum = |statuses: &[CheckStatus]| {
+            let checks: Vec<Check> = statuses.iter().map(|&s| check(s)).collect();
+            (checks_status(&checks), describe_checks(&checks))
+        };
+        // Optional work and allowed failures don't hold anything back.
+        assert_eq!(
+            sum(&[Passed, Manual, Skipped, AllowedFailure]),
+            (Some(Passed), "All checks passed".into())
+        );
+        assert_eq!(
+            sum(&[Passed, Queued]),
+            (Some(Running), "1 of 2 running".into())
+        );
+        assert_eq!(
+            sum(&[Passed, NeedsStart]),
+            (Some(NeedsStart), "1 waiting to be started".into())
+        );
+        assert_eq!(
+            sum(&[Passed, Canceled]),
+            (Some(Canceled), "1 of 2 canceled".into())
+        );
+        assert_eq!(
+            sum(&[NeedsStart, Canceled, Failed]),
+            (Some(Failed), "1 of 3 failing".into())
+        );
+        assert!(any_going(&[check(Queued)]) && !any_running(&[check(Queued)]));
+        assert!(!any_going(&[check(NeedsStart), check(Canceled)]));
     }
 
     #[test]

@@ -2621,8 +2621,10 @@ fn check_glyph(status: CheckStatus) -> (&'static str, Color) {
     match status {
         CheckStatus::Passed => ("✓", GREEN),
         CheckStatus::Failed => ("✗", RED),
-        CheckStatus::Running => ("●", YELLOW),
-        CheckStatus::Skipped => ("–", DIM),
+        CheckStatus::Running | CheckStatus::NeedsStart => ("●", YELLOW),
+        CheckStatus::AllowedFailure => ("!", YELLOW),
+        CheckStatus::Queued => ("○", DIM),
+        CheckStatus::Skipped | CheckStatus::Canceled | CheckStatus::Manual => ("–", DIM),
     }
 }
 
@@ -4186,8 +4188,13 @@ fn rank(status: CheckStatus) -> u8 {
     match status {
         CheckStatus::Failed => 0,
         CheckStatus::Running => 1,
-        CheckStatus::Passed => 2,
-        CheckStatus::Skipped => 3,
+        CheckStatus::NeedsStart => 2,
+        CheckStatus::AllowedFailure => 3,
+        CheckStatus::Queued => 4,
+        CheckStatus::Canceled => 5,
+        CheckStatus::Passed => 6,
+        CheckStatus::Skipped => 7,
+        CheckStatus::Manual => 8,
     }
 }
 
@@ -4367,6 +4374,12 @@ fn job_view(
             (CheckStatus::Passed, None) => "succeeded".to_owned(),
             (CheckStatus::Running, None) => "waiting".to_owned(),
             (CheckStatus::Skipped, _) => "skipped".to_owned(),
+            (CheckStatus::Queued, _) => "waiting".to_owned(),
+            (CheckStatus::NeedsStart, _) => "waiting to be started".to_owned(),
+            (CheckStatus::AllowedFailure, Some(t)) => format!("failed after {t}, which is allowed"),
+            (CheckStatus::AllowedFailure, None) => "failed, which is allowed".to_owned(),
+            (CheckStatus::Canceled, _) => "canceled".to_owned(),
+            (CheckStatus::Manual, _) => "not started".to_owned(),
         };
         let about = if check.workflow.is_empty() {
             state
@@ -5267,6 +5280,8 @@ mod tests {
             completed: String::new(),
             run_id: Some(12),
             job_id: Some(99),
+            project: None,
+            note: String::new(),
         });
         assert_eq!(page.refreshed(next), None);
         assert_eq!(
@@ -5383,6 +5398,8 @@ mod tests {
             completed: String::new(),
             run_id: Some(1),
             job_id,
+            project: None,
+            note: String::new(),
         };
         assert_eq!(job_after_refresh(Some(&check(Some(10)))), Some(10));
         assert_eq!(job_after_refresh(Some(&check(Some(11)))), Some(11));
@@ -5429,6 +5446,8 @@ mod tests {
                     completed: String::new(),
                     run_id: None,
                     job_id: None,
+                    project: None,
+                    note: String::new(),
                 },
                 Check {
                     name: "test".into(),
@@ -5439,6 +5458,8 @@ mod tests {
                     completed: String::new(),
                     run_id: Some(12),
                     job_id: Some(34),
+                    project: None,
+                    note: String::new(),
                 },
             ],
             mergeability: Mergeability::Ready,
