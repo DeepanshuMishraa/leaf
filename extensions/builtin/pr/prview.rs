@@ -4349,9 +4349,15 @@ fn summary(detail: &Detail, width: usize, gallery: &mut Gallery, heading_color: 
     }
 
     // Passing checks are summed up beside the tabs; only those that need you show here.
-    let mut checks: Vec<_> = detail
-        .checks
-        .iter()
+    // GitHub's keep the order they came in.
+    let order: Vec<usize> = if gitlab {
+        check_order(&detail.checks)
+    } else {
+        (0..detail.checks.len()).collect()
+    };
+    let mut checks: Vec<_> = order
+        .into_iter()
+        .map(|i| &detail.checks[i])
         .filter(|c| {
             matches!(
                 c.status,
@@ -8220,6 +8226,18 @@ mod tests {
         app.mouse(click, &mut terminal).unwrap();
         let page = app.page.as_ref().unwrap();
         assert_eq!((page.rows().len(), page.picked_row()), (42, rest()));
+    }
+
+    #[test]
+    fn the_summary_lists_gitlab_jobs_in_the_order_checks_does() {
+        let checks = ["c", "a", "b"].map(|name| job_row(name, "test", CheckStatus::Failed));
+        let d = with_jobs("FAILED", checks.into());
+        let lines = texts(&summary(&d, 90, &mut Gallery::plain(), TEST_HEADING_COLOR).lines);
+        let names: Vec<_> = lines
+            .iter()
+            .filter_map(|l| l.split_once("✗ test / ").map(|(_, name)| name))
+            .collect();
+        assert_eq!(names, ["a", "b", "c"]);
     }
 
     #[test]
