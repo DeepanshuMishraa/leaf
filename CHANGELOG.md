@@ -10,6 +10,8 @@
 - `leaf pr` no longer shows a picture as loading forever when its server stalls. Each request for a picture ends after a minute (#209).
 - `leaf mr` is another name for `leaf pr` (#208).
 - Window titles leave out control characters from the names of documents, songs, files and other sources (#212).
+- `leaf pr` plays a video, or shows its first frame, only from an `http` or `https` link. What the video refers to, such as a playlist's parts, must come over the web too (#211).
+- In `leaf pr`, clicking a picture or opening a check opens only `http` and `https` links. For any other link, leaf says why it didn't open (#211).
 
 ## 0.22.2
 

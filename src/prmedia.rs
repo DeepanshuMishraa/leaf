@@ -1297,25 +1297,12 @@ pub(crate) fn oriented(bytes: &[u8]) -> Option<image::DynamicImage> {
 
 /// A frame from early in the video, taken with ffmpeg when it's installed.
 fn poster(url: &str) -> Option<RgbaImage> {
+    let source = video::web_input(url)?;
     ["0.5", "0"].iter().find_map(|at| {
         let output = Command::new("ffmpeg")
-            .args([
-                "-v",
-                "error",
-                "-user_agent",
-                USER_AGENT,
-                "-ss",
-                at,
-                "-i",
-                url,
-                "-frames:v",
-                "1",
-                "-f",
-                "image2pipe",
-                "-vcodec",
-                "png",
-                "-",
-            ])
+            .args(["-v", "error", "-ss", at])
+            .args(source)
+            .args(["-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()
@@ -1383,6 +1370,18 @@ fn buffering(poster: &RgbaImage, step: u64) -> RgbaImage {
         *pixel = shade;
     }
     image
+}
+
+/// Opens a link that a pull request's page named, if it's a web link. For a
+/// path or another scheme the system could start an app instead.
+pub fn open_web(url: &str) -> io::Result<()> {
+    if !crate::is_url(url) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "it isn't an `http` or `https` link",
+        ));
+    }
+    open(url)
 }
 
 /// Opens a link in the browser or the system's player.
@@ -1941,5 +1940,197 @@ mod tests {
         }
         let upload = "https://github.com/user-attachments/assets/a";
         assert_eq!(token_for(upload, || Some("fixture")), Some("fixture"));
+    }
+
+    /// Answers every request with a stream description whose media comes over
+    /// UDP to `port`, and gives the link to it.
+    fn serve_udp_description(port: u16) -> String {
+        let body = format!(
+            "v=0\no=- 0 0 IN IP4 127.0.0.1\ns=x\nc=IN IP4 127.0.0.1\nt=0 0\n\
+             m=video {port} RTP/AVP 96\na=rtpmap:96 H264/90000\n"
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let link = format!("http://{}/v.mp4", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = io::Read::read(&mut stream, &mut [0; 4096]);
+                let _ = io::Write::write_all(
+                    &mut stream,
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/sdp\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        link
+    }
+
+    #[test]
+    fn a_poster_is_taken_only_from_a_web_link() {
+        if !video::has_ffmpeg() {
+            return;
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let link = format!("tcp://{}", listener.local_addr().unwrap());
+        let (tx, connections) = mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                drop(stream);
+                let _ = tx.send(());
+            }
+        });
+        assert!(poster(&link).is_none());
+        assert!(
+            connections
+                .recv_timeout(Duration::from_millis(200))
+                .is_err(),
+            "ffmpeg connected to {link}"
+        );
+    }
+
+    #[test]
+    fn a_web_video_cannot_lead_ffmpeg_to_another_protocol() {
+        if !video::has_ffmpeg() {
+            return;
+        }
+        let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let link = serve_udp_description(port);
+        let taking = std::thread::spawn(move || poster(&link));
+        while !taking.is_finished() {
+            assert!(
+                std::net::UdpSocket::bind(("127.0.0.1", port)).is_ok(),
+                "ffmpeg opened UDP port {port}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(taking.join().unwrap().is_none());
+    }
+
+    /// Serves the files in `folder` by name, and gives the link to it.
+    fn serve_folder(folder: std::path::PathBuf) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut request = [0; 4096];
+                let read = io::Read::read(&mut stream, &mut request).unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..read]);
+                let name = request.split(' ').nth(1).unwrap_or_default();
+                let body = std::fs::read(folder.join(name.trim_start_matches('/')));
+                let body = body.unwrap_or_default();
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                );
+                let _ = io::Write::write_all(&mut stream, head.as_bytes());
+                let _ = io::Write::write_all(&mut stream, &body);
+            }
+        });
+        base
+    }
+
+    #[test]
+    fn an_encrypted_web_playlist_still_gives_a_poster() {
+        if !video::has_ffmpeg() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("v.key"), b"0123456789abcdef").unwrap();
+        std::fs::write(dir.path().join("key-info"), "v.key\nv.key\n").unwrap();
+        let made = Command::new("ffmpeg")
+            .current_dir(dir.path())
+            .args(["-v", "error", "-f", "lavfi", "-i", "color=red:s=64x48:d=1"])
+            .args(["-c:v", "mpeg2video", "-f", "hls"])
+            .args(["-hls_key_info_file", "key-info", "v.m3u8"])
+            .output()
+            .unwrap();
+        assert!(
+            made.status.success(),
+            "{}",
+            String::from_utf8_lossy(&made.stderr)
+        );
+        let playlist = std::fs::read_to_string(dir.path().join("v.m3u8")).unwrap();
+        assert!(playlist.contains("METHOD=AES-128"), "{playlist}");
+
+        let base = serve_folder(dir.path().to_owned());
+        let frame = poster(&format!("{base}/v.m3u8")).expect("a frame");
+        assert_eq!(frame.dimensions(), (64, 48));
+    }
+
+    /// Runs itself again with a stand-in for the system's opener first on
+    /// PATH, which writes down each link it's given and opens nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_page_opens_web_links_and_the_reader_every_link_it_follows() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let followed = ["HTTP://x.test/a", "https://x.test/b", "mailto:me@x.test"];
+        let web = ["HTTPS://x.test/c", "http://x.test/d"];
+        if std::env::var_os("LEAF_TEST_OPENED").is_some() {
+            for link in followed {
+                let target = crate::render::Link::Url(link.into());
+                let Ok(crate::follow::Follow::Web(url)) = crate::follow::resolve(&target, None)
+                else {
+                    panic!("the reader doesn't follow {link}");
+                };
+                open(&url).expect(link);
+            }
+            for link in web {
+                open_web(link).expect(link);
+            }
+            for link in [
+                "mailto:me@x.test",
+                "file:///nonexistent-leaf-test",
+                "/nonexistent-leaf-test",
+                "nonexistent-leaf-test",
+                "",
+            ] {
+                let error = open_web(link).expect_err(link);
+                assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{link}");
+            }
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let opened = dir.path().join("opened");
+        for name in ["open", "xdg-open"] {
+            let opener = dir.path().join(name);
+            let script = "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$LEAF_TEST_OPENED\"\n";
+            std::fs::write(&opener, script).unwrap();
+            std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "prmedia::tests::a_page_opens_web_links_and_the_reader_every_link_it_follows",
+            ])
+            .env("PATH", dir.path())
+            .env("LEAF_TEST_OPENED", &opened)
+            .output()
+            .unwrap();
+        let report = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && report.contains("1 passed"),
+            "{report}"
+        );
+
+        let mut expected: Vec<&str> = followed.into_iter().chain(web).collect();
+        expected.sort_unstable();
+        let waiting = Instant::now();
+        loop {
+            // `open` doesn't wait for the opener, so its writing may come later.
+            let text = std::fs::read_to_string(&opened).unwrap_or_default();
+            let mut links: Vec<&str> = text.lines().collect();
+            links.sort_unstable();
+            if links == expected {
+                break;
+            }
+            assert!(waiting.elapsed() < Duration::from_secs(20), "{links:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }

@@ -542,7 +542,7 @@ E export{}, ? keys, q quit", ask(", @ ask the agent (it draws by editing the fil
     usage
 }
 
-fn is_url(target: &str) -> bool {
+pub(crate) fn is_url(target: &str) -> bool {
     let lower = target.to_ascii_lowercase();
     lower.starts_with("http://") || lower.starts_with("https://")
 }
