@@ -122,9 +122,13 @@ impl Footers<'_> {
         ]
     }
 
-    /// `page` is whether the picked job has a page to open.
-    fn pipeline(&self, page: bool) -> Vec<Offer> {
+    /// `log` is whether the picked job has a log to read, and `page` whether
+    /// it has a page to open.
+    fn pipeline(&self, log: bool, page: bool) -> Vec<Offer> {
         let mut offers = vec![(self.tabs(), "tabs"), (self.pick(), "pick")];
+        if log {
+            offers.push((self.of(PrAction::OpenLog), "log"));
+        }
         if page {
             offers.push((self.of(PrAction::OpenCheck), "open"));
         }
@@ -184,17 +188,31 @@ impl Footers<'_> {
         ]
     }
 
+    fn groups(&self, expanded: bool) -> Offer {
+        (
+            self.of(PrAction::Expand),
+            if expanded {
+                "close all groups"
+            } else {
+                "open all groups"
+            },
+        )
+    }
+
+    fn gitlab_log(&self, expanded: bool) -> Vec<Offer> {
+        vec![
+            (self.pick(), "pick"),
+            (self.of(PrAction::Toggle), "open"),
+            self.groups(expanded),
+            (self.of(PrAction::OpenCheck), "on GitLab"),
+            (self.of(PrAction::Escape), "back"),
+        ]
+    }
+
     fn log(&self, expanded: bool) -> Vec<Offer> {
         vec![
             (self.pick(), "pick"),
-            (
-                self.of(PrAction::Expand),
-                if expanded {
-                    "close all groups"
-                } else {
-                    "open all groups"
-                },
-            ),
+            self.groups(expanded),
             (self.of(PrAction::Rerun), "re-run"),
             (self.of(PrAction::OpenCheck), "on GitHub"),
             (self.of(PrAction::Escape), "back"),
@@ -1528,21 +1546,11 @@ impl App {
         let Some(check) = page.picked_check() else {
             return;
         };
-        if check.project.is_some() {
-            let label = check.label();
-            let no_log = match (check.job_id, check.status) {
-                (None, _) if check.url.is_some() => "has no log on GitLab. o opens it",
-                (None, _) => "has no log on GitLab",
-                (_, CheckStatus::Queued) => "hasn't started, so it has no log yet",
-                (_, CheckStatus::NeedsStart) => "waits to be started, so it has no log yet",
-                (_, CheckStatus::Manual) => "wasn't started, so it has no log",
-                (_, CheckStatus::Skipped) => "was skipped, so it has no log",
-                _ => "",
-            };
-            if !no_log.is_empty() {
-                page.toast = Some(format!("{label} {no_log}"));
-                return;
-            }
+        if check.project.is_some()
+            && let Some(why) = no_log(check)
+        {
+            page.toast = Some(format!("{} {why}", check.label()));
+            return;
         }
         let Some(job) = check.job_id else {
             page.toast = Some(format!(
@@ -2795,6 +2803,19 @@ fn available(detail: &Detail, key: char) -> Result<Next, String> {
 /// job as it is now, since a push or a re-run replaces it with a new one.
 fn job_after_refresh(check: Option<&pr::Check>) -> Option<u64> {
     check.and_then(|c| c.job_id)
+}
+
+/// Why a GitLab check has no log to open, after its name.
+fn no_log(check: &pr::Check) -> Option<&'static str> {
+    Some(match (check.job_id, check.status) {
+        (None, _) if check.url.is_some() => "has no log on GitLab. o opens it",
+        (None, _) => "has no log on GitLab",
+        (_, CheckStatus::Queued) => "hasn't started, so it has no log yet",
+        (_, CheckStatus::NeedsStart) => "waits to be started, so it has no log yet",
+        (_, CheckStatus::Manual) => "wasn't started, so it has no log",
+        (_, CheckStatus::Skipped) => "was skipped, so it has no log",
+        _ => return None,
+    })
 }
 
 /// What GitHub lets you re-run for the picked check, with the keys that
@@ -4060,7 +4081,12 @@ fn footer(f: &mut Frame, page: &Page, area: Rect, x: u16, width: u16, keys: &Key
             _ if page.tab == Tab::Checks
                 && let Some(check) = page.picked_check().filter(|c| c.project.is_some()) =>
             {
-                keys_line(&offers.pipeline(check.url.is_some()), width as usize)
+                let offered = if page.log.is_some() {
+                    offers.gitlab_log(page.expanded)
+                } else {
+                    offers.pipeline(no_log(check).is_none(), check.url.is_some())
+                };
+                keys_line(&offered, width as usize)
             }
             _ if page.pr.read_only() => keys_line(&offers.read_only(), width as usize),
             _ if page.tab == Tab::Comments => keys_line(&offers.comments(), width as usize),
@@ -4227,7 +4253,7 @@ fn help_rows(kind: Kind, forge: Forge, keys: &Keymap<PrAction>) -> Vec<(String, 
             first(A::OpenCheck)
         );
         rows.insert(1, (job, "Checks: pick a job, open it"));
-        rows.insert(2, (first(A::OpenLog), "Checks: open the rest of a stage"));
+        rows.insert(2, (first(A::OpenLog), "Checks: a job's log, or a stage"));
     }
     // An action left with no key has nothing to show.
     rows.into_iter()
@@ -4835,7 +4861,7 @@ struct JobView {
     errors: HashMap<usize, usize>,
 }
 
-/// An Actions job like GitHub shows it: its steps, each opened to its log
+/// A job like its forge shows it: its steps, each opened to its log
 /// with line numbers, groups folded until `e`, and the log's own colors.
 fn job_view(
     check: Option<&pr::Check>,
@@ -4851,6 +4877,7 @@ fn job_view(
         rows: Vec::new(),
         errors: HashMap::new(),
     };
+    let gitlab = page.pr.host.forge() == Forge::GitLab;
     let lines = &mut view.lines;
     if let Some(check) = check {
         let (glyph, color) = check_glyph(check.status);
@@ -4889,7 +4916,14 @@ fn job_view(
         None | Some(Load::Loading) => {
             lines.push(Line::from(vec![
                 Span::raw(format!("{}  ", spinner())),
-                Span::styled("Loading the job's steps", dim),
+                Span::styled(
+                    if gitlab {
+                        "Loading the job's log"
+                    } else {
+                        "Loading the job's steps"
+                    },
+                    dim,
+                ),
             ]));
             return view;
         }
@@ -4897,7 +4931,11 @@ fn job_view(
             lines.extend(wrap(e, width).into_iter().map(Line::from));
             lines.push(Line::default());
             lines.push(Line::from(Span::styled(
-                "R tries again, o opens it on GitHub",
+                if gitlab {
+                    "R tries again, o opens it on GitLab"
+                } else {
+                    "R tries again, o opens it on GitHub"
+                },
                 dim,
             )));
             return view;
@@ -4906,12 +4944,21 @@ fn job_view(
     };
     if log.steps.is_empty() {
         let note = match check.map(|c| c.status) {
+            _ if gitlab && log.done => "This job has no log.",
+            _ if gitlab => "The log is empty so far.",
             Some(CheckStatus::Skipped) => "This job was skipped, so it has no steps.",
             _ if !log.done => "Waiting for a runner.",
             _ => "This job has no steps.",
         };
         lines.push(Line::from(Span::styled(note, dim)));
         return view;
+    }
+    if log.cut {
+        let note = "Showing the end of a long log. o opens all of it.";
+        for line in wrap(note, width) {
+            lines.push(Line::from(Span::styled(line, dim)));
+        }
+        lines.push(Line::default());
     }
     for (index, step) in log.steps.iter().enumerate() {
         let picked = page.pick == Fold::Step(index);
@@ -4952,7 +4999,7 @@ fn job_view(
             continue;
         }
         if step.items.is_empty() {
-            let note = if !log.done {
+            let note = if !log.done && !gitlab {
                 "The log appears here once the job finishes. o follows it live on GitHub."
             } else if let Some(missing) = &log.missing {
                 missing.as_str()
@@ -5054,7 +5101,11 @@ fn job_view(
     if !log.done {
         lines.push(Line::default());
         lines.push(Line::from(Span::styled(
-            "Still running: the steps update every few seconds.",
+            if gitlab {
+                "Still running: the log updates every few seconds."
+            } else {
+                "Still running: the steps update every few seconds."
+            },
             dim,
         )));
     }
@@ -7890,7 +7941,7 @@ mod tests {
         let keys = KeysConfig::default().pr;
         let rows = [
             ("↑↓, o", "Checks: pick a job, open it"),
-            ("enter", "Checks: open the rest of a stage"),
+            ("enter", "Checks: a job's log, or a stage"),
             ("e", "long comments, or every stage"),
         ]
         .map(|(key, what)| (key.to_owned(), what));
@@ -8766,6 +8817,68 @@ mod tests {
         app.page.as_mut().unwrap().toggle(Fold::Step(1));
         logged(&mut app, log(&["prepare", "script"]));
         assert!(!screen(90, 30, |f| app.draw(f)).contains("in script"));
+    }
+
+    #[test]
+    fn a_gitlab_log_is_worded_for_gitlab() {
+        use CheckStatus::*;
+        let log = |text: &str, status: CheckStatus, cut| {
+            Ok(pr::JobLog {
+                steps: crate::gitlab::joblog::steps(text, false, status),
+                done: !status.going(),
+                missing: None,
+                cut,
+            })
+        };
+        let empty_step = "section_start:1:prepare\r\x1b[0KPreparing\nsection_end:2:prepare\r\x1b[0K\nERROR: Job failed\n\
+                          section_start:3:step_script\r\x1b[0KScript\n";
+        let cases = [
+            (None, Running, "Loading the job's log"),
+            (
+                Some(Err("It broke.".to_owned())),
+                Failed,
+                "R tries again, o opens it on GitLab",
+            ),
+            (Some(log("", Passed, false)), Passed, "This job has no log."),
+            (
+                Some(log("", Running, false)),
+                Running,
+                "The log is empty so far.",
+            ),
+            (Some(log(empty_step, Failed, false)), Failed, "No output."),
+            (
+                Some(log("a\n", Passed, true)),
+                Passed,
+                "Showing the end of a long log. o opens all of it.",
+            ),
+            (
+                Some(log("a\n", Running, false)),
+                Running,
+                "Still running: the log updates every few seconds.",
+            ),
+        ];
+        for (read, status, words) in cases {
+            let mut app =
+                app_with_page(with_jobs("RUNNING", vec![job_row("unit", "test", status)]));
+            let page = app.page.as_mut().unwrap();
+            page.show(Tab::Checks);
+            page.log = Some(1);
+            if let Some(read) = read {
+                let key = page.log_key().unwrap();
+                app.logged(key, read);
+            }
+            let drawn = screen(100, 30, |f| app.draw(f));
+            assert!(drawn.contains(words), "{words}: {drawn}");
+            for wrong in ["GitHub", "re-run", "steps", "pull request"] {
+                assert!(!drawn.contains(wrong), "{wrong}: {drawn}");
+            }
+            assert!(
+                drawn.contains("on GitLab") && drawn.contains("open all groups"),
+                "{drawn}"
+            );
+        }
+        let help = help_rows(Kind::Pull, Forge::GitLab, &KeysConfig::default().pr);
+        assert!(help.contains(&("enter".to_owned(), "Checks: a job's log, or a stage")));
     }
 
     #[test]
