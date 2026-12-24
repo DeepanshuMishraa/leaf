@@ -41,6 +41,7 @@ use crate::config::KeysConfig;
 use crate::diff;
 use crate::diffview::Leave;
 use crate::github::Forge;
+use crate::gitlab::joblog;
 use crate::gitlab::pipeline::{self, Head, Jobs, PipelineJobs};
 use crate::keymap::Keymap;
 use crate::look::Look;
@@ -254,7 +255,7 @@ enum Msg {
     /// The patch fetched for a head commit.
     Patched(PrRef, String, Result<String, String>),
     /// An Actions job's steps and log.
-    Logged(u64, Result<pr::JobLog, String>),
+    Logged(JobKey, Result<pr::JobLog, String>),
     /// The jobs of a merge request's pipeline, by the pipeline's id.
     Jobs(PrRef, u64, Box<Result<PipelineJobs, String>>),
 }
@@ -736,6 +737,8 @@ struct Page {
     /// line of each step's last error.
     fold_rows: Vec<(usize, Fold)>,
     step_errors: HashMap<usize, usize>,
+    /// Whether the last draw showed the end of the tab.
+    at_end: bool,
     /// When the shown job was last read.
     log_polled: Instant,
     /// When the page last asked again, including failed attempts.
@@ -780,6 +783,7 @@ impl Page {
             jump: false,
             fold_rows: Vec::new(),
             step_errors: HashMap::new(),
+            at_end: false,
             log_polled: Instant::now(),
             polled: Instant::now(),
         }
@@ -936,9 +940,18 @@ impl Page {
         }
         self.focus = focus;
         // A refresh can reorder the checks; the picked one stays picked.
-        let found = self
-            .picked()
-            .and_then(|picked| find_row(&detail.checks, &self.opened, &picked));
+        let picked = self.picked();
+        let find = |opened: &HashSet<String>| find_row(&detail.checks, opened, picked.as_ref()?);
+        let mut found = find(&self.opened);
+        // A fold that takes the job whose log is open opens, or the log would close.
+        if self.log.is_some()
+            && let (Some(Picked::Check(_)), Some(at)) = (&picked, found)
+            && let Some(Row::Rest(stage)) =
+                list_rows(&detail.checks, &self.opened).into_iter().nth(at)
+        {
+            self.opened.insert(stage);
+            found = find(&self.opened);
+        }
         if let Some(at) = found {
             // Moved out of view, it comes back, unless you had scrolled away.
             self.follow |= at != self.check && self.pick_in_view();
@@ -974,6 +987,18 @@ impl Page {
                 .any(|(line, row)| *row == self.drawn_check && shown.contains(line))
     }
 
+    /// Stays at the end of a log that grew, if the page was there, and opens
+    /// the step that runs or failed since.
+    fn follow_log(&mut self, before: &pr::JobLog, log: &pr::JobLog) {
+        if before.done || !self.log_init || !self.at_end || self.selection.is_some() {
+            return;
+        }
+        let was_open = job_opening(before).0;
+        let opens = job_opening(log).0;
+        self.open_steps.extend(opens.difference(&was_open));
+        self.scroll = usize::MAX;
+    }
+
     /// Opens a step or group, or closes it.
     fn toggle(&mut self, fold: Fold) {
         match fold {
@@ -991,6 +1016,11 @@ impl Page {
     }
 
     /// The rows the Checks tab lists.
+    /// The job whose log is shown, as `Logs` keeps it.
+    fn log_key(&self) -> Option<JobKey> {
+        Some((self.pr.host.clone(), self.log?))
+    }
+
     fn rows(&self) -> Vec<Row> {
         match &self.detail {
             Load::Ready(detail) => list_rows(&detail.checks, &self.opened),
@@ -1105,11 +1135,14 @@ impl Fold {
     }
 }
 
-/// Actions jobs' steps and logs, by job id.
+/// A job, and where it runs: two hosts can give a job the same number.
+type JobKey = (pr::Host, u64);
+
+/// Jobs' steps and logs.
 #[derive(Default)]
 struct Logs {
-    jobs: HashMap<u64, Load<pr::JobLog>>,
-    inflight: HashSet<u64>,
+    jobs: HashMap<JobKey, Load<pr::JobLog>>,
+    inflight: HashSet<JobKey>,
     /// Bumped whenever a job arrives, so the Checks tab is laid out again.
     generation: u64,
 }
@@ -1495,19 +1528,21 @@ impl App {
         let Some(check) = page.picked_check() else {
             return;
         };
-        // Its log isn't read yet, and its job isn't one GitHub knows.
         if check.project.is_some() {
-            page.toast = Some(match check.job_id {
-                Some(_) => format!(
-                    "Leaf doesn't load GitLab job logs yet. o opens {} in your browser",
-                    check.label()
-                ),
-                None if check.url.is_some() => {
-                    format!("{} has no log on GitLab. o opens it", check.label())
-                }
-                None => format!("{} has no log on GitLab", check.label()),
-            });
-            return;
+            let label = check.label();
+            let no_log = match (check.job_id, check.status) {
+                (None, _) if check.url.is_some() => "has no log on GitLab. o opens it",
+                (None, _) => "has no log on GitLab",
+                (_, CheckStatus::Queued) => "hasn't started, so it has no log yet",
+                (_, CheckStatus::NeedsStart) => "waits to be started, so it has no log yet",
+                (_, CheckStatus::Manual) => "wasn't started, so it has no log",
+                (_, CheckStatus::Skipped) => "was skipped, so it has no log",
+                _ => "",
+            };
+            if !no_log.is_empty() {
+                page.toast = Some(format!("{label} {no_log}"));
+                return;
+            }
         }
         let Some(job) = check.job_id else {
             page.toast = Some(format!(
@@ -1523,7 +1558,8 @@ impl App {
         page.log_init = false;
         page.scroll = 0;
         page.selection = None;
-        let settled = matches!(self.logs.jobs.get(&job), Some(Load::Ready(log)) if log.settled());
+        let key = (page.pr.host.clone(), job);
+        let settled = matches!(self.logs.jobs.get(&key), Some(Load::Ready(log)) if log.settled());
         if !settled {
             self.read_job(job);
         }
@@ -1533,16 +1569,30 @@ impl App {
     fn read_job(&mut self, job: u64) {
         let Some(page) = &mut self.page else { return };
         page.log_polled = Instant::now();
-        if !self.logs.inflight.insert(job) {
+        let key = (page.pr.host.clone(), job);
+        if !self.logs.inflight.insert(key.clone()) {
             return;
         }
-        if !matches!(self.logs.jobs.get(&job), Some(Load::Ready(_))) {
-            self.logs.jobs.insert(job, Load::Loading);
+        if !matches!(self.logs.jobs.get(&key), Some(Load::Ready(_))) {
+            self.logs.jobs.insert(key.clone(), Load::Loading);
         }
         let (tx, repo) = (self.tx.clone(), page.pr.repo.clone());
+        // A job of a fork's pipeline is in the fork.
+        let source = match (&page.pr.host, page.picked_check()) {
+            (pr::Host::GitLab(host), Some(check)) => {
+                let project = check.project.clone().unwrap_or_else(|| repo.clone());
+                Some((host.clone(), project, check.status))
+            }
+            _ => None,
+        };
         std::thread::spawn(move || {
-            let result = pr::job_log(&repo, job).map_err(|e| e.to_string());
-            let _ = tx.send(Msg::Logged(job, result));
+            let result = match source {
+                Some((host, project, status)) => {
+                    joblog::read(&host, &project, job, status).map_err(|e| e.to_string())
+                }
+                None => pr::job_log(&repo, job).map_err(|e| e.to_string()),
+            };
+            let _ = tx.send(Msg::Logged(key, result));
         });
     }
 
@@ -1568,11 +1618,12 @@ impl App {
             .get(&page.pr)
             .is_none_or(|(_, at)| at.elapsed() >= POLL);
         let job = rejob.or_else(|| {
-            page.log.filter(|job| {
+            let key = page.log_key()?;
+            page.log.filter(|_| {
                 page.tab == Tab::Checks
                     // Still running, or its log failed to download: GitHub's
                     // log endpoint often answers 5xx for a moment after a job ends.
-                    && matches!(self.logs.jobs.get(job), Some(Load::Ready(log)) if !log.settled())
+                    && matches!(self.logs.jobs.get(&key), Some(Load::Ready(log)) if !log.settled())
                     && page.log_polled.elapsed() >= JOB_POLL
             })
         });
@@ -1608,6 +1659,38 @@ impl App {
         });
     }
 
+    fn logged(&mut self, job: JobKey, result: Result<pr::JobLog, String>) {
+        self.logs.inflight.remove(&job);
+        self.logs.generation += 1;
+        let page = self
+            .page
+            .as_mut()
+            .filter(|page| page.log_key().as_ref() == Some(&job));
+        match result {
+            Ok(log) => {
+                // GitHub has a job's log only once it's done, so there's no
+                // growing one to follow.
+                if let Some(page) = page.filter(|page| page.pr.host.forge() == Forge::GitLab)
+                    && let Some(Load::Ready(before)) = self.logs.jobs.get(&job)
+                {
+                    page.follow_log(before, &log);
+                }
+                self.logs.jobs.insert(job, Load::Ready(log));
+            }
+            // A failed refresh keeps what was shown.
+            Err(e) => match self.logs.jobs.get(&job) {
+                Some(Load::Ready(_)) => {
+                    if let Some(page) = page {
+                        page.toast = Some(e);
+                    }
+                }
+                _ => {
+                    self.logs.jobs.insert(job, Load::Failed(e));
+                }
+            },
+        }
+    }
+
     fn jobs_arrived(&mut self, pr: PrRef, id: u64, read: Result<PipelineJobs, String>) {
         let key = (pr.clone(), id);
         self.jobs.inflight.remove(&key);
@@ -1618,10 +1701,12 @@ impl App {
         let stale = detail.take_jobs(id, read);
         let detail = detail.clone();
         if let Some(page) = self.page.as_mut().filter(|page| page.pr == pr) {
-            // A GitLab check has no log here yet, so there's no job to follow.
-            page.refreshed(detail);
+            let job = page.refreshed(detail);
             if stale.is_some() {
                 page.toast = stale;
+            }
+            if let Some(job) = job {
+                self.read_job(job);
             }
         }
     }
@@ -1718,26 +1803,7 @@ impl App {
                 }
                 self.fetch(pr, kind, true);
             }
-            Msg::Logged(job, result) => {
-                self.logs.inflight.remove(&job);
-                self.logs.generation += 1;
-                match result {
-                    Ok(log) => {
-                        self.logs.jobs.insert(job, Load::Ready(log));
-                    }
-                    // A failed refresh keeps what was shown.
-                    Err(e) => match self.logs.jobs.get(&job) {
-                        Some(Load::Ready(_)) => {
-                            if let Some(page) = self.page.as_mut().filter(|p| p.log == Some(job)) {
-                                page.toast = Some(e);
-                            }
-                        }
-                        _ => {
-                            self.logs.jobs.insert(job, Load::Failed(e));
-                        }
-                    },
-                }
-            }
+            Msg::Logged(job, result) => self.logged(job, result),
             Msg::Patched(pr, head, result) => {
                 self.patching.remove(&pr);
                 let waiting = self.page.as_ref().is_some_and(|p| p.pr == pr && p.code);
@@ -1832,7 +1898,7 @@ impl App {
                     || self.inflight.contains(&page.pr)
                     || (page.tab.shows_media() && self.gallery.loading())
                     || page
-                        .log
+                        .log_key()
                         .is_some_and(|job| self.logs.inflight.contains(&job))
             }
             None => self
@@ -3641,7 +3707,7 @@ fn draw_page(
         .saturating_sub(body_top + footer_height + 1)
         .max(1);
     page.body_area = Rect::new(x, body_top, width, body_height);
-    let job = page.log.and_then(|job| logs.jobs.get(&job));
+    let job = page.log_key().and_then(|job| logs.jobs.get(&job));
     if let (false, Some(Load::Ready(log))) = (page.log_init, job) {
         let (steps, groups, pick) = job_opening(log);
         page.open_steps = steps;
@@ -3783,6 +3849,7 @@ fn draw_page(
     }
     let last = body.lines.len().saturating_sub(body_height as usize);
     page.scroll = page.scroll.min(last);
+    page.at_end = page.scroll == last;
     let visible: Vec<Line> = body
         .lines
         .iter()
@@ -6392,7 +6459,7 @@ mod tests {
         page.log = Some(34);
         page.log_polled = before;
         app.logs.jobs.insert(
-            34,
+            (pr::Host::GitHub, 34),
             Load::Ready(pr::JobLog {
                 steps: Vec::new(),
                 done: false,
@@ -6400,7 +6467,7 @@ mod tests {
                 cut: false,
             }),
         );
-        app.logs.inflight.insert(34);
+        app.logs.inflight.insert((pr::Host::GitHub, 34));
         app.poll();
         let asked = app.page.as_ref().unwrap().log_polled;
         assert!(asked > before);
@@ -6530,7 +6597,7 @@ mod tests {
         page.log = Some(34);
         page.log_polled = before;
         app.logs.jobs.insert(
-            34,
+            (pr::Host::GitHub, 34),
             Load::Ready(pr::JobLog {
                 steps: Vec::new(),
                 done: true,
@@ -6538,7 +6605,7 @@ mod tests {
                 cut: false,
             }),
         );
-        app.logs.inflight.insert(34);
+        app.logs.inflight.insert((pr::Host::GitHub, 34));
         app.poll();
         assert!(app.page.as_ref().unwrap().log_polled > before);
     }
@@ -8557,19 +8624,163 @@ mod tests {
     }
 
     #[test]
-    fn enter_on_a_gitlab_job_says_where_its_log_is() {
-        let mut app = app_with_page(with_jobs(
-            "FAILED",
-            vec![job_row("unit", "test", CheckStatus::Failed)],
-        ));
-        app.open_log();
+    fn enter_on_a_gitlab_job_opens_its_log_if_it_has_one() {
+        let mut trigger = job_row("child", "test", CheckStatus::Failed);
+        trigger.job_id = None;
+        for (job, opens) in [
+            (job_row("unit", "test", CheckStatus::Failed), true),
+            (trigger, false),
+        ] {
+            let mut app = app_with_page(with_jobs("FAILED", vec![job]));
+            // A read that looks under way keeps the test off the network.
+            app.logs.inflight.insert((gitlab_ref(7).host, 1));
+            app.open_log();
+            let page = app.page.as_ref().unwrap();
+            assert_eq!(page.log, opens.then_some(1));
+            let words = "test / child has no log on GitLab. o opens it";
+            assert_eq!(page.toast.as_deref(), (!opens).then_some(words));
+        }
+    }
+
+    /// `count` lines of output in one step.
+    fn long_log(count: usize, done: bool) -> pr::JobLog {
+        let text: String = (0..count).map(|n| format!("line {n}\n")).collect();
+        let status = if done {
+            CheckStatus::Passed
+        } else {
+            CheckStatus::Running
+        };
+        pr::JobLog {
+            steps: crate::gitlab::joblog::steps(&text, false, status),
+            done,
+            missing: None,
+            cut: false,
+        }
+    }
+
+    /// `folded_app(40)` with `unit` running, and its log open.
+    fn reading_app() -> App {
+        let mut checks = many("ok", "test", CheckStatus::Passed, 40);
+        checks.push(job_row("unit", "test", CheckStatus::Running));
+        let mut app = app_with_page(with_jobs("RUNNING", checks));
+        let page = app.page.as_mut().unwrap();
+        page.show(Tab::Checks);
+        page.log = Some(1);
+        app
+    }
+
+    fn logged(app: &mut App, log: pr::JobLog) {
+        let key = app.page.as_ref().unwrap().log_key().unwrap();
+        app.logged(key, Ok(log));
+    }
+
+    #[test]
+    fn a_log_stays_open_when_its_job_passes_into_a_fold() {
+        let mut app = reading_app();
+        let mut checks = many("ok", "test", CheckStatus::Passed, 40);
+        checks.push(job_row("unit", "test", CheckStatus::Passed));
+        let page = app.page.as_mut().unwrap();
+        page.refreshed(with_jobs("SUCCESS", checks));
+        assert_eq!(page.log, Some(1));
+        assert_eq!(page.picked_check().unwrap().name, "unit");
+    }
+
+    #[test]
+    fn a_running_log_follows_its_end_only_from_there() {
+        let mut app = reading_app();
+        logged(&mut app, long_log(100, false));
+        screen(90, 30, |f| app.draw(f));
+        app.page.as_mut().unwrap().scroll = usize::MAX;
+        assert!(screen(90, 30, |f| app.draw(f)).contains("line 99"));
+        logged(&mut app, long_log(200, false));
+        assert!(screen(90, 30, |f| app.draw(f)).contains("line 199"));
+        app.page.as_mut().unwrap().scroll = 20;
+        screen(90, 30, |f| app.draw(f));
+        logged(&mut app, long_log(300, false));
+        screen(90, 30, |f| app.draw(f));
+        assert_eq!(app.page.as_ref().unwrap().scroll, 20);
+    }
+
+    #[test]
+    fn a_log_read_while_the_job_ran_is_read_once_more() {
+        for (done, reads) in [(false, true), (true, false)] {
+            let mut app = reading_app();
+            logged(&mut app, long_log(3, done));
+            // The job has passed since. Reads that look under way keep the
+            // test off the network.
+            let mut checks = many("ok", "test", CheckStatus::Passed, 40);
+            checks.push(job_row("unit", "test", CheckStatus::Passed));
+            let page = app.page.as_mut().unwrap();
+            page.refreshed(with_jobs("SUCCESS", checks));
+            let before = Instant::now().checked_sub(JOB_POLL).unwrap();
+            page.log_polled = before;
+            app.logs.inflight.insert(page.log_key().unwrap());
+            app.jobs.inflight.insert((gitlab_ref(7), 901));
+            app.poll();
+            let asked = app.page.as_ref().unwrap().log_polled != before;
+            assert_eq!(asked, reads, "done: {done}");
+        }
+    }
+
+    #[test]
+    fn a_job_that_did_not_start_says_so_and_asks_for_nothing() {
+        for (status, words) in [
+            (CheckStatus::Queued, "hasn't started, so it has no log yet"),
+            (
+                CheckStatus::NeedsStart,
+                "waits to be started, so it has no log yet",
+            ),
+            (CheckStatus::Manual, "wasn't started, so it has no log"),
+            (CheckStatus::Skipped, "was skipped, so it has no log"),
+        ] {
+            let mut app = app_with_page(with_jobs("RUNNING", vec![job_row("a", "t", status)]));
+            app.page.as_mut().unwrap().show(Tab::Checks);
+            app.open_log();
+            let page = app.page.as_ref().unwrap();
+            assert_eq!(page.toast, Some(format!("t / a {words}")));
+            assert!(page.log.is_none() && app.logs.inflight.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_followed_log_opens_the_step_that_runs_now() {
+        let log = |sections: &[&str]| {
+            let text: String = sections
+                .iter()
+                .map(|name| format!("section_start:1:{name}\r\x1b[0K{name}\nin {name}\nsection_end:2:{name}\r\x1b[0K\n"))
+                .collect();
+            let text = text.rsplit_once("section_end").unwrap().0.to_owned();
+            pr::JobLog {
+                steps: crate::gitlab::joblog::steps(&text, false, CheckStatus::Running),
+                done: false,
+                missing: None,
+                cut: false,
+            }
+        };
+        let mut app = reading_app();
+        logged(&mut app, log(&["prepare"]));
+        assert!(screen(90, 30, |f| app.draw(f)).contains("in prepare"));
+        logged(&mut app, log(&["prepare", "script"]));
+        assert!(screen(90, 30, |f| app.draw(f)).contains("in script"));
+        // A step that was closed by hand stays closed.
+        app.page.as_mut().unwrap().toggle(Fold::Step(1));
+        logged(&mut app, log(&["prepare", "script"]));
+        assert!(!screen(90, 30, |f| app.draw(f)).contains("in script"));
+    }
+
+    #[test]
+    fn a_job_run_again_has_its_new_log_read() {
+        let mut app = reading_app();
+        let pr = app.page.as_ref().unwrap().pr.clone();
+        let mut again = job_row("unit", "test", CheckStatus::Running);
+        again.job_id = Some(2);
+        let before = Instant::now().checked_sub(JOB_POLL).unwrap();
+        app.page.as_mut().unwrap().log_polled = before;
+        app.logs.inflight.insert((pr.host.clone(), 2));
+        app.jobs_arrived(pr, 901, Ok(jobs_read("RUNNING", vec![again])));
         let page = app.page.as_ref().unwrap();
-        assert_eq!(page.log, None);
-        assert_eq!(
-            page.toast.as_deref(),
-            Some("Leaf doesn't load GitLab job logs yet. o opens test / unit in your browser")
-        );
-        assert!(app.logs.inflight.is_empty());
+        assert_eq!(page.log, Some(2));
+        assert!(page.log_polled != before);
     }
 
     #[test]
