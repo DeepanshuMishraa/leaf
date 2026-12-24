@@ -132,6 +132,20 @@ impl Footers<'_> {
         offers
     }
 
+    fn fold(&self, open: bool) -> Vec<Offer> {
+        vec![
+            (self.tabs(), "tabs"),
+            (self.pick(), "pick"),
+            (
+                self.of(PrAction::OpenLog),
+                if open { "close" } else { "open" },
+            ),
+            (self.of(PrAction::Expand), "all"),
+            (self.of(PrAction::Help), "keys"),
+            (self.of(PrAction::Quit), "back"),
+        ]
+    }
+
     fn issue(&self) -> Vec<Offer> {
         vec![
             (self.tabs(), "tabs"),
@@ -919,12 +933,9 @@ impl Page {
         }
         self.focus = focus;
         // A refresh can reorder the checks; the picked one stays picked.
-        let picked = self.picked_check().map(pr::Check::label);
-        let found = picked.and_then(|label| {
-            check_order(&detail.checks)
-                .iter()
-                .position(|&i| detail.checks[i].label() == label)
-        });
+        let found = self
+            .picked()
+            .and_then(|picked| find_row(&detail.checks, &self.opened, &picked));
         if let Some(at) = found {
             self.check = at;
         }
@@ -982,6 +993,46 @@ impl Page {
             return None;
         };
         detail.checks.get(index)
+    }
+
+    fn picked(&self) -> Option<Picked> {
+        Some(match self.picked_row()? {
+            Row::Check(_) => Picked::Check(self.picked_check()?.label()),
+            Row::Rest(stage) => Picked::Rest(stage),
+        })
+    }
+
+    /// Opens a stage's fold, or closes it.
+    fn toggle_rest(&mut self, stage: String) {
+        if !self.opened.remove(&stage) {
+            self.opened.insert(stage);
+        }
+    }
+
+    /// Opens every fold, or closes them all when all are open. False when the
+    /// list has none.
+    fn toggle_every_rest(&mut self) -> bool {
+        let picked = self.picked();
+        let Load::Ready(detail) = &self.detail else {
+            return false;
+        };
+        let folds: Vec<String> = stages(&detail.checks, &self.opened)
+            .into_iter()
+            .filter(|stage| !stage.rest().is_empty())
+            .map(|stage| stage.name)
+            .collect();
+        if folds.is_empty() {
+            return false;
+        }
+        if folds.iter().all(|stage| self.opened.contains(stage)) {
+            self.opened.clear();
+        } else {
+            self.opened.extend(folds);
+        }
+        if let Some(at) = picked.and_then(|p| find_row(&detail.checks, &self.opened, &p)) {
+            self.check = at;
+        }
+        true
     }
 
     fn head(&self) -> String {
@@ -1414,8 +1465,14 @@ impl App {
     }
 
     /// Shows the picked check's steps and log, reading them unless they're here.
+    /// On a fold, opens or closes it instead.
     fn open_log(&mut self) {
         let Some(page) = &mut self.page else { return };
+        if let Some(Row::Rest(stage)) = page.picked_row() {
+            page.toggle_rest(stage);
+            page.follow = true;
+            return;
+        }
         let Some(check) = page.picked_check() else {
             return;
         };
@@ -1880,13 +1937,17 @@ impl App {
                 }
                 let point = page.point(mouse.column, mouse.row);
                 let line = page.body_line(point);
-                // A click on a check picks it.
+                // A click on a check picks it, and one on a fold opens or closes it.
                 if page.tab == Tab::Checks
                     && page.log.is_none()
                     && let Some(&(_, index)) =
                         line.and_then(|line| page.check_rows.iter().find(|(row, _)| *row == line))
                 {
                     page.check = index;
+                    if let Some(Row::Rest(stage)) = page.picked_row() {
+                        page.toggle_rest(stage);
+                        return Ok(());
+                    }
                 }
                 // A click on a step opens or closes it.
                 if page.tab == Tab::Checks
@@ -2417,8 +2478,12 @@ impl App {
             A::Checks if page.kind == Kind::Pull => page.show(Tab::Checks),
             A::Code | A::Checks => return Ok(None),
             A::Expand => {
-                page.expanded = !page.expanded;
-                page.cache = None;
+                if checks && !log && page.toggle_every_rest() {
+                    page.follow = true;
+                } else {
+                    page.expanded = !page.expanded;
+                    page.cache = None;
+                }
             }
             A::Help => page.mode = Mode::Help,
             A::ReloadLog if checks && log => {
@@ -2434,6 +2499,9 @@ impl App {
                 self.fetch(pr, kind, true);
             }
             // `o` also opens the merge request, which isn't what was asked for.
+            A::OpenCheck if checks && matches!(page.picked_row(), Some(Row::Rest(_))) => {
+                page.toast = Some("Pick a job to open it".to_owned());
+            }
             A::OpenCheck
                 if checks
                     && page
@@ -3913,6 +3981,12 @@ fn footer(f: &mut Frame, page: &Page, area: Rect, x: u16, width: u16, keys: &Key
                 dim,
             )),
             _ if page.tab == Tab::Checks
+                && let Some(Row::Rest(stage)) = page.picked_row() =>
+            {
+                let open = page.opened.contains(&stage);
+                keys_line(&offers.fold(open), width as usize)
+            }
+            _ if page.tab == Tab::Checks
                 && let Some(check) = page.picked_check().filter(|c| c.project.is_some()) =>
             {
                 keys_line(&offers.pipeline(check.url.is_some()), width as usize)
@@ -4496,6 +4570,33 @@ fn rest_words(checks: &[pr::Check], rest: &[usize]) -> Vec<Span<'static>> {
         });
     }
     words
+}
+
+/// What's picked on the Checks tab, in words that outlast a refresh.
+enum Picked {
+    /// A check's label.
+    Check(String),
+    /// The stage whose fold it is.
+    Rest(String),
+}
+
+/// The row that shows `picked`: a hidden check's is its fold, and a fold
+/// that's gone leaves its stage's first row.
+fn find_row(checks: &[pr::Check], opened: &HashSet<String>, picked: &Picked) -> Option<usize> {
+    let rows = list_rows(checks, opened);
+    let at = |wanted: Row| rows.iter().position(|row| *row == wanted);
+    match picked {
+        Picked::Check(label) => {
+            let index = check_order(checks)
+                .into_iter()
+                .find(|&i| checks[i].label() == *label)?;
+            at(Row::Check(index)).or_else(|| at(Row::Rest(checks[index].workflow.clone())))
+        }
+        Picked::Rest(stage) => at(Row::Rest(stage.clone())).or_else(|| {
+            rows.iter()
+                .position(|row| matches!(row, Row::Check(i) if checks[*i].workflow == *stage))
+        }),
+    }
 }
 
 /// The Checks tab: each workflow's checks under its name, with how long each
@@ -7993,6 +8094,132 @@ mod tests {
         let (lines, rows) = checks_tab(&d, 0, &HashSet::new(), 90, 0);
         assert_eq!(rows.len(), 200);
         assert!(!texts(&lines).iter().any(|l| l.contains('▸')));
+    }
+
+    /// A page on Checks with `unit` failed and `passed` more jobs in its stage.
+    fn folded_app(passed: usize) -> App {
+        let mut checks = many("ok", "test", CheckStatus::Passed, passed);
+        checks.push(job_row("unit", "test", CheckStatus::Failed));
+        let mut app = app_with_page(with_jobs("RUNNING", checks));
+        app.page.as_mut().unwrap().show(Tab::Checks);
+        app
+    }
+
+    fn press(app: &mut App, code: KeyCode) {
+        let options = ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Fixed(Rect::new(0, 0, 90, 30)),
+        };
+        let backend = ratatui::backend::CrosstermBackend::new(io::stdout());
+        let mut terminal = ratatui::Terminal::with_options(backend, options).unwrap();
+        app.page_key(KeyEvent::from(code), &mut terminal).unwrap();
+    }
+
+    fn rest() -> Option<Row> {
+        Some(Row::Rest("test".into()))
+    }
+
+    #[test]
+    fn enter_opens_and_closes_a_fold_and_e_does_them_all() {
+        let mut app = folded_app(40);
+        press(&mut app, KeyCode::Down);
+        for rows in [42, 2] {
+            press(&mut app, KeyCode::Enter);
+            let page = app.page.as_ref().unwrap();
+            assert_eq!((page.rows().len(), page.picked_row()), (rows, rest()));
+        }
+        press(&mut app, KeyCode::Char('e'));
+        press(&mut app, KeyCode::Down);
+        let page = app.page.as_ref().unwrap();
+        assert_eq!(page.picked_check().unwrap().name, "ok.00");
+        assert!(!page.expanded, "e leaves long comments alone here");
+        // Closing them all with a hidden job picked picks its fold.
+        press(&mut app, KeyCode::Char('e'));
+        assert_eq!(app.page.as_ref().unwrap().picked_row(), rest());
+    }
+
+    #[test]
+    fn e_on_a_list_that_does_not_fold_does_what_it_did() {
+        let mut app = folded_app(3);
+        press(&mut app, KeyCode::Char('e'));
+        assert!(app.page.as_ref().unwrap().expanded);
+    }
+
+    #[test]
+    fn o_on_a_fold_opens_nothing() {
+        let mut app = folded_app(40);
+        press(&mut app, KeyCode::Down);
+        // `open_check` alone, so a failing test can't start a browser.
+        app.keys = toml::from_str::<crate::config::Config>("[keys.pr]\nopen = \"ctrl+x\"")
+            .unwrap()
+            .keys;
+        press(&mut app, KeyCode::Char('o'));
+        let page = app.page.as_ref().unwrap();
+        assert_eq!(page.toast.as_deref(), Some("Pick a job to open it"));
+    }
+
+    #[test]
+    fn the_pick_follows_a_job_into_a_fold_and_out_of_one() {
+        let jobs = |passed: usize, unit| {
+            let mut checks = many("ok", "test", CheckStatus::Passed, passed);
+            checks.push(job_row("unit", "test", unit));
+            with_jobs("RUNNING", checks)
+        };
+        // Another stage's failures arrive above, so row numbers move.
+        let above = |count, mut d: Detail| {
+            d.checks
+                .extend(many("cc", "build", CheckStatus::Failed, count));
+            d
+        };
+        let mut app = folded_app(40);
+        let page = app.page.as_mut().unwrap();
+        page.refreshed(above(1, jobs(40, CheckStatus::Passed)));
+        assert_eq!(page.picked_row(), rest(), "unit passed into the fold");
+
+        // The fold goes when the list is short again; the pick stays in its stage.
+        page.refreshed(above(3, jobs(2, CheckStatus::Passed)));
+        assert_eq!(page.picked_check().unwrap().workflow, "test");
+    }
+
+    #[test]
+    fn the_pick_stays_when_a_growing_list_starts_to_fold() {
+        let mut app = folded_app(29);
+        let page = app.page.as_mut().unwrap();
+        page.check = 5;
+        let mut checks = many("ok", "test", CheckStatus::Passed, 30);
+        checks.push(job_row("unit", "test", CheckStatus::Failed));
+        page.refreshed(with_jobs("RUNNING", checks));
+        assert_eq!(page.picked_row(), rest());
+        page.toggle_rest("test".into());
+        page.refreshed(with_jobs(
+            "RUNNING",
+            many("ok", "test", CheckStatus::Passed, 35),
+        ));
+        assert_eq!(page.rows().len(), 36, "it's still open");
+    }
+
+    #[test]
+    fn a_click_on_a_fold_opens_it() {
+        let mut app = folded_app(40);
+        let mut screen =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 30)).unwrap();
+        screen.draw(|f| app.draw(f)).unwrap();
+        let page = app.page.as_ref().unwrap();
+        let area = page.body_area;
+        let line = page.check_rows[1].0 - page.scroll;
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: area.x + 2,
+            row: area.y + u16::try_from(line).unwrap(),
+            modifiers: KeyModifiers::NONE,
+        };
+        let options = ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Fixed(Rect::new(0, 0, 90, 30)),
+        };
+        let backend = ratatui::backend::CrosstermBackend::new(io::stdout());
+        let mut terminal = ratatui::Terminal::with_options(backend, options).unwrap();
+        app.mouse(click, &mut terminal).unwrap();
+        let page = app.page.as_ref().unwrap();
+        assert_eq!((page.rows().len(), page.picked_row()), (42, rest()));
     }
 
     #[test]
