@@ -85,6 +85,8 @@ leaf pr owner/repo#12</code></pre>
 
       <p>Signed out, you see the project’s list and public projects. Your own lists and private projects need <code>glab</code> signed in, or a <code>GITLAB_TOKEN</code> (or <code>GL_TOKEN</code>) with <code>read_api</code>. For a self-hosted GitLab, the token also needs <code>GITLAB_HOST</code> set to its name. Separate several names with commas, and include the web port if it isn’t 443, such as <code>gitlab.example.com:8443</code>. A host with a port needs the token, because <code>glab</code> doesn’t accept one. Leaf knows a host by itself when <code>gitlab</code> is one of its parts between dots, such as <code>gitlab.example.com</code>. For another name, such as <code>gitlab-prod.example.com</code>, set <code>GITLAB_HOST</code>.</p>
 
+      <p><code>leaf mr</code> is another name for <code>leaf pr</code>.</p>
+
       <p>GitLab support is read-only and does not load issues or pipelines. Press <kbd>o</kbd> to continue in a browser.</p>
 
       <h2 id="forgejo">Read a Forgejo repository</h2>

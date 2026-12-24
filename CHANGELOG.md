@@ -2,9 +2,11 @@
 
 ## Unreleased
 
+- When a Leaf release reserves a name that an installed community extension already uses, Leaf keeps working. The built-in command takes the name, and `leaf extension list` shows the extension as `blocked`. Your other extensions still run. When you run the built-in command in a terminal, Leaf says so until you run `leaf extension remove <name>`. Before this, one such extension stopped Leaf from opening files or loading any extension (#210).
 - `leaf pr` reads GitLab merge requests. In a GitLab checkout it lists the project's merge requests and the ones you wrote, were asked to review or are assigned to. `leaf pr 12`, `leaf pr 'group/project!12'` or a merge request link opens one with its summary, timeline, comments and code. It uses `glab` when it's signed in, then `GITLAB_TOKEN`, and public projects need neither. `GITLAB_HOST` names a self-hosted instance. GitLab is read-only for now (#207).
 - `GITLAB_TOKEN` is used for gitlab.com and the hosts that `GITLAB_HOST` names. For a self-hosted GitLab with `gitlab` in its name, set `GITLAB_HOST` too. A sign-in stored by `glab` works as before (#207).
 - `leaf diff` trusts the system's certificates when it reads from GitLab (#207).
+- `leaf mr` is another name for `leaf pr` (#208).
 - `leaf pr` plays a video, or shows its first frame, only from an `http` or `https` link. What the video refers to, such as a playlist's parts, must come over the web too (#211).
 - In `leaf pr`, clicking a picture or opening a check opens only `http` and `https` links. For any other link, leaf says why it didn't open (#211).
 

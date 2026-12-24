@@ -103,7 +103,7 @@ local function trust_resume()
     ["leaf-home"] = { { "leaf" } },
     ["leaf-diff"] = { { "leaf", "diff" } },
     ["leaf-git"] = { { "leaf", "git" } },
-    ["leaf-pr"] = { { "leaf", "pr" }, { "leaf", "pr", match.id } },
+    ["leaf-pr"] = { { "leaf", "pr" }, { "leaf", "pr", match.id }, { "leaf", "mr" }, { "leaf", "mr", match.id } },
   }
   -- `leaf docs --here` reports one argument per word of its query. A word
   -- with characters `match.name` refuses, such as `get()`, needs your own rule.

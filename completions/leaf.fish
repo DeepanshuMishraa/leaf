@@ -36,7 +36,7 @@ complete -c leaf -n '__leaf_command config; and test (count (commandline -opc)) 
 complete -c leaf -n '__leaf_command config; and test (count (commandline -opc)) = 2' -a check -d 'Whether settings read'
 complete -c leaf -n '__leaf_command config; and test (count (commandline -opc)) = 2' -a keys -d 'Print every key table'
 complete -c leaf -n '__leaf_command config; and test (count (commandline -opc)) = 2' -a translate -d 'Print an example [translate] table'
-complete -c leaf -n __fish_use_subcommand -a pr -d 'Pull requests and issues that concern you'
+complete -c leaf -n __fish_use_subcommand -a 'pr mr' -d 'Pull requests and issues that concern you'
 complete -c leaf -n __fish_use_subcommand -a plan -d 'Review a plan block by block and send a verdict'
 complete -c leaf -n '__leaf_command plan' -a '(__fish_complete_suffix .md .markdown)'
 complete -c leaf -n '__leaf_command plan review' -l wait -d 'Block until the review is sent and print it'

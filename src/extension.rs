@@ -48,6 +48,16 @@ fn run_direct(store: &Store, id: &str, args: &[String]) -> Option<Result<(), Str
     Some(run_package(store, &state, package, args))
 }
 
+/// Says that `command` is built in now, if an extension of that name is still installed.
+pub fn warn_replaced(command: &str) {
+    if let Ok(state) = crate::extstore::local()
+        && let Some(package) = state.packages.get(command)
+        && let Err(why) = package.check_name()
+    {
+        eprintln!("leaf: {why}");
+    }
+}
+
 fn direct_package<'a>(state: &'a State, id: &str) -> Option<&'a Installed> {
     if !valid_id(id) || builtin::reserved(id) {
         return None;
@@ -152,18 +162,30 @@ fn execute(store: &Store, args: &[String]) -> Result<(), String> {
                 "enable" | "disable" if rest.len() == 1 => {
                     store.edit(|s| {
                         if op == "enable"
+                            && builtin::find(id).is_none()
                             && let Some(package) = s.packages.get(id)
-                            && package.source.is_some()
                         {
-                            package.allowed(Catalog::cached(store)?.as_ref())?;
+                            store.check_allowed(package)?;
                         }
                         s.toggle(id, op == "enable")
                     })?;
                     println!("{id} is {op}d.");
                 }
                 "remove" if rest.len() == 1 => {
+                    let replaced = store.load()?.replaced(id);
                     store.remove(id)?;
-                    println!("Removed {id}. Your settings and documents are unchanged.");
+                    if replaced {
+                        println!(
+                            "Removed the {id} extension. The built-in {id}, your settings and documents are unchanged."
+                        );
+                        if builtin::find(id).is_some() {
+                            println!(
+                                "The built-in {id} now reads `[extensions.{id}]` in config.toml. Delete any settings there that were for the extension."
+                            );
+                        }
+                    } else {
+                        println!("Removed {id}. Your settings and documents are unchanged.");
+                    }
                 }
                 "rollback" if rest.len() == 1 => {
                     store.rollback(id)?;
@@ -414,6 +436,9 @@ fn info(store: &Store, id: &str, offline: bool) -> Result<(), String> {
                 "Shares the {provider} executable. Leaf removes the file after its last feature is removed."
             );
         }
+        if let Some(Err(why)) = state.packages.get(id).map(Installed::check_name) {
+            println!("Blocked: {why}");
+        }
         return Ok(());
     }
     let installed = state.packages.get(id);
@@ -566,6 +591,7 @@ fn install(store: &Store, name: &str, yes: bool, update: bool) -> Result<(), Str
         }
         let current = store.load()?.packages.remove(name);
         if let Some(pkg) = &current {
+            pkg.check_name()?;
             if pkg.source.is_none() {
                 return Err(format!(
                     "{name} is a local install. Run `leaf extension install ./folder` with its updated files."
@@ -643,6 +669,7 @@ fn run_package(
     pkg: &Installed,
     args: &[String],
 ) -> Result<(), String> {
+    pkg.check_name()?;
     let id = pkg.manifest.id.as_str();
     if state.disabled.contains(id) {
         return Err(format!(
