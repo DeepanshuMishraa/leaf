@@ -41,6 +41,7 @@ use crate::config::KeysConfig;
 use crate::diff;
 use crate::diffview::Leave;
 use crate::github::Forge;
+use crate::gitlab::pipeline::{self, Head, PipelineJobs};
 use crate::keymap::Keymap;
 use crate::look::Look;
 use crate::news::News;
@@ -229,6 +230,8 @@ enum Msg {
     Patched(PrRef, String, Result<String, String>),
     /// An Actions job's steps and log.
     Logged(u64, Result<pr::JobLog, String>),
+    /// The jobs of a merge request's pipeline, by the pipeline's id.
+    Jobs(PrRef, u64, Box<Result<PipelineJobs, String>>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1015,6 +1018,23 @@ struct Logs {
     generation: u64,
 }
 
+/// Reads of GitLab pipelines' jobs, by merge request and pipeline.
+#[derive(Default)]
+struct JobReads {
+    inflight: HashSet<(PrRef, u64)>,
+    /// When the last read of each ended.
+    ended: HashMap<(PrRef, u64), Instant>,
+}
+
+/// Whether to read the pipeline's jobs, when the last read ended this long
+/// ago: at once the first time, and later only if they can have changed.
+fn jobs_due(detail: &Detail, ended: Option<Duration>) -> bool {
+    let Head::Found(pipeline) = &detail.pipeline else {
+        return false;
+    };
+    ended.is_none_or(|ago| ago >= POLL && (pipeline.stale() || pr::any_going(&detail.checks)))
+}
+
 struct App {
     tx: Sender<Msg>,
     /// The theme and the UI setting, followed while the view is open.
@@ -1039,6 +1059,7 @@ struct App {
     patches: HashMap<PrRef, (String, String)>,
     patching: HashSet<PrRef>,
     logs: Logs,
+    jobs: JobReads,
     gallery: Gallery,
     now: i64,
     /// The keys it answers to, as `[keys.pr_list]` and `[keys.pr]` set them.
@@ -1083,6 +1104,7 @@ pub fn run(
         patches: HashMap::new(),
         patching: HashSet::new(),
         logs: Logs::default(),
+        jobs: JobReads::default(),
         gallery,
         now: pr::now(),
         keys,
@@ -1446,6 +1468,46 @@ impl App {
         if let Some(job) = job {
             self.read_job(job);
         }
+        self.want_jobs();
+    }
+
+    /// Reads the shown merge request's jobs when it's time to.
+    fn want_jobs(&mut self) {
+        let Some(Load::Ready(detail)) = self.page.as_ref().map(|page| &page.detail) else {
+            return;
+        };
+        let (Head::Found(found), pr::Host::GitLab(host)) = (&detail.pipeline, &detail.pr.host)
+        else {
+            return;
+        };
+        let key = (detail.pr.clone(), found.id);
+        let ended = self.jobs.ended.get(&key).map(Instant::elapsed);
+        if !jobs_due(detail, ended) || !self.jobs.inflight.insert(key.clone()) {
+            return;
+        }
+        let (tx, host, found) = (self.tx.clone(), host.clone(), found.clone());
+        std::thread::spawn(move || {
+            let read = pipeline::jobs(&host, &found).map_err(|e| e.to_string());
+            let _ = tx.send(Msg::Jobs(key.0, key.1, Box::new(read)));
+        });
+    }
+
+    fn jobs_arrived(&mut self, pr: PrRef, id: u64, read: Result<PipelineJobs, String>) {
+        let key = (pr.clone(), id);
+        self.jobs.inflight.remove(&key);
+        self.jobs.ended.insert(key, Instant::now());
+        let Some((detail, _)) = self.details.get_mut(&pr) else {
+            return;
+        };
+        let stale = detail.take_jobs(id, read);
+        let detail = detail.clone();
+        if let Some(page) = self.page.as_mut().filter(|page| page.pr == pr) {
+            // A GitLab check has no log here yet, so there's no job to follow.
+            page.refreshed(detail);
+            if stale.is_some() {
+                page.toast = stale;
+            }
+        }
     }
 
     /// The Code tab: the reviewer at once when the patch is here, else when it lands.
@@ -1498,7 +1560,10 @@ impl App {
                 self.inflight.remove(&pr);
                 let shown = self.page.as_ref().is_some_and(|p| p.pr == pr);
                 match *result {
-                    Ok(detail) => {
+                    Ok(mut detail) => {
+                        if let Some((old, _)) = self.details.get(&pr) {
+                            detail.keep_jobs(old);
+                        }
                         if shown && detail.kind == Kind::Pull {
                             // The diff is fetched while the page is read, so Code opens at once.
                             let head = detail.head_sha.clone();
@@ -1526,6 +1591,7 @@ impl App {
                     }
                 }
             }
+            Msg::Jobs(pr, id, read) => self.jobs_arrived(pr, id, *read),
             Msg::Acted(pr, kind, result) => {
                 if let Some(page) = self.page.as_mut().filter(|p| p.pr == pr) {
                     page.busy = None;
@@ -2323,6 +2389,8 @@ impl App {
             A::ReloadLog => return Ok(None),
             A::Reload => {
                 let (pr, kind) = (page.pr.clone(), page.kind);
+                // The next poll then reads the jobs again, whatever their state.
+                self.jobs.ended.retain(|(of, _), _| *of != pr);
                 self.fetch(pr, kind, true);
             }
             A::OpenCheck => {
@@ -5510,6 +5578,7 @@ mod tests {
             patches: HashMap::new(),
             patching: HashSet::new(),
             logs: Logs::default(),
+            jobs: JobReads::default(),
             gallery: Gallery::plain(),
             now: 0,
             keys: KeysConfig::default(),
@@ -7249,6 +7318,145 @@ mod tests {
         detail.checks.clear();
         detail.can_write = false;
         detail
+    }
+
+    use crate::gitlab::pipeline::{Head, Jobs, Pipeline, PipelineJobs};
+
+    fn job_row(name: &str, stage: &str, status: CheckStatus) -> Check {
+        Check {
+            name: name.into(),
+            workflow: stage.into(),
+            status,
+            url: Some("https://gitlab.example.com/group/app/-/jobs/1".into()),
+            started: String::new(),
+            completed: String::new(),
+            run_id: Some(901),
+            job_id: Some(1),
+            project: Some("group/app".into()),
+            note: String::new(),
+        }
+    }
+
+    /// A merge request whose pipeline's jobs haven't been read.
+    fn piped(id: u64, status: &str) -> Detail {
+        let mut d = gitlab_detail(State::Open);
+        d.pipeline = Head::Found(Pipeline {
+            project: "group/app".into(),
+            id,
+            status: status.into(),
+            updated: "2026-12-02T08:00:00Z".into(),
+            event: "MERGED_RESULT".into(),
+            why: String::new(),
+            jobs: Jobs::Loading,
+            read_at: None,
+        });
+        d
+    }
+
+    fn jobs_read(status: &str, checks: Vec<Check>) -> PipelineJobs {
+        PipelineJobs {
+            status: status.into(),
+            updated: "2026-12-02T08:00:00Z".into(),
+            why: String::new(),
+            checks,
+            partial: false,
+        }
+    }
+
+    fn jobs_of(d: &Detail) -> &Jobs {
+        match &d.pipeline {
+            Head::Found(p) => &p.jobs,
+            other => panic!("no pipeline: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_refreshed_page_keeps_its_jobs_until_the_pipeline_is_another() {
+        let mut old = piped(901, "RUNNING");
+        let unit = job_row("unit", "test", CheckStatus::Running);
+        assert_eq!(
+            old.take_jobs(901, Ok(jobs_read("RUNNING", vec![unit]))),
+            None
+        );
+
+        let mut same = piped(901, "SUCCESS");
+        same.keep_jobs(&old);
+        assert_eq!(same.checks.len(), 1);
+        assert_eq!(jobs_of(&same), &Jobs::Read);
+        let Head::Found(p) = &same.pipeline else {
+            unreachable!()
+        };
+        assert!(p.stale(), "a new status asks for the jobs again");
+
+        let mut pushed = piped(902, "RUNNING");
+        pushed.keep_jobs(&old);
+        assert!(pushed.checks.is_empty());
+        assert_eq!(jobs_of(&pushed), &Jobs::Loading);
+    }
+
+    #[test]
+    fn jobs_of_a_pipeline_that_was_replaced_are_dropped() {
+        let mut d = piped(902, "RUNNING");
+        let late = jobs_read("FAILED", vec![job_row("unit", "test", CheckStatus::Failed)]);
+        assert_eq!(d.take_jobs(901, Ok(late)), None);
+        assert!(d.checks.is_empty());
+        assert_eq!(jobs_of(&d), &Jobs::Loading);
+    }
+
+    #[test]
+    fn a_failed_read_shows_only_when_there_are_no_jobs_to_keep() {
+        let mut d = piped(901, "RUNNING");
+        assert_eq!(d.take_jobs(901, Err("no luck".into())), None);
+        assert_eq!(jobs_of(&d), &Jobs::Failed("no luck".into()));
+        let unit = job_row("unit", "test", CheckStatus::Running);
+        d.take_jobs(901, Ok(jobs_read("RUNNING", vec![unit])));
+        assert_eq!(
+            d.take_jobs(901, Err("no luck".into())),
+            Some("no luck".into())
+        );
+        assert_eq!(d.checks.len(), 1);
+    }
+
+    #[test]
+    fn jobs_are_read_at_once_then_only_while_something_can_change() {
+        let (now, later) = (Some(Duration::ZERO), Some(POLL));
+        let mut d = piped(901, "SUCCESS");
+        assert!(jobs_due(&d, None));
+        assert!(!jobs_due(&d, now), "a failed read waits before the next");
+        assert!(jobs_due(&d, later));
+        d.take_jobs(
+            901,
+            Ok(jobs_read(
+                "SUCCESS",
+                vec![job_row("a", "t", CheckStatus::Passed)],
+            )),
+        );
+        assert!(!jobs_due(&d, later), "finished and unchanged");
+        // `R` forgets the last read.
+        assert!(jobs_due(&d, None));
+        for status in [CheckStatus::Running, CheckStatus::Queued] {
+            d.checks[0].status = status;
+            assert!(!jobs_due(&d, now) && jobs_due(&d, later));
+        }
+        d.checks[0].status = CheckStatus::NeedsStart;
+        assert!(!jobs_due(&d, later));
+        assert!(!jobs_due(&gitlab_detail(State::Open), None));
+    }
+
+    #[test]
+    fn arriving_jobs_fill_the_page() {
+        let mut app = app_with_page(piped(901, "RUNNING"));
+        let pr = gitlab_ref(7);
+        app.jobs.inflight.insert((pr.clone(), 901));
+        let unit = job_row("unit", "test", CheckStatus::Running);
+        app.jobs_arrived(pr.clone(), 901, Ok(jobs_read("RUNNING", vec![unit])));
+        let Load::Ready(shown) = &app.page.as_ref().unwrap().detail else {
+            panic!("the page went")
+        };
+        assert_eq!(shown.checks.len(), 1);
+        assert_eq!(app.details[&pr].0.checks.len(), 1);
+        assert!(app.jobs.inflight.is_empty());
+        assert!(app.jobs.ended.contains_key(&(pr, 901)));
     }
 
     fn gitlab_list(truncated: bool) -> List {

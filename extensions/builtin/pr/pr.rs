@@ -8,6 +8,7 @@ use serde_json::Value;
 use crate::forgejo::{self, Instance};
 use crate::github::{self, Forge, Page, Resource};
 use crate::gitlab;
+use crate::gitlab::pipeline::{Head, Jobs, PipelineJobs};
 
 static GH: LazyLock<bool> = LazyLock::new(|| {
     Command::new("gh")
@@ -1000,6 +1001,55 @@ pub struct Detail {
     pub(crate) uploads: Option<crate::gitlab::Uploads>,
     pub timeline: Vec<Event>,
     pub(crate) inline_comments: InlineComments,
+}
+
+impl Detail {
+    /// Keeps the jobs read before, if this is still the pipeline they're of.
+    pub(crate) fn keep_jobs(&mut self, old: &Detail) {
+        if let (Head::Found(new), Head::Found(old_pipeline)) = (&mut self.pipeline, &old.pipeline)
+            && (new.id, &new.project) == (old_pipeline.id, &old_pipeline.project)
+        {
+            new.jobs = old_pipeline.jobs.clone();
+            new.why = old_pipeline.why.clone();
+            new.read_at = old_pipeline.read_at.clone();
+            self.checks = old.checks.clone();
+        }
+    }
+
+    /// Takes in the jobs read for pipeline `id`, unless another has replaced
+    /// it. Returns what to tell the person when the jobs shown are older.
+    pub(crate) fn take_jobs(
+        &mut self,
+        id: u64,
+        read: Result<PipelineJobs, String>,
+    ) -> Option<String> {
+        let Head::Found(pipeline) = &mut self.pipeline else {
+            return None;
+        };
+        if pipeline.id != id {
+            return None;
+        }
+        match read {
+            Ok(read) => {
+                pipeline.read_at = Some((read.status.clone(), read.updated.clone()));
+                pipeline.status = read.status;
+                pipeline.updated = read.updated;
+                pipeline.why = read.why;
+                pipeline.jobs = if read.partial {
+                    Jobs::Partial
+                } else {
+                    Jobs::Read
+                };
+                self.checks = read.checks;
+                None
+            }
+            Err(why) if matches!(pipeline.jobs, Jobs::Loading | Jobs::Failed(_)) => {
+                pipeline.jobs = Jobs::Failed(why);
+                None
+            }
+            Err(why) => Some(why),
+        }
+    }
 }
 
 /// Something done to a pull request or an issue.
