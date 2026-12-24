@@ -4057,7 +4057,14 @@ fn help_rows(kind: Kind, forge: Forge, keys: &Keymap<PrAction>) -> Vec<(String, 
             (scroll, "scroll a line, half a screen"),
             (screens, "a screen, top and bottom"),
             ("drag".to_owned(), "select text; it's copied"),
-            (first(A::Expand), "expand long comments and quotes"),
+            (
+                first(A::Expand),
+                if forge == Forge::GitLab && kind == Kind::Pull {
+                    "long comments, or every stage"
+                } else {
+                    "expand long comments and quotes"
+                },
+            ),
             (on_comments, "pick the next or previous comment"),
             (
                 first(A::Open),
@@ -4149,6 +4156,7 @@ fn help_rows(kind: Kind, forge: Forge, keys: &Keymap<PrAction>) -> Vec<(String, 
             first(A::OpenCheck)
         );
         rows.insert(1, (job, "Checks: pick a job, open it"));
+        rows.insert(2, (first(A::OpenLog), "Checks: open the rest of a stage"));
     }
     // An action left with no key has nothing to show.
     rows.into_iter()
@@ -7819,14 +7827,23 @@ mod tests {
     #[test]
     fn gitlab_help_says_how_to_pick_and_open_a_job() {
         let keys = KeysConfig::default().pr;
-        let row = ("↑↓, o".to_owned(), "Checks: pick a job, open it");
-        assert!(help_rows(Kind::Pull, Forge::GitLab, &keys).contains(&row));
-        // Forgejo's checks aren't loaded, so there's nothing to pick.
-        assert!(!help_rows(Kind::Pull, Forge::Forgejo, &keys).contains(&row));
+        let rows = [
+            ("↑↓, o", "Checks: pick a job, open it"),
+            ("enter", "Checks: open the rest of a stage"),
+            ("e", "long comments, or every stage"),
+        ]
+        .map(|(key, what)| (key.to_owned(), what));
+        for row in &rows {
+            assert!(help_rows(Kind::Pull, Forge::GitLab, &keys).contains(row));
+            // Forgejo's checks aren't loaded, so there's nothing to pick.
+            assert!(!help_rows(Kind::Pull, Forge::Forgejo, &keys).contains(row));
+        }
         let mut app = app_with_page(gitlab_detail(State::Open));
         app.page.as_mut().unwrap().mode = Mode::Help;
         let drawn = screen(100, 40, |f| app.draw(f));
-        assert!(drawn.contains(row.1), "{drawn}");
+        for (_, what) in rows {
+            assert!(drawn.contains(what), "{drawn}");
+        }
     }
 
     #[test]
