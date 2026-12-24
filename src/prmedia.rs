@@ -986,12 +986,18 @@ fn sends_token(url: &str) -> bool {
     url.starts_with("https://github.com/")
 }
 
+/// The token for this link. `read` can start `gh`, so it runs only for a link
+/// the token may go to.
+fn token_for<'a>(url: &str, read: impl FnOnce() -> Option<&'a str>) -> Option<&'a str> {
+    sends_token(url).then(read).flatten()
+}
+
 /// Uploads to a private repository answer 404 without sign-in. With the
 /// GitHub token, github.com redirects to a signed link that works for a few
 /// minutes, so that's what is fetched. The token goes only to github.com;
 /// any other link, or one that doesn't redirect, is used as it is.
 fn signed(url: &str) -> String {
-    let Some(token) = sends_token(url).then_some(TOKEN.as_deref()).flatten() else {
+    let Some(token) = token_for(url, || TOKEN.as_deref()) else {
         return url.to_owned();
     };
     let response = ureq::get(url)
@@ -1744,8 +1750,14 @@ mod tests {
     #[test]
     fn no_token_is_read_for_a_link_that_is_not_github() {
         assert!(repo_file_requests("https://gitlab.com/o/r/-/raw/main/a.png").is_empty());
-        assert!(!sends_token("https://gitlab.com/o/r/uploads/a/b.png"));
-        assert!(!sends_token("http://github.com/user-attachments/assets/a"));
-        assert!(sends_token("https://github.com/user-attachments/assets/a"));
+        for url in [
+            "https://gitlab.com/o/r/uploads/a/b.png",
+            "http://github.com/user-attachments/assets/a",
+        ] {
+            let token = token_for(url, || panic!("read the token for {url}"));
+            assert_eq!(token, None);
+        }
+        let upload = "https://github.com/user-attachments/assets/a";
+        assert_eq!(token_for(upload, || Some("fixture")), Some("fixture"));
     }
 }
