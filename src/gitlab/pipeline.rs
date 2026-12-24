@@ -69,7 +69,12 @@ impl Pipeline {
             "DETACHED" => "merge request",
             _ => "branch",
         };
-        let state = match self.status.as_str() {
+        format!("Pipeline {} · {kind} · {}", self.id, self.state())
+    }
+
+    /// Its status as leaf words it.
+    pub(crate) fn state(&self) -> String {
+        match self.status.as_str() {
             "SUCCESS" => "passed".to_owned(),
             "MANUAL" => "waiting to be started".to_owned(),
             "CREATED"
@@ -79,8 +84,26 @@ impl Pipeline {
             | "PENDING"
             | "SCHEDULED" => "waiting".to_owned(),
             other => other.to_lowercase().replace('_', " "),
-        };
-        format!("Pipeline {} · {kind} · {state}", self.id)
+        }
+    }
+
+    /// Its status as a check's. It can be newer than the jobs shown, as when
+    /// someone runs one again.
+    pub(crate) fn outcome(&self) -> CheckStatus {
+        match self.status.as_str() {
+            "SUCCESS" => CheckStatus::Passed,
+            "FAILED" => CheckStatus::Failed,
+            "RUNNING" | "CANCELING" => CheckStatus::Running,
+            "MANUAL" => CheckStatus::NeedsStart,
+            "CANCELED" => CheckStatus::Canceled,
+            "SKIPPED" => CheckStatus::Skipped,
+            _ => CheckStatus::Queued,
+        }
+    }
+
+    /// Whether GitLab says that nothing in it holds a merge back.
+    pub(crate) fn fine(&self) -> bool {
+        matches!(self.outcome(), CheckStatus::Passed | CheckStatus::Skipped)
     }
 }
 
@@ -117,6 +140,8 @@ pub(crate) struct PipelineJobs {
     pub(crate) why: String,
     pub(crate) checks: Vec<Check>,
     pub(crate) partial: bool,
+    /// Why a request failed, when that is what left the list partial.
+    pub(crate) lost: Option<String>,
 }
 
 /// A pipeline still to read.
@@ -143,6 +168,7 @@ fn jobs_with(client: &Client, root: &Pipeline) -> Result<PipelineJobs, GitLabFai
         why: String::new(),
         checks: Vec::new(),
         partial: false,
+        lost: None,
     };
     let mut wanted = VecDeque::from([Wanted {
         project: root.project.clone(),
@@ -159,10 +185,11 @@ fn jobs_with(client: &Client, root: &Pipeline) -> Result<PipelineJobs, GitLabFai
         let mut stages: Vec<String> = Vec::new();
         let mut found: Vec<Value> = Vec::new();
         let mut after: Option<String> = None;
-        loop {
+        let from = read.checks.len();
+        // Whether every page of it was read.
+        let whole = loop {
             if requests == MAX_REQUESTS {
-                read.partial = true;
-                break;
+                break false;
             }
             requests += 1;
             let mut variables = vec![("project", next.project.as_str()), ("id", id.as_str())];
@@ -173,9 +200,9 @@ fn jobs_with(client: &Client, root: &Pipeline) -> Result<PipelineJobs, GitLabFai
             let answer = match client.ask(JOBS, &variables) {
                 Ok(answer) => answer,
                 Err(failed) if first => return Err(failed),
-                Err(_) => {
-                    read.partial = true;
-                    break;
+                Err(failed) => {
+                    read.lost = Some(failed.to_string());
+                    break false;
                 }
             };
             let page = &answer.data["project"]["pipeline"];
@@ -183,8 +210,7 @@ fn jobs_with(client: &Client, root: &Pipeline) -> Result<PipelineJobs, GitLabFai
                 if first {
                     return Err(client.missing(format!("Pipeline {}", next.id), &answer));
                 }
-                read.partial = true;
-                break;
+                break false;
             }
             if first {
                 read.status = pr::text(page, "status");
@@ -202,13 +228,9 @@ fn jobs_with(client: &Client, root: &Pipeline) -> Result<PipelineJobs, GitLabFai
             let following = following(&page["jobs"]);
             after = following.cursor;
             if after.is_none() {
-                read.partial |= following.more;
-                break;
+                break !following.more;
             }
-        }
-        if !found.is_empty() {
-            replaced.extend(next.trigger);
-        }
+        };
         // GitLab lists the newest job first. The view lists stages in turn.
         found.sort_by_key(|node| {
             let stage = node["stage"]["name"].as_str();
@@ -232,6 +254,12 @@ fn jobs_with(client: &Client, root: &Pipeline) -> Result<PipelineJobs, GitLabFai
                 });
             }
             read.checks.push(check(&client.host, &next, node));
+        }
+        read.partial |= !whole;
+        // A failure in a job that wasn't read shows only on the trigger.
+        let listed = &read.checks[from..];
+        if !listed.is_empty() && (whole || listed.iter().any(|c| c.status == CheckStatus::Failed)) {
+            replaced.extend(next.trigger);
         }
     }
     let mut at = 0;
@@ -580,6 +608,28 @@ mod tests {
     }
 
     #[test]
+    fn a_child_read_in_part_does_not_hide_that_it_failed() {
+        let first = |status: &str| {
+            let (read, _) = read(vec![
+                answer(
+                    &["test"],
+                    vec![trigger(1, "e2e", "FAILED", 902, true, "group/app")],
+                    None,
+                ),
+                answer(&["run"], vec![job(2, "ok", "run", status)], Some("MORE")),
+                ("500 Internal Server Error", String::new()),
+            ]);
+            rows(&read.checks)
+                .into_iter()
+                .map(|(label, _)| label)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(first("SUCCESS"), ["test / e2e", "e2e › run / ok"]);
+        // The failure shows in the child's own job.
+        assert_eq!(first("FAILED"), ["e2e › run / ok"]);
+    }
+
+    #[test]
     fn a_later_page_that_fails_leaves_the_list_partial() {
         let (read, _) = read(vec![
             answer(
@@ -591,6 +641,7 @@ mod tests {
         ]);
         assert_eq!(read.checks.len(), 1);
         assert!(read.partial);
+        assert!(read.lost.is_some_and(|why| why.contains("500")));
     }
 
     #[test]
@@ -606,7 +657,7 @@ mod tests {
             .collect();
         let (read, requests) = read(pages);
         assert_eq!((requests.len(), read.checks.len()), (20, 20));
-        assert!(read.partial);
+        assert!(read.partial && read.lost.is_none());
     }
 
     #[test]

@@ -1030,8 +1030,22 @@ impl Detail {
             return None;
         }
         match read {
+            // What's shown is more than what came.
+            Ok(PipelineJobs {
+                lost: Some(why),
+                checks,
+                ..
+            }) if pipeline.jobs == Jobs::Read
+                || (pipeline.jobs == Jobs::Partial && checks.len() < self.checks.len()) =>
+            {
+                Some(why)
+            }
             Ok(read) => {
-                pipeline.read_at = Some((read.status.clone(), read.updated.clone()));
+                // Without this the pipeline stays stale, so the jobs are read again.
+                pipeline.read_at = read
+                    .lost
+                    .is_none()
+                    .then(|| (read.status.clone(), read.updated.clone()));
                 pipeline.status = read.status;
                 pipeline.updated = read.updated;
                 pipeline.why = read.why;
@@ -1066,6 +1080,9 @@ impl Detail {
             }
             Some((CheckStatus::Passed, _)) if pipeline.jobs == Jobs::Partial => {
                 Some((CheckStatus::Queued, "Not every job was read".to_owned()))
+            }
+            Some((CheckStatus::Passed, _)) if !pipeline.fine() => {
+                Some((pipeline.outcome(), format!("Pipeline {}", pipeline.state())))
             }
             _ => sum,
         }

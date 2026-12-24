@@ -118,7 +118,14 @@ impl Report {
             1 => return need(Phase::Blocked, "1 job waits to be started".to_owned()),
             n => return need(Phase::Blocked, format!("{n} jobs wait to be started")),
         }
-        let known = pipeline.jobs == Jobs::Read && count(CheckStatus::Canceled) == 0;
+        let read = pipeline.jobs == Jobs::Read;
+        if read && pipeline.outcome().going() {
+            return need(
+                Phase::Working,
+                format!("The pipeline is {}", pipeline.state()),
+            );
+        }
+        let known = read && pipeline.fine() && count(CheckStatus::Canceled) == 0;
         if known && mergeability == Mergeability::Ready {
             return report(Checks::Read(&jobs));
         }
@@ -445,6 +452,17 @@ mod tests {
             said
         );
         assert_eq!(report(Jobs::Loading, "FAILED", &[], ready), said);
+        // The pipeline started again, and its jobs haven't been read since.
+        for (status, msg) in [
+            ("RUNNING", "The pipeline is running"),
+            ("CREATED", "The pipeline is waiting"),
+        ] {
+            assert_eq!(
+                report(Jobs::Read, status, &[Passed], ready),
+                (Phase::Working, None, msg.into())
+            );
+        }
+        assert_eq!(report(Jobs::Read, "CANCELED", &[Passed], ready), said);
         assert_eq!(
             report(Jobs::Failed("no".into()), "SUCCESS", &[], ready),
             said

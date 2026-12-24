@@ -121,14 +121,15 @@ impl Footers<'_> {
         ]
     }
 
-    fn pipeline(&self) -> Vec<Offer> {
-        vec![
-            (self.tabs(), "tabs"),
-            (self.pick(), "pick"),
-            (self.of(PrAction::OpenCheck), "open"),
-            (self.of(PrAction::Help), "keys"),
-            (self.of(PrAction::Quit), "back"),
-        ]
+    /// `page` is whether the picked job has a page to open.
+    fn pipeline(&self, page: bool) -> Vec<Offer> {
+        let mut offers = vec![(self.tabs(), "tabs"), (self.pick(), "pick")];
+        if page {
+            offers.push((self.of(PrAction::OpenCheck), "open"));
+        }
+        offers.push((self.of(PrAction::Help), "keys"));
+        offers.push((self.of(PrAction::Quit), "back"));
+        offers
     }
 
     fn issue(&self) -> Vec<Offer> {
@@ -1410,7 +1411,10 @@ impl App {
                     "Leaf doesn't load GitLab job logs yet. o opens {} in your browser",
                     check.label()
                 ),
-                None => format!("{} has no log on GitLab. o opens it", check.label()),
+                None if check.url.is_some() => {
+                    format!("{} has no log on GitLab. o opens it", check.label())
+                }
+                None => format!("{} has no log on GitLab", check.label()),
             });
             return;
         }
@@ -2413,6 +2417,17 @@ impl App {
                 // The next poll then reads the jobs again, whatever their state.
                 self.jobs.ended.retain(|(of, _), _| *of != pr);
                 self.fetch(pr, kind, true);
+            }
+            // `o` also opens the merge request, which isn't what was asked for.
+            A::OpenCheck
+                if checks
+                    && page
+                        .picked_check()
+                        .is_some_and(|c| c.project.is_some() && c.url.is_none()) =>
+            {
+                page.toast = page
+                    .picked_check()
+                    .map(|c| format!("{} has no page to open", c.label()));
             }
             A::OpenCheck => {
                 let Some(url) = page
@@ -3874,9 +3889,9 @@ fn footer(f: &mut Frame, page: &Page, area: Rect, x: u16, width: u16, keys: &Key
                 dim,
             )),
             _ if page.tab == Tab::Checks
-                && page.picked_check().is_some_and(|c| c.project.is_some()) =>
+                && let Some(check) = page.picked_check().filter(|c| c.project.is_some()) =>
             {
-                keys_line(&offers.pipeline(), width as usize)
+                keys_line(&offers.pipeline(check.url.is_some()), width as usize)
             }
             _ if page.pr.read_only() => keys_line(&offers.read_only(), width as usize),
             _ if page.tab == Tab::Comments => keys_line(&offers.comments(), width as usize),
@@ -7438,6 +7453,7 @@ mod tests {
             why: String::new(),
             checks,
             partial: false,
+            lost: None,
         }
     }
 
@@ -7800,6 +7816,94 @@ mod tests {
             github.matches("✗").count(),
             12,
             "GitHub's list has no limit"
+        );
+    }
+
+    #[test]
+    fn a_pipeline_that_starts_again_no_longer_says_it_passed() {
+        let old = with_jobs("SUCCESS", vec![job_row("a", "t", CheckStatus::Passed)]);
+        assert_eq!(
+            old.checks_line(),
+            Some((CheckStatus::Passed, "All checks passed".into()))
+        );
+        for (status, state, words) in [
+            ("RUNNING", CheckStatus::Running, "Pipeline running"),
+            ("CREATED", CheckStatus::Queued, "Pipeline waiting"),
+            ("CANCELED", CheckStatus::Canceled, "Pipeline canceled"),
+            (
+                "MANUAL",
+                CheckStatus::NeedsStart,
+                "Pipeline waiting to be started",
+            ),
+        ] {
+            let mut again = piped(901, status);
+            again.keep_jobs(&old);
+            assert_eq!(again.checks_line(), Some((state, words.into())));
+            again.take_jobs(901, Err("no luck".into()));
+            assert_eq!(again.checks_line(), Some((state, words.into())));
+        }
+    }
+
+    #[test]
+    fn a_refresh_that_loses_a_page_keeps_the_fuller_list_and_the_pick() {
+        let job = |name: &str| job_row(name, "t", CheckStatus::Failed);
+        let d = with_jobs("RUNNING", vec![job("a"), job("b"), job("c")]);
+        let mut app = app_with_page(d);
+        app.page.as_mut().unwrap().check = 2;
+        let mut cut = jobs_read("RUNNING", vec![job("a")]);
+        cut.partial = true;
+        cut.lost = Some("GitLab is down.".into());
+        app.jobs_arrived(gitlab_ref(7), 901, Ok(cut));
+        let page = app.page.as_ref().unwrap();
+        assert_eq!(page.toast.as_deref(), Some("GitLab is down."));
+        assert_eq!(page.picked_check().map(|c| c.name.as_str()), Some("c"));
+        // A list cut because there are too many jobs is as full as it gets.
+        let mut limited = jobs_read("RUNNING", vec![job("a")]);
+        limited.partial = true;
+        app.jobs_arrived(gitlab_ref(7), 901, Ok(limited));
+        assert_eq!(app.details[&gitlab_ref(7)].0.checks.len(), 1);
+    }
+
+    #[test]
+    fn a_first_read_that_loses_a_page_is_shown_and_tried_again() {
+        let mut d = piped(901, "SUCCESS");
+        let mut cut = jobs_read("SUCCESS", vec![job_row("a", "t", CheckStatus::Passed)]);
+        cut.partial = true;
+        cut.lost = Some("GitLab is down.".into());
+        assert_eq!(d.take_jobs(901, Ok(cut)), None);
+        assert_eq!((d.checks.len(), jobs_of(&d)), (1, &Jobs::Partial));
+        assert!(jobs_due(&d, Some(POLL)));
+    }
+
+    #[test]
+    fn o_on_a_job_without_a_page_does_not_open_the_merge_request() {
+        let mut row = job_row("deploy", "release", CheckStatus::Queued);
+        row.url = None;
+        row.job_id = None;
+        let mut app = app_with_page(with_jobs("RUNNING", vec![row]));
+        app.page.as_mut().unwrap().show(Tab::Checks);
+        assert!(!screen(100, 40, |f| app.draw(f)).contains("o open"));
+        app.open_log();
+        let toast = |app: &App| app.page.as_ref().unwrap().toast.clone();
+        assert_eq!(
+            toast(&app).as_deref(),
+            Some("release / deploy has no log on GitLab")
+        );
+        let options = ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Fixed(Rect::new(0, 0, 90, 30)),
+        };
+        let backend = ratatui::backend::CrosstermBackend::new(io::stdout());
+        let mut terminal = ratatui::Terminal::with_options(backend, options).unwrap();
+        // `open_check` alone, so a failing test can't start a browser.
+        app.keys = toml::from_str::<crate::config::Config>("[keys.pr]\nopen = \"ctrl+x\"")
+            .unwrap()
+            .keys;
+        let key = KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE);
+        assert_eq!(app.keys.pr.actions(&key), [PrAction::OpenCheck]);
+        app.page_key(key, &mut terminal).unwrap();
+        assert_eq!(
+            toast(&app).as_deref(),
+            Some("release / deploy has no page to open")
         );
     }
 
