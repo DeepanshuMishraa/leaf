@@ -91,8 +91,9 @@ fn ffmpeg(args: &[String]) -> Result<Child, PlayFailed> {
 }
 
 /// What ffmpeg may use to read a web video: HTTP and HTTPS, and what they run
-/// on. ffmpeg holds every redirect and playlist entry to this list too.
-const WEB_PROTOCOLS: &str = "http,https,httpproxy,tcp,tls";
+/// on. `crypto` decrypts an encrypted playlist's parts. ffmpeg holds every
+/// redirect and playlist entry to this list too.
+const WEB_PROTOCOLS: &str = "http,https,httpproxy,tcp,tls,crypto";
 
 /// ffmpeg's arguments to read the video at `url`, or `None` when it isn't a
 /// web link. The list alone would let a page name a bare `tcp:` address.
@@ -331,9 +332,6 @@ mod tests {
 
     #[test]
     fn only_a_web_link_is_played() {
-        if !has_ffmpeg() {
-            return;
-        }
         for link in [
             "/nonexistent/leaf-test.mp4",
             "file:///nonexistent/a.mp4",

@@ -1828,6 +1828,57 @@ mod tests {
         assert!(taking.join().unwrap().is_none());
     }
 
+    /// Serves the files in `folder` by name, and gives the link to it.
+    fn serve_folder(folder: std::path::PathBuf) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut request = [0; 4096];
+                let read = io::Read::read(&mut stream, &mut request).unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..read]);
+                let name = request.split(' ').nth(1).unwrap_or_default();
+                let body = std::fs::read(folder.join(name.trim_start_matches('/')));
+                let body = body.unwrap_or_default();
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                );
+                let _ = io::Write::write_all(&mut stream, head.as_bytes());
+                let _ = io::Write::write_all(&mut stream, &body);
+            }
+        });
+        base
+    }
+
+    #[test]
+    fn an_encrypted_web_playlist_still_gives_a_poster() {
+        if !video::has_ffmpeg() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("v.key"), b"0123456789abcdef").unwrap();
+        std::fs::write(dir.path().join("key-info"), "v.key\nv.key\n").unwrap();
+        let made = Command::new("ffmpeg")
+            .current_dir(dir.path())
+            .args(["-v", "error", "-f", "lavfi", "-i", "color=red:s=64x48:d=1"])
+            .args(["-c:v", "mpeg2video", "-f", "hls"])
+            .args(["-hls_key_info_file", "key-info", "v.m3u8"])
+            .output()
+            .unwrap();
+        assert!(
+            made.status.success(),
+            "{}",
+            String::from_utf8_lossy(&made.stderr)
+        );
+        let playlist = std::fs::read_to_string(dir.path().join("v.m3u8")).unwrap();
+        assert!(playlist.contains("METHOD=AES-128"), "{playlist}");
+
+        let base = serve_folder(dir.path().to_owned());
+        let frame = poster(&format!("{base}/v.m3u8")).expect("a frame");
+        assert_eq!(frame.dimensions(), (64, 48));
+    }
+
     /// Runs itself again with a stand-in for the system's opener first on
     /// PATH, which writes down each link it's given and opens nothing.
     #[cfg(unix)]
