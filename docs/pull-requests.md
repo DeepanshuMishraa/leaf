@@ -30,6 +30,8 @@ Browse the summary, timeline, comments and diff. GitLab is read-only in Leaf, an
 
 Signed out, you see the project's list and public projects. Your own lists ask you to sign in, and so do private projects. Leaf uses `glab` when it's installed and signed in. Otherwise set `GITLAB_TOKEN` (or `GL_TOKEN`) to a token with `read_api`. For a self-hosted GitLab, set `GITLAB_HOST` to its name too: Leaf sends the token only to `gitlab.com` and the hosts in `GITLAB_HOST`. Separate several hosts with commas, and include the web port if it isn't 443, such as `gitlab.example.com:8443`.
 
+Pictures uploaded to a private project load with the same sign-in. Videos don't: press `o` to watch them in your browser. On a self-hosted GitLab, pictures use the certificates your system trusts.
+
 Leaf knows a host by itself when `gitlab` is one of its parts between dots, such as `gitlab.example.com`. For any other name, such as `gitlab-prod.example.com`, set `GITLAB_HOST` to that name. Leaf runs `glab` only for those hosts. A host with a port needs the token, because `glab` doesn't accept one. Leaf needs GitLab 17.4 or later.
 
 ## Forgejo
