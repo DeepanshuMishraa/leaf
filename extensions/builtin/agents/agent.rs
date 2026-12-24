@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use base64::Engine;
 
 use crate::config::{self, AgentConfig};
+use crate::filelock::FileLock;
 
 #[path = "../../../src/rexenv.rs"]
 mod rexenv;
@@ -565,16 +566,15 @@ fn context_path() -> PathBuf {
     crate::progress::default_path().with_file_name("ask.json")
 }
 
-fn context_lock(path: &Path) -> Option<std::fs::File> {
-    let lock = std::fs::File::options()
+fn context_lock(path: &Path) -> Option<FileLock> {
+    let file = std::fs::File::options()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
         .open(path.with_extension("lock"))
         .ok()?;
-    lock.try_lock().ok()?;
-    Some(lock)
+    FileLock::try_new(file).ok()
 }
 
 pub fn remember(selection: &str, context: Option<&str>) {
@@ -596,11 +596,7 @@ fn publish_copy(path: &Path, id: Option<&str>) -> std::io::Result<()> {
     Ok(())
 }
 
-fn save_context(
-    path: &Path,
-    selection: &str,
-    context: Option<&str>,
-) -> Option<(std::fs::File, String)> {
+fn save_context(path: &Path, selection: &str, context: Option<&str>) -> Option<(FileLock, String)> {
     let selection = selection.trim();
     if selection.is_empty() {
         return None;

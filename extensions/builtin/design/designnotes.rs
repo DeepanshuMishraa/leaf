@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::filelock::FileLock;
+
 /// Longest a layer's HTML may be in a message, in characters.
 const HTML_LIMIT: usize = 1500;
 /// Longest a note may be, in characters.
@@ -54,7 +56,7 @@ pub struct Comment {
 
 /// Held while a canvas writes a design's comments; the lock goes with it.
 pub struct Claim {
-    _file: std::fs::File,
+    _lock: FileLock,
 }
 
 impl Comment {
@@ -128,17 +130,10 @@ impl Notes {
             .write(true)
             .open(&path)
             .map_err(|e| format!("couldn't open {} ({e})", path.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::fd::AsRawFd;
-            // SAFETY: `file` is open for the call, and flock takes no pointers.
-            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-                return Err(
-                    "this design is already open in another canvas, and both would save comments over each other".into(),
-                );
-            }
-        }
-        Ok(Claim { _file: file })
+        let lock = FileLock::try_new(file).map_err(|_| {
+            "this design is already open in another canvas, and both would save comments over each other"
+        })?;
+        Ok(Claim { _lock: lock })
     }
 
     /// The saved comments, oldest first. None saved yet is an empty list.

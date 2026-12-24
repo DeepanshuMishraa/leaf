@@ -1,11 +1,12 @@
 //! Build a concrete, inspectable Git operation. Rebuild it under the
 //! repository write lock so a moved ref or renumbered stash cancels it.
 
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::process::{Command, Stdio};
 
 use sha2::{Digest, Sha256};
 
+use crate::filelock::FileLock;
 use crate::git::{
     Basis, Checkout, Failed, Fingerprint, Result, Side, Status, fail, label, path_label, short,
 };
@@ -14,20 +15,10 @@ use crate::gitlist::Item;
 use crate::gitpatch::Live;
 use crate::gitreview::Version;
 
-pub struct WriteLock(File);
-
-impl Drop for WriteLock {
-    fn drop(&mut self) {
-        // A concurrently spawned child can briefly share the open file
-        // description. Release the lock before closing our descriptor.
-        let _ = self.0.unlock();
-    }
-}
-
 impl Checkout {
     /// Cooperate with other Leaf sessions, including in linked worktrees.
-    /// Git still owns its own locks. Closing this handle releases ours.
-    pub fn write_lock(&self) -> Result<WriteLock> {
+    /// Git still owns its own locks.
+    pub fn write_lock(&self) -> Result<FileLock> {
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -39,8 +30,7 @@ impl Checkout {
                     "Couldn't open Leaf's repository lock ({e}). Check Git directory permissions."
                 ))
             })?;
-        file.try_lock().map_err(|e|Failed::Message(format!("Couldn't lock this repository ({e}). Wait for the other Leaf operation to finish, then refresh.")))?;
-        Ok(WriteLock(file))
+        FileLock::try_new(file).map_err(|e|Failed::Message(format!("Couldn't lock this repository ({e}). Wait for the other Leaf operation to finish, then refresh.")))
     }
 }
 
