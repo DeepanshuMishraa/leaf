@@ -110,7 +110,7 @@ impl Forge {
 
 /// The forge a host serves: the one its name says, or the GitLab that
 /// `GITLAB_HOST` names. A self-hosted instance on a name of its own is known
-/// this way, and so is the only host its token is offered to.
+/// this way. [`takes_gitlab_token`] says which of them get a token.
 pub fn forge_of(host: &str) -> Option<Forge> {
     forge_of_hosts(host, &configured_gitlab_hosts())
 }
@@ -239,6 +239,14 @@ fn is_gitlab_host(host: &str, configured: &[String]) -> bool {
         Some(Forge::GitHub | Forge::Forgejo) => false,
         None => bare_host(host).is_some_and(|host| configured.contains(&host)),
     }
+}
+
+/// Whether a GitLab token from the environment may go to this host:
+/// gitlab.com, or one `GITLAB_HOST` names. A `gitlab` in a host's name says
+/// what it serves, but not that it is yours.
+fn takes_gitlab_token(host: &str, configured: &[String]) -> bool {
+    is_gitlab_host(host, configured)
+        && bare_host(host).is_some_and(|host| host == "gitlab.com" || configured.contains(&host))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -685,8 +693,8 @@ fn github_diff(resource: &Resource) -> Result<String, GithubFailed> {
 
 /// The `glab` command that prints a merge request's patch, when it can help:
 /// the CLI is installed, the page is a merge request (`glab mr diff` is the
-/// only command of its that prints a raw patch), and the host is one leaf
-/// would give a GitLab token to, so a link pasted from anywhere else starts no
+/// only command of its that prints a raw patch), and the host is a GitLab by
+/// its name or by `GITLAB_HOST`, so a link pasted from anywhere else starts no
 /// conversation at all. `None` means "ask the page instead".
 fn glab_command(
     resource: &Resource,
@@ -721,7 +729,7 @@ fn gitlab_diff(resource: &Resource) -> Result<String, GithubFailed> {
     let mut said: Vec<(&str, String)> = Vec::new();
     if let Some(args) = glab_command(resource, *GLAB, &configured_gitlab_hosts()) {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        match glab_in(&args) {
+        match glab_in(&resource.host, &args) {
             Ok(patch) if patch.trim().is_empty() || patch.starts_with("diff --git") => {
                 return Ok(patch);
             }
@@ -736,7 +744,15 @@ fn gitlab_diff(resource: &Resource) -> Result<String, GithubFailed> {
         }
     }
 
-    // A token is only ever offered to a host that names itself GitLab or that
+    if let Some(withheld) = token_withheld(
+        &resource.host,
+        environment_token().is_some(),
+        &configured_gitlab_hosts(),
+    ) {
+        said.push(("leaf", withheld));
+    }
+
+    // A token is only ever offered to gitlab.com or a host that
     // `GITLAB_HOST` names, and it is spent on the API: the web routes that
     // serve a patch refuse a personal access token, answering with the sign-in
     // page, so a private project is read here instead.
@@ -1374,8 +1390,34 @@ fn gh_in(dir: Option<&std::path::Path>, args: &[&str]) -> Result<String, GithubF
     tool_in("gh", dir, args)
 }
 
-fn glab_in(args: &[&str]) -> Result<String, GithubFailed> {
-    past_renewal(|| tool_in("glab", None, args), |failed| failed.to_string())
+fn glab_in(host: &str, args: &[&str]) -> Result<String, GithubFailed> {
+    past_renewal(
+        || run_tool("glab", glab_for(host), args),
+        |failed| failed.to_string(),
+    )
+}
+
+/// `glab`, for a request to `host`. It reads tokens from the environment
+/// itself, so they are taken out unless they may go there. A sign-in it has
+/// stored for the host still works.
+pub(crate) fn glab_for(host: &str) -> Command {
+    glab_for_in(host, &configured_gitlab_hosts())
+}
+
+fn glab_for_in(host: &str, configured: &[String]) -> Command {
+    let mut command = Command::new("glab");
+    if !takes_gitlab_token(host, configured) {
+        for name in [
+            "GITLAB_TOKEN",
+            "GITLAB_ACCESS_TOKEN",
+            "OAUTH_TOKEN",
+            "CI_JOB_TOKEN",
+            "JOB_TOKEN",
+        ] {
+            command.env_remove(name);
+        }
+    }
+    command
 }
 
 /// Runs a forge's CLI. Its own words are kept, so a signed-out `glab` explains
@@ -1386,14 +1428,22 @@ fn tool_in(
     args: &[&str],
 ) -> Result<String, GithubFailed> {
     let mut command = Command::new(tool);
+    if let Some(dir) = dir {
+        command.current_dir(dir);
+    }
+    run_tool(tool, command, args)
+}
+
+fn run_tool(
+    tool: &'static str,
+    mut command: Command,
+    args: &[&str],
+) -> Result<String, GithubFailed> {
     command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(dir) = dir {
-        command.current_dir(dir);
-    }
     let output = command.output().map_err(|e| GithubFailed::Cli {
         tool,
         command: args.join(" "),
@@ -1463,9 +1513,14 @@ fn token() -> Option<String> {
     })
 }
 
-/// Whether `glab`'s sign-in or a GitLab token may be used on this host.
+/// Whether this host is a GitLab, where `glab`'s own sign-in may be used.
 pub(crate) fn gitlab_trusts(host: &str) -> bool {
     is_gitlab_host(host, &configured_gitlab_hosts())
+}
+
+/// Whether a GitLab token from the environment may be used on this host.
+pub(crate) fn gitlab_token_allowed(host: &str) -> bool {
+    takes_gitlab_token(host, &configured_gitlab_hosts())
 }
 
 pub(crate) fn glab_installed() -> bool {
@@ -1500,13 +1555,28 @@ fn web_host_in(remote: &str, setting: &str) -> Option<String> {
 }
 
 pub(crate) fn gitlab_token(host: &str) -> Option<String> {
-    let token = ["GITLAB_TOKEN", "GL_TOKEN"].into_iter().find_map(|name| {
+    gitlab_token_in(host, environment_token(), &configured_gitlab_hosts())
+}
+
+fn gitlab_token_in(host: &str, token: Option<String>, configured: &[String]) -> Option<String> {
+    token.filter(|_| takes_gitlab_token(host, configured))
+}
+
+fn environment_token() -> Option<String> {
+    ["GITLAB_TOKEN", "GL_TOKEN"].into_iter().find_map(|name| {
         std::env::var(name)
             .ok()
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
-    })?;
-    is_gitlab_host(host, &configured_gitlab_hosts()).then_some(token)
+    })
+}
+
+/// What to say when there is a token and it was kept from this host.
+fn token_withheld(host: &str, has_token: bool, configured: &[String]) -> Option<String> {
+    (has_token && is_gitlab_host(host, configured) && !takes_gitlab_token(host, configured))
+        .then(|| {
+            format!("your GitLab token wasn't sent to {host}. If that is your GitLab, name {host} in GITLAB_HOST")
+        })
 }
 
 /// What a failure said, without the forge it already named and without the
@@ -2288,8 +2358,7 @@ mod tests {
             forge_of_hosts("gitlab.example.com", none),
             Some(Forge::GitLab)
         );
-        // A name that says nothing is a GitLab once GITLAB_HOST names it, and
-        // that is the only host its token goes to.
+        // A name that says nothing is a GitLab once GITLAB_HOST names it.
         assert_eq!(forge_of_hosts("code.example.com", none), None);
         let configured = parse_hosts("code.example.com, https://git2.example.com:8443/");
         assert_eq!(configured, ["code.example.com", "git2.example.com"]);
@@ -2662,6 +2731,68 @@ mod tests {
         format!(
             "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         )
+    }
+
+    #[test]
+    fn a_gitlab_token_goes_only_to_gitlab_com_and_named_hosts() {
+        let named = parse_hosts("code.example.com, gitlab.example.com:8443, github.com");
+        for host in [
+            "gitlab.com",
+            "GitLab.com",
+            "code.example.com",
+            "gitlab.example.com:8443",
+        ] {
+            assert!(takes_gitlab_token(host, &named), "{host}");
+        }
+        // A GitLab by its name alone is read, but gets no token.
+        for host in [
+            "gitlab.example.com",
+            "gitlab.com.evil.test",
+            "gitlab.evil.test",
+        ] {
+            assert!(is_gitlab_host(host, &[]), "{host}");
+            assert!(!takes_gitlab_token(host, &[]), "{host}");
+        }
+        assert!(!takes_gitlab_token("github.com", &named));
+        let token = |host| gitlab_token_in(host, Some("fixture".to_owned()), &named);
+        assert_eq!(token("gitlab.com").as_deref(), Some("fixture"));
+        assert_eq!(token("gitlab.other.example"), None);
+        assert!(!takes_gitlab_token("other.example.com", &named));
+    }
+
+    #[test]
+    fn a_withheld_token_is_explained() {
+        let host = "gitlab.example.com:8443";
+        let said = token_withheld(host, true, &[]).unwrap();
+        assert!(
+            said.contains(&format!("name {host} in GITLAB_HOST")),
+            "{said}"
+        );
+        assert_eq!(token_withheld(host, false, &[]), None);
+        assert_eq!(token_withheld(host, true, &parse_hosts(host)), None);
+        assert_eq!(token_withheld("gitlab.com", true, &[]), None);
+        assert_eq!(token_withheld("code.example.com", true, &[]), None);
+    }
+
+    #[test]
+    fn glab_reads_environment_tokens_only_where_they_may_go() {
+        let taken_out = |host: &str, named: &str| {
+            glab_for_in(host, &parse_hosts(named))
+                .get_envs()
+                .filter(|(_, value)| value.is_none())
+                .map(|(name, _)| name.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        let all = [
+            "CI_JOB_TOKEN",
+            "GITLAB_ACCESS_TOKEN",
+            "GITLAB_TOKEN",
+            "JOB_TOKEN",
+            "OAUTH_TOKEN",
+        ];
+        assert_eq!(taken_out("gitlab.example.com", ""), all);
+        assert!(taken_out("gitlab.example.com", "gitlab.example.com").is_empty());
+        assert!(taken_out("gitlab.com", "").is_empty());
     }
 
     #[test]

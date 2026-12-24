@@ -76,17 +76,22 @@ pub enum GitLabFailed {
     },
 }
 
-/// How to sign in to `host`. `trusted` is whether leaf would use a sign-in there.
-fn sign_in(host: &str, trusted: bool) -> String {
-    let token = "set GITLAB_TOKEN to a token with `read_api`";
+/// How to sign in to `host`. `trusted` is whether leaf would use a sign-in
+/// there, and `takes_token` whether that includes one from the environment.
+fn sign_in(host: &str, trusted: bool, takes_token: bool) -> String {
+    let token = if trusted && !takes_token {
+        format!("name {host} in GITLAB_HOST and set GITLAB_TOKEN to a token with `read_api`")
+    } else {
+        "set GITLAB_TOKEN to a token with `read_api`".to_owned()
+    };
     // `glab` takes neither a port nor an IPv6 address as a host.
     let glab = !host.contains(':');
     match (trusted, glab) {
         (false, true) => format!(
-            "If this is your GitLab, set GITLAB_HOST to {host}. Then sign in with `glab auth login --hostname {host}`, or {token}."
+            "If this is your GitLab, name {host} in GITLAB_HOST. Then sign in with `glab auth login --hostname {host}`, or {token}."
         ),
         (false, false) => {
-            format!("If this is your GitLab, set GITLAB_HOST to {host}. Then {token}.")
+            format!("If this is your GitLab, name {host} in GITLAB_HOST. Then {token}.")
         }
         (true, true) => format!("Run `glab auth login --hostname {host}`, or {token}."),
         (true, false) => {
@@ -189,8 +194,9 @@ impl Client {
     }
 
     /// A client for `host`. Neither `glab` nor the token goes to a host leaf
-    /// doesn't trust, and `glab` can't sign in to a host with a port or an
-    /// IPv6 address, so those get the token only.
+    /// doesn't trust. [`github::gitlab_token`] has already kept the token to
+    /// gitlab.com and the hosts in `GITLAB_HOST`. `glab` can't sign in to a
+    /// host with a port or an IPv6 address, so those get the token only.
     fn for_host(host: &str, trusted: bool, glab_installed: bool, token: Option<String>) -> Self {
         Self {
             host: host.to_owned(),
@@ -201,7 +207,11 @@ impl Client {
     }
 
     fn sign_in(&self) -> String {
-        sign_in(&self.host, github::gitlab_trusts(&self.host))
+        sign_in(
+            &self.host,
+            github::gitlab_trusts(&self.host),
+            github::gitlab_token_allowed(&self.host),
+        )
     }
 
     /// GitLab answers a page that isn't there and one you can't see the same.
@@ -268,15 +278,23 @@ impl Client {
         self.answer(json, said, glab_down)
     }
 
-    fn over_glab(&self, query: &str, variables: &[(&str, &str)]) -> Result<Value, GlabFailed> {
-        let refused = |cause: String| GlabFailed { cause, down: false };
-        let mut command = Command::new("glab");
+    fn glab_call(&self, query: &str, variables: &[(&str, &str)]) -> Command {
+        let mut command = github::glab_for(&self.host);
         command
             .args(glab_args(&self.host, query, variables))
             .env("NO_COLOR", "1")
             .stdin(Stdio::null());
-        let output = run_cli(command, GLAB_TIMEOUT, MAX_JSON_BYTES)
-            .map_err(|cause| GlabFailed { cause, down: true })?;
+        command
+    }
+
+    fn over_glab(&self, query: &str, variables: &[(&str, &str)]) -> Result<Value, GlabFailed> {
+        let refused = |cause: String| GlabFailed { cause, down: false };
+        let output = run_cli(
+            self.glab_call(query, variables),
+            GLAB_TIMEOUT,
+            MAX_JSON_BYTES,
+        )
+        .map_err(|cause| GlabFailed { cause, down: true })?;
         if !output.status.success() {
             return Err(refused(glab_cause(&String::from_utf8_lossy(
                 &output.stderr,
@@ -1077,22 +1095,31 @@ mod tests {
 
     #[test]
     fn sign_in_advice_fits_the_host() {
-        let named = sign_in("gitlab.example.com", true);
+        let named = sign_in("gitlab.example.com", true, true);
         assert!(named.contains("glab auth login --hostname gitlab.example.com"));
+        assert!(!named.contains("GITLAB_HOST"), "{named}");
+        // A GitLab by its name alone gets no token until GITLAB_HOST names it.
+        for host in ["gitlab.example.com", "gitlab.example.com:8443"] {
+            let unnamed = sign_in(host, true, false);
+            assert!(
+                unnamed.contains(&format!("name {host} in GITLAB_HOST and set GITLAB_TOKEN")),
+                "{unnamed}"
+            );
+        }
         // glab refuses a host with a port.
-        let port = sign_in("gitlab.example.com:8443", true);
+        let port = sign_in("gitlab.example.com:8443", true, true);
         assert!(port.contains("GITLAB_TOKEN") && !port.contains("glab auth login"));
-        let unknown = sign_in("code.example.com", false);
+        let unknown = sign_in("code.example.com", false, false);
         assert!(unknown.contains("GITLAB_HOST"), "{unknown}");
         // A host with a port or an IPv6 address gets the token advice only,
         // trusted or not, because glab can't be signed in to it.
         for host in ["code.example.com:8443", "[2001:db8::1]"] {
-            let untrusted = sign_in(host, false);
+            let untrusted = sign_in(host, false, false);
             assert!(
-                untrusted.contains(&format!("GITLAB_HOST to {host}")),
+                untrusted.contains(&format!("name {host} in GITLAB_HOST")),
                 "{untrusted}"
             );
-            let trusted = sign_in(host, true);
+            let trusted = sign_in(host, true, true);
             for advice in [untrusted, trusted] {
                 assert!(advice.contains("GITLAB_TOKEN"), "{advice}");
                 assert!(!advice.contains("glab auth login"), "{advice}");
@@ -1116,6 +1143,16 @@ mod tests {
             assert!(!ported.glab && ported.token.is_some(), "{host}");
             assert_eq!(ported.base, format!("https://{host}"));
         }
+    }
+
+    #[test]
+    fn glab_is_started_without_a_token_the_host_may_not_have() {
+        let client = Client::for_host("gitlab.unnamed.example", true, true, None);
+        let call = client.glab_call("{ currentUser { username } }", &[]);
+        assert!(
+            call.get_envs()
+                .any(|(name, value)| name == "GITLAB_TOKEN" && value.is_none())
+        );
     }
 
     fn merge_request() -> PrRef {
