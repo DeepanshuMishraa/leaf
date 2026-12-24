@@ -3226,18 +3226,23 @@ fn keys_line(keys: &[(String, &str)], width: usize) -> Line<'static> {
 }
 
 /// `left` and `right` on one line `width` wide, `left` cut short to make room.
+/// A cut leaves two columns before `right`: many fonts draw the ellipsis wider
+/// than its column, over the one after it.
 fn spread(left: Vec<Span<'static>>, right: Vec<Span<'static>>, width: usize) -> Line<'static> {
     let right_width: usize = right.iter().map(|s| s.content.width()).sum();
-    let room = width.saturating_sub(right_width + 1);
+    let left_width: usize = left.iter().map(|s| s.content.width()).sum();
+    let whole = left_width < width.saturating_sub(right_width);
+    let room = width.saturating_sub(right_width + if whole { 1 } else { 2 });
     let mut spans = Vec::new();
     let mut used = 0;
     for span in left {
         let w = span.content.width();
-        if used + w <= room {
+        // A cut line keeps a column for its ellipsis.
+        if whole || used + w < room {
             used += w;
             spans.push(span);
         } else {
-            let cut = clip(&span.content, room.saturating_sub(used));
+            let cut = clip(&format!("{}…", span.content), room.saturating_sub(used));
             used += cut.width();
             spans.push(Span::styled(cut, span.style));
             break;
@@ -7244,6 +7249,19 @@ mod tests {
     fn spread_puts_the_right_side_flush_right() {
         let line = spread(vec![Span::raw("left")], vec![Span::raw("right")], 12);
         assert_eq!(plain(&line), "left   right");
+    }
+
+    #[test]
+    fn spread_keeps_two_columns_after_a_cut() {
+        let row = |left: &[&str], width| {
+            let left = left.iter().map(|s| Span::raw(s.to_string())).collect();
+            plain(&spread(left, vec![Span::raw("9m 4s")], width))
+        };
+        assert_eq!(row(&["accessions"], 16), "accessions 9m 4s");
+        assert_eq!(row(&["accessions"], 15), "accessi…  9m 4s");
+        // The cut can fall where one part ends and the next begins.
+        assert_eq!(row(&["access", "ions"], 14), "access…  9m 4s");
+        assert_eq!(row(&["access", "ions"], 13), "acces…  9m 4s");
     }
 
     fn screen(width: u16, height: u16, draw: impl FnOnce(&mut Frame)) -> String {
