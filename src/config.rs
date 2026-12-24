@@ -628,7 +628,9 @@ pub fn load_for(feature: crate::Feature) -> Result<Config, ConfigFailed> {
         path: default_path().unwrap_or_else(|| "~/.config/leaf/config.toml".into()),
         cause,
     })?;
-    read(settings_for(feature, |owner| state.installed(owner)))
+    let include = settings_for(feature, |owner| state.installed(owner));
+    // Until the old extension is removed, the table holds its settings.
+    read(|id| !state.replaced(id) && include(id))
 }
 
 fn settings_for(
@@ -744,8 +746,10 @@ fn parse_settings(text: &str, include: impl Fn(&str) -> bool) -> Result<Config, 
 
 pub fn check() -> Result<(), String> {
     let state = crate::extstore::local()?;
-    let config = read(|id| crate::builtin::find(id).is_some_and(|f| state.installed(f)))
-        .map_err(|e| e.to_string())?;
+    let config = read(|id| {
+        !state.replaced(id) && crate::builtin::find(id).is_some_and(|f| state.installed(f))
+    })
+    .map_err(|e| e.to_string())?;
     if let Some(engine) = config.translate_engine()?
         && let Some(name) = engine.missing_key(|name| std::env::var(name).ok())
     {
@@ -763,12 +767,20 @@ pub fn check() -> Result<(), String> {
             "leaf: {name} isn't set, so translation has no API key. Set it, then run `leaf config check`."
         );
     }
+    for package in state.packages.values() {
+        if let Err(why) = package.check_name() {
+            eprintln!("leaf: {why}");
+        }
+    }
     for (id, value) in &config.extensions {
         if !crate::extmanifest::valid_id(id) || !value.is_table() {
             return Err(format!(
                 "use an extension table such as [extensions.clock], not `extensions.{}`.",
                 id.escape_debug()
             ));
+        }
+        if state.replaced(id) {
+            continue;
         }
         if let Some(package) = state.packages.get(id) {
             package.manifest.resolve(Some(value))?;

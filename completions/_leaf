@@ -45,6 +45,7 @@ _leaf() {
     'diff:Review a diff'
     'git:Review, stage and commit changes in a Git worktree'
     'pr:Pull requests and issues that concern you'
+    'mr:Pull requests and issues that concern you'
     'plan:Review a plan block by block and send a verdict'
     'review:Review changes file by file and send a verdict'
     'agent:Set up agents, skills and plan review hooks'
