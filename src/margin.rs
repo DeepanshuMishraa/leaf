@@ -310,6 +310,22 @@ pub fn review_command(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // Checked before a pane opens: an error shown only there closes with it, and
+    // the agent that asked would hear that the review opened.
+    let loaded = match request.load() {
+        Ok(loaded) => loaded,
+        Err(e) => {
+            eprintln!("leaf: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    if loaded.diff.files().is_empty() {
+        eprintln!(
+            "leaf: there are no changes to review in {}. Name another source, such as --staged or --branch.",
+            loaded.label
+        );
+        return ExitCode::from(1);
+    }
     let interactive = std::io::stdout().is_terminal() && std::io::stdin().is_terminal();
     if !interactive {
         let mut forwarded = vec!["review".to_owned()];
@@ -331,20 +347,6 @@ pub fn review_command(args: &[String]) -> ExitCode {
                 ExitCode::from(2)
             }
         };
-    }
-    let loaded = match request.load() {
-        Ok(loaded) => loaded,
-        Err(e) => {
-            eprintln!("leaf: {e}");
-            return ExitCode::from(1);
-        }
-    };
-    if loaded.diff.files().is_empty() {
-        eprintln!(
-            "leaf: there are no changes to review in {}. Name another source, such as --staged or --branch.",
-            loaded.label
-        );
-        return ExitCode::from(1);
     }
     let failure = Rc::new(RefCell::new(None));
     let mut options = match crate::diff_options(&loaded.key, failure.clone()) {
