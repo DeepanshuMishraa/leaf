@@ -12,7 +12,6 @@ use crossterm::event::{
     KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use crossterm::execute;
-use crossterm::terminal::SetTitle;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -37,6 +36,7 @@ use crate::review::{Notes, Outcome, PlanEdit, PlanNote, PlanTarget, Review, Verd
 use crate::scheme::Colors;
 use crate::textbox::{self, TextBox};
 use crate::theme;
+use crate::windowtitle::window_title;
 
 /// Widest the plan's text gets.
 const MAX_TEXT_WIDTH: u16 = 80;
@@ -3129,7 +3129,7 @@ pub fn run(plan: Plan, keys: KeysConfig, settings: PlanConfig) -> io::Result<(Ou
         io::stdout(),
         EnableMouseCapture,
         crossterm::event::EnableBracketedPaste,
-        SetTitle(&title)
+        window_title(&title)
     )
     .and_then(|()| crate::keyboard::enhance());
     let mut app = App::new(plan);

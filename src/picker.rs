@@ -272,7 +272,7 @@ pub fn pick(
         owners: FileOwners::default(),
     };
     let mut terminal = ratatui::init();
-    let _ = crossterm::execute!(io::stdout(), crossterm::terminal::SetTitle("leaf"));
+    let _ = crossterm::execute!(io::stdout(), crate::windowtitle::window_title("leaf"));
     // Asked once the terminal is raw.
     let mut look = Look::detect();
     let name = home::first_name();

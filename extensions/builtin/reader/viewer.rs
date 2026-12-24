@@ -15,7 +15,7 @@ use crossterm::event::{
     KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use crossterm::execute;
-use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate, SetTitle, WindowSize};
+use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate, WindowSize};
 use dither_ratatui::dither_core::Field;
 use image::{DynamicImage, GenericImageView, RgbaImage};
 use ratatui::Frame;
@@ -57,6 +57,7 @@ use crate::stroke::{self, Cells, Corner, FRAME_PAD, Point, Stroke, Trace};
 use crate::textbox::TextBox;
 use crate::translate;
 use crate::usage;
+use crate::windowtitle::window_title;
 
 #[path = "../../../src/terminalquery.rs"]
 mod terminalquery;
@@ -6500,7 +6501,7 @@ pub(crate) fn run(
     });
     ratatui::init();
     // The title names the terminal tab; on screen it would only take rows from the text.
-    let setup = execute!(io::stdout(), EnableMouseCapture, SetTitle(&doc.title))
+    let setup = execute!(io::stdout(), EnableMouseCapture, window_title(&doc.title))
         .and_then(|()| crate::keyboard::enhance());
     let picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
     // Lets Rex's command palette find this reader; Rex drops it if leaf dies.

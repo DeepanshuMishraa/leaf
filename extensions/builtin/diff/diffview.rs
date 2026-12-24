@@ -17,7 +17,7 @@ use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use crossterm::execute;
-use crossterm::terminal::{EnterAlternateScreen, SetTitle, enable_raw_mode};
+use crossterm::terminal::{EnterAlternateScreen, enable_raw_mode};
 use ratatui::Frame;
 use ratatui::buffer::CellWidth;
 use ratatui::layout::Rect;
@@ -49,6 +49,7 @@ use crate::syntax;
 use crate::textbox::{self, TextBox};
 use crate::theme::{self, Theme};
 use crate::usage;
+use crate::windowtitle::window_title;
 
 const ACCENT: Color = Color::Indexed(12);
 const ADDED_FG: Color = Color::Indexed(2);
@@ -1563,7 +1564,7 @@ impl App {
                     }
                     self.highlight.clear();
                     self.dialog = Dialog::None;
-                    let _ = execute!(io::stdout(), SetTitle(&self.loaded.title));
+                    let _ = execute!(io::stdout(), window_title(&self.loaded.title));
                     if !background {
                         self.toast(format!("Loaded {}", self.loaded.label));
                     }
@@ -1926,7 +1927,7 @@ fn setup_diff(title: &str) -> io::Result<()> {
         io::stdout(),
         EnableMouseCapture,
         EnableBracketedPaste,
-        SetTitle(title)
+        window_title(title)
     )?;
     crate::keyboard::enhance()?;
     // Lets Rex's command palette find this diff; Rex drops it if leaf dies.

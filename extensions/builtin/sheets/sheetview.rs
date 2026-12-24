@@ -18,7 +18,6 @@ use crossterm::event::{
     KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use crossterm::execute;
-use crossterm::terminal::SetTitle;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -32,6 +31,7 @@ use crate::sheet::{self, Sheet, SheetFailed};
 use crate::sheetkeys::SheetAction;
 use crate::textbox::TextBox;
 use crate::theme::{self, Theme};
+use crate::windowtitle::window_title;
 
 #[path = "../sqlite/dbview.rs"]
 pub mod dbview;
@@ -1928,7 +1928,7 @@ pub fn run(path: &Path, keys: Keymap<SheetAction>) -> Result<(), SheetViewFailed
             .display()
             .to_string(),
     );
-    let result = execute!(io::stdout(), EnableMouseCapture, SetTitle(&title))
+    let result = execute!(io::stdout(), EnableMouseCapture, window_title(&title))
         .and_then(|()| event_loop(&mut app, &mut terminal));
     let _ = execute!(io::stdout(), DisableMouseCapture);
     ratatui::restore();

@@ -28,7 +28,6 @@ use crossterm::event::{
     KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use crossterm::execute;
-use crossterm::terminal::SetTitle;
 use dither_ratatui::dither_core::Field;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -57,6 +56,7 @@ use crate::render::{self, DIM, Figure};
 use crate::textbox::TextBox;
 use crate::usage;
 use crate::video::PlayFailed;
+use crate::windowtitle::window_title;
 
 const GREEN: Color = Color::Indexed(2);
 const RED: Color = Color::Indexed(1);
@@ -1061,7 +1061,7 @@ pub fn run(
         previous(info);
     }));
     let mut terminal = ratatui::init();
-    let setup = execute!(io::stdout(), EnableMouseCapture, SetTitle("leaf pr"))
+    let setup = execute!(io::stdout(), EnableMouseCapture, window_title("leaf pr"))
         .and_then(|()| crate::keyboard::enhance());
     // Asked once the terminal is raw, as the reader does.
     let gallery = Gallery::detect();
@@ -1621,7 +1621,7 @@ impl App {
         *terminal = ratatui::init();
         terminal.clear()?;
         self.gallery.reset();
-        execute!(io::stdout(), EnableMouseCapture, SetTitle("leaf pr"))?;
+        execute!(io::stdout(), EnableMouseCapture, window_title("leaf pr"))?;
         crate::keyboard::enhance()?;
         if let Some(page) = &mut self.page {
             match &result {
