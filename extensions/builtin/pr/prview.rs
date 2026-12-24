@@ -1004,6 +1004,8 @@ impl Page {
 
     /// Opens a stage's fold, or closes it.
     fn toggle_rest(&mut self, stage: String) {
+        // The lines under a selection move.
+        self.selection = None;
         if !self.opened.remove(&stage) {
             self.opened.insert(stage);
         }
@@ -1024,6 +1026,7 @@ impl Page {
         if folds.is_empty() {
             return false;
         }
+        self.selection = None;
         if folds.iter().all(|stage| self.opened.contains(stage)) {
             self.opened.clear();
         } else {
@@ -8162,9 +8165,18 @@ mod tests {
 
     #[test]
     fn e_on_a_list_that_does_not_fold_does_what_it_did() {
-        let mut app = folded_app(3);
-        press(&mut app, KeyCode::Char('e'));
-        assert!(app.page.as_ref().unwrap().expanded);
+        let mut github = detail(State::Open);
+        github.checks = many("a", "CI", CheckStatus::Passed, 200);
+        for check in &mut github.checks {
+            check.project = None;
+        }
+        let mut github = app_with_page(github);
+        github.page.as_mut().unwrap().show(Tab::Checks);
+        for mut app in [folded_app(3), github] {
+            press(&mut app, KeyCode::Char('e'));
+            let page = app.page.as_ref().unwrap();
+            assert!(page.expanded && page.opened.is_empty());
+        }
     }
 
     #[test]
@@ -8255,6 +8267,56 @@ mod tests {
             .filter_map(|l| l.split_once("✗ test / ").map(|(_, name)| name))
             .collect();
         assert_eq!(names, ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn a_toggled_fold_is_drawn_with_its_keys_and_the_pick_in_view() {
+        let mut app = folded_app(60);
+        press(&mut app, KeyCode::Down);
+        let drawn = screen(90, 30, |f| app.draw(f));
+        assert!(drawn.contains("▌ ▸  60 passed"), "{drawn}");
+        assert!(drawn.contains("enter open   e all"), "{drawn}");
+        press(&mut app, KeyCode::Enter);
+        let drawn = screen(90, 30, |f| app.draw(f));
+        assert!(drawn.contains("▌ ▾  60 passed"), "{drawn}");
+        assert!(
+            drawn.contains("ok.00") && drawn.contains("enter close"),
+            "{drawn}"
+        );
+
+        // From the bottom of a long list, closing them all comes back up, and
+        // opening them again shows the picked row.
+        let page = app.page.as_mut().unwrap();
+        page.check = 61;
+        page.follow = true;
+        assert!(screen(90, 30, |f| app.draw(f)).contains("▌ ✓  ok.59"));
+        press(&mut app, KeyCode::Char('e'));
+        assert!(screen(90, 30, |f| app.draw(f)).contains("▌ ▸  60 passed"));
+        let mut checks = many("bad", "build", CheckStatus::Failed, 40);
+        checks.extend(many("ok", "build", CheckStatus::Passed, 40));
+        checks.extend(many("ok", "test", CheckStatus::Passed, 40));
+        let mut app = app_with_page(with_jobs("FAILED", checks));
+        let page = app.page.as_mut().unwrap();
+        page.show(Tab::Checks);
+        page.check = 41;
+        assert!(screen(90, 30, |f| app.draw(f)).contains("▌ ▸  40 passed"));
+        press(&mut app, KeyCode::Char('e'));
+        let drawn = screen(90, 30, |f| app.draw(f));
+        assert!(drawn.contains("▌ ▾  40 passed"), "{drawn}");
+    }
+
+    #[test]
+    fn toggling_a_fold_drops_the_selection() {
+        for key in [KeyCode::Enter, KeyCode::Char('e')] {
+            let mut app = folded_app(40);
+            press(&mut app, KeyCode::Down);
+            app.page.as_mut().unwrap().selection = Some(Selection {
+                anchor: (4, 0),
+                head: (5, 3),
+            });
+            press(&mut app, key);
+            assert!(app.page.as_ref().unwrap().selection.is_none(), "{key:?}");
+        }
     }
 
     #[test]

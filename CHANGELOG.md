@@ -14,7 +14,7 @@
 - In `leaf pr`, clicking a picture or opening a check opens only `http` and `https` links. For any other link, leaf says why it didn't open (#211).
 - When an agent runs `leaf review` and the changes can't be read, or there are none, it gets the error and exit code 1, and no pane opens. Before, leaf said the review was open, and with `--wait` that it was closed without a verdict (#214).
 - After `mise upgrade`, running `leaf` updates the Rex palette even if `mise prune` removed the old version. On macOS and Linux, `leaf rex install` uses `HOME` for paths under your home directory so you can share `init.lua` across machines (#215).
-- `leaf pr` shows a GitLab merge request's pipeline in Checks: its jobs by stage, the jobs of its child pipelines, and external statuses. `o` opens the picked job. In a pipeline with more than 30 jobs, each stage's passed and waiting jobs fold into one row, which `enter` opens. The summary and Rex's status say what failed, what runs, and what waits to be started.
+- `leaf pr` shows a GitLab merge request's pipeline in Checks: its jobs by stage, the jobs of its child pipelines, and external statuses. `o` opens the picked job. In a pipeline with more than 30 jobs, the ones that need you keep their rows, and each stage folds the others into one row, which `enter` opens. The summary and Rex's status say what failed, what runs, and what waits to be started.
 
 ## 0.22.2
 
