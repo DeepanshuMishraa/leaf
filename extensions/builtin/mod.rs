@@ -95,6 +95,16 @@ pub fn reserved(id: &str) -> bool {
         )
 }
 
+/// Refuses a new extension that takes a reserved name.
+pub fn check_name(id: &str) -> Result<(), String> {
+    if reserved(id) {
+        return Err(format!(
+            "`{id}` is reserved by Leaf. Choose a different extension ID."
+        ));
+    }
+    Ok(())
+}
+
 impl Feature {
     pub fn opens_files(self) -> bool {
         self.open_example().is_some()

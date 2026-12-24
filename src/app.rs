@@ -735,6 +735,10 @@ pub fn launch(linked: Option<Dispatcher>) -> ExitCode {
         eprintln!("{}", usage());
         return ExitCode::from(2);
     };
+    // Agents and scripts read stderr too, so only a person at a terminal is told.
+    if std::io::stderr().is_terminal() {
+        extension::warn_replaced(command);
+    }
     if let Some(feature) = builtin::command(command) {
         if matches!(command.as_str(), "hook" | "hooks")
             && !feature.enabled()
