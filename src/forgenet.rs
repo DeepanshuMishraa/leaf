@@ -7,16 +7,16 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt};
+use ureq::tls::{Certificate, RootCerts, TlsConfig};
 
 pub(crate) const MAX_JSON_BYTES: u64 = 8 * 1024 * 1024;
 pub(crate) const DIAGNOSTIC_BYTES: u64 = 64 * 1024;
 
-pub(crate) static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
-    use ureq::tls::{Certificate, RootCerts, TlsConfig};
-
-    // Self-hosted instances can use a CA installed on the local system.
+/// Trusts the system's certificates: a self-hosted instance can use a CA
+/// installed on the local system.
+pub(crate) static SYSTEM_TLS: LazyLock<TlsConfig> = LazyLock::new(|| {
     let native = rustls_native_certs::load_native_certs().certs;
-    let tls = if native.is_empty() {
+    if native.is_empty() {
         TlsConfig::default()
     } else {
         let roots = native
@@ -25,9 +25,12 @@ pub(crate) static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
         TlsConfig::builder()
             .root_certs(RootCerts::from(roots))
             .build()
-    };
+    }
+});
+
+pub(crate) static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
     ureq::Agent::config_builder()
-        .tls_config(tls)
+        .tls_config(SYSTEM_TLS.clone())
         .max_redirects(0)
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(12)))

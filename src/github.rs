@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 use crate::comment::{Anchor, Side};
 use crate::diff::Repo;
 use crate::forgejo;
+use crate::forgenet::SYSTEM_TLS;
 
 /// A diff larger than this is refused rather than held in memory.
 const MAX_BYTES: u64 = 96 * 1024 * 1024;
@@ -1272,9 +1273,10 @@ fn http_get_forge(
 }
 
 /// A request to `forge` that sends `credential`, a header name and its value.
-/// It is a plain `ureq::get`, with one difference for a GitLab token: that
-/// request doesn't follow redirects, because the new address may be another
-/// host and the header would go with it.
+/// It is a plain `ureq::get`, with two differences for GitLab. For a
+/// self-hosted one it trusts the system's certificates, as leaf's other
+/// requests there do. And with a token it doesn't follow redirects, because the new address may be
+/// another host and the header would go with it.
 fn http_get_with(
     url: &str,
     accept: &str,
@@ -1285,6 +1287,9 @@ fn http_get_with(
     let mut request = ureq::get(url)
         .header("user-agent", "leaf-reader (diff)")
         .header("accept", accept);
+    if forge == Forge::GitLab && !url.starts_with("https://gitlab.com/") {
+        request = request.config().tls_config(SYSTEM_TLS.clone()).build();
+    }
     if guarded {
         request = request.config().max_redirects(0).build();
     }
