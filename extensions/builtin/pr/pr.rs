@@ -960,6 +960,8 @@ pub struct Detail {
     /// Signed links to the description's uploads, by upload id, taken from the
     /// rendered body. They expire within minutes, so they are never cached.
     pub media: std::collections::HashMap<String, String>,
+    /// The GitLab project that holds the page's uploads.
+    pub(crate) uploads: Option<crate::gitlab::Uploads>,
     pub timeline: Vec<Event>,
     pub(crate) inline_comments: InlineComments,
 }
@@ -1768,6 +1770,7 @@ fn parse_issue(issue: PrRef, page: &Value) -> Detail {
         // GitHub decides who may close or reopen; leaf lets it refuse.
         can_write: true,
         media: std::collections::HashMap::new(),
+        uploads: None,
         timeline: timeline(page, &Value::Null, &author, &created, state),
         inline_comments: InlineComments::Complete,
         author,
@@ -2026,6 +2029,7 @@ fn parse_detail(pr: PrRef, page: &Value, settings: Option<&Value>, inline: &Valu
         methods,
         can_write,
         media: std::collections::HashMap::new(),
+        uploads: None,
         timeline: timeline(page, inline, &author, &created, state),
         inline_comments: if inline.is_array() {
             InlineComments::Complete

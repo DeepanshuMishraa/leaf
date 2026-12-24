@@ -14,8 +14,11 @@ use crate::pr::{
     self, Detail, Ended, Ending, Entry, Event, EventKind, Host, InlineComments, Kind, Mergeability,
     PrRef, Reviewer, SearchResults, State, Status, Verdict,
 };
+use crate::prmedia;
 
 const GLAB_TIMEOUT: Duration = Duration::from_secs(12);
+/// A picture can be much larger than an answer.
+const FILE_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const READ_ONLY: &str =
     "GitLab is read-only in leaf. Open this page in your browser to make changes.";
 pub(crate) const CAN_MERGE: &str = "GitLab says it can merge";
@@ -169,6 +172,20 @@ fn glab_args(host: &str, query: &str, variables: &[(&str, &str)]) -> Vec<String>
     args
 }
 
+/// What `glab` wrote, if it finished well.
+fn run_glab(command: Command, timeout: Duration, limit: u64) -> Result<Vec<u8>, GlabFailed> {
+    let output =
+        run_cli(command, timeout, limit).map_err(|cause| GlabFailed { cause, down: true })?;
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        Err(GlabFailed {
+            cause: glab_cause(&String::from_utf8_lossy(&output.stderr)),
+            down: false,
+        })
+    }
+}
+
 /// `glab`'s own words on one line, without the banner around them.
 fn glab_cause(stderr: &str) -> String {
     let words: Vec<&str> = stderr
@@ -278,29 +295,60 @@ impl Client {
         self.answer(json, said, glab_down)
     }
 
+    fn glab_file(&self, path: &str) -> Command {
+        self.glab_with(["api", "--hostname", &self.host, path].map(str::to_owned))
+    }
+
     fn glab_call(&self, query: &str, variables: &[(&str, &str)]) -> Command {
+        self.glab_with(glab_args(&self.host, query, variables))
+    }
+
+    fn glab_with(&self, args: impl IntoIterator<Item = String>) -> Command {
         let mut command = github::glab_for(&self.host);
-        command
-            .args(glab_args(&self.host, query, variables))
-            .env("NO_COLOR", "1")
-            .stdin(Stdio::null());
+        command.args(args).env("NO_COLOR", "1").stdin(Stdio::null());
         command
     }
 
+    /// A file from the API, read signed in: with `glab` when it can, else with
+    /// the token.
+    fn file(&self, path: &str) -> Option<Vec<u8>> {
+        if self.glab {
+            let read = past_renewal(
+                || run_glab(self.glab_file(path), FILE_TIMEOUT, prmedia::MAX_BYTES),
+                |failed| failed.cause.clone(),
+            );
+            if let Ok(bytes) = read {
+                return Some(bytes);
+            }
+        }
+        let mut response = AGENT
+            .get(&format!("{}/api/v4/{path}", self.base))
+            .config()
+            .timeout_global(Some(FILE_TIMEOUT))
+            .build()
+            .header("user-agent", "leaf-reader")
+            .header("private-token", self.token.as_ref()?)
+            .call()
+            .ok()
+            .filter(|response| response.status() == 200)?;
+        response
+            .body_mut()
+            .with_config()
+            .limit(prmedia::MAX_BYTES)
+            .read_to_vec()
+            .ok()
+    }
+
     fn over_glab(&self, query: &str, variables: &[(&str, &str)]) -> Result<Value, GlabFailed> {
-        let refused = |cause: String| GlabFailed { cause, down: false };
-        let output = run_cli(
+        let answer = run_glab(
             self.glab_call(query, variables),
             GLAB_TIMEOUT,
             MAX_JSON_BYTES,
-        )
-        .map_err(|cause| GlabFailed { cause, down: true })?;
-        if !output.status.success() {
-            return Err(refused(glab_cause(&String::from_utf8_lossy(
-                &output.stderr,
-            ))));
-        }
-        serde_json::from_slice(&output.stdout).map_err(|e| refused(e.to_string()))
+        )?;
+        serde_json::from_slice(&answer).map_err(|e| GlabFailed {
+            cause: e.to_string(),
+            down: false,
+        })
     }
 
     fn over_http(
@@ -488,7 +536,12 @@ fn view_with(client: &Client, pr: &PrRef) -> Result<Detail, GitLabFailed> {
         .as_str()
         .and_then(|id| id.rsplit('/').next())
     {
-        link_uploads(&mut detail, &client.host, id);
+        let uploads = Uploads {
+            host: client.host.clone(),
+            project: id.to_owned(),
+        };
+        link_uploads(&mut detail, &uploads);
+        detail.uploads = Some(uploads);
     }
     Ok(detail)
 }
@@ -736,6 +789,52 @@ fn note_event(note: &Value, resolved: bool) -> Option<Event> {
     })
 }
 
+/// The project that holds a page's uploads. A sign-in is used for these and
+/// for no other link on the page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Uploads {
+    pub(crate) host: String,
+    /// The project's number: its name has no address for uploads.
+    pub(crate) project: String,
+}
+
+/// An upload's folder and name, as they end its address. The name holds no
+/// escape that GitLab could read as a slash or a dot.
+static UPLOAD_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^/uploads/[0-9a-f]{32}/(?:[A-Za-z0-9_.+-]|%[89A-Fa-f][0-9A-Fa-f])+$")
+        .expect("pattern is valid")
+});
+
+impl Uploads {
+    /// Where GitLab's own pages link to the project's uploads.
+    fn address(&self) -> String {
+        format!("https://{}/-/project/{}", self.host, self.project)
+    }
+
+    /// Reads the upload that `link` names, signed in. `None` when it isn't one
+    /// of these, there is no sign-in, or it can't be read.
+    pub(crate) fn read(&self, link: &str) -> Option<Vec<u8>> {
+        Client::new(&self.host).file(&self.path(link)?)
+    }
+
+    /// What the API calls the upload that `link` names, if it is one of these.
+    fn path(&self, link: &str) -> Option<String> {
+        let link = url::Url::parse(link).ok()?;
+        let address = url::Url::parse(&self.address()).ok()?;
+        let name = link.as_str().strip_prefix(address.as_str())?;
+        UPLOAD_NAME
+            .is_match(name)
+            .then(|| format!("projects/{}{name}", self.project))
+    }
+
+    /// Whether `link` is on this host, and the host may use a certificate that
+    /// only the system knows. gitlab.com doesn't.
+    pub(crate) fn needs_system_tls(&self, link: &str) -> bool {
+        let origin = |link: &str| url::Url::parse(link).ok().map(|link| link.origin());
+        self.host != "gitlab.com" && origin(link) == origin(&self.address())
+    }
+}
+
 /// An upload as a description or a comment names it: a path that only the
 /// project's own pages can follow.
 static UPLOAD: LazyLock<Regex> = LazyLock::new(|| {
@@ -744,9 +843,9 @@ static UPLOAD: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Gives uploads the address that GitLab's own pages use for them.
-fn link_uploads(detail: &mut Detail, host: &str, project_id: &str) {
+fn link_uploads(detail: &mut Detail, uploads: &Uploads) {
     let link = |text: &mut String| {
-        let base = format!("${{1}}https://{host}/-/project/{project_id}$2");
+        let base = format!("${{1}}{}$2", uploads.address());
         *text = UPLOAD.replace_all(text, base).into_owned();
     };
     link(&mut detail.body);
@@ -857,6 +956,7 @@ fn detail(pr: PrRef, page: &Value, threads: &[Value], partial: bool) -> Detail {
         methods: Vec::new(),
         can_write: false,
         media: Default::default(),
+        uploads: None,
         timeline,
         inline_comments: if partial {
             InlineComments::Partial
@@ -1401,6 +1501,114 @@ mod tests {
         assert!(!requests[1].contains("description"));
     }
 
+    const SECRET: &str = "0123456789abcdef0123456789abcdef";
+
+    fn uploads() -> Uploads {
+        Uploads {
+            host: "gitlab.example.com".into(),
+            project: "42".into(),
+        }
+    }
+
+    #[test]
+    fn a_sign_in_is_used_only_for_the_projects_own_uploads() {
+        let ours = format!("https://gitlab.example.com/-/project/42/uploads/{SECRET}");
+        for name in ["a.png", "a-b_c+1.png", "caf%C3%A9.png"] {
+            assert_eq!(
+                uploads().path(&format!("{ours}/{name}")),
+                Some(format!("projects/42/uploads/{SECRET}/{name}"))
+            );
+        }
+        assert_eq!(
+            uploads().path(&format!("{ours}/café.png")),
+            Some(format!("projects/42/uploads/{SECRET}/caf%C3%A9.png"))
+        );
+        let elsewhere = |start: &str| format!("{start}/uploads/{SECRET}/a.png");
+        for link in [
+            elsewhere("https://gitlab.example.com/-/project/43"),
+            elsewhere("https://gitlab.example.com/-/project/421"),
+            elsewhere("https://other.example.com/-/project/42"),
+            elsewhere("https://gitlab.example.com:8443/-/project/42"),
+            elsewhere("https://gitlab.example.com@other.example.com/-/project/42"),
+            elsewhere("http://gitlab.example.com/-/project/42"),
+            format!("{ours}/../../../43/uploads/{SECRET}/a.png"),
+            format!("{ours}/..%2F..%2Fa.png"),
+            format!("{ours}/:branch"),
+            format!("{ours}/a/b.png"),
+            format!("{ours}/a.png?x=1"),
+            format!("{ours}/"),
+            "https://gitlab.example.com/-/project/42/uploads/short/a.png".into(),
+        ] {
+            assert_eq!(uploads().path(&link), None, "{link}");
+        }
+    }
+
+    #[test]
+    fn the_systems_certificates_are_for_the_pages_own_host_and_not_gitlab_com() {
+        let on = |host: &str, link: &str| {
+            Uploads {
+                host: host.into(),
+                project: "42".into(),
+            }
+            .needs_system_tls(link)
+        };
+        assert!(on("gitlab.example.com", "https://gitlab.example.com/a.png"));
+        assert!(on(
+            "git.example.com:8443",
+            "https://git.example.com:8443/a.png"
+        ));
+        assert!(!on(
+            "gitlab.example.com",
+            "https://gitlab.example.com.evil.example/a.png"
+        ));
+        assert!(!on("gitlab.example.com", "https://img.example.com/a.png"));
+        assert!(!on("gitlab.com", "https://gitlab.com/a.png"));
+    }
+
+    #[test]
+    fn a_file_is_read_with_the_token_and_only_when_there_is_one() {
+        let path = format!("projects/42/uploads/{SECRET}/a.png");
+        let (base, thread) = mock(vec![("200 OK", "the picture".into())]);
+        assert_eq!(
+            client(base, Some("fixture-token")).file(&path).as_deref(),
+            Some(&b"the picture"[..])
+        );
+        let request = thread.join().unwrap().remove(0).to_ascii_lowercase();
+        assert!(request.starts_with(&format!("get /api/v4/{path} http/1.1")));
+        assert!(request.contains("private-token: fixture-token\r\n"));
+
+        // Signed out, the page's own address has already been tried.
+        assert_eq!(client("http://127.0.0.1:1".into(), None).file(&path), None);
+    }
+
+    #[test]
+    fn a_file_that_is_refused_or_moved_is_not_a_picture() {
+        for status in ["404 Not Found", "302 Found\r\nLocation: /elsewhere"] {
+            let (base, thread) = mock(vec![(status, "words".into())]);
+            assert_eq!(
+                client(base, Some("fixture-token")).file("projects/42"),
+                None
+            );
+            assert_eq!(thread.join().unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn glab_is_asked_for_a_file_on_the_pages_host() {
+        let client = Client::for_host("gitlab.example.com", true, true, None);
+        let call = client.glab_file("projects/42/uploads/x/a.png");
+        let args: Vec<_> = call.get_args().map(|arg| arg.to_str().unwrap()).collect();
+        assert_eq!(
+            args,
+            [
+                "api",
+                "--hostname",
+                "gitlab.example.com",
+                "projects/42/uploads/x/a.png"
+            ]
+        );
+    }
+
     #[test]
     fn uploads_get_the_address_gitlab_serves_them_from() {
         let path = "/uploads/0123456789abcdef0123456789abcdef";
@@ -1434,6 +1642,7 @@ mod tests {
         let d = view_with(&client, &merge_request()).unwrap();
         server.join().unwrap();
 
+        assert_eq!(d.uploads, Some(uploads()));
         let at = format!("https://{}/-/project/42{path}", client.host);
         assert_eq!(
             d.body,

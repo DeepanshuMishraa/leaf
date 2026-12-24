@@ -3461,7 +3461,11 @@ fn draw_page(
         _ => 0,
     };
     // Pictures fetched while this page is laid out may be kept only as it allows.
-    gallery.draw_for(page.pr.host.forge());
+    let uploads = match &page.detail {
+        Load::Ready(detail) => detail.uploads.as_ref(),
+        _ => None,
+    };
+    gallery.draw_for(page.pr.host.forge(), uploads);
     let heading_color = look.colors().heading_color();
     let key = (
         width,
@@ -5441,6 +5445,7 @@ mod tests {
             methods: vec![MergeMethod::Squash, MergeMethod::Merge],
             can_write: true,
             media: Default::default(),
+            uploads: None,
             inline_comments: pr::InlineComments::Complete,
             timeline: vec![
                 pr::Event {
@@ -5491,7 +5496,7 @@ mod tests {
     }
 
     #[test]
-    fn a_page_tells_the_gallery_which_cache_its_pictures_may_use() {
+    fn a_page_tells_the_gallery_what_its_pictures_may_use() {
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 30))
             .expect("test terminal");
         for (host, cache) in [
@@ -5503,9 +5508,15 @@ mod tests {
         ] {
             let mut detail = detail(State::Open);
             detail.pr.host = host;
+            let uploads = (cache == prmedia::Cache::Memory).then(|| crate::gitlab::Uploads {
+                host: "gitlab.example.com".into(),
+                project: "42".into(),
+            });
+            detail.uploads = uploads.clone();
             let mut app = app_with_page(detail);
             terminal.draw(|f| app.draw(f)).expect("draws");
             assert_eq!(app.gallery.cache(), cache);
+            assert_eq!(app.gallery.project(), uploads.as_ref());
         }
     }
 
