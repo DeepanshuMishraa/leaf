@@ -23,7 +23,7 @@ pub(crate) const READ_ONLY: &str =
     "GitLab is read-only in leaf. Open this page in your browser to make changes.";
 pub(crate) const CAN_MERGE: &str = "GitLab says it can merge";
 pub(crate) const BLOCKED: &str =
-    "GitLab blocks merging. Check its approvals, threads and pipelines.";
+    "GitLab blocks merging. Check its approvals, threads, and pipelines.";
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum GitLabFailed {
