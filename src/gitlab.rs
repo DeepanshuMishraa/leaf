@@ -2,8 +2,10 @@
 //! answer, otherwise over HTTPS. `pr` routes GitLab items here.
 
 use std::process::{Command, Stdio};
+use std::sync::LazyLock;
 use std::time::Duration;
 
+use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::forgenet::{AGENT, MAX_JSON_BYTES, run_cli};
@@ -386,7 +388,7 @@ pub(crate) fn viewer(host: &str) -> Result<Option<String>, GitLabFailed> {
 /// How many pages of 100 threads, or of 100 done rows, leaf reads.
 const MAX_PAGES: usize = 3;
 
-const VIEW: &str = "query($project: ID!, $iid: String!, $after: String) { currentUser { username } project(fullPath: $project) { mergeRequest(iid: $iid) { iid title description state draft createdAt updatedAt mergedAt closedAt author { username } mergeUser { username } sourceBranch targetBranch diffHeadSha detailedMergeStatus diffStatsSummary { additions deletions } labels(first: 100) { nodes { title } } reviewers(first: 100) { nodes { username mergeRequestInteraction { reviewState } } } approvedBy(first: 100) { nodes { username } } commits(first: 100) { pageInfo { hasNextPage } nodes { sha shortId title committedDate author { username } authorName } } ...threads } } } ";
+const VIEW: &str = "query($project: ID!, $iid: String!, $after: String) { currentUser { username } project(fullPath: $project) { id mergeRequest(iid: $iid) { iid title description state draft createdAt updatedAt mergedAt closedAt author { username } mergeUser { username } sourceBranch targetBranch diffHeadSha detailedMergeStatus diffStatsSummary { additions deletions } labels(first: 100) { nodes { title } } reviewers(first: 100) { nodes { username mergeRequestInteraction { reviewState } } } approvedBy(first: 100) { nodes { username } } commits(first: 100) { pageInfo { hasNextPage } nodes { sha shortId title committedDate author { username } authorName } } ...threads } } } ";
 const MORE_THREADS: &str = "query($project: ID!, $iid: String!, $after: String) { currentUser { username } project(fullPath: $project) { mergeRequest(iid: $iid) { ...threads } } } ";
 const THREADS: &str = "fragment threads on MergeRequest { discussions(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { resolved notes(first: 100) { pageInfo { hasNextPage } nodes { id system body createdAt author { username } systemNoteMetadata { action } position { newPath oldPath newLine oldLine } } } } } }";
 
@@ -460,7 +462,14 @@ fn view_with(client: &Client, pr: &PrRef) -> Result<Detail, GitLabFailed> {
         || threads
             .iter()
             .any(|thread| following(&thread["notes"]).more);
-    Ok(detail(pr.clone(), page, &threads, partial))
+    let mut detail = detail(pr.clone(), page, &threads, partial);
+    if let Some(id) = answer.data["project"]["id"]
+        .as_str()
+        .and_then(|id| id.rsplit('/').next())
+    {
+        link_uploads(&mut detail, &client.host, id);
+    }
+    Ok(detail)
 }
 
 const ROWS: &str = "fragment rows on MergeRequestConnection { pageInfo { hasNextPage endCursor } nodes { iid title draft updatedAt mergedAt author { username } project { fullPath } } }";
@@ -704,6 +713,27 @@ fn note_event(note: &Value, resolved: bool) -> Option<Event> {
         kind,
         resolved,
     })
+}
+
+/// An upload as a description or a comment names it: a path that only the
+/// project's own pages can follow.
+static UPLOAD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(\]\(\s*<?|\b(?:src|href)=["'])(/uploads/[0-9a-f]{32}/)"#)
+        .expect("pattern is valid")
+});
+
+/// Gives uploads the address that GitLab's own pages use for them.
+fn link_uploads(detail: &mut Detail, host: &str, project_id: &str) {
+    let link = |text: &mut String| {
+        let base = format!("${{1}}https://{host}/-/project/{project_id}$2");
+        *text = UPLOAD.replace_all(text, base).into_owned();
+    };
+    link(&mut detail.body);
+    for event in &mut detail.timeline {
+        if let EventKind::Comment { body } | EventKind::Inline { body, .. } = &mut event.kind {
+            link(body);
+        }
+    }
 }
 
 fn detail(pr: PrRef, page: &Value, threads: &[Value], partial: bool) -> Detail {
@@ -1329,6 +1359,61 @@ mod tests {
         assert!(!requests[0].contains("CURSOR"));
         assert!(requests[1].contains(r#""after":"CURSOR""#));
         assert!(!requests[1].contains("description"));
+    }
+
+    #[test]
+    fn uploads_get_the_address_gitlab_serves_them_from() {
+        let path = "/uploads/0123456789abcdef0123456789abcdef";
+        let mut shown = page();
+        shown["description"] = json!(format!(
+            "![a]({path}/a.png)\n<img src=\"{path}/b.png\">\n\
+             ![c](https://example.com{path}/c.png) and `{path}/d.png`"
+        ));
+        let mut line = note(
+            2,
+            "bo",
+            "2026-12-01T11:00:00Z",
+            &format!("![f]({path}/f.png)"),
+        );
+        line["position"] = json!({"newPath": "a.rs", "newLine": 1});
+        let comment = note(
+            1,
+            "bo",
+            "2026-12-01T10:00:00Z",
+            &format!("[e]({path}/e.txt)"),
+        );
+        let mut said: Value = serde_json::from_str(&answer(
+            shown,
+            vec![thread(false, vec![comment, line])],
+            None,
+        ))
+        .unwrap();
+        said["data"]["project"]["id"] = json!("gid://gitlab/Project/42");
+        let (base, server) = mock(vec![("200 OK", said.to_string())]);
+        let client = client(base, None);
+        let d = view_with(&client, &merge_request()).unwrap();
+        server.join().unwrap();
+
+        let at = format!("https://{}/-/project/42{path}", client.host);
+        assert_eq!(
+            d.body,
+            format!(
+                "![a]({at}/a.png)\n<img src=\"{at}/b.png\">\n\
+                 ![c](https://example.com{path}/c.png) and `{path}/d.png`"
+            )
+        );
+        let bodies: Vec<_> = d
+            .timeline
+            .iter()
+            .filter_map(|event| match &event.kind {
+                EventKind::Comment { body } | EventKind::Inline { body, .. } => Some(body.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            bodies,
+            [format!("[e]({at}/e.txt)"), format!("![f]({at}/f.png)")]
+        );
     }
 
     #[test]
