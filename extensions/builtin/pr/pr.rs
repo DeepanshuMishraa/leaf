@@ -1050,6 +1050,26 @@ impl Detail {
             Err(why) => Some(why),
         }
     }
+
+    /// What stands beside the tabs: the checks' worst state, and a few words.
+    pub fn checks_line(&self) -> Option<(CheckStatus, String)> {
+        let sum = checks_status(&self.checks).map(|s| (s, describe_checks(&self.checks)));
+        let Head::Found(pipeline) = &self.pipeline else {
+            return sum;
+        };
+        let read = matches!(pipeline.jobs, Jobs::Read | Jobs::Partial);
+        match sum {
+            Some((CheckStatus::Failed, _)) => sum,
+            // Its failure can be in a job leaf didn't read, or in none.
+            _ if read && pipeline.failed() => {
+                Some((CheckStatus::Failed, "Pipeline failed".to_owned()))
+            }
+            Some((CheckStatus::Passed, _)) if pipeline.jobs == Jobs::Partial => {
+                Some((CheckStatus::Queued, "Not every job was read".to_owned()))
+            }
+            _ => sum,
+        }
+    }
 }
 
 /// Something done to a pull request or an issue.

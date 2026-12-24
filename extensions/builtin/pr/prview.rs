@@ -41,7 +41,7 @@ use crate::config::KeysConfig;
 use crate::diff;
 use crate::diffview::Leave;
 use crate::github::Forge;
-use crate::gitlab::pipeline::{self, Head, PipelineJobs};
+use crate::gitlab::pipeline::{self, Head, Jobs, PipelineJobs};
 use crate::keymap::Keymap;
 use crate::look::Look;
 use crate::news::News;
@@ -116,6 +116,16 @@ impl Footers<'_> {
         vec![
             (self.tabs(), "tabs"),
             (self.of(PrAction::Open), "browser"),
+            (self.of(PrAction::Help), "keys"),
+            (self.of(PrAction::Quit), "back"),
+        ]
+    }
+
+    fn pipeline(&self) -> Vec<Offer> {
+        vec![
+            (self.tabs(), "tabs"),
+            (self.pick(), "pick"),
+            (self.of(PrAction::OpenCheck), "open"),
             (self.of(PrAction::Help), "keys"),
             (self.of(PrAction::Quit), "back"),
         ]
@@ -1393,6 +1403,17 @@ impl App {
         let Some(check) = page.picked_check() else {
             return;
         };
+        // Its log isn't read yet, and its job isn't one GitHub knows.
+        if check.project.is_some() {
+            page.toast = Some(match check.job_id {
+                Some(_) => format!(
+                    "Leaf doesn't load GitLab job logs yet. o opens {} in your browser",
+                    check.label()
+                ),
+                None => format!("{} has no log on GitLab. o opens it", check.label()),
+            });
+            return;
+        }
         let Some(job) = check.job_id else {
             page.toast = Some(format!(
                 "{} isn't a GitHub Actions job, so its log is on its own site. o opens it",
@@ -3453,12 +3474,12 @@ fn draw_page(
         tabs.push(Span::styled(text, if on { bold } else { dim }));
         tabs.push(Span::raw("    "));
     }
-    let checks = match pr::checks_status(&detail.checks) {
-        Some(status) => {
+    let checks = match detail.checks_line() {
+        Some((status, words)) => {
             let (glyph, color) = check_glyph(status);
             vec![
                 Span::styled(format!("{glyph} "), Style::default().fg(color)),
-                Span::styled(pr::describe_checks(&detail.checks), dim),
+                Span::styled(words, dim),
             ]
         }
         None => Vec::new(),
@@ -3852,6 +3873,11 @@ fn footer(f: &mut Frame, page: &Page, area: Rect, x: u16, width: u16, keys: &Key
                 format!("{} Loading the diff…", spinner()),
                 dim,
             )),
+            _ if page.tab == Tab::Checks
+                && page.picked_check().is_some_and(|c| c.project.is_some()) =>
+            {
+                keys_line(&offers.pipeline(), width as usize)
+            }
             _ if page.pr.read_only() => keys_line(&offers.read_only(), width as usize),
             _ if page.tab == Tab::Comments => keys_line(&offers.comments(), width as usize),
             _ if page.tab == Tab::Checks && page.log.is_some() => {
@@ -4204,12 +4230,20 @@ fn summary(detail: &Detail, width: usize, gallery: &mut Gallery, heading_color: 
     let mut checks: Vec<_> = detail
         .checks
         .iter()
-        .filter(|c| matches!(c.status, CheckStatus::Failed | CheckStatus::Running))
+        .filter(|c| {
+            matches!(
+                c.status,
+                CheckStatus::Failed | CheckStatus::Running | CheckStatus::NeedsStart
+            )
+        })
         .collect();
     if !checks.is_empty() {
-        checks.sort_by_key(|c| c.status != CheckStatus::Failed);
+        checks.sort_by_key(|c| rank(c.status));
         lines.push(Line::default());
-        for check in checks {
+        // A pipeline can have hundreds of jobs, which would push the description away.
+        let limit = if gitlab { 10 } else { usize::MAX };
+        let more = checks.len().saturating_sub(limit);
+        for check in checks.into_iter().take(limit) {
             let (glyph, color) = check_glyph(check.status);
             lines.push(field(
                 "",
@@ -4217,6 +4251,12 @@ fn summary(detail: &Detail, width: usize, gallery: &mut Gallery, heading_color: 
                     Span::styled(format!("{glyph} "), Style::default().fg(color)),
                     Span::raw(clip(&check.label(), width.saturating_sub(LABEL + 2))),
                 ],
+            ));
+        }
+        if more > 0 {
+            lines.push(field(
+                "",
+                vec![Span::styled(format!("and {more} more"), dim)],
             ));
         }
     }
@@ -4280,10 +4320,16 @@ fn check_groups(checks: &[pr::Check]) -> Vec<(String, Vec<usize>)> {
         members.sort_by_key(|&i| (rank(checks[i].status), checks[i].name.to_lowercase()));
     }
     groups.sort_by_key(|(name, members)| {
+        // A pipeline's stages have an order of their own, which ties keep.
+        let staged = members.iter().any(|&i| checks[i].project.is_some());
         (
             name.is_empty(),
             members.first().map_or(u8::MAX, |&i| rank(checks[i].status)),
-            name.to_lowercase(),
+            if staged {
+                String::new()
+            } else {
+                name.to_lowercase()
+            },
         )
     });
     groups
@@ -4307,22 +4353,49 @@ fn checks_tab(
 ) -> (Vec<Line<'static>>, Vec<(usize, usize)>) {
     let dim = Style::default().fg(DIM);
     let bold = Style::default().add_modifier(Modifier::BOLD);
-    if detail.checks.is_empty() {
-        return (
-            vec![Line::from(Span::styled(
-                match detail.pr.host.forge() {
-                    Forge::GitHub => "No checks ran on this pull request.",
-                    Forge::GitLab => crate::gitlab::NO_PIPELINES,
-                    Forge::Forgejo => {
-                        "Leaf doesn't load Forgejo checks yet. Open this PR in your browser to see them."
-                    }
-                },
-                dim,
-            ))],
-            Vec::new(),
-        );
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if let Head::Found(pipeline) = &detail.pipeline {
+        lines.push(Line::from(Span::styled(
+            clip(&pipeline.heading(), width),
+            dim,
+        )));
+        if pipeline.jobs == Jobs::Partial {
+            lines.push(Line::from(Span::styled(
+                clip("Showing part of its jobs. GitLab has the rest.", width),
+                Style::default().fg(YELLOW),
+            )));
+        }
     }
-    let mut lines = Vec::new();
+    if detail.checks.is_empty() {
+        if !lines.is_empty() {
+            lines.push(Line::default());
+        }
+        let note = match (&detail.pipeline, detail.pr.host.forge()) {
+            (Head::Missing(why), _) => why.clone(),
+            (Head::Found(pipeline), _) => match &pipeline.jobs {
+                Jobs::Loading => "Loading the pipeline's jobs".to_owned(),
+                Jobs::Failed(why) => format!("{why} R tries again."),
+                Jobs::Read | Jobs::Partial if pipeline.why.is_empty() => {
+                    "This pipeline has no jobs.".to_owned()
+                }
+                Jobs::Read | Jobs::Partial => {
+                    format!("This pipeline has no jobs. GitLab says: {}", pipeline.why)
+                }
+            },
+            (Head::NotGitLab, Forge::Forgejo) => {
+                "Leaf doesn't load Forgejo checks yet. Open this PR in your browser to see them."
+                    .to_owned()
+            }
+            (Head::NotGitLab, Forge::GitHub) => "No checks ran on this pull request.".to_owned(),
+            (Head::NotGitLab, Forge::GitLab) => pipeline::NO_PIPELINE.to_owned(),
+        };
+        lines.extend(
+            wrap(&note, width)
+                .into_iter()
+                .map(|line| Line::from(Span::styled(line, dim))),
+        );
+        return (lines, Vec::new());
+    }
     let mut rows = Vec::new();
     let mut index = 0;
     for (workflow, members) in check_groups(&detail.checks) {
@@ -4347,6 +4420,11 @@ fn checks_tab(
             let on = index == picked;
             let (glyph, color) = check_glyph(check.status);
             let took = check.elapsed(now).map(pr::duration).unwrap_or_default();
+            let aside = if took.is_empty() {
+                check.note.clone()
+            } else {
+                took
+            };
             rows.push((lines.len(), index));
             lines.push(spread(
                 vec![
@@ -4354,7 +4432,7 @@ fn checks_tab(
                     Span::styled(format!("{glyph}  "), Style::default().fg(color)),
                     Span::styled(check.name.clone(), if on { bold } else { Style::default() }),
                 ],
-                vec![Span::styled(took, dim)],
+                vec![Span::styled(aside, dim)],
                 width,
             ));
             index += 1;
@@ -7596,8 +7674,6 @@ mod tests {
         };
         assert!(words(Mergeability::Ready).contains(crate::gitlab::CAN_MERGE));
         assert!(words(Mergeability::Blocked).contains(crate::gitlab::BLOCKED));
-        let (lines, _) = checks_tab(&gitlab_detail(State::Open), 0, 200, 0);
-        assert_eq!(texts(&lines), [crate::gitlab::NO_PIPELINES]);
         let mut d = gitlab_detail(State::Open);
         d.timeline.truncate(1);
         let empty = comments(
@@ -7613,6 +7689,148 @@ mod tests {
             texts(&empty.lines),
             ["No comments on this merge request yet."]
         );
+    }
+
+    fn tab_text(d: &Detail) -> Vec<String> {
+        texts(&checks_tab(d, 0, 90, 0).0)
+    }
+
+    fn with_jobs(status: &str, checks: Vec<Check>) -> Detail {
+        let mut d = piped(901, status);
+        d.take_jobs(901, Ok(jobs_read(status, checks)));
+        d
+    }
+
+    #[test]
+    fn the_checks_tab_names_the_pipeline_and_lists_its_stages_in_order() {
+        use CheckStatus::*;
+        let mut start = job_row("deploy", "release", NeedsStart);
+        start.note = "waiting to be started".into();
+        let d = with_jobs(
+            "FAILED",
+            vec![
+                job_row("zip", "zeta", Passed),
+                job_row("compile", "build", Passed),
+                job_row("unit", "e2e › test", Failed),
+                start,
+            ],
+        );
+        let lines = tab_text(&d);
+        assert_eq!(lines[0], "Pipeline 901 · merged results · failed");
+        let at = |text: &str| lines.iter().position(|l| l.contains(text)).expect(text);
+        assert!(at("E2E › TEST") < at("RELEASE"), "worst first: {lines:?}");
+        assert!(at("RELEASE") < at("ZETA"), "{lines:?}");
+        assert!(
+            at("ZETA") < at("BUILD"),
+            "ties keep the pipeline's order: {lines:?}"
+        );
+        assert!(lines[at("deploy")].ends_with("waiting to be started"));
+    }
+
+    #[test]
+    fn a_checks_tab_without_jobs_says_why() {
+        let mut d = piped(901, "RUNNING");
+        assert!(tab_text(&d).contains(&"Loading the pipeline's jobs".to_owned()));
+        d.take_jobs(901, Err("GitLab is down.".into()));
+        assert!(
+            tab_text(&d)
+                .join(" ")
+                .contains("GitLab is down. R tries again.")
+        );
+
+        let mut read = jobs_read("FAILED", Vec::new());
+        read.why = "jobs config is empty".into();
+        let mut d = piped(901, "FAILED");
+        d.take_jobs(901, Ok(read));
+        assert!(
+            tab_text(&d)
+                .join(" ")
+                .contains("This pipeline has no jobs. GitLab says: jobs config is empty")
+        );
+        assert_eq!(
+            d.checks_line(),
+            Some((CheckStatus::Failed, "Pipeline failed".into()))
+        );
+
+        let mut d = gitlab_detail(State::Open);
+        d.pipeline = Head::Missing("GitLab shows no pipeline.".into());
+        assert_eq!(tab_text(&d), ["GitLab shows no pipeline."]);
+        assert_eq!(d.checks_line(), None);
+    }
+
+    #[test]
+    fn a_partial_list_never_says_everything_passed() {
+        let partial = |status: &str| {
+            let mut read = jobs_read(status, vec![job_row("a", "t", CheckStatus::Passed)]);
+            read.partial = true;
+            let mut d = piped(901, status);
+            d.take_jobs(901, Ok(read));
+            d
+        };
+        let passed = partial("SUCCESS");
+        assert_eq!(
+            passed.checks_line(),
+            Some((CheckStatus::Queued, "Not every job was read".into()))
+        );
+        assert!(tab_text(&passed)[1].starts_with("Showing part of"));
+        assert_eq!(
+            partial("FAILED").checks_line(),
+            Some((CheckStatus::Failed, "Pipeline failed".into()))
+        );
+    }
+
+    #[test]
+    fn the_summary_lists_ten_jobs_that_need_you_and_counts_the_rest() {
+        let mut jobs: Vec<Check> = (0..12)
+            .map(|n| job_row(&format!("job{n}"), "test", CheckStatus::Failed))
+            .collect();
+        jobs.push(job_row("drift", "plan", CheckStatus::AllowedFailure));
+        let d = with_jobs("FAILED", jobs);
+        let shown =
+            texts(&summary(&d, 90, &mut Gallery::plain(), TEST_HEADING_COLOR).lines).join("\n");
+        assert_eq!(shown.matches("✗").count(), 10, "{shown}");
+        assert!(shown.contains("and 2 more"), "{shown}");
+        assert!(!shown.contains("drift"), "{shown}");
+        let github = {
+            let mut d = detail(State::Open);
+            d.checks = vec![d.checks[1].clone(); 12];
+            texts(&summary(&d, 90, &mut Gallery::plain(), TEST_HEADING_COLOR).lines).join("\n")
+        };
+        assert_eq!(
+            github.matches("✗").count(),
+            12,
+            "GitHub's list has no limit"
+        );
+    }
+
+    #[test]
+    fn enter_on_a_gitlab_job_says_where_its_log_is() {
+        let mut app = app_with_page(with_jobs(
+            "FAILED",
+            vec![job_row("unit", "test", CheckStatus::Failed)],
+        ));
+        app.open_log();
+        let page = app.page.as_ref().unwrap();
+        assert_eq!(page.log, None);
+        assert_eq!(
+            page.toast.as_deref(),
+            Some("Leaf doesn't load GitLab job logs yet. o opens test / unit in your browser")
+        );
+        assert!(app.logs.inflight.is_empty());
+    }
+
+    #[test]
+    fn a_gitlab_page_with_jobs_never_names_another_forge() {
+        let mut app = app_with_page(with_jobs(
+            "FAILED",
+            vec![job_row("unit", "test", CheckStatus::Failed)],
+        ));
+        app.page.as_mut().unwrap().show(Tab::Checks);
+        let drawn = screen(100, 40, |f| app.draw(f));
+        assert!(drawn.contains("1 of 1 failing"), "{drawn}");
+        for wrong in ["GitHub", "Forgejo", "pull request", "re-run"] {
+            assert!(!drawn.contains(wrong), "{wrong}: {drawn}");
+        }
     }
 
     #[test]
