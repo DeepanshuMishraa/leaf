@@ -11,6 +11,7 @@ Register-ArgumentCompleter -Native -CommandName leaf -ScriptBlock {
         'play'       = 'Play a song from a link or found by name'
         'diff'       = 'Review a diff'
         'pr'         = 'Pull requests and issues that concern you'
+        'mr'         = 'Pull requests and issues that concern you'
         'plan'       = 'Review a plan block by block and send a verdict'
         'review'     = 'Review changes file by file and send a verdict'
         'agent'      = 'Set up agents, skills and plan review hooks'

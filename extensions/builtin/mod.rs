@@ -54,7 +54,7 @@ registry! {
     Board: "board", "Draw and export whiteboards", ["board", "whiteboard"];
     Git: "git", "Stage, review and commit changes in a Git worktree", ["git"];
     Diff: "diff", "Inspect patches and saved comments", ["diff", "comments"];
-    Pr: "pr", "Browse pull requests and issues", ["pr"];
+    Pr: "pr", "Browse pull requests and issues", ["pr", "mr"];
     Plan: "plan", "Review an agent's plan block by block", ["plan"];
     Review: "review", "Send file-by-file feedback to an agent", ["review"];
     Agents: "agents", "Set up agents, choose a pane and send questions", ["agents","agent","ask","hook","hooks","skills","skill"];
@@ -240,6 +240,7 @@ mod tests {
             (Docs, "docs --here rust"),
             (Diff, "diff --staged"),
             (Pr, "pr 12"),
+            (Pr, "mr 12"),
             (Git, "git"),
             (Board, "board sketch.excalidraw"),
             (Browser, "browser https://example.org"),
@@ -276,6 +277,12 @@ mod tests {
             }
         }
         assert!(!reserved("clock"));
+    }
+
+    #[test]
+    fn mr_is_another_name_for_pr() {
+        assert_eq!(command("mr"), Some(Pr));
+        assert_eq!(command("pr"), Some(Pr));
     }
 
     #[test]

@@ -120,6 +120,11 @@ export extern "leaf pr" [
   ...targets: string         # Pull request, merge request or issue link
 ]
 
+# Pull requests and issues that concern you
+export extern "leaf mr" [
+  ...targets: string         # Pull request, merge request or issue link
+]
+
 # Review a plan block by block and send a verdict
 export extern "leaf plan" [
   --wait                     # Block until the review is sent and print it

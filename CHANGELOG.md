@@ -5,6 +5,7 @@
 - `leaf pr` reads GitLab merge requests. In a GitLab checkout it lists the project's merge requests and the ones you wrote, were asked to review or are assigned to. `leaf pr 12`, `leaf pr 'group/project!12'` or a merge request link opens one with its summary, timeline, comments and code. It uses `glab` when it's signed in, then `GITLAB_TOKEN`, and public projects need neither. `GITLAB_HOST` names a self-hosted instance. GitLab is read-only for now (#207).
 - `GITLAB_TOKEN` is used for gitlab.com and the hosts that `GITLAB_HOST` names. For a self-hosted GitLab with `gitlab` in its name, set `GITLAB_HOST` too. A sign-in stored by `glab` works as before (#207).
 - `leaf diff` trusts the system's certificates when it reads from GitLab (#207).
+- `leaf mr` is another name for `leaf pr` (#208).
 
 ## 0.22.2
 

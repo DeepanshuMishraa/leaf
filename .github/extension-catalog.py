@@ -29,7 +29,7 @@ UNIX_TARGETS = (
 )
 TARGETS = (*UNIX_TARGETS, "x86_64-pc-windows-msvc")
 RESERVED = {
-    "reader", "docs", "git", "diff", "review", "plan", "pr", "board", "browser", "design", "sim",
+    "reader", "docs", "git", "diff", "review", "plan", "pr", "mr", "board", "browser", "design", "sim",
     "audio", "models", "sqlite", "postgres", "sheets", "office", "pictures", "web", "aloud",
     "translate", "agent", "agents", "ask", "hook", "hooks", "comments", "play", "simulator",
     "whiteboard", "voice", "voices", "config", "font", "ui", "open", "help", "rex", "plugin",
