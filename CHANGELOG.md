@@ -6,6 +6,7 @@
 - `GITLAB_TOKEN` is used for gitlab.com and the hosts that `GITLAB_HOST` names. For a self-hosted GitLab with `gitlab` in its name, set `GITLAB_HOST` too. A sign-in stored by `glab` works as before (#207).
 - `leaf diff` trusts the system's certificates when it reads from GitLab (#207).
 - `leaf pr` plays a video, or shows its first frame, only from an `http` or `https` link. `ffmpeg` may use no other protocol for it.
+- In `leaf pr`, clicking a picture or opening a check opens only `http` and `https` links. For any other link, leaf says why it didn't open.
 
 ## 0.22.2
 

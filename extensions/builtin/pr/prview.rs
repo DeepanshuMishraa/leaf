@@ -1811,14 +1811,14 @@ impl App {
                         match gallery.play(&href, width) {
                             Ok(()) => None,
                             // Without ffmpeg the browser plays it instead.
-                            Err(e @ PlayFailed::NoFfmpeg) => Some(match prmedia::open(&href) {
+                            Err(e @ PlayFailed::NoFfmpeg) => Some(match prmedia::open_web(&href) {
                                 Ok(()) => format!("{e}, so it opened in the browser"),
                                 Err(open) => format!("{e}, and the browser didn't open ({open})"),
                             }),
                             Err(e) => Some(e.to_string()),
                         }
                     } else {
-                        Some(match prmedia::open(&href) {
+                        Some(match prmedia::open_web(&href) {
                             Ok(()) => "Opened it in the browser".to_owned(),
                             Err(e) => format!("Couldn't open {href} ({e})"),
                         })
@@ -2333,7 +2333,7 @@ impl App {
                 else {
                     return Ok(None);
                 };
-                page.toast = Some(match prmedia::open(&url) {
+                page.toast = Some(match prmedia::open_web(&url) {
                     Ok(()) => "Opened it in the browser".to_owned(),
                     Err(e) => format!("Couldn't open {url} ({e})"),
                 });
@@ -5507,6 +5507,35 @@ mod tests {
             terminal.draw(|f| app.draw(f)).expect("draws");
             assert_eq!(app.gallery.cache(), cache);
         }
+    }
+
+    #[test]
+    fn a_click_on_a_picture_that_is_not_a_web_link_opens_nothing() {
+        let mut detail = detail(State::Open);
+        detail.body = "<img src=\"/nonexistent-leaf-test.png\" width=\"80\" height=\"80\">".into();
+        let mut app = app_with_page(detail);
+        app.gallery = Gallery::drawing();
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 30))
+            .unwrap()
+            .draw(|f| app.draw(f))
+            .unwrap();
+        let page = app.page.as_ref().unwrap();
+        let top = page.cache.as_ref().unwrap().1.figures[0].top;
+        let area = page.body_area;
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: area.x + 2,
+            row: area.y + u16::try_from(top - page.scroll).unwrap(),
+            modifiers: KeyModifiers::NONE,
+        };
+        let options = ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Fixed(Rect::new(0, 0, 90, 30)),
+        };
+        let backend = ratatui::backend::CrosstermBackend::new(io::stdout());
+        let mut terminal = ratatui::Terminal::with_options(backend, options).unwrap();
+        app.mouse(click, &mut terminal).unwrap();
+        let toast = app.page.unwrap().toast.unwrap();
+        assert!(toast.starts_with("Couldn't open "), "{toast}");
     }
 
     #[test]

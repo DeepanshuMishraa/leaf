@@ -1310,6 +1310,18 @@ fn buffering(poster: &RgbaImage, step: u64) -> RgbaImage {
     image
 }
 
+/// Opens a link that a pull request's page named, if it's a web link. For a
+/// path or another scheme the system could start an app instead.
+pub fn open_web(url: &str) -> io::Result<()> {
+    if !crate::is_url(url) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "it isn't an `http` or `https` link",
+        ));
+    }
+    open(url)
+}
+
 /// Opens a link in the browser or the system's player.
 pub fn open(url: &str) -> io::Result<()> {
     let opener = if cfg!(target_os = "macos") {
@@ -1814,5 +1826,78 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(taking.join().unwrap().is_none());
+    }
+
+    /// Runs itself again with a stand-in for the system's opener first on
+    /// PATH, which writes down each link it's given and opens nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_page_opens_web_links_and_the_reader_every_link_it_follows() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let followed = ["HTTP://x.test/a", "https://x.test/b", "mailto:me@x.test"];
+        let web = ["HTTPS://x.test/c", "http://x.test/d"];
+        if std::env::var_os("LEAF_TEST_OPENED").is_some() {
+            for link in followed {
+                let target = crate::render::Link::Url(link.into());
+                let Ok(crate::follow::Follow::Web(url)) = crate::follow::resolve(&target, None)
+                else {
+                    panic!("the reader doesn't follow {link}");
+                };
+                open(&url).expect(link);
+            }
+            for link in web {
+                open_web(link).expect(link);
+            }
+            for link in [
+                "mailto:me@x.test",
+                "file:///nonexistent-leaf-test",
+                "/nonexistent-leaf-test",
+                "nonexistent-leaf-test",
+                "",
+            ] {
+                let error = open_web(link).expect_err(link);
+                assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{link}");
+            }
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let opened = dir.path().join("opened");
+        for name in ["open", "xdg-open"] {
+            let opener = dir.path().join(name);
+            let script = "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$LEAF_TEST_OPENED\"\n";
+            std::fs::write(&opener, script).unwrap();
+            std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "prmedia::tests::a_page_opens_web_links_and_the_reader_every_link_it_follows",
+            ])
+            .env("PATH", dir.path())
+            .env("LEAF_TEST_OPENED", &opened)
+            .output()
+            .unwrap();
+        let report = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && report.contains("1 passed"),
+            "{report}"
+        );
+
+        let mut expected: Vec<&str> = followed.into_iter().chain(web).collect();
+        expected.sort_unstable();
+        let waiting = Instant::now();
+        loop {
+            // `open` doesn't wait for the opener, so its writing may come later.
+            let text = std::fs::read_to_string(&opened).unwrap_or_default();
+            let mut links: Vec<&str> = text.lines().collect();
+            links.sort_unstable();
+            if links == expected {
+                break;
+            }
+            assert!(waiting.elapsed() < Duration::from_secs(20), "{links:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
