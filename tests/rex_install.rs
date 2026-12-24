@@ -66,3 +66,37 @@ fn a_mise_upgrade_moves_an_existing_palette_even_when_the_plugin_has_not_changed
     assert_eq!(fs::read_to_string(&plugin).unwrap(), source);
     assert_eq!(fs::read_to_string(&config).unwrap(), updated);
 }
+
+#[test]
+fn a_symlinked_home_stays_portable_without_reloading_rex_on_every_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().canonicalize().unwrap();
+    let home = real.join("alias");
+    symlink(&real, &home).unwrap();
+    let tool = real.join(".local/share/mise/installs/github-deepanshu-mishraa-leaf");
+    let bin = tool.join("0.22.2/leaf");
+    fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_leaf"), &bin).unwrap();
+    run(&home, &bin, &["rex", "install"]);
+    let config = home.join(".config/rex/init.lua");
+    let installed = fs::read_to_string(&config).unwrap();
+    assert_eq!(installed.matches("os.getenv(\"HOME\")").count(), 2);
+    assert!(!installed.contains(real.to_str().unwrap()));
+
+    let output = Command::new(&bin)
+        .current_dir(&real)
+        .env_clear()
+        .env("HOME", &home)
+        .env("LEAF_REX", "/usr/bin/touch")
+        .arg("version")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(!home.join("config").exists(), "Rex was called on a no-op");
+
+    fs::rename(tool.join("0.22.2"), tool.join("0.22.3")).unwrap();
+    let next = tool.join("0.22.3/leaf");
+    run(&home, &next, &["version"]);
+    let updated = fs::read_to_string(config).unwrap();
+    assert_eq!(updated, installed.replace("0.22.2/leaf", "0.22.3/leaf"));
+}

@@ -69,14 +69,21 @@ fn mise_binary(this: &Path, installed: Option<&Path>) -> Option<PathBuf> {
     let (tool, current) = mise_release(this)?;
     if let Some(installed) = installed {
         let (previous_tool, previous) = mise_release(installed)?;
-        if tool != previous_tool || current < previous {
+        if current < previous || !same_file::is_same_file(tool, previous_tool).unwrap_or(false) {
             return None;
         }
     }
-    for link in ["global", "latest"] {
-        let candidate = tool.join(link).join(this.file_name()?);
-        if fs::canonicalize(&candidate).is_ok_and(|path| path == this) {
-            return Some(candidate);
+    if let Ok(running) = fs::canonicalize(this) {
+        for link in ["global", "latest"] {
+            let candidate = tool.join(link).join(this.file_name()?);
+            if fs::canonicalize(&candidate).is_ok_and(|path| path == running) {
+                return Some(candidate);
+            }
+        }
+        if let Some(installed) = installed
+            && fs::canonicalize(installed).is_ok_and(|path| path == running)
+        {
+            return Some(installed.to_owned());
         }
     }
     Some(this.to_owned())
@@ -389,9 +396,12 @@ pub(crate) fn notify_extensions_changed() {
 fn lua_path(path: &Path) -> String {
     let quote = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
     if !cfg!(windows)
-        && let Ok(home) = std::env::var("HOME")
-        && Path::new(&home).is_absolute()
-        && let Ok(relative) = path.strip_prefix(home)
+        && let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
+        && home.is_absolute()
+        && let Some(relative) = path
+            .strip_prefix(&home)
+            .ok()
+            .or_else(|| path.strip_prefix(home.canonicalize().ok()?).ok())
     {
         return format!("{LUA_HOME}{}", quote(&format!("/{}", relative.display())));
     }
@@ -476,6 +486,29 @@ mod tests {
             Some(tool.join("latest/leaf"))
         );
         assert_eq!(mise_binary(&old, None), Some(old));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mise_links_and_pruned_releases_work_through_a_symlinked_home() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let home = root.join("home");
+        symlink(root.join("real"), &home).unwrap();
+        let tool = home.join("mise/installs/leaf");
+        fs::create_dir_all(root.join("real")).unwrap();
+        fs::create_dir_all(tool.join("0.22.2")).unwrap();
+        let bin = tool.join("0.22.2/leaf");
+        fs::write(&bin, "").unwrap();
+        symlink("0.22.2", tool.join("global")).unwrap();
+        let link = tool.join("global/leaf");
+        assert_eq!(mise_binary(&bin, None), Some(link));
+        let old = tool.join("0.22.1/leaf");
+        assert_eq!(
+            mise_binary(&bin.canonicalize().unwrap(), Some(&old)),
+            Some(tool.canonicalize().unwrap().join("global/leaf"))
+        );
     }
 
     #[test]
