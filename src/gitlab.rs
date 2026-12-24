@@ -214,6 +214,23 @@ fn glab_cause(stderr: &str) -> String {
     }
 }
 
+/// A file from the API, or its end.
+struct Part {
+    bytes: Vec<u8>,
+    /// Whether there's more before it.
+    cut: bool,
+}
+
+/// Why a file couldn't be read.
+#[derive(Debug)]
+enum FileFailed {
+    /// There's no sign-in to ask with.
+    SignedOut,
+    Refused(u16),
+    TooBig,
+    Read(String),
+}
+
 impl Client {
     fn new(host: &str) -> Self {
         Self::for_host(
@@ -323,50 +340,115 @@ impl Client {
         self.glab_with(["config", "get", "token", "--host", &self.host].map(str::to_owned))
     }
 
-    /// A file from the API, read signed in: with `glab`'s sign-in when it has
-    /// one, else with the token. `glab` doesn't fetch the file itself, because
-    /// it sends an access token on to wherever GitLab redirects.
+    /// A file from the API, read signed in.
     fn file(&self, path: &str) -> Option<Vec<u8>> {
-        let stored = || {
-            self.glab
-                .then(|| run_glab(self.glab_token(), GLAB_TIMEOUT, MAX_JSON_BYTES).ok())
-                .flatten()
-                .and_then(|said| bearer(&said))
-        };
-        stored()
-            .and_then(|credential| self.file_with(path, &credential))
-            .or_else(|| {
-                let token = self.token.clone()?;
-                self.file_with(path, &("private-token", token))
-            })
+        self.signed(|credential| self.fetch(path, credential, None))
+            .ok()
+            .map(|part| part.bytes)
     }
 
-    /// Reads a file with one sign-in. GitLab may redirect to the storage that
-    /// has the file, which is asked without the sign-in.
-    fn file_with(&self, path: &str, (name, value): &Credential) -> Option<Vec<u8>> {
+    /// The last `most` bytes of a file from the API, read signed in. A server
+    /// that has no ranges sends all of it, which is an error past `most`.
+    fn tail(&self, path: &str, most: u64) -> Result<Part, FileFailed> {
+        self.signed(|credential| self.fetch(path, credential, Some(most)))
+    }
+
+    /// Reads with `glab`'s sign-in when it has one, else with the token.
+    /// `glab` doesn't fetch the file itself, because it sends an access token
+    /// on to wherever GitLab redirects.
+    fn signed(
+        &self,
+        read: impl Fn(&Credential) -> Result<Part, FileFailed>,
+    ) -> Result<Part, FileFailed> {
+        let stored = self
+            .glab
+            .then(|| run_glab(self.glab_token(), GLAB_TIMEOUT, MAX_JSON_BYTES).ok())
+            .flatten()
+            .and_then(|said| bearer(&said));
+        let token = self.token.clone().map(|token| ("private-token", token));
+        let mut last = Err(FileFailed::SignedOut);
+        for credential in [stored, token].into_iter().flatten() {
+            last = read(&credential);
+            if last.is_ok() {
+                break;
+            }
+        }
+        last
+    }
+
+    /// Reads a file, or its last `most` bytes, with one sign-in. GitLab may
+    /// redirect to the storage that has it, which is asked without the sign-in.
+    fn fetch(
+        &self,
+        path: &str,
+        (name, value): &Credential,
+        most: Option<u64>,
+    ) -> Result<Part, FileFailed> {
+        let broken = |cause: &dyn ToString| FileFailed::Read(cause.to_string());
         let get = |url: &str| {
-            AGENT
+            let request = AGENT
                 .get(url)
                 .config()
                 .timeout_global(Some(FILE_TIMEOUT))
                 .build()
-                .header("user-agent", "leaf-reader")
+                .header("user-agent", "leaf-reader");
+            match most {
+                Some(most) => request.header("range", format!("bytes=-{most}")),
+                None => request,
+            }
         };
         let url = format!("{}/api/v4/{path}", self.base);
-        let mut response = get(&url).header(*name, value).call().ok()?;
+        let mut response = get(&url)
+            .header(*name, value)
+            .call()
+            .map_err(|e| broken(&e))?;
         if response.status().is_redirection() {
-            let location = response.headers().get("location")?.to_str().ok()?;
-            response = get(&moved_to(&url, location)?).call().ok()?;
+            let moved = response
+                .headers()
+                .get("location")
+                .and_then(|location| moved_to(&url, location.to_str().ok()?))
+                .ok_or_else(|| broken(&"it redirects to an address leaf doesn't follow"))?;
+            response = get(&moved).call().map_err(|e| broken(&e))?;
         }
-        if response.status() != 200 {
-            return None;
-        }
-        response
+        let start = match response.status().as_u16() {
+            200 => 0,
+            // `bytes 12-19/20`
+            206 if most.is_some() => response
+                .headers()
+                .get("content-range")
+                .and_then(|range| {
+                    range
+                        .to_str()
+                        .ok()?
+                        .strip_prefix("bytes ")?
+                        .split('-')
+                        .next()
+                })
+                .and_then(|start| start.parse::<u64>().ok())
+                .ok_or_else(|| broken(&"it doesn't say which part it sent"))?,
+            // An empty file has no last bytes.
+            416 if most.is_some() => {
+                return Ok(Part {
+                    bytes: Vec::new(),
+                    cut: false,
+                });
+            }
+            status => return Err(FileFailed::Refused(status)),
+        };
+        // `ureq` refuses a body that is exactly as long as its limit.
+        let bytes = response
             .body_mut()
             .with_config()
-            .limit(prmedia::MAX_BYTES)
+            .limit(most.map_or(prmedia::MAX_BYTES, |most| most + 1))
             .read_to_vec()
-            .ok()
+            .map_err(|cause| match cause {
+                ureq::Error::BodyExceedsLimit(_) => FileFailed::TooBig,
+                other => broken(&other),
+            })?;
+        Ok(Part {
+            bytes,
+            cut: start > 0,
+        })
     }
 
     fn over_glab(&self, query: &str, variables: &[(&str, &str)]) -> Result<Value, GlabFailed> {
@@ -1675,8 +1757,11 @@ mod tests {
             let (base, asked) = mock(vec![(moved.leak(), String::new())]);
             let client = client(base, None);
             assert_eq!(
-                client.file_with("projects/42", &credential).as_deref(),
-                Some(&b"the picture"[..])
+                client
+                    .fetch("projects/42", &credential, None)
+                    .unwrap()
+                    .bytes,
+                b"the picture"
             );
             assert!(asked.join().unwrap()[0].contains("fixture-token"));
             let request = stored.join().unwrap().remove(0);
@@ -2257,5 +2342,74 @@ mod tests {
         assert!(text.contains("Try again"), "{text}");
         assert!(!text.contains("look missing"), "{text}");
         assert!(text.matches("timed out").count() == 1, "{text}");
+    }
+
+    #[test]
+    fn the_end_of_a_file_is_asked_for_and_told_from_the_whole() {
+        let read = |status: &'static str, body: &str| {
+            let (base, thread) = mock(vec![(status, body.to_owned())]);
+            let read = client(base, Some("fixture-token")).tail("projects/42/jobs/7/trace", 8);
+            (read, thread.join().unwrap().remove(0).to_ascii_lowercase())
+        };
+        let (part, request) = read(
+            "206 Partial Content\r\nContent-Range: bytes 12-19/20",
+            "the end.",
+        );
+        assert!(request.contains("range: bytes=-8\r\n"), "{request}");
+        assert!(request.contains("private-token: fixture-token\r\n"));
+        let part = part.unwrap();
+        assert_eq!((&part.bytes[..], part.cut), (&b"the end."[..], true));
+        // The whole file fits, or the server has no ranges.
+        for status in [
+            "206 Partial Content\r\nContent-Range: bytes 0-3/4",
+            "200 OK",
+        ] {
+            let part = read(status, "all.").0.unwrap();
+            assert_eq!((&part.bytes[..], part.cut), (&b"all."[..], false));
+        }
+        assert!(
+            read("416 Range Not Satisfiable", "")
+                .0
+                .unwrap()
+                .bytes
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_tail_that_cannot_be_read_says_why() {
+        let read = |status: &'static str, body: &str| {
+            let (base, thread) = mock(vec![(status, body.to_owned())]);
+            let read = client(base, Some("fixture-token")).tail("projects/42", 8);
+            thread.join().unwrap();
+            read.err().unwrap()
+        };
+        assert!(matches!(
+            read("403 Forbidden", ""),
+            FileFailed::Refused(403)
+        ));
+        assert!(matches!(read("200 OK", "just nine"), FileFailed::TooBig));
+        // Signed out, nothing is asked.
+        assert!(matches!(
+            client("http://127.0.0.1:1".into(), None).tail("projects/42", 8),
+            Err(FileFailed::SignedOut)
+        ));
+        assert!(matches!(
+            client("http://127.0.0.1:1".into(), Some("fixture-token")).tail("projects/42", 8),
+            Err(FileFailed::Read(_))
+        ));
+    }
+
+    #[test]
+    fn the_storage_a_tail_moved_to_gets_the_range_and_not_the_token() {
+        let (storage, stored) = mock(vec![("200 OK", "log".into())]);
+        let moved = format!("302 Found\r\nLocation: {storage}/bucket/log?signed=1");
+        let (base, asked) = mock(vec![(moved.leak(), String::new())]);
+        let part = client(base, Some("fixture-token")).tail("projects/42", 8);
+        assert_eq!(part.unwrap().bytes, b"log");
+        assert!(asked.join().unwrap()[0].contains("fixture-token"));
+        let request = stored.join().unwrap().remove(0);
+        assert!(!request.contains("fixture-token"), "{request}");
+        assert!(request.to_ascii_lowercase().contains("range: bytes=-8\r\n"));
     }
 }
