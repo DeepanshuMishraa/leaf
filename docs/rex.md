@@ -6,6 +6,10 @@ leaf rex install
 
 Adds Leaf to Rex's command palette (`cmd+shift+p`, or `ctrl+shift+p` on Windows): open documents, look up documentation with **Leaf: Open Docs…**, review diffs, browse PRs, pick an agent and control reading aloud. Remote sessions work too. On Windows the plugin goes in `%AppData%\rex`, beside Rex's `init.lua`.
 
+If you installed `github:DeepanshuMishraa/leaf` with mise, run `leaf` after `mise upgrade`. Leaf updates the plugin and replaces an old version path in `init.lua`, even if `mise prune` already removed that version. It uses mise's `global` or `latest` link when it points to the running Leaf.
+
+If you share `init.lua` across Macs or Linux machines, run `leaf rex install` once on each machine to put the plugin beside the config. The block uses `os.getenv("HOME")` for paths under your home directory, so the same layout works with different usernames.
+
 On a remote host, Rex looks for `leaf` on `PATH` and in `~/.cargo/bin`. If it finds neither, opening a document or diff uses `cargo install leaf-reader` from the host's configured registry. That version may be older. Set `LEAF_REX_INSTALL_SOURCE` in the remote host's environment to choose how to install:
 
 - `registry` (default) uses only the configured Cargo registry. Rex does not try GitHub if installation fails.

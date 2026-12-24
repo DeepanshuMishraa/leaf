@@ -13,6 +13,7 @@
 - `leaf pr` plays a video, or shows its first frame, only from an `http` or `https` link. What the video refers to, such as a playlist's parts, must come over the web too (#211).
 - In `leaf pr`, clicking a picture or opening a check opens only `http` and `https` links. For any other link, leaf says why it didn't open (#211).
 - When an agent runs `leaf review` and the changes can't be read, or there are none, it gets the error and exit code 1, and no pane opens. Before, leaf said the review was open, and with `--wait` that it was closed without a verdict (#214).
+- After `mise upgrade`, running `leaf` updates the Rex palette even if `mise prune` removed the old version. On macOS and Linux, `leaf rex install` uses `HOME` for paths under your home directory so you can share `init.lua` across machines (#215).
 
 ## 0.22.2
 
