@@ -546,6 +546,9 @@ pub struct Step {
     pub items: Vec<LogItem>,
     /// Lines left out before `items`, past `STEP_LINES`.
     pub earlier: usize,
+    /// Items left out before `items`. Counted from here, an item keeps its
+    /// number as a log grows and more of it is left out.
+    pub gone: usize,
 }
 
 impl Step {
@@ -570,27 +573,32 @@ impl Step {
 
     /// Drops the oldest lines past `STEP_LINES`, and counts them in `earlier`.
     pub(crate) fn keep_last(&mut self) {
-        let mut over = self.lines().saturating_sub(STEP_LINES);
-        while over > 0 && !self.items.is_empty() {
-            let cut = match &mut self.items[0] {
+        let over = self.lines().saturating_sub(STEP_LINES);
+        let mut left = over;
+        let mut whole = 0;
+        for item in &mut self.items {
+            if left == 0 {
+                break;
+            }
+            match item {
                 // A group too long to drop whole loses its oldest lines, keeping its title and end.
-                LogItem::Group { lines, .. } if lines.len() >= over => {
-                    lines.drain(..over);
-                    over
+                LogItem::Group { lines, .. } if lines.len() >= left => {
+                    lines.drain(..left);
+                    left = 0;
                 }
                 LogItem::Group { lines, .. } => {
-                    let size = lines.len() + 1;
-                    self.items.remove(0);
-                    size
+                    left -= lines.len() + 1;
+                    whole += 1;
                 }
                 LogItem::Line(_) => {
-                    self.items.remove(0);
-                    1
+                    left -= 1;
+                    whole += 1;
                 }
-            };
-            self.earlier += cut;
-            over -= cut;
+            }
         }
+        self.items.drain(..whole);
+        self.earlier += over;
+        self.gone += whole;
     }
 }
 
@@ -671,6 +679,7 @@ fn parse_step(step: &Value) -> Step {
         completed: text(step, "completed_at"),
         items: Vec::new(),
         earlier: 0,
+        gone: 0,
     }
 }
 
@@ -3175,7 +3184,7 @@ mod tests {
         split_log(&log, &mut steps);
         let step = &steps[0];
         assert_eq!(step.lines(), STEP_LINES);
-        assert_eq!(step.earlier, 12);
+        assert_eq!((step.earlier, step.gone), (12, 0));
         let Some(LogItem::Group { title, lines }) = step.items.first() else {
             panic!("the group is gone: {:?}", step.items.first());
         };

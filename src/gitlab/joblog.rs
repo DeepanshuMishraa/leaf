@@ -28,6 +28,9 @@ static ESCAPE: LazyLock<Regex> =
 /// A section the runner puts around the job's real steps.
 const WRAPPER: &str = "concrete";
 
+/// The section that runs the job's script.
+const SCRIPT: &str = "step_script";
+
 /// How much of a log's end leaf reads.
 const LOG_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -47,6 +50,16 @@ pub(crate) enum LogFailed {
     Http { host: String, status: u16 },
     #[error("Could not reach GitLab at {host} ({cause}).")]
     Read { host: String, cause: String },
+}
+
+impl LogFailed {
+    /// Whether asking again, for a job that's over, would say the same.
+    pub(crate) fn lasts(&self) -> bool {
+        matches!(
+            self,
+            LogFailed::Forbidden | LogFailed::Missing | LogFailed::TooBig(_)
+        )
+    }
 }
 
 /// The log of a job in `project`, which can be another than the page's.
@@ -92,10 +105,12 @@ fn read_with(
 pub(crate) fn steps(log: &str, cut: bool, status: CheckStatus) -> Vec<Step> {
     let mut reader = Reader {
         cut,
+        around: cut,
         steps: Vec::new(),
         sections: Vec::new(),
         open: Vec::new(),
         grouped: false,
+        failure: Vec::new(),
     };
     for line in lines(log, cut) {
         reader.line(&line);
@@ -107,8 +122,12 @@ pub(crate) fn steps(log: &str, cut: bool, status: CheckStatus) -> Vec<Step> {
 fn lines(log: &str, cut: bool) -> Vec<String> {
     let mut whole: Vec<String> = Vec::new();
     let mut last = "";
-    // What's left of a cut line is dropped.
-    for raw in log.lines().skip(usize::from(cut)) {
+    // What's left of a cut line is dropped, unless it's all there is.
+    let log = match log.split_once('\n') {
+        Some((_, rest)) if cut && !rest.is_empty() => rest,
+        _ => log,
+    };
+    for raw in log.lines() {
         let (stream, goes_on, text) = match STAMP.captures(raw) {
             Some(stamp) => {
                 let (all, [stream, mark]) = stamp.extract();
@@ -138,6 +157,9 @@ fn plain(text: &str) -> String {
 
 struct Reader {
     cut: bool,
+    /// Whether a section that started before the cut can still be open around
+    /// what's read. It can't once one of the runner's own starts or ends.
+    around: bool,
     steps: Vec<Step>,
     /// The section each step is; empty for what no section holds.
     sections: Vec<String>,
@@ -145,6 +167,16 @@ struct Reader {
     open: Vec<String>,
     /// Whether the last item of the last step is the open group.
     grouped: bool,
+    /// What the runner said when the job failed, outside any section.
+    failure: Vec<LogLine>,
+}
+
+/// Whether the runner runs this section after the script, failed or not.
+fn follows_script(name: &str) -> bool {
+    name == "after_script"
+        || name == "cleanup_file_variables"
+        || name.starts_with("archive_cache")
+        || name.starts_with("upload_artifacts")
 }
 
 impl Reader {
@@ -179,6 +211,9 @@ impl Reader {
         if name == WRAPPER {
             return false;
         }
+        if name == SCRIPT || follows_script(name) {
+            self.around = false;
+        }
         self.open.push(name.to_owned());
         match self.open.len() {
             1 => self.push(name, time),
@@ -203,8 +238,9 @@ impl Reader {
             if at == 0 {
                 self.last().completed = iso(time);
             }
-        } else if self.cut && name != WRAPPER && self.open.is_empty() {
+        } else if self.around && name != WRAPPER && self.open.is_empty() {
             self.enclose(name, time);
+            self.around = name != SCRIPT && !follows_script(name);
         }
     }
 
@@ -218,7 +254,11 @@ impl Reader {
         for (section, inner) in inside {
             // What no section held, or one that started before the cut too.
             if section.is_empty() || inner.started.is_empty() {
-                step.items.extend(inner.items);
+                if step.items.is_empty() {
+                    step.items = inner.items;
+                } else {
+                    step.items.extend(inner.items);
+                }
                 continue;
             }
             let lines = inner.items.into_iter().flat_map(|item| match item {
@@ -236,7 +276,11 @@ impl Reader {
     }
 
     fn print(&mut self, text: &str, untitled: bool) {
-        if self.steps.is_empty() {
+        // Past a section's end, a cut log is back in what was open around it.
+        let back = self.around
+            && self.open.is_empty()
+            && self.sections.last().is_some_and(|name| !name.is_empty());
+        if self.steps.is_empty() || back {
             self.push("", "");
         }
         let bare = plain(text);
@@ -258,15 +302,15 @@ impl Reader {
         } else {
             log_line(text.trim_end(), LineKind::Plain)
         };
+        if self.open.is_empty() && self.steps.len() > 1 && bare.starts_with("ERROR: Job failed") {
+            self.failure.push(line);
+            return;
+        }
         let grouped = self.grouped;
-        let at = if self.open.is_empty() && bare.starts_with("ERROR: Job failed") {
-            self.culprit()
-        } else {
-            self.steps.len() - 1
-        };
-        match self.steps[at].items.last_mut() {
+        let items = &mut self.last().items;
+        match items.last_mut() {
             Some(LogItem::Group { lines, .. }) if grouped => lines.push(line),
-            _ => self.steps[at].items.push(LogItem::Line(line)),
+            _ => items.push(LogItem::Line(line)),
         }
     }
 
@@ -280,21 +324,16 @@ impl Reader {
             completed: String::new(),
             items: Vec::new(),
             earlier: 0,
+            gone: 0,
         });
     }
 
     /// The step a failed job failed in: its script, or else the last one
     /// that isn't for after a failure.
     fn culprit(&self) -> usize {
-        let after = |name: &str| {
-            name == "after_script"
-                || name == "cleanup_file_variables"
-                || name.starts_with("archive_cache")
-                || name.starts_with("upload_artifacts")
-        };
         let last = |wanted: &dyn Fn(&str) -> bool| self.sections.iter().rposition(|s| wanted(s));
-        last(&|name| name == "step_script")
-            .or_else(|| last(&|name| !after(name)))
+        last(&|name| name == SCRIPT)
+            .or_else(|| last(&|name| !follows_script(name)))
             .unwrap_or(0)
     }
 
@@ -309,7 +348,13 @@ impl Reader {
                 step.items.pop();
             }
         }
+        // The section around it all hasn't ended.
+        if self.around && self.steps.len() > 1 {
+            self.enclose("", "");
+        }
         let culprit = self.culprit();
+        let failure = self.failure.drain(..).map(LogItem::Line);
+        self.steps[culprit].items.extend(failure);
         let last = self.steps.len() - 1;
         let unfinished = !self.open.is_empty() || last == 0 && self.sections[0].is_empty();
         match status {
@@ -554,5 +599,49 @@ mod tests {
         let words = failed.err().unwrap().to_string();
         assert!(words.starts_with("GitLab gives job logs only to people who are signed in."));
         assert!(words.contains("GITLAB_TOKEN"));
+        // Only what a later read would say again ends the reading.
+        assert!(LogFailed::Missing.lasts() && LogFailed::Forbidden.lasts());
+        assert!(!LogFailed::SignedOut(String::new()).lasts());
+    }
+
+    #[test]
+    fn a_cut_log_keeps_the_scripts_lines_out_of_the_section_before_them() {
+        let running = [
+            "broken\nbuild a\n".to_owned(),
+            start(1, "mine", "Mine"),
+            "in mine\n".into(),
+            end(2, "mine"),
+            "FAIL important\n".into(),
+        ]
+        .concat();
+        // Its script hasn't ended, so all of it is one step that runs.
+        let read = steps(&running, true, CheckStatus::Running);
+        assert_eq!(
+            shown(&read),
+            ["Log: build a | > Mine(in mine) | FAIL important"]
+        );
+        assert_eq!(read[0].status, CheckStatus::Running);
+        let ended = [
+            running,
+            end(3, "step_script"),
+            start(3, "upload_artifacts_on_failure", "Uploading"),
+            end(4, "upload_artifacts_on_failure"),
+            "ERROR: Job failed: exit code 1\n".into(),
+        ]
+        .concat();
+        let read = steps(&ended, true, CheckStatus::Failed);
+        assert_eq!(
+            shown(&read),
+            [
+                "step_script: build a | > Mine(in mine) | FAIL important | Job failed: exit code 1",
+                "Uploading: ",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_end_of_one_very_long_line_is_shown() {
+        let read = steps("40%\r50%\r60%", true, CheckStatus::Passed);
+        assert_eq!(shown(&read), ["Log: 60%"]);
     }
 }

@@ -273,7 +273,7 @@ enum Msg {
     /// The patch fetched for a head commit.
     Patched(PrRef, String, Result<String, String>),
     /// An Actions job's steps and log.
-    Logged(JobKey, Result<pr::JobLog, String>),
+    Logged(JobKey, Result<pr::JobLog, Unread>),
     /// The jobs of a merge request's pipeline, by the pipeline's id.
     Jobs(PrRef, u64, Box<Result<PipelineJobs, String>>),
 }
@@ -755,6 +755,11 @@ struct Page {
     /// line of each step's last error.
     fold_rows: Vec<(usize, Fold)>,
     step_errors: HashMap<usize, usize>,
+    /// The body line each line of the log starts on, with its step and number.
+    numbered: Vec<(usize, usize, usize)>,
+    /// The step and number of a line to scroll to on the next draw, and how
+    /// far below the top it goes.
+    place: Option<(usize, usize, usize)>,
     /// Whether the last draw showed the end of the tab.
     at_end: bool,
     /// When the shown job was last read.
@@ -801,6 +806,8 @@ impl Page {
             jump: false,
             fold_rows: Vec::new(),
             step_errors: HashMap::new(),
+            numbered: Vec::new(),
+            place: None,
             at_end: false,
             log_polled: Instant::now(),
             polled: Instant::now(),
@@ -1005,16 +1012,27 @@ impl Page {
                 .any(|(line, row)| *row == self.drawn_check && shown.contains(line))
     }
 
-    /// Stays at the end of a log that grew, if the page was there, and opens
-    /// the step that runs or failed since.
+    /// Keeps the reader's place in a log that grew. At its end, that's the new
+    /// end, and the step that runs or failed since opens.
     fn follow_log(&mut self, before: &pr::JobLog, log: &pr::JobLog) {
-        if before.done || !self.log_init || !self.at_end || self.selection.is_some() {
+        if before.done || !self.log_init {
+            return;
+        }
+        if !self.at_end {
+            // Its oldest lines can go, which moves the rest up.
+            self.place = self
+                .numbered
+                .iter()
+                .find(|(row, ..)| *row >= self.scroll)
+                .map(|&(row, step, number)| (step, number, row - self.scroll));
             return;
         }
         let was_open = job_opening(before).0;
         let opens = job_opening(log).0;
         self.open_steps.extend(opens.difference(&was_open));
-        self.scroll = usize::MAX;
+        if self.selection.is_none() {
+            self.scroll = usize::MAX;
+        }
     }
 
     /// Opens a step or group, or closes it.
@@ -1033,12 +1051,12 @@ impl Page {
         }
     }
 
-    /// The rows the Checks tab lists.
     /// The job whose log is shown, as `Logs` keeps it.
     fn log_key(&self) -> Option<JobKey> {
         Some((self.pr.host.clone(), self.log?))
     }
 
+    /// The rows the Checks tab lists.
     fn rows(&self) -> Vec<Row> {
         match &self.detail {
             Load::Ready(detail) => list_rows(&detail.checks, &self.opened),
@@ -1155,6 +1173,13 @@ impl Fold {
 
 /// A job, and where it runs: two hosts can give a job the same number.
 type JobKey = (pr::Host, u64);
+
+/// Why a job's log couldn't be read.
+struct Unread {
+    why: String,
+    /// Whether asking again would say the same.
+    last: bool,
+}
 
 /// Jobs' steps and logs.
 #[derive(Default)]
@@ -1560,6 +1585,7 @@ impl App {
             return;
         };
         page.log = Some(job);
+        page.place = None;
         page.pick = Fold::Step(0);
         page.open_steps.clear();
         page.open_groups.clear();
@@ -1577,6 +1603,18 @@ impl App {
     fn read_job(&mut self, job: u64) {
         let Some(page) = &mut self.page else { return };
         page.log_polled = Instant::now();
+        let repo = page.pr.repo.clone();
+        let source = match &page.pr.host {
+            pr::Host::GitLab(host) => {
+                let Some(check) = page.picked_check() else {
+                    return;
+                };
+                // A job of a fork's pipeline is in the fork.
+                let project = check.project.clone().unwrap_or_else(|| repo.clone());
+                Some((host.clone(), project, check.status))
+            }
+            _ => None,
+        };
         let key = (page.pr.host.clone(), job);
         if !self.logs.inflight.insert(key.clone()) {
             return;
@@ -1584,21 +1622,18 @@ impl App {
         if !matches!(self.logs.jobs.get(&key), Some(Load::Ready(_))) {
             self.logs.jobs.insert(key.clone(), Load::Loading);
         }
-        let (tx, repo) = (self.tx.clone(), page.pr.repo.clone());
-        // A job of a fork's pipeline is in the fork.
-        let source = match (&page.pr.host, page.picked_check()) {
-            (pr::Host::GitLab(host), Some(check)) => {
-                let project = check.project.clone().unwrap_or_else(|| repo.clone());
-                Some((host.clone(), project, check.status))
-            }
-            _ => None,
-        };
+        let tx = self.tx.clone();
         std::thread::spawn(move || {
             let result = match source {
-                Some((host, project, status)) => {
-                    joblog::read(&host, &project, job, status).map_err(|e| e.to_string())
-                }
-                None => pr::job_log(&repo, job).map_err(|e| e.to_string()),
+                Some((host, project, status)) => joblog::read(&host, &project, job, status)
+                    .map_err(|e| Unread {
+                        why: e.to_string(),
+                        last: e.lasts() && !status.going(),
+                    }),
+                None => pr::job_log(&repo, job).map_err(|e| Unread {
+                    why: e.to_string(),
+                    last: false,
+                }),
             };
             let _ = tx.send(Msg::Logged(key, result));
         });
@@ -1667,7 +1702,7 @@ impl App {
         });
     }
 
-    fn logged(&mut self, job: JobKey, result: Result<pr::JobLog, String>) {
+    fn logged(&mut self, job: JobKey, result: Result<pr::JobLog, Unread>) {
         self.logs.inflight.remove(&job);
         self.logs.generation += 1;
         let page = self
@@ -1686,14 +1721,15 @@ impl App {
                 self.logs.jobs.insert(job, Load::Ready(log));
             }
             // A failed refresh keeps what was shown.
-            Err(e) => match self.logs.jobs.get(&job) {
-                Some(Load::Ready(_)) => {
+            Err(e) => match self.logs.jobs.get_mut(&job) {
+                Some(Load::Ready(log)) => {
+                    log.done |= e.last;
                     if let Some(page) = page {
-                        page.toast = Some(e);
+                        page.toast = Some(e.why);
                     }
                 }
                 _ => {
-                    self.logs.jobs.insert(job, Load::Failed(e));
+                    self.logs.jobs.insert(job, Load::Failed(e.why));
                 }
             },
         }
@@ -3804,6 +3840,7 @@ fn draw_page(
                     let view = job_view(page.picked_check(), job, page, w, now);
                     page.fold_rows = view.rows;
                     page.step_errors = view.errors;
+                    page.numbered = view.numbered;
                     Body {
                         lines: view.lines,
                         figures: Vec::new(),
@@ -3823,6 +3860,14 @@ fn draw_page(
         page.cache = Some((key, body));
     }
     if page.tab == Tab::Checks && page.log.is_some() {
+        if let Some((step, number, below)) = page.place.take()
+            && let Some((row, ..)) = page
+                .numbered
+                .iter()
+                .find(|(_, of, at)| *of == step && *at >= number)
+        {
+            page.scroll = row.saturating_sub(below);
+        }
         let rows = body_height as usize;
         let header = page
             .fold_rows
@@ -4845,7 +4890,7 @@ fn job_opening(log: &pr::JobLog) -> (HashSet<usize>, HashSet<(usize, usize)>, Fo
                         .then_some(Some(at)),
                 });
         if let Some(Some(at)) = last {
-            groups.insert((index, at));
+            groups.insert((index, log.steps[index].gone + at));
         }
     }
     let pick = Fold::Step(steps.iter().copied().min().unwrap_or(0));
@@ -4859,6 +4904,8 @@ struct JobView {
     rows: Vec<(usize, Fold)>,
     /// Each step's last error line.
     errors: HashMap<usize, usize>,
+    /// The line each line of the log starts on, with its step and number.
+    numbered: Vec<(usize, usize, usize)>,
 }
 
 /// A job like its forge shows it: its steps, each opened to its log
@@ -4876,6 +4923,7 @@ fn job_view(
         lines: Vec::new(),
         rows: Vec::new(),
         errors: HashMap::new(),
+        numbered: Vec::new(),
     };
     let gitlab = page.pr.host.forge() == Forge::GitLab;
     let lines = &mut view.lines;
@@ -5062,6 +5110,7 @@ fn job_view(
                     if line.kind == pr::LineKind::Error {
                         view.errors.insert(index, lines.len());
                     }
+                    view.numbered.push((lines.len(), index, number));
                     push(lines, number, 0, false, log_spans(line));
                 }
                 pr::LogItem::Group {
@@ -5069,6 +5118,7 @@ fn job_view(
                     lines: group,
                 } => {
                     number += 1;
+                    let at = step.gone + at;
                     let fold = Fold::Group(index, at);
                     // `e` turns every group the other way.
                     let shown = page.expanded != page.open_groups.contains(&(index, at));
@@ -5083,6 +5133,7 @@ fn job_view(
                         }
                     }
                     view.rows.push((lines.len(), fold));
+                    view.numbered.push((lines.len(), index, number));
                     push(lines, number, 0, picked, spans);
                     for line in group {
                         number += 1;
@@ -5090,6 +5141,7 @@ fn job_view(
                             if line.kind == pr::LineKind::Error {
                                 view.errors.insert(index, lines.len());
                             }
+                            view.numbered.push((lines.len(), index, number));
                             push(lines, number, 2, false, log_spans(line));
                         }
                     }
@@ -5098,7 +5150,9 @@ fn job_view(
         }
         lines.push(Line::default());
     }
-    if !log.done {
+    // GitLab's list can say that a job ended before its log is read again.
+    let ended = gitlab && check.is_some_and(|check| !check.status.going());
+    if !log.done && !ended {
         lines.push(Line::default());
         lines.push(Line::from(Span::styled(
             if gitlab {
@@ -5858,6 +5912,7 @@ mod tests {
                     pr::LogItem::Line(line("done", pr::LineKind::Plain)),
                 ],
                 earlier: 0,
+                gone: 0,
             }],
             done: true,
             missing: None,
@@ -5886,6 +5941,7 @@ mod tests {
                 })
                 .collect(),
             earlier: 0,
+            gone: 0,
         }];
         let mut quiet = steps.clone();
         quiet[0].items.clear();
@@ -8835,7 +8891,10 @@ mod tests {
         let cases = [
             (None, Running, "Loading the job's log"),
             (
-                Some(Err("It broke.".to_owned())),
+                Some(Err(Unread {
+                    why: "It broke.".to_owned(),
+                    last: false,
+                })),
                 Failed,
                 "R tries again, o opens it on GitLab",
             ),
@@ -8879,6 +8938,103 @@ mod tests {
         }
         let help = help_rows(Kind::Pull, Forge::GitLab, &KeysConfig::default().pr);
         assert!(help.contains(&("enter".to_owned(), "Checks: a job's log, or a stage")));
+    }
+
+    /// A running job's log with a group of ten lines in every fifty.
+    fn grouped_log(count: usize) -> pr::JobLog {
+        let mut text = "section_start:1:step_script\r\x1b[0KScript\n".to_owned();
+        for n in 0..count {
+            if n % 50 == 0 {
+                text.push_str(&format!("section_start:1:g{n}\r\x1b[0Kgroup {n}\n"));
+            }
+            text.push_str(&format!("line {n}\n"));
+            if n % 50 == 9 {
+                text.push_str(&format!("section_end:1:g{}\r\x1b[0K\n", n - 9));
+            }
+        }
+        pr::JobLog {
+            steps: crate::gitlab::joblog::steps(&text, false, CheckStatus::Running),
+            done: false,
+            missing: None,
+            cut: false,
+        }
+    }
+
+    #[test]
+    fn a_log_that_drops_its_oldest_lines_keeps_your_place() {
+        let mut app = reading_app();
+        logged(&mut app, grouped_log(5_200));
+        screen(90, 30, |f| app.draw(f));
+        let page = app.page.as_mut().unwrap();
+        let at = page
+            .fold_rows
+            .iter()
+            .rposition(|(_, fold)| matches!(fold, Fold::Group(..)))
+            .unwrap();
+        let fold = page.fold_rows[at - 10].1;
+        page.pick = fold;
+        page.toggle(fold);
+        page.follow = true;
+        let before = screen(90, 30, |f| app.draw(f));
+        assert!(
+            before.contains("▌") && before.contains("group 4650"),
+            "{before}"
+        );
+        logged(&mut app, grouped_log(5_300));
+        assert_eq!(screen(90, 30, |f| app.draw(f)), before);
+    }
+
+    #[test]
+    fn a_step_that_starts_while_text_is_selected_opens() {
+        let log = |names: &[&str]| {
+            let text: String = names
+                .iter()
+                .map(|n| format!("section_start:1:{n}\r\x1b[0K{n}\nin {n}\n"))
+                .collect::<Vec<_>>()
+                .join("section_end:2:prepare\r\x1b[0K\n");
+            pr::JobLog {
+                steps: crate::gitlab::joblog::steps(&text, false, CheckStatus::Running),
+                done: false,
+                missing: None,
+                cut: false,
+            }
+        };
+        let mut app = reading_app();
+        logged(&mut app, log(&["prepare"]));
+        screen(90, 30, |f| app.draw(f));
+        app.page.as_mut().unwrap().selection = Some(Selection {
+            anchor: (0, 0),
+            head: (0, 1),
+        });
+        logged(&mut app, log(&["prepare", "script"]));
+        assert!(app.page.as_ref().unwrap().open_steps.contains(&1));
+    }
+
+    #[test]
+    fn a_job_that_ended_is_not_asked_forever_for_a_log_it_cannot_give() {
+        for (last, asks) in [(true, false), (false, true)] {
+            let mut app = reading_app();
+            logged(&mut app, long_log(3, false));
+            let mut checks = many("ok", "test", CheckStatus::Passed, 40);
+            checks.push(job_row("unit", "test", CheckStatus::Passed));
+            let page = app.page.as_mut().unwrap();
+            page.refreshed(with_jobs("SUCCESS", checks));
+            let key = page.log_key().unwrap();
+            let why = "This log is gone.".to_owned();
+            app.logged(key.clone(), Err(Unread { why, last }));
+            let said = app.page.as_ref().unwrap().toast.clone();
+            assert_eq!(said.as_deref(), Some("This log is gone."));
+            let drawn = screen(90, 30, |f| app.draw(f));
+            assert!(drawn.contains("line 2"), "{drawn}");
+            assert!(!drawn.contains("Still running"), "{drawn}");
+            let before = Instant::now().checked_sub(JOB_POLL).unwrap();
+            app.page.as_mut().unwrap().log_polled = before;
+            app.logs.inflight.insert(key);
+            app.jobs.inflight.insert((gitlab_ref(7), 901));
+            app.poll();
+            let asked = app.page.as_ref().unwrap().log_polled != before;
+            assert_eq!(asked, asks, "last: {last}");
+        }
     }
 
     #[test]
