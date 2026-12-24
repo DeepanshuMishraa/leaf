@@ -68,8 +68,15 @@ fn mise_release(bin: &Path) -> Option<(&Path, Version)> {
 fn mise_binary(this: &Path, installed: Option<&Path>) -> Option<PathBuf> {
     let (tool, current) = mise_release(this)?;
     if let Some(installed) = installed {
-        let (previous_tool, previous) = mise_release(installed)?;
-        if current < previous || !same_file::is_same_file(tool, previous_tool).unwrap_or(false) {
+        let selection = installed.parent()?;
+        let replace = match selection.file_name()?.to_str()? {
+            "global" | "latest" => !installed.try_exists().ok()?,
+            version => Version::parse(version)? <= current,
+        };
+        if !replace
+            || installed.file_name() != this.file_name()
+            || !same_file::is_same_file(tool, selection.parent()?).unwrap_or(false)
+        {
             return None;
         }
     }
@@ -396,7 +403,7 @@ pub(crate) fn notify_extensions_changed() {
 fn lua_path(path: &Path) -> String {
     let quote = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
     if !cfg!(windows)
-        && let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
+        && let Ok(home) = std::env::var("HOME").map(PathBuf::from)
         && home.is_absolute()
         && let Some(relative) = path
             .strip_prefix(&home)
@@ -508,6 +515,37 @@ mod tests {
         assert_eq!(
             mise_binary(&bin.canonicalize().unwrap(), Some(&old)),
             Some(tool.canonicalize().unwrap().join("global/leaf"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_mise_link_can_be_replaced_but_a_live_selection_is_left_alone() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let installs = dir.path().canonicalize().unwrap().join("mise/installs");
+        let tool = installs.join("leaf");
+        for version in ["0.22.1", "0.22.2"] {
+            fs::create_dir_all(tool.join(version)).unwrap();
+            fs::write(tool.join(version).join("leaf"), "").unwrap();
+        }
+        let bin = tool.join("0.22.2/leaf");
+        let global = tool.join("global/leaf");
+        let latest = tool.join("latest/leaf");
+        symlink("0.22.1", tool.join("global")).unwrap();
+        symlink("0.22.2", tool.join("latest")).unwrap();
+        assert_eq!(mise_binary(&bin, Some(&global)), None);
+        fs::remove_file(tool.join("global")).unwrap();
+        assert_eq!(mise_binary(&bin, Some(&global)), Some(latest.clone()));
+        fs::remove_dir_all(tool.join("0.22.1")).unwrap();
+        symlink("0.22.1", tool.join("global")).unwrap();
+        fs::remove_file(tool.join("latest")).unwrap();
+        assert_eq!(mise_binary(&bin, Some(&global)), Some(bin.clone()));
+        assert_eq!(mise_binary(&bin, Some(&latest)), Some(bin.clone()));
+        fs::create_dir(installs.join("other")).unwrap();
+        assert_eq!(
+            mise_binary(&bin, Some(&installs.join("other/global/leaf"))),
+            None
         );
     }
 

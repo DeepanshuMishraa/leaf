@@ -5,6 +5,9 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::Command;
+use std::sync::Mutex;
+
+static COPY_AND_SPAWN: Mutex<()> = Mutex::new(());
 
 fn run(home: &Path, bin: &Path, args: &[&str]) {
     let output = Command::new(bin)
@@ -23,6 +26,7 @@ fn run(home: &Path, bin: &Path, args: &[&str]) {
 
 #[test]
 fn a_mise_upgrade_moves_an_existing_palette_even_when_the_plugin_has_not_changed() {
+    let _guard = COPY_AND_SPAWN.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().canonicalize().unwrap();
     let tool = home.join(".local/share/mise/installs/github-deepanshu-mishraa-leaf");
@@ -69,6 +73,7 @@ fn a_mise_upgrade_moves_an_existing_palette_even_when_the_plugin_has_not_changed
 
 #[test]
 fn a_symlinked_home_stays_portable_without_reloading_rex_on_every_start() {
+    let _guard = COPY_AND_SPAWN.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let real = dir.path().canonicalize().unwrap();
     let home = real.join("alias");
@@ -99,4 +104,30 @@ fn a_symlinked_home_stays_portable_without_reloading_rex_on_every_start() {
     run(&home, &next, &["version"]);
     let updated = fs::read_to_string(config).unwrap();
     assert_eq!(updated, installed.replace("0.22.2/leaf", "0.22.3/leaf"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_loader_uses_the_absolute_path_when_home_is_not_unicode() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let _guard = COPY_AND_SPAWN.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().canonicalize().unwrap();
+    let home = real.join(OsStr::from_bytes(b"home-\xff"));
+    symlink(&real, &home).unwrap();
+    let config = real.join("init.lua");
+    let output = Command::new(env!("CARGO_BIN_EXE_leaf"))
+        .env_clear()
+        .env("HOME", home)
+        .env("REX_CONFIG", &config)
+        .env("LEAF_REX", "/usr/bin/true")
+        .args(["rex", "install"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let block = fs::read_to_string(config).unwrap();
+    assert!(block.contains(real.join("plugins/leaf/init.lua").to_str().unwrap()));
+    assert!(!block.contains("os.getenv(\"HOME\")"));
 }
