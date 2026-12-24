@@ -5743,6 +5743,7 @@ mod tests {
             }],
             done: true,
             missing: None,
+            cut: false,
         };
         let (steps, groups, pick) = job_opening(&log);
         assert_eq!(steps, HashSet::from([0]));
@@ -5774,6 +5775,7 @@ mod tests {
             steps,
             done: true,
             missing: None,
+            cut: false,
         });
         let missing = Load::Ready(pr::JobLog {
             steps: quiet,
@@ -5782,6 +5784,7 @@ mod tests {
                 "Couldn't read this job's log yet; trying again every few seconds. o opens it on GitHub. (HTTP 503)"
                     .into(),
             ),
+            cut: false,
         });
         let mut page = Page::new(
             PrRef {
@@ -6394,6 +6397,7 @@ mod tests {
                 steps: Vec::new(),
                 done: false,
                 missing: None,
+                cut: false,
             }),
         );
         app.logs.inflight.insert(34);
@@ -6531,6 +6535,7 @@ mod tests {
                 steps: Vec::new(),
                 done: true,
                 missing: Some("HTTP 503".into()),
+                cut: false,
             }),
         );
         app.logs.inflight.insert(34);

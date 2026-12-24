@@ -16,6 +16,7 @@ use crate::pr::{
 };
 use crate::prmedia::{self, FILE_TIMEOUT};
 
+pub(crate) mod joblog;
 pub(crate) mod pipeline;
 
 const GLAB_TIMEOUT: Duration = Duration::from_secs(12);
