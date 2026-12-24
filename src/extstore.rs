@@ -1249,7 +1249,10 @@ impl Store {
             if let Some(previous) = state.previous.remove(id) {
                 state.retired.insert(Retired::community(previous));
             }
-            state.disabled.remove(id);
+            // A built-in feature that took the name shares this flag.
+            if builtin::find(id).is_none() {
+                state.disabled.remove(id);
+            }
             Ok(())
         })
     }
@@ -2392,7 +2395,9 @@ mod tests {
             store.remove(id).unwrap_or_else(|why| panic!("{id}: {why}"));
             let state = store.load().unwrap();
             assert!(!state.packages.contains_key(id) && !state.previous.contains_key(id));
-            assert!(!state.disabled.contains(id) && !state.removed.contains(id));
+            assert!(!state.removed.contains(id));
+            // A built-in feature shares the flag, so it stays as the person set it.
+            assert_eq!(state.disabled.contains(id), id == "board", "{id}");
             assert!(state.packages.contains_key("clock"));
             assert!(!store.root.join("community").join(id).exists());
         }
