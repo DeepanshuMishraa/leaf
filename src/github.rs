@@ -1417,6 +1417,11 @@ fn glab_for_in(host: &str, configured: &[String]) -> Command {
             command.env_remove(name);
         }
     }
+    // `glab` sends every request, and any sign-in, to the API host this
+    // names, whichever host it was asked for.
+    if !bare_host(host).is_some_and(|host| configured.contains(&host)) {
+        command.env_remove("GITLAB_API_HOST");
+    }
     command
 }
 
@@ -2761,6 +2766,19 @@ mod tests {
     }
 
     #[test]
+    fn glab_keeps_another_api_host_only_for_a_host_you_named() {
+        let kept = |host: &str, named: &str| {
+            !glab_for_in(host, &parse_hosts(named))
+                .get_envs()
+                .any(|(name, value)| name == "GITLAB_API_HOST" && value.is_none())
+        };
+        assert!(!kept("gitlab.com", ""));
+        assert!(!kept("gitlab.com", "code.example.com"));
+        assert!(!kept("gitlab.example.com", ""));
+        assert!(kept("code.example.com:8443", "code.example.com"));
+    }
+
+    #[test]
     fn a_withheld_token_is_explained() {
         let host = "gitlab.example.com:8443";
         let said = token_withheld(host, true, &[]).unwrap();
@@ -2781,6 +2799,7 @@ mod tests {
                 .get_envs()
                 .filter(|(_, value)| value.is_none())
                 .map(|(name, _)| name.to_string_lossy().into_owned())
+                .filter(|name| name.ends_with("TOKEN"))
                 .collect::<Vec<_>>()
         };
         let all = [
