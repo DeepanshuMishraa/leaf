@@ -170,6 +170,22 @@ fn glab_args(host: &str, query: &str, variables: &[(&str, &str)]) -> Vec<String>
     args
 }
 
+/// A header that signs a request in, and its value.
+type Credential = (&'static str, String);
+
+/// The sign-in `glab` wrote. GitLab takes an access token this way too.
+fn bearer(said: &[u8]) -> Option<Credential> {
+    let token = std::str::from_utf8(said).ok()?.trim();
+    (!token.is_empty()).then(|| ("authorization", format!("Bearer {token}")))
+}
+
+/// Where a redirect leads, unless that gives up HTTPS.
+fn moved_to(from: &str, location: &str) -> Option<String> {
+    let from = url::Url::parse(from).ok()?;
+    let to = from.join(location).ok()?;
+    (to.scheme() == "https" || to.scheme() == from.scheme()).then(|| to.into())
+}
+
 /// What `glab` wrote, if it finished well.
 fn run_glab(command: Command, timeout: Duration, limit: u64) -> Result<Vec<u8>, GlabFailed> {
     let output =
@@ -293,10 +309,6 @@ impl Client {
         self.answer(json, said, glab_down)
     }
 
-    fn glab_file(&self, path: &str) -> Command {
-        self.glab_with(["api", "--hostname", &self.host, path].map(str::to_owned))
-    }
-
     fn glab_call(&self, query: &str, variables: &[(&str, &str)]) -> Command {
         self.glab_with(glab_args(&self.host, query, variables))
     }
@@ -307,28 +319,48 @@ impl Client {
         command
     }
 
-    /// A file from the API, read signed in: with `glab` when it can, else with
-    /// the token.
+    fn glab_token(&self) -> Command {
+        self.glab_with(["config", "get", "token", "--host", &self.host].map(str::to_owned))
+    }
+
+    /// A file from the API, read signed in: with `glab`'s sign-in when it has
+    /// one, else with the token. `glab` doesn't fetch the file itself, because
+    /// it sends an access token on to wherever GitLab redirects.
     fn file(&self, path: &str) -> Option<Vec<u8>> {
-        if self.glab {
-            let read = past_renewal(
-                || run_glab(self.glab_file(path), FILE_TIMEOUT, prmedia::MAX_BYTES),
-                |failed| failed.cause.clone(),
-            );
-            if let Ok(bytes) = read {
-                return Some(bytes);
-            }
+        let stored = || {
+            self.glab
+                .then(|| run_glab(self.glab_token(), GLAB_TIMEOUT, MAX_JSON_BYTES).ok())
+                .flatten()
+                .and_then(|said| bearer(&said))
+        };
+        stored()
+            .and_then(|credential| self.file_with(path, &credential))
+            .or_else(|| {
+                let token = self.token.clone()?;
+                self.file_with(path, &("private-token", token))
+            })
+    }
+
+    /// Reads a file with one sign-in. GitLab may redirect to the storage that
+    /// has the file, which is asked without the sign-in.
+    fn file_with(&self, path: &str, (name, value): &Credential) -> Option<Vec<u8>> {
+        let get = |url: &str| {
+            AGENT
+                .get(url)
+                .config()
+                .timeout_global(Some(FILE_TIMEOUT))
+                .build()
+                .header("user-agent", "leaf-reader")
+        };
+        let url = format!("{}/api/v4/{path}", self.base);
+        let mut response = get(&url).header(*name, value).call().ok()?;
+        if response.status().is_redirection() {
+            let location = response.headers().get("location")?.to_str().ok()?;
+            response = get(&moved_to(&url, location)?).call().ok()?;
         }
-        let mut response = AGENT
-            .get(&format!("{}/api/v4/{path}", self.base))
-            .config()
-            .timeout_global(Some(FILE_TIMEOUT))
-            .build()
-            .header("user-agent", "leaf-reader")
-            .header("private-token", self.token.as_ref()?)
-            .call()
-            .ok()
-            .filter(|response| response.status() == 200)?;
+        if response.status() != 200 {
+            return None;
+        }
         response
             .body_mut()
             .with_config()
@@ -1585,31 +1617,63 @@ mod tests {
     }
 
     #[test]
-    fn a_file_that_is_refused_or_moved_is_not_a_picture() {
-        for status in ["404 Not Found", "302 Found\r\nLocation: /elsewhere"] {
-            let (base, thread) = mock(vec![(status, "words".into())]);
+    fn a_file_that_is_refused_is_not_a_picture() {
+        let (base, thread) = mock(vec![("404 Not Found", "words".into())]);
+        assert_eq!(
+            client(base, Some("fixture-token")).file("projects/42"),
+            None
+        );
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn a_file_kept_in_other_storage_is_read_there_without_the_token() {
+        for credential in [
+            ("private-token", "fixture-token".to_owned()),
+            ("authorization", "Bearer fixture-token".to_owned()),
+        ] {
+            let (storage, stored) = mock(vec![("200 OK", "the picture".into())]);
+            let moved = format!("302 Found\r\nLocation: {storage}/bucket/a.png?signed=1");
+            let (base, asked) = mock(vec![(moved.leak(), String::new())]);
+            let client = client(base, None);
             assert_eq!(
-                client(base, Some("fixture-token")).file("projects/42"),
-                None
+                client.file_with("projects/42", &credential).as_deref(),
+                Some(&b"the picture"[..])
             );
-            assert_eq!(thread.join().unwrap().len(), 1);
+            assert!(asked.join().unwrap()[0].contains("fixture-token"));
+            let request = stored.join().unwrap().remove(0);
+            assert!(request.starts_with("GET /bucket/a.png?signed=1 "));
+            assert!(!request.contains("fixture-token"), "{request}");
         }
     }
 
     #[test]
-    fn glab_is_asked_for_a_file_on_the_pages_host() {
+    fn a_file_is_not_followed_from_https_to_http() {
+        let from = "https://gitlab.example.com/api/v4/projects/42";
+        let to = |location: &str| moved_to(from, location);
+        assert_eq!(
+            to("https://storage.example.com/a?b=c").as_deref(),
+            Some("https://storage.example.com/a?b=c")
+        );
+        assert_eq!(to("/a").as_deref(), Some("https://gitlab.example.com/a"));
+        assert_eq!(to("http://storage.example.com/a"), None);
+        assert_eq!(to("file:///etc/passwd"), None);
+    }
+
+    #[test]
+    fn glab_is_asked_for_the_sign_in_it_keeps_for_the_pages_host() {
         let client = Client::for_host("gitlab.example.com", true, true, None);
-        let call = client.glab_file("projects/42/uploads/x/a.png");
+        let call = client.glab_token();
         let args: Vec<_> = call.get_args().map(|arg| arg.to_str().unwrap()).collect();
         assert_eq!(
             args,
-            [
-                "api",
-                "--hostname",
-                "gitlab.example.com",
-                "projects/42/uploads/x/a.png"
-            ]
+            ["config", "get", "token", "--host", "gitlab.example.com"]
         );
+        assert_eq!(
+            bearer(b"fixture-token\n"),
+            Some(("authorization", "Bearer fixture-token".to_owned()))
+        );
+        assert_eq!(bearer(b"\n"), None);
     }
 
     #[test]
