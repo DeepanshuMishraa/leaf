@@ -410,6 +410,13 @@ impl State {
             || (self.requested(feature) && self.native(feature.provider().id()).is_some())
     }
 
+    /// Whether an extension installed before its name was reserved is still here.
+    pub fn replaced(&self, id: &str) -> bool {
+        self.packages
+            .get(id)
+            .is_some_and(|p| p.check_name().is_err())
+    }
+
     fn native(&self, provider: &str) -> Option<&Native> {
         self.releases.get(RELEASE_KEY)?.get(provider)
     }
@@ -1032,6 +1039,8 @@ impl Store {
 
     /// Checks a package against the cached catalog, which a local install doesn't need.
     pub fn check_allowed(&self, package: &Installed) -> Result<(), String> {
+        // Removal is the fix for a reserved name, even if the catalog can't be read.
+        package.check_name()?;
         let catalog = match package.source {
             Some(_) => Catalog::cached(self)?,
             None => None,
@@ -2350,6 +2359,23 @@ mod tests {
             }
             assert_eq!(store.load().unwrap().packages[id].manifest.version, "1.1.0");
         }
+    }
+
+    #[test]
+    fn a_reserved_name_is_reported_even_if_the_cached_catalog_is_damaged() {
+        let home = tempfile::tempdir().unwrap();
+        let mut store = store(home.path());
+        store.catalog_key = Some("A".repeat(43) + "=");
+        let catalog = store.root.join(format!("index-{}.json", digest(&[0; 32])));
+        fs::create_dir_all(&store.root).unwrap();
+        fs::write(catalog, "damaged").unwrap();
+        let mut package = local_package("board", "1.0.0", b"old");
+        package.source = Some("https://example.org/board".into());
+        let why = store.check_allowed(&package).unwrap_err();
+        assert!(why.contains("leaf extension remove board"), "{why}");
+        package.manifest.id = "clock".into();
+        let why = store.check_allowed(&package).unwrap_err();
+        assert!(why.contains("--repair"), "{why}");
     }
 
     #[test]

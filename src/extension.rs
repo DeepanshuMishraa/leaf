@@ -172,16 +172,17 @@ fn execute(store: &Store, args: &[String]) -> Result<(), String> {
                     println!("{id} is {op}d.");
                 }
                 "remove" if rest.len() == 1 => {
-                    let replaced = store
-                        .load()?
-                        .packages
-                        .get(id)
-                        .is_some_and(|p| p.check_name().is_err());
+                    let replaced = store.load()?.replaced(id);
                     store.remove(id)?;
                     if replaced {
                         println!(
                             "Removed the {id} extension. The built-in {id}, your settings and documents are unchanged."
                         );
+                        if builtin::find(id).is_some() {
+                            println!(
+                                "The built-in {id} now reads `[extensions.{id}]` in config.toml. Delete any settings there that were for the extension."
+                            );
+                        }
                     } else {
                         println!("Removed {id}. Your settings and documents are unchanged.");
                     }

@@ -92,11 +92,9 @@ fn a_name_reserved_later_leaves_leaf_working_until_the_old_extension_is_removed(
             format!("[extensions.{id}]\nunknown = true\n"),
         )
         .unwrap();
-        if id == "whiteboard" {
-            let (_, err) = succeeds(leaf(&["config", "check"]));
-            assert!(err.contains(&fix), "{err}");
-            assert!(!err.contains("isn't installed"), "{err}");
-        }
+        let (_, err) = succeeds(leaf(&["config", "check"]));
+        assert!(err.contains(&fix), "{err}");
+        assert!(!err.contains("isn't installed"), "{err}");
         fs::remove_file(config.join("config.toml")).unwrap();
         let (_, err) = succeeds(leaf(&["config", "check"]));
         assert!(err.contains(&fix), "{err}");
@@ -112,6 +110,7 @@ fn a_name_reserved_later_leaves_leaf_working_until_the_old_extension_is_removed(
 
         let (out, _) = succeeds(leaf(&["extension", "remove", id]));
         assert!(out.contains("built-in"), "{out}");
+        assert_eq!(out.contains("[extensions.board]"), id == "board", "{out}");
         let (_, err) = succeeds(leaf(&["config", "check"]));
         assert!(!err.contains(&fix), "{err}");
         let (list, _) = succeeds(leaf(&["extension", "list", "--installed"]));
