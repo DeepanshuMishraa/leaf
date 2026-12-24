@@ -26,7 +26,9 @@ leaf pr https://gitlab.com/group/project/-/merge_requests/12
 
 Quote a target with `!`, because some shells read it as history. For a self-hosted project outside its checkout, use the link.
 
-Browse the summary, timeline, comments and diff. GitLab is read-only in Leaf, and its issues and pipelines are not loaded yet. Press `o` to open the merge request in your browser.
+Browse the summary, timeline, comments, diff and checks. GitLab is read-only in Leaf, and its issues are not loaded. Press `o` to open the merge request in your browser.
+
+Checks lists the jobs of the pipeline that GitLab shows for the newest commit, by stage, with the stages that need you first. It includes the jobs of child pipelines. A pipeline in another project is one row. Older attempts of a retried job are left out. A job that failed but is allowed to shows `!` and doesn't count as a failure. Job logs are not loaded yet: press `o` on a job to open it in your browser. While jobs run, the list updates every few seconds.
 
 Signed out, you see the project's list and public projects. Your own lists ask you to sign in, and so do private projects. Leaf uses `glab` when it's installed and signed in. Otherwise set `GITLAB_TOKEN` (or `GL_TOKEN`) to a token with `read_api`. For a self-hosted GitLab, set `GITLAB_HOST` to its name too: Leaf sends the token only to `gitlab.com` and the hosts in `GITLAB_HOST`. Separate several hosts with commas, and include the web port if it isn't 443, such as `gitlab.example.com:8443`.
 
