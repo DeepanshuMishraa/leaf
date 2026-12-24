@@ -1013,7 +1013,7 @@ impl Page {
     }
 
     /// Keeps the reader's place in a log that grew. At its end, that's the new
-    /// end, and the step that runs or failed since opens.
+    /// end, and what runs or failed since opens: its step, and the group in it.
     fn follow_log(&mut self, before: &pr::JobLog, log: &pr::JobLog) {
         if before.done || !self.log_init {
             return;
@@ -1027,9 +1027,13 @@ impl Page {
                 .map(|&(row, step, number)| (step, number, row - self.scroll));
             return;
         }
-        let was_open = job_opening(before).0;
-        let opens = job_opening(log).0;
-        self.open_steps.extend(opens.difference(&was_open));
+        let (steps_before, groups_before, _) = job_opening(before);
+        let (steps, groups, _) = job_opening(log);
+        self.open_steps.extend(steps.difference(&steps_before));
+        // With `e` on, every group is open already; one in the set would close.
+        if !self.expanded {
+            self.open_groups.extend(groups.difference(&groups_before));
+        }
         if self.selection.is_none() {
             self.scroll = usize::MAX;
         }
@@ -4891,6 +4895,13 @@ fn job_opening(log: &pr::JobLog) -> (HashSet<usize>, HashSet<(usize, usize)>, Fo
                 });
         if let Some(Some(at)) = last {
             groups.insert((index, log.steps[index].gone + at));
+        }
+        // So does the group a running step writes to.
+        let step = &log.steps[index];
+        if step.status == CheckStatus::Running
+            && let Some(pr::LogItem::Group { .. }) = step.items.last()
+        {
+            groups.insert((index, step.gone + step.items.len() - 1));
         }
     }
     let pick = Fold::Step(steps.iter().copied().min().unwrap_or(0));
@@ -8982,6 +8993,46 @@ mod tests {
         );
         logged(&mut app, grouped_log(5_300));
         assert_eq!(screen(90, 30, |f| app.draw(f)), before);
+    }
+
+    #[test]
+    fn the_group_a_running_job_writes_to_is_open() {
+        let log = |groups: usize| {
+            let mut text = "section_start:1:step_script\r\x1b[0KScript\n".to_owned();
+            for n in 0..groups {
+                text.push_str(&format!(
+                    "section_start:1:g{n}\r\x1b[0Kgroup {n}\nin {n}.\n"
+                ));
+                if n + 1 < groups {
+                    text.push_str(&format!("section_end:1:g{n}\r\x1b[0K\n"));
+                }
+            }
+            pr::JobLog {
+                steps: crate::gitlab::joblog::steps(&text, false, CheckStatus::Running),
+                done: false,
+                missing: None,
+                cut: false,
+            }
+        };
+        let mut app = reading_app();
+        logged(&mut app, log(2));
+        let drawn = screen(90, 30, |f| app.draw(f));
+        assert!(
+            drawn.contains("in 1.") && !drawn.contains("in 0."),
+            "{drawn}"
+        );
+        logged(&mut app, log(3));
+        assert!(screen(90, 30, |f| app.draw(f)).contains("in 2."));
+        // One closed by hand stays closed.
+        app.page.as_mut().unwrap().toggle(Fold::Group(0, 2));
+        logged(&mut app, log(3));
+        assert!(!screen(90, 30, |f| app.draw(f)).contains("in 2."));
+        // With every group open, the next one is too.
+        app.page.as_mut().unwrap().expanded = true;
+        app.page.as_mut().unwrap().open_groups.clear();
+        screen(90, 30, |f| app.draw(f));
+        logged(&mut app, log(4));
+        assert!(screen(90, 30, |f| app.draw(f)).contains("in 3."));
     }
 
     #[test]
