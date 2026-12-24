@@ -7,14 +7,17 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::spinner;
+use crate::upgrade::Version;
 
 const BEGIN: &str = "-- >>> leaf >>>";
 const END: &str = "-- <<< leaf <<<";
 const SOURCE: &str = include_str!("../lua/leaf/init.lua");
+const LUA_HOME: &str = "os.getenv(\"HOME\") .. ";
 
 pub fn install() -> Result<String, String> {
     let bin =
         std::env::current_exe().map_err(|e| format!("could not find this leaf binary: {e}"))?;
+    let bin = mise_binary(&bin, None).unwrap_or(bin);
     let config = config_path();
     let plugin_path = config
         .parent()
@@ -52,12 +55,50 @@ pub fn install() -> Result<String, String> {
     ))
 }
 
-/// Brings an installed plugin up to this leaf's own, so updating leaf with
-/// `cargo install` updates the palette without `leaf rex install`. leaf runs
-/// this on every start, and Rex runs leaf (`leaf rex state`) each time it
-/// loads its config, so a new version takes over at the latest when Rex
-/// next starts. Only the leaf the plugin names does it: a development build
-/// run by hand leaves the installed plugin alone. `true` when it changed.
+fn mise_release(bin: &Path) -> Option<(&Path, Version)> {
+    let dir = bin.parent()?;
+    let version = Version::parse(dir.file_name()?.to_str()?)?;
+    let tool = dir.parent()?;
+    let name = if cfg!(windows) { "leaf.exe" } else { "leaf" };
+    (bin.file_name()? == name
+        && (tool.parent()?.ends_with("mise/installs") || tool.join(".mise.backend.toml").is_file()))
+    .then_some((tool, version))
+}
+
+fn mise_binary(this: &Path, installed: Option<&Path>) -> Option<PathBuf> {
+    let (tool, current) = mise_release(this)?;
+    if let Some(installed) = installed {
+        let selection = installed.parent()?;
+        let replace = match selection.file_name()?.to_str()? {
+            "global" | "latest" => !installed.try_exists().ok()?,
+            version => Version::parse(version)? <= current,
+        };
+        if !replace
+            || installed.file_name() != this.file_name()
+            || !same_file::is_same_file(tool, selection.parent()?).unwrap_or(false)
+        {
+            return None;
+        }
+    }
+    if let Ok(running) = fs::canonicalize(this) {
+        for link in ["global", "latest"] {
+            let candidate = tool.join(link).join(this.file_name()?);
+            if fs::canonicalize(&candidate).is_ok_and(|path| path == running) {
+                return Some(candidate);
+            }
+        }
+        if let Some(installed) = installed
+            && fs::canonicalize(installed).is_ok_and(|path| path == running)
+        {
+            return Some(installed.to_owned());
+        }
+    }
+    Some(this.to_owned())
+}
+
+/// Updates an installed plugin on startup, including when Rex runs `leaf rex state`.
+/// Only the binary the plugin names or an upgrade of the same mise tool can
+/// refresh it. A development build run by hand leaves the plugin alone.
 pub fn refresh() -> Result<bool, String> {
     let config = config_path();
     let Ok(content) = fs::read_to_string(&config) else {
@@ -69,18 +110,22 @@ pub fn refresh() -> Result<bool, String> {
     let this = std::env::current_exe()
         .and_then(fs::canonicalize)
         .map_err(|e| format!("could not find this leaf binary: {e}"))?;
-    if fs::canonicalize(&installed.bin).ok().as_ref() != Some(&this) {
+    let bin = if let Some(bin) = mise_binary(&this, Some(&installed.bin)) {
+        bin
+    } else if fs::canonicalize(&installed.bin).is_ok_and(|path| path == this) {
+        installed.bin.clone()
+    } else {
         return Ok(false);
-    }
+    };
     let current = fs::read_to_string(&installed.plugin).ok();
     let version = format!("{PLUGIN}{:016x}", fnv1a(SOURCE));
-    if current.as_deref() == Some(SOURCE) && content.contains(&version) {
+    if bin == installed.bin && current.as_deref() == Some(SOURCE) && content.contains(&version) {
         return Ok(false);
     }
     let next = with_open(
         &with_block(
             &content,
-            Some(&loader(&installed.plugin, &installed.bin, installed.resume)),
+            Some(&loader(&installed.plugin, &bin, installed.resume)),
         ),
         &installed.open,
     );
@@ -125,8 +170,11 @@ impl Installed {
         // The path and what follows its closing quote.
         let quoted = |after: &str| -> Option<(PathBuf, &str)> {
             let rest = &block[block.find(after)? + after.len()..];
+            let (rest, mut out) = match rest.strip_prefix(LUA_HOME) {
+                Some(rest) => (rest, std::env::var("HOME").ok()?),
+                None => (rest, String::new()),
+            };
             let rest = rest.strip_prefix('"')?;
-            let mut out = String::new();
             let mut chars = rest.char_indices();
             while let Some((i, c)) = chars.next() {
                 match c {
@@ -209,8 +257,8 @@ fn loader(plugin_path: &Path, bin: &Path, resume: bool) -> String {
     format!(
         "{BEGIN}\n-- Managed by `leaf rex install`; `leaf rex uninstall` removes it.\n{PLUGIN}{:016x}\ndofile({}).setup({{ bin = {{ {} }}{} }})\n{OPEN}idle\n{END}\n",
         fnv1a(SOURCE),
-        lua_string(&plugin_path.display().to_string()),
-        lua_string(&bin.display().to_string()),
+        lua_path(plugin_path),
+        lua_path(bin),
         if resume { "" } else { ", resume = false" },
     )
 }
@@ -352,8 +400,19 @@ pub(crate) fn notify_extensions_changed() {
     }
 }
 
-fn lua_string(value: &str) -> String {
-    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+fn lua_path(path: &Path) -> String {
+    let quote = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
+    if !cfg!(windows)
+        && let Ok(home) = std::env::var("HOME").map(PathBuf::from)
+        && home.is_absolute()
+        && let Some(relative) = path
+            .strip_prefix(&home)
+            .ok()
+            .or_else(|| path.strip_prefix(home.canonicalize().ok()?).ok())
+    {
+        return format!("{LUA_HOME}{}", quote(&format!("/{}", relative.display())));
+    }
+    quote(&path.display().to_string())
 }
 
 /// Puts `block` where the managed block was, or at the end. `None` removes it.
@@ -411,6 +470,84 @@ fn rex(args: &[&str]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_newer_release_of_the_same_mise_tool_can_replace_a_pruned_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let installs = dir.path().canonicalize().unwrap().join("mise/installs");
+        let tool = installs.join("github-deepanshu-mishraa-leaf");
+        let old = tool.join("0.9.0/leaf");
+        let new = tool.join("0.10.0/leaf");
+        fs::create_dir_all(new.parent().unwrap()).unwrap();
+        fs::write(&new, "").unwrap();
+        assert_eq!(mise_binary(&new, Some(&old)), Some(new.clone()));
+        assert_eq!(mise_binary(&old, Some(&new)), None);
+        let other = installs.join("other/0.9.0/leaf");
+        assert_eq!(mise_binary(&new, Some(&other)), None);
+        assert_eq!(mise_binary(&new, Some(Path::new("/bin/leaf"))), None);
+
+        std::os::unix::fs::symlink("0.10.0", tool.join("latest")).unwrap();
+        assert_eq!(
+            mise_binary(&new, Some(&old)),
+            Some(tool.join("latest/leaf"))
+        );
+        assert_eq!(mise_binary(&old, None), Some(old));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mise_links_and_pruned_releases_work_through_a_symlinked_home() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let home = root.join("home");
+        symlink(root.join("real"), &home).unwrap();
+        let tool = home.join("mise/installs/leaf");
+        fs::create_dir_all(root.join("real")).unwrap();
+        fs::create_dir_all(tool.join("0.22.2")).unwrap();
+        let bin = tool.join("0.22.2/leaf");
+        fs::write(&bin, "").unwrap();
+        symlink("0.22.2", tool.join("global")).unwrap();
+        let link = tool.join("global/leaf");
+        assert_eq!(mise_binary(&bin, None), Some(link));
+        let old = tool.join("0.22.1/leaf");
+        assert_eq!(
+            mise_binary(&bin.canonicalize().unwrap(), Some(&old)),
+            Some(tool.canonicalize().unwrap().join("global/leaf"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_mise_link_can_be_replaced_but_a_live_selection_is_left_alone() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let installs = dir.path().canonicalize().unwrap().join("mise/installs");
+        let tool = installs.join("leaf");
+        for version in ["0.22.1", "0.22.2"] {
+            fs::create_dir_all(tool.join(version)).unwrap();
+            fs::write(tool.join(version).join("leaf"), "").unwrap();
+        }
+        let bin = tool.join("0.22.2/leaf");
+        let global = tool.join("global/leaf");
+        let latest = tool.join("latest/leaf");
+        symlink("0.22.1", tool.join("global")).unwrap();
+        symlink("0.22.2", tool.join("latest")).unwrap();
+        assert_eq!(mise_binary(&bin, Some(&global)), None);
+        fs::remove_file(tool.join("global")).unwrap();
+        assert_eq!(mise_binary(&bin, Some(&global)), Some(latest.clone()));
+        fs::remove_dir_all(tool.join("0.22.1")).unwrap();
+        symlink("0.22.1", tool.join("global")).unwrap();
+        fs::remove_file(tool.join("latest")).unwrap();
+        assert_eq!(mise_binary(&bin, Some(&global)), Some(bin.clone()));
+        assert_eq!(mise_binary(&bin, Some(&latest)), Some(bin.clone()));
+        fs::create_dir(installs.join("other")).unwrap();
+        assert_eq!(
+            mise_binary(&bin, Some(&installs.join("other/global/leaf"))),
+            None
+        );
+    }
 
     #[test]
     fn the_open_line_is_rewritten_inside_the_block_only() {

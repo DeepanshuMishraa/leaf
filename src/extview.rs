@@ -708,12 +708,12 @@ mod tests {
 
     #[cfg(unix)]
     fn script(body: &str) -> (tempfile::TempDir, std::path::PathBuf) {
-        use std::fs;
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("my extension");
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(dir.path().join("body.sh"), body).unwrap();
+        let launcher =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/extension.sh");
+        std::os::unix::fs::symlink(launcher, &path).unwrap();
         (dir, path)
     }
 
