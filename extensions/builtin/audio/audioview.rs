@@ -15,7 +15,6 @@ use crossterm::event::{
     MouseEvent, MouseEventKind,
 };
 use crossterm::execute;
-use crossterm::terminal::SetTitle;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -36,6 +35,7 @@ use crate::spectrum::{self, Spectrum};
 use crate::stream::Stream;
 use crate::theme::mix;
 use crate::waveform::Waveform;
+use crate::windowtitle::window_title;
 
 /// The widest the player gets; wider terminals center it.
 const WIDEST: u16 = 96;
@@ -127,7 +127,7 @@ pub fn run(
             }
             (Source::File(_), None) => return Ok(()),
         };
-        let _ = execute!(io::stdout(), SetTitle(format!("♪ {title}")));
+        let _ = execute!(io::stdout(), window_title(format!("♪ {title}")));
         let mut app = App {
             title,
             subtitle: artist,
@@ -169,7 +169,7 @@ fn find(
         let _ = tx.send(online::find(&asked));
     });
     let label = request.label();
-    let _ = execute!(io::stdout(), SetTitle(format!("♪ {label}")));
+    let _ = execute!(io::stdout(), window_title(format!("♪ {label}")));
     let started = Instant::now();
     loop {
         match rx.try_recv() {
@@ -509,7 +509,7 @@ impl App {
         player.set_speed(self.player.speed());
         player.set_volume(self.player.volume());
         self.player = player;
-        let _ = execute!(io::stdout(), SetTitle(format!("♪ {}", kept.meta.title)));
+        let _ = execute!(io::stdout(), window_title(format!("♪ {}", kept.meta.title)));
         self.title = kept.meta.title;
         self.subtitle = kept.meta.artist.unwrap_or_default();
         self.waveform = Some(Waveform::scan(&kept.path));

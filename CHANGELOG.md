@@ -9,6 +9,7 @@
 - `leaf pr` shows pictures uploaded to private GitLab projects when you're signed in, and pictures on a GitLab whose certificate only your system trusts (#209).
 - `leaf pr` no longer shows a picture as loading forever when its server stalls. Each request for a picture ends after a minute (#209).
 - `leaf mr` is another name for `leaf pr` (#208).
+- Window titles leave out control characters from the names of documents, songs, files and other sources (#212).
 
 ## 0.22.2
 

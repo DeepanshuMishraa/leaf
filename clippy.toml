@@ -1,0 +1,3 @@
+disallowed-methods = [
+    { path = "crossterm::terminal::SetTitle", reason = "it writes control characters as they are. Use `crate::windowtitle::window_title`" },
+]

@@ -274,6 +274,7 @@ mod viewer;
 mod voicepick;
 #[path = "../extensions/builtin/audio/waveform.rs"]
 mod waveform;
+mod windowtitle;
 #[path = "../extensions/builtin/office/word.rs"]
 mod word;
 
