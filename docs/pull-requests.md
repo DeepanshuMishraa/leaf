@@ -22,6 +22,8 @@ leaf pr 'group/project!12'
 leaf pr https://gitlab.com/group/project/-/merge_requests/12
 ```
 
+`leaf mr` is another name for `leaf pr`. Both do the same on every forge.
+
 Quote a target with `!`, because some shells read it as history. For a self-hosted project outside its checkout, use the link.
 
 Browse the summary, timeline, comments and diff. GitLab is read-only in Leaf, and its issues and pipelines are not loaded yet. Press `o` to open the merge request in your browser.
