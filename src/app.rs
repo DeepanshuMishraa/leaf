@@ -343,7 +343,7 @@ fn usage() -> String {
         ),
         (
             Some(Pr),
-            "pr [number | owner/repo#number | group/project!number | url]   browse your queue or the current repository; a link opens a pull request, merge request or issue",
+            "pr [number | owner/repo#number | group/project!number | url]   browse your queue or the current repository; a link opens a pull request, merge request or issue (also leaf mr)",
         ),
         (
             Some(Audio),
