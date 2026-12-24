@@ -33,7 +33,7 @@ use crossterm::event::{
     EnableFocusChange, EnableMouseCapture, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind,
     KeyModifiers, MouseButton, MouseEvent, MouseEventKind, PopKeyboardEnhancementFlags,
 };
-use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate, SetTitle};
+use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use crossterm::{execute, queue};
 use ratatui::layout::Rect;
 use ratatui_image::picker::{Picker, ProtocolType};
@@ -45,6 +45,7 @@ use crate::browserlog::{self, BrowserLog};
 use crate::designchrome::{self, Chrome};
 use crate::keymap::Keymap;
 use crate::kitty::{self, Encoded, Kitty};
+use crate::windowtitle::window_title;
 
 /// The largest message the helper may send: a frame for a 6K pane.
 const MAX_MESSAGE: usize = 8 + 6144 * 3456 * 4;
@@ -958,7 +959,7 @@ impl App {
                     title => title.to_owned(),
                 };
                 if title != self.title {
-                    let _ = queue!(io::stdout(), SetTitle(&title));
+                    let _ = queue!(io::stdout(), window_title(&title));
                     self.title = title;
                 }
             }
@@ -1328,7 +1329,7 @@ pub(crate) fn run_helper(
         crossterm::cursor::Hide,
         EnableMouseCapture,
         EnableBracketedPaste,
-        SetTitle(title)
+        window_title(title)
     )
     .and_then(|()| {
         if matches!(app.pane, Pane::Simulator) {

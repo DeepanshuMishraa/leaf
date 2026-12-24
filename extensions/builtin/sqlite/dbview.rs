@@ -14,6 +14,7 @@ use super::*;
 use crate::database::{self, SQL_BYTES, Snapshot, Stamp, Table, View};
 use crate::dbkeys::{DbAction as A, DbInputAction as Input};
 use crate::sqlcomplete::Completion;
+use crate::windowtitle::window_title;
 
 const POLL: Duration = Duration::from_millis(80);
 const SIDEBAR_BREAKPOINT: u16 = 72;
@@ -1261,7 +1262,7 @@ pub fn run(source: Source, keys: Keymap<A>, input: Keymap<Input>) -> Result<(), 
         io::stdout(),
         EnableMouseCapture,
         EnableBracketedPaste,
-        SetTitle(one_line(&app.grid.title))
+        window_title(one_line(&app.grid.title))
     )
     .and_then(|()| event_loop(&mut app, &mut terminal));
     let _ = execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste);

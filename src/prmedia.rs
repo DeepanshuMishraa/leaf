@@ -19,14 +19,19 @@ use ratatui_image::picker::{Picker, ProtocolType};
 use regex::{Captures, Regex};
 use resvg::{tiny_skia, usvg};
 
+use crate::forgenet::SYSTEM_TLS;
 use crate::github::Forge;
+use crate::gitlab::Uploads;
 use crate::kitty::{self, Kitty};
 use crate::render::Figure;
 use crate::video::{self, PlayFailed, Playback};
 
 const USER_AGENT: &str = "Mozilla/5.0 (leaf reader)";
 /// An image larger than this is left as a placeholder rather than held in memory.
-const MAX_BYTES: u64 = 64 * 1024 * 1024;
+pub(crate) const MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// How long a picture may take to arrive, so a server that stalls gives a
+/// failed picture and not one that loads forever.
+pub(crate) const FILE_TIMEOUT: Duration = Duration::from_secs(60);
 const UNPLAYABLE: &str = "The video couldn't be played: it didn't load, or ffmpeg can't read it. Click it to try again, or press o to open the pull request in the browser.";
 /// Frames kept of one GIF; the rest are left out of the loop.
 const MAX_GIF_FRAMES: usize = 600;
@@ -351,11 +356,17 @@ impl Cache {
 /// Where a file of the cache is, by name.
 type Place = Arc<dyn Fn(&str) -> Option<std::path::PathBuf> + Send + Sync>;
 
+/// Reads one of a GitLab project's uploads, signed in.
+type ReadUpload = Arc<dyn Fn(&Uploads, &str) -> Option<Vec<u8>> + Send + Sync>;
+
 /// The description's media, and what of it the terminal holds.
 pub struct Gallery {
     /// What a fetch started now may keep on disk: set to the page drawn.
     cache: Cache,
     cache_path: Place,
+    /// The GitLab project that holds the uploads of the page drawn.
+    project: Option<Uploads>,
+    read_upload: ReadUpload,
     /// `None` when the terminal can't show Kitty graphics, or runs in tmux.
     kitty: Option<Kitty>,
     /// A cell's size in pixels.
@@ -393,6 +404,8 @@ impl Gallery {
         Gallery {
             cache: Cache::Disk,
             cache_path: Arc::new(crate::pr::cache_file),
+            project: None,
+            read_upload: Arc::new(Uploads::read),
             kitty: kitty.then(Kitty::default),
             cell,
             slots: HashMap::new(),
@@ -414,14 +427,48 @@ impl Gallery {
         }
     }
 
-    /// Sets where the pictures of the page about to be drawn may be kept.
-    pub fn draw_for(&mut self, forge: Forge) {
+    /// Sets where the pictures of the page about to be drawn may be kept, and
+    /// which uploads are its own. A picture that another page couldn't load is
+    /// fetched again when this page has a better way to it.
+    pub(crate) fn draw_for(&mut self, forge: Forge, uploads: Option<&Uploads>) {
         self.cache = Cache::of(forge);
+        if self.project.as_ref() == uploads {
+            return;
+        }
+        let before = std::mem::replace(&mut self.project, uploads.cloned());
+        let Some(uploads) = uploads else { return };
+        let trusted = |href: &str| before.as_ref().is_some_and(|b| b.needs_system_tls(href));
+        self.refetch(|href| {
+            uploads.holds(href) || (uploads.needs_system_tls(href) && !trusted(href))
+        });
+    }
+
+    /// Forgets the pictures that failed or are still loading, of those that
+    /// `better` picks, so they are fetched again when they're next drawn. The
+    /// result of a fetch under way is dropped when it lands.
+    fn refetch(&mut self, better: impl Fn(&str) -> bool) {
+        let requests = &mut self.requests;
+        let before = self.slots.len();
+        self.slots.retain(|href, slot| {
+            let stale = matches!(slot, Slot::Failed | Slot::Loading) && better(href);
+            if stale {
+                requests.remove(href);
+            }
+            !stale
+        });
+        if self.slots.len() != before {
+            self.generation += 1;
+        }
     }
 
     #[cfg(test)]
     pub fn cache(&self) -> Cache {
         self.cache
+    }
+
+    #[cfg(test)]
+    pub(crate) fn project(&self) -> Option<&Uploads> {
+        self.project.as_ref()
     }
 
     /// Plays a video in its figure, `width` pixels across.
@@ -625,19 +672,7 @@ impl Gallery {
         if changed.is_empty() {
             return;
         }
-        let stale: Vec<String> = self
-            .slots
-            .iter()
-            .filter(|(href, slot)| {
-                matches!(slot, Slot::Failed | Slot::Loading)
-                    && changed.iter().any(|id| href.contains(id.as_str()))
-            })
-            .map(|(href, _)| href.clone())
-            .collect();
-        for href in stale {
-            self.slots.remove(&href);
-            self.requests.remove(&href);
-        }
+        self.refetch(|href| changed.iter().any(|id| href.contains(id.as_str())));
         self.generation += 1;
     }
 
@@ -689,8 +724,18 @@ impl Gallery {
         let (tx, url, video) = (self.tx.clone(), href.to_owned(), self.videos.contains(href));
         let (presigned, budget) = (self.presigned(href), self.gif_budget.clone());
         let (cache, place) = (self.cache, self.cache_path.clone());
+        let (project, read_upload) = (self.project.clone(), self.read_upload.clone());
         std::thread::spawn(move || {
-            let slot = fetch(&url, presigned, video, &budget, cache, &*place);
+            let agent = agent_for(&url, project.as_ref());
+            let mut slot = fetch(&agent, &url, presigned, video, &budget, cache, &*place);
+            // Signed out, a private project's upload can't be told from a
+            // missing one, so it's asked for again with the sign-in.
+            if matches!(slot, Slot::Failed)
+                && let Some(project) = project
+                && let Some(bytes) = read_upload(&project, &url)
+            {
+                slot = picture(&bytes, &budget).unwrap_or(Slot::Failed);
+            }
             let _ = tx.send((url, request, slot));
         });
     }
@@ -906,10 +951,22 @@ fn keep(path: Option<std::path::PathBuf>, bytes: &[u8]) {
     }
 }
 
+/// What fetches a link. On the page's own GitLab it trusts the system's
+/// certificates, as leaf's other requests there do.
+fn agent_for(url: &str, project: Option<&Uploads>) -> ureq::Agent {
+    let config = ureq::Agent::config_builder().timeout_global(Some(FILE_TIMEOUT));
+    if project.is_some_and(|project| project.needs_system_tls(url)) {
+        config.tls_config(SYSTEM_TLS.clone()).build().into()
+    } else {
+        config.build().into()
+    }
+}
+
 /// A link's picture: from the cache when it was fetched before, which links
 /// to uploads allow, since an upload never changes. `presigned` is the
 /// rendered body's signed link for it, when it had one.
 fn fetch(
+    agent: &ureq::Agent,
     url: &str,
     presigned: Option<String>,
     video: bool,
@@ -946,7 +1003,7 @@ fn fetch(
         };
     }
     let source = presigned.unwrap_or_else(|| signed(url));
-    let slot = download(url, &source, video, budget, cache, place);
+    let slot = download(agent, url, &source, video, budget, cache, place);
     match &slot {
         Slot::Video(pixels) => {
             let mut png = Vec::new();
@@ -1003,6 +1060,7 @@ fn signed(url: &str) -> String {
     let response = ureq::get(url)
         .config()
         .max_redirects(0)
+        .timeout_global(Some(FILE_TIMEOUT))
         .build()
         .header("user-agent", USER_AGENT)
         .header("authorization", &format!("Bearer {token}"))
@@ -1067,6 +1125,9 @@ fn repo_file(link: &str) -> Option<Vec<u8>> {
     let token = TOKEN.as_deref()?;
     requests.into_iter().find_map(|request| {
         ureq::get(&request)
+            .config()
+            .timeout_global(Some(FILE_TIMEOUT))
+            .build()
             .header("user-agent", USER_AGENT)
             .header("accept", "application/vnd.github.raw")
             .header("authorization", &format!("Bearer {token}"))
@@ -1097,6 +1158,7 @@ pub fn signed_links(html: &str) -> HashMap<String, String> {
 /// Fetches `url` (the link itself, or a signed link to it), keeping an image
 /// under `key`, the link as written: a signed link changes every time.
 fn download(
+    agent: &ureq::Agent,
     key: &str,
     url: &str,
     video: bool,
@@ -1107,7 +1169,7 @@ fn download(
     if video || is_video_file(url) {
         return Slot::Video(playable(poster(url)));
     }
-    let Ok(response) = ureq::get(url).header("user-agent", USER_AGENT).call() else {
+    let Ok(response) = agent.get(url).header("user-agent", USER_AGENT).call() else {
         return Slot::Failed;
     };
     let kind = response
@@ -1713,7 +1775,12 @@ mod tests {
         let mut gallery = Gallery::drawing();
         let folder = folder.to_owned();
         gallery.cache_path = Arc::new(move |name| Some(folder.join(name)));
-        gallery.draw_for(forge);
+        gallery.draw_for(forge, None);
+        fetched(&mut gallery, link)
+    }
+
+    /// Fetches `link`, and gives what it shows.
+    fn fetched(gallery: &mut Gallery, link: &str) -> Shown {
         gallery.want(link);
         let waiting = Instant::now();
         while !gallery.receive() {
@@ -1744,6 +1811,121 @@ mod tests {
         assert_eq!(public, Shown::Image);
         assert_eq!(files(), 1, "a GitHub page's picture was not kept");
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn an_upload_that_needs_a_sign_in_is_read_with_one() {
+        // Nothing listens on port 1, so the link itself gives no picture.
+        let uploads = Uploads {
+            host: "127.0.0.1:1".into(),
+            project: "42".into(),
+        };
+        let mut png = Vec::new();
+        RgbaImage::new(2, 2)
+            .write_to(&mut io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let page = |uploads: Option<&Uploads>| {
+            let mut gallery = Gallery::drawing();
+            let (png, asked) = (png.clone(), Arc::new(AtomicUsize::new(0)));
+            let count = Arc::clone(&asked);
+            gallery.read_upload = Arc::new(move |uploads, link| {
+                count.fetch_add(1, Ordering::Relaxed);
+                assert_eq!(uploads.project, "42");
+                link.ends_with("/a.png").then(|| png.clone())
+            });
+            gallery.draw_for(Forge::GitLab, uploads);
+            (gallery, asked)
+        };
+        let (mut gallery, asked) = page(Some(&uploads));
+        assert_eq!(
+            fetched(&mut gallery, "https://127.0.0.1:1/a.png"),
+            Shown::Image
+        );
+        assert_eq!(
+            fetched(&mut gallery, "https://127.0.0.1:1/b.png"),
+            Shown::Failed
+        );
+        assert_eq!(asked.load(Ordering::Relaxed), 2);
+
+        // A picture that loads signed out is not asked for again.
+        let public = format!("{}/public.png", serve_png(1));
+        assert_eq!(fetched(&mut gallery, &public), Shown::Image);
+        assert_eq!(asked.load(Ordering::Relaxed), 2);
+
+        // Without a project there is nothing to sign in for.
+        let (mut gallery, asked) = page(None);
+        assert_eq!(
+            fetched(&mut gallery, "https://127.0.0.1:1/a.png"),
+            Shown::Failed
+        );
+        assert_eq!(asked.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_picture_that_failed_elsewhere_is_fetched_again_on_its_own_projects_page() {
+        let project = |number: &str| Uploads {
+            host: "127.0.0.1:1".into(),
+            project: number.into(),
+        };
+        const SECRET: &str = "0123456789abcdef0123456789abcdef";
+        let (ours, theirs) = (project("42"), project("43"));
+        let upload =
+            |name: &str| format!("https://127.0.0.1:1/-/project/42/uploads/{SECRET}/{name}");
+        let (failed, loading, loaded) = (upload("a.png"), upload("b.png"), upload("c.png"));
+        let elsewhere = "https://img.example.com/a.png";
+
+        let mut gallery = Gallery::drawing();
+        gallery.read_upload = Arc::new(|uploads, _| {
+            let mut png = Vec::new();
+            RgbaImage::new(2, 2)
+                .write_to(&mut io::Cursor::new(&mut png), image::ImageFormat::Png)
+                .ok()?;
+            (uploads.project == "42").then_some(png)
+        });
+        gallery.draw_for(Forge::GitLab, Some(&theirs));
+        assert_eq!(fetched(&mut gallery, &failed), Shown::Failed);
+        gallery.slots.insert(elsewhere.into(), Slot::Failed);
+        gallery.slots.insert(loading.clone(), Slot::Loading);
+        gallery.requests.insert(loading.clone(), 100);
+        gallery.hold(&loaded, RgbaImage::new(1, 1));
+
+        let generation = gallery.generation;
+        gallery.draw_for(Forge::GitLab, Some(&ours));
+        assert!(
+            gallery.generation > generation,
+            "the page is laid out again"
+        );
+        assert!(!gallery.slots.contains_key(&loading));
+        assert_eq!(gallery.shown(&loaded), Shown::Image);
+        assert_eq!(gallery.shown(elsewhere), Shown::Failed);
+
+        // The fetch from the other page lands late, and is dropped.
+        gallery
+            .tx
+            .send((loading.clone(), 100, Slot::Failed))
+            .expect("channel open");
+        assert!(!gallery.receive());
+        assert_eq!(fetched(&mut gallery, &failed), Shown::Image);
+
+        // Drawing the same page again retries nothing.
+        gallery.slots.insert(failed.clone(), Slot::Failed);
+        gallery.draw_for(Forge::GitLab, Some(&ours));
+        assert_eq!(gallery.shown(&failed), Shown::Failed);
+    }
+
+    #[test]
+    fn a_picture_that_stalls_is_given_up_on() {
+        let uploads = Uploads {
+            host: "gitlab.example.com".into(),
+            project: "42".into(),
+        };
+        for link in [
+            "https://gitlab.example.com/a.png",
+            "https://img.example.com/a.png",
+        ] {
+            let agent = agent_for(link, Some(&uploads));
+            assert_eq!(agent.config().timeouts().global, Some(FILE_TIMEOUT));
+        }
     }
 
     #[test]

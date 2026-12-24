@@ -159,7 +159,7 @@ fn show(
 ) -> Result<(), SponsorsFailed> {
     let _ = crossterm::execute!(
         io::stdout(),
-        crossterm::terminal::SetTitle("leaf · sponsors")
+        crate::windowtitle::window_title("leaf · sponsors")
     );
     let picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
     let mut kitty = (picker.protocol_type() == ProtocolType::Kitty && !picker.tmux_detected())

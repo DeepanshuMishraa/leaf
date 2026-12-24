@@ -16,7 +16,7 @@ use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate, SetTitle, WindowSize};
+use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate, WindowSize};
 use crossterm::{execute, queue};
 use image::RgbaImage;
 use ratatui::Frame as Screen;
@@ -47,6 +47,7 @@ use crate::keymap::Keymap;
 use crate::kitty::{self, Kitty};
 use crate::mono::Rgb;
 use crate::textbox::TextBox;
+use crate::windowtitle::window_title;
 
 /// How many steps back undo can go.
 const UNDO_DEPTH: usize = 200;
@@ -3101,7 +3102,7 @@ pub(crate) fn run(
         io::stdout(),
         EnableMouseCapture,
         EnableBracketedPaste,
-        SetTitle(&title)
+        window_title(&title)
     )
     .and_then(|()| crate::keyboard::enhance());
     let paint = query_paint();

@@ -15,7 +15,7 @@ use crossterm::event::{
 };
 use crossterm::{
     execute,
-    terminal::{EnterAlternateScreen, SetTitle, enable_raw_mode},
+    terminal::{EnterAlternateScreen, enable_raw_mode},
 };
 use ratatui::layout::Rect;
 
@@ -35,6 +35,7 @@ use crate::keymap::{Action, Keymap};
 use crate::kitty::{self, Kitty};
 use crate::review::{CodeNote, CodeTarget};
 use crate::textbox::{Edit, TextBox};
+use crate::windowtitle::window_title;
 use crate::{agent, config, diffedit, gitgraph, popover};
 
 #[path = "gitdraw.rs"]
@@ -2368,7 +2369,7 @@ fn setup() -> io::Result<()> {
         io::stdout(),
         EnableMouseCapture,
         EnableBracketedPaste,
-        SetTitle("leaf git")
+        window_title("leaf git")
     )
 }
 
