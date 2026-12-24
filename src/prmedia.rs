@@ -19,6 +19,7 @@ use ratatui_image::picker::{Picker, ProtocolType};
 use regex::{Captures, Regex};
 use resvg::{tiny_skia, usvg};
 
+use crate::github::Forge;
 use crate::kitty::{self, Kitty};
 use crate::render::Figure;
 use crate::video::{self, PlayFailed, Playback};
@@ -329,8 +330,32 @@ enum Frame {
     Buffering(u64),
 }
 
+/// Whether a page's pictures may be kept in leaf's cache on disk, and read
+/// back from it. GitLab's stay in memory, as nothing from GitLab is written
+/// to disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cache {
+    Disk,
+    Memory,
+}
+
+impl Cache {
+    pub fn of(forge: Forge) -> Self {
+        match forge {
+            Forge::GitLab => Cache::Memory,
+            Forge::GitHub | Forge::Forgejo => Cache::Disk,
+        }
+    }
+}
+
+/// Where a file of the cache is, by name.
+type Place = Arc<dyn Fn(&str) -> Option<std::path::PathBuf> + Send + Sync>;
+
 /// The description's media, and what of it the terminal holds.
 pub struct Gallery {
+    /// What a fetch started now may keep on disk: set to the page drawn.
+    cache: Cache,
+    cache_path: Place,
     /// `None` when the terminal can't show Kitty graphics, or runs in tmux.
     kitty: Option<Kitty>,
     /// A cell's size in pixels.
@@ -366,6 +391,8 @@ impl Gallery {
     fn new(kitty: bool, cell: (u16, u16)) -> Self {
         let (tx, rx) = mpsc::channel();
         Gallery {
+            cache: Cache::Disk,
+            cache_path: Arc::new(crate::pr::cache_file),
             kitty: kitty.then(Kitty::default),
             cell,
             slots: HashMap::new(),
@@ -385,6 +412,16 @@ impl Gallery {
             next_change: None,
             generation: 0,
         }
+    }
+
+    /// Sets where the pictures of the page about to be drawn may be kept.
+    pub fn draw_for(&mut self, forge: Forge) {
+        self.cache = Cache::of(forge);
+    }
+
+    #[cfg(test)]
+    pub fn cache(&self) -> Cache {
+        self.cache
     }
 
     /// Plays a video in its figure, `width` pixels across.
@@ -651,8 +688,9 @@ impl Gallery {
         self.requests.insert(href.to_owned(), request);
         let (tx, url, video) = (self.tx.clone(), href.to_owned(), self.videos.contains(href));
         let (presigned, budget) = (self.presigned(href), self.gif_budget.clone());
+        let (cache, place) = (self.cache, self.cache_path.clone());
         std::thread::spawn(move || {
-            let slot = fetch(&url, presigned, video, &budget);
+            let slot = fetch(&url, presigned, video, &budget, cache, &*place);
             let _ = tx.send((url, request, slot));
         });
     }
@@ -842,9 +880,17 @@ fn hash(text: &str) -> u64 {
 }
 
 /// Where a link's picture is kept: an image's own bytes, or a video's poster as PNG.
-fn kept(url: &str, video: bool) -> Option<std::path::PathBuf> {
+fn kept(
+    url: &str,
+    video: bool,
+    cache: Cache,
+    place: &dyn Fn(&str) -> Option<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    if cache == Cache::Memory {
+        return None;
+    }
     let kind = if video { "video" } else { "image" };
-    crate::pr::cache_file(&format!("media-{:016x}.{kind}", hash(url)))
+    place(&format!("media-{:016x}.{kind}", hash(url)))
 }
 
 /// Saves bytes for next time; a cache that can't be written only means fetching again.
@@ -863,8 +909,18 @@ fn keep(path: Option<std::path::PathBuf>, bytes: &[u8]) {
 /// A link's picture: from the cache when it was fetched before, which links
 /// to uploads allow, since an upload never changes. `presigned` is the
 /// rendered body's signed link for it, when it had one.
-fn fetch(url: &str, presigned: Option<String>, video: bool, budget: &Arc<AtomicUsize>) -> Slot {
-    for (is_video, path) in [(true, kept(url, true)), (false, kept(url, false))] {
+fn fetch(
+    url: &str,
+    presigned: Option<String>,
+    video: bool,
+    budget: &Arc<AtomicUsize>,
+    cache: Cache,
+    place: &dyn Fn(&str) -> Option<std::path::PathBuf>,
+) -> Slot {
+    for (is_video, path) in [
+        (true, kept(url, true, cache, place)),
+        (false, kept(url, false, cache, place)),
+    ] {
         let Some(bytes) = path.and_then(|p| std::fs::read(p).ok()) else {
             continue;
         };
@@ -883,14 +939,14 @@ fn fetch(url: &str, presigned: Option<String>, video: bool, budget: &Arc<AtomicU
     {
         return match picture(&bytes, budget) {
             Some(slot) => {
-                keep(kept(url, false), &bytes);
+                keep(kept(url, false, cache, place), &bytes);
                 slot
             }
             None => Slot::Failed,
         };
     }
     let source = presigned.unwrap_or_else(|| signed(url));
-    let slot = download(url, &source, video, budget);
+    let slot = download(url, &source, video, budget, cache, place);
     match &slot {
         Slot::Video(pixels) => {
             let mut png = Vec::new();
@@ -898,7 +954,7 @@ fn fetch(url: &str, presigned: Option<String>, video: bool, budget: &Arc<AtomicU
                 .write_to(&mut io::Cursor::new(&mut png), image::ImageFormat::Png)
                 .is_ok()
             {
-                keep(kept(url, true), &png);
+                keep(kept(url, true, cache, place), &png);
             }
         }
         Slot::Image(_) | Slot::Animation(_) | Slot::Loading | Slot::Failed => {}
@@ -924,15 +980,24 @@ static TOKEN: LazyLock<Option<String>> = LazyLock::new(|| {
     Some(token.trim().to_owned()).filter(|t| !t.is_empty())
 });
 
+/// Whether the GitHub token may go to this link: only to github.com, over
+/// HTTPS. The token is not read for any other link.
+fn sends_token(url: &str) -> bool {
+    url.starts_with("https://github.com/")
+}
+
+/// The token for this link. `read` can start `gh`, so it runs only for a link
+/// the token may go to.
+fn token_for<'a>(url: &str, read: impl FnOnce() -> Option<&'a str>) -> Option<&'a str> {
+    sends_token(url).then(read).flatten()
+}
+
 /// Uploads to a private repository answer 404 without sign-in. With the
 /// GitHub token, github.com redirects to a signed link that works for a few
 /// minutes, so that's what is fetched. The token goes only to github.com;
 /// any other link, or one that doesn't redirect, is used as it is.
 fn signed(url: &str) -> String {
-    let Some(token) = TOKEN
-        .as_deref()
-        .filter(|_| url.starts_with("https://github.com/"))
-    else {
+    let Some(token) = token_for(url, || TOKEN.as_deref()) else {
         return url.to_owned();
     };
     let response = ureq::get(url)
@@ -995,8 +1060,12 @@ fn repo_file_requests(link: &str) -> Vec<String> {
 /// github.com, so this is the only way to them; `None` when it isn't such a
 /// link, there's no token, or no request found it.
 fn repo_file(link: &str) -> Option<Vec<u8>> {
+    let requests = repo_file_requests(link);
+    if requests.is_empty() {
+        return None;
+    }
     let token = TOKEN.as_deref()?;
-    repo_file_requests(link).into_iter().find_map(|request| {
+    requests.into_iter().find_map(|request| {
         ureq::get(&request)
             .header("user-agent", USER_AGENT)
             .header("accept", "application/vnd.github.raw")
@@ -1027,7 +1096,14 @@ pub fn signed_links(html: &str) -> HashMap<String, String> {
 
 /// Fetches `url` (the link itself, or a signed link to it), keeping an image
 /// under `key`, the link as written: a signed link changes every time.
-fn download(key: &str, url: &str, video: bool, budget: &Arc<AtomicUsize>) -> Slot {
+fn download(
+    key: &str,
+    url: &str,
+    video: bool,
+    budget: &Arc<AtomicUsize>,
+    cache: Cache,
+    place: &dyn Fn(&str) -> Option<std::path::PathBuf>,
+) -> Slot {
     if video || is_video_file(url) {
         return Slot::Video(playable(poster(url)));
     }
@@ -1054,7 +1130,7 @@ fn download(key: &str, url: &str, video: bool, budget: &Arc<AtomicUsize>) -> Slo
     };
     match picture(&bytes, budget) {
         Some(slot) => {
-            keep(kept(key, false), &bytes);
+            keep(kept(key, false, cache, place), &bytes);
             slot
         }
         None => Slot::Failed,
@@ -1566,5 +1642,122 @@ mod tests {
         gallery.want("https://x/a.png");
         assert!(!gallery.loading());
         assert!(!gallery.shows_media());
+    }
+
+    #[test]
+    fn a_gitlab_pages_pictures_have_no_file_in_the_cache() {
+        assert_eq!(Cache::of(Forge::GitLab), Cache::Memory);
+        assert_eq!(Cache::of(Forge::GitHub), Cache::Disk);
+        assert_eq!(Cache::of(Forge::Forgejo), Cache::Disk);
+        for video in [false, true] {
+            assert_eq!(
+                kept(
+                    "https://x/a.png",
+                    video,
+                    Cache::Memory,
+                    &crate::pr::cache_file
+                ),
+                None
+            );
+        }
+        // Where the cache can't be found there is nothing to compare with.
+        if crate::pr::cache_file("x").is_some() {
+            assert!(
+                kept(
+                    "https://x/a.png",
+                    false,
+                    Cache::Disk,
+                    &crate::pr::cache_file
+                )
+                .is_some()
+            );
+        }
+    }
+
+    /// Serves a small PNG to the next `requests` requests, and gives its link base.
+    fn serve_png(requests: usize) -> String {
+        let mut png = Vec::new();
+        RgbaImage::new(2, 2)
+            .write_to(&mut io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for _ in 0..requests {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut head = Vec::new();
+                let mut byte = [0];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if io::Read::read(&mut stream, &mut byte).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    head.push(byte[0]);
+                }
+                let _ = io::Write::write_all(
+                    &mut stream,
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                        png.len()
+                    )
+                    .as_bytes(),
+                );
+                let _ = io::Write::write_all(&mut stream, &png);
+            }
+        });
+        base
+    }
+
+    /// Fetches `link` for a page of `forge`, with the cache in `folder`.
+    fn fetched_for(forge: Forge, link: &str, folder: &std::path::Path) -> Shown {
+        let mut gallery = Gallery::drawing();
+        let folder = folder.to_owned();
+        gallery.cache_path = Arc::new(move |name| Some(folder.join(name)));
+        gallery.draw_for(forge);
+        gallery.want(link);
+        let waiting = Instant::now();
+        while !gallery.receive() {
+            assert!(
+                waiting.elapsed() < Duration::from_secs(20),
+                "no picture came"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        gallery.shown(link)
+    }
+
+    #[test]
+    fn a_fetch_keeps_a_file_in_the_cache_only_for_the_page_that_may() {
+        let folder = std::env::temp_dir().join(format!(
+            "leaf-media-test-{}-{}",
+            std::process::id(),
+            hash(&format!("{:?}", Instant::now()))
+        ));
+        let base = serve_png(2);
+        let files = || std::fs::read_dir(&folder).map_or(0, Iterator::count);
+
+        let private = fetched_for(Forge::GitLab, &format!("{base}/private.png"), &folder);
+        assert_eq!(private, Shown::Image);
+        assert_eq!(files(), 0, "a GitLab page's picture was written");
+
+        let public = fetched_for(Forge::GitHub, &format!("{base}/public.png"), &folder);
+        assert_eq!(public, Shown::Image);
+        assert_eq!(files(), 1, "a GitHub page's picture was not kept");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn no_token_is_read_for_a_link_that_is_not_github() {
+        assert!(repo_file_requests("https://gitlab.com/o/r/-/raw/main/a.png").is_empty());
+        for url in [
+            "https://gitlab.com/o/r/uploads/a/b.png",
+            "http://github.com/user-attachments/assets/a",
+        ] {
+            let token = token_for(url, || panic!("read the token for {url}"));
+            assert_eq!(token, None);
+        }
+        let upload = "https://github.com/user-attachments/assets/a";
+        assert_eq!(token_for(upload, || Some("fixture")), Some("fixture"));
     }
 }

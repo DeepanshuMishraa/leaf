@@ -1,6 +1,6 @@
 //! Choose a pull request or issue to open, or show the queue.
 
-use crate::{config, native::show_help, pr, prview, usage};
+use crate::{config, github::Forge, native::show_help, pr, prview, usage};
 use std::process::ExitCode;
 
 pub fn pr(args: &[String]) -> ExitCode {
@@ -13,16 +13,7 @@ pub fn pr(args: &[String]) -> ExitCode {
 fn pr_command(args: &[String]) -> ExitCode {
     let here = pr::current_forge_repo();
     let start = match args {
-        [] => {
-            if let Some(pr::Checkout::GitLab(project)) = &here {
-                let e = pr::PrFailed::GitLabRepo {
-                    project: project.clone(),
-                };
-                eprintln!("leaf: {e}");
-                return ExitCode::from(2);
-            }
-            prview::Start::List
-        }
+        [] => prview::Start::List,
         [target] => match pr::PrRef::parse(target, here.as_ref()) {
             Ok((pr, kind)) => prview::Start::Item(pr, kind),
             Err(e) => {
@@ -42,10 +33,17 @@ fn pr_command(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let gitlab = match &start {
+        prview::Start::Item(pr, _) => pr.host.forge() == Forge::GitLab,
+        prview::Start::List => matches!(here, Some(pr::Checkout::GitLab { .. })),
+    };
+    let forge = if gitlab { "GitLab" } else { "GitHub" };
     match prview::run(start, here, pr::current_branch(), keys) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("leaf: the terminal failed ({e}). Nothing was changed on GitHub after that.");
+            eprintln!(
+                "leaf: the terminal failed ({e}). Nothing was changed on {forge} after that."
+            );
             ExitCode::from(1)
         }
     }

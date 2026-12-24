@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 use crate::comment::{Anchor, Side};
 use crate::diff::Repo;
 use crate::forgejo;
+use crate::forgenet::{SYSTEM_TLS, past_renewal};
 
 /// A diff larger than this is refused rather than held in memory.
 const MAX_BYTES: u64 = 96 * 1024 * 1024;
@@ -56,6 +57,33 @@ impl Forge {
         }
     }
 
+    /// The sign before a pull request's number.
+    pub fn sign(self) -> char {
+        match self {
+            Forge::GitHub | Forge::Forgejo => '#',
+            Forge::GitLab => '!',
+        }
+    }
+
+    pub fn pull_noun(self) -> &'static str {
+        match self {
+            Forge::GitHub | Forge::Forgejo => "pull request",
+            Forge::GitLab => "merge request",
+        }
+    }
+
+    /// Whether leaf only reads this forge: it changes nothing on GitLab or Forgejo.
+    pub fn read_only(self) -> bool {
+        self != Forge::GitHub
+    }
+
+    pub fn pulls_title(self) -> &'static str {
+        match self {
+            Forge::GitHub | Forge::Forgejo => "Pull requests",
+            Forge::GitLab => "Merge requests",
+        }
+    }
+
     /// The path segment that names a pull request.
     fn pull_segment(self) -> &'static str {
         match self {
@@ -82,7 +110,7 @@ impl Forge {
 
 /// The forge a host serves: the one its name says, or the GitLab that
 /// `GITLAB_HOST` names. A self-hosted instance on a name of its own is known
-/// this way, and so is the only host its token is offered to.
+/// this way. [`takes_gitlab_token`] says which of them get a token.
 pub fn forge_of(host: &str) -> Option<Forge> {
     forge_of_hosts(host, &configured_gitlab_hosts())
 }
@@ -105,15 +133,79 @@ fn parse_hosts(list: &str) -> Vec<String> {
 
 /// A host on its own: lower case, without a scheme, credentials, a port or a
 /// path. `user:password@host` names `host`, and `gitlab.com@evil.test` names
-/// `evil.test`, which is where the request would actually go.
+/// `evil.test`, which is where the request would actually go. A host that
+/// isn't a plain name is `None`: see [`plain_authority`].
 fn bare_host(host: &str) -> Option<String> {
     let host = host.trim().to_ascii_lowercase();
-    let host = host
-        .trim_start_matches("https://")
-        .trim_start_matches("http://");
-    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
-    let host = host.split(['/', ':']).next().unwrap_or("");
-    (!host.is_empty()).then(|| host.to_owned())
+    // The authority ends at the first `/`; an `@` in the path isn't its own.
+    let authority = strip_scheme(&host).split('/').next().unwrap_or("");
+    plain_authority(after_credentials(authority)?).map(str::to_owned)
+}
+
+/// The text after a `scheme://`, if it starts with one. A `://` further in,
+/// such as in a path, isn't a scheme and is left alone.
+fn strip_scheme(text: &str) -> &str {
+    match text.split_once("://") {
+        Some((scheme, rest))
+            if !scheme.is_empty()
+                && scheme
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')) =>
+        {
+            rest
+        }
+        _ => text,
+    }
+}
+
+/// The host and port of an authority, after its credentials: the last `@`
+/// wins. Credentials that hold `?`, `#` or `\` make it `None`, because a URL
+/// parser ends the authority there and goes to the host before the `@`.
+fn after_credentials(authority: &str) -> Option<&str> {
+    match authority.rsplit_once('@') {
+        Some((credentials, _)) if credentials.contains(['?', '#', '\\']) => None,
+        Some((_, host)) => Some(host),
+        None => Some(authority),
+    }
+}
+
+/// The host name of an authority, `host[:port]`, if every URL parser reads
+/// it the same way: a name of ASCII letters, digits, `-`, `.` and `_`, or an
+/// IPv6 address in brackets, then an optional port that fits a `u16` (empty
+/// is none). Anything else (`?`, `#`, `\`, `%`, a space, an empty name) is
+/// refused, because parsers end the host at some of those and a check that
+/// doesn't would approve one host and reach another.
+fn plain_authority(text: &str) -> Option<&str> {
+    let (name, port) = if let Some(rest) = text.strip_prefix('[') {
+        let (inner, after) = rest.split_once(']')?;
+        let address = inner.contains(':')
+            && inner
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.'));
+        if !address {
+            return None;
+        }
+        let port = match after {
+            "" => None,
+            after => Some(after.strip_prefix(':')?),
+        };
+        (&text[..inner.len() + 2], port)
+    } else {
+        let (name, port) = text
+            .split_once(':')
+            .map_or((text, None), |(n, p)| (n, Some(p)));
+        let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_');
+        if name.is_empty() || !name.chars().all(plain) {
+            return None;
+        }
+        (name, port)
+    };
+    // An empty port, as in `host:`, is no port.
+    let port_fits = port.is_none_or(|digits| {
+        digits.is_empty()
+            || (digits.bytes().all(|b| b.is_ascii_digit()) && digits.parse::<u16>().is_ok())
+    });
+    port_fits.then_some(name)
 }
 
 /// The authority a link names, as written and lower case, without credentials
@@ -121,9 +213,8 @@ fn bare_host(host: &str) -> Option<String> {
 /// without the port is what decides the forge, in [`bare_host`].
 fn authority_with_port(text: &str) -> Option<String> {
     let text = text.trim().to_ascii_lowercase();
-    let name = text.split(':').next().unwrap_or("");
-    let plain = !text.contains([' ', '\t']);
-    (plain && !name.is_empty()).then_some(text)
+    plain_authority(&text)?;
+    Some(text.strip_suffix(':').unwrap_or(&text).to_owned())
 }
 
 /// The host and the path below it, from a remote over any of git's schemes:
@@ -150,6 +241,14 @@ fn is_gitlab_host(host: &str, configured: &[String]) -> bool {
     }
 }
 
+/// Whether a GitLab token from the environment may go to this host:
+/// gitlab.com, or one `GITLAB_HOST` names. A `gitlab` in a host's name says
+/// what it serves, but not that it is yours.
+fn takes_gitlab_token(host: &str, configured: &[String]) -> bool {
+    is_gitlab_host(host, configured)
+        && bare_host(host).is_some_and(|host| host == "gitlab.com" || configured.contains(&host))
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum GithubFailed {
     #[error(transparent)]
@@ -162,6 +261,10 @@ pub enum GithubFailed {
         "Could not reach {forge} ({cause}). Check your connection and the link, then try again."
     )]
     Network { forge: &'static str, cause: String },
+    #[error(
+        "{forge} answered HTTP {status} and sent the request to another address. Leaf didn't send your token on to it. If the project was renamed or moved, open its current link."
+    )]
+    Redirected { forge: &'static str, status: u16 },
     #[error("{forge} returned HTTP {status} while {what}. {hint}")]
     Http {
         forge: &'static str,
@@ -308,10 +411,7 @@ impl Resource {
         match &self.page {
             Page::Pull { number, .. } => {
                 // Each forge writes a pull request's number its own way.
-                let sign = match self.forge {
-                    Forge::GitHub | Forge::Forgejo => '#',
-                    Forge::GitLab => '!',
-                };
+                let sign = self.forge.sign();
                 format!("{project}{sign}{number}")
             }
             Page::Commit { sha, .. } => {
@@ -456,7 +556,7 @@ fn page_of(forge: Forge, project: String, tail: &str) -> Option<Page> {
 
 /// A repository path such as `owner/name` or `group/subgroup/project`, with no
 /// empty segment. GitLab nests a project as deep as its groups are.
-fn clean_project(project: &str) -> Option<String> {
+pub(crate) fn clean_project(project: &str) -> Option<String> {
     let project = project.trim().trim_matches('/');
     let whole = !project.is_empty() && project.split('/').all(|part| !part.is_empty());
     whole.then(|| project.to_owned())
@@ -469,6 +569,52 @@ fn halves(project: &str) -> (&str, &str) {
 
 fn is_sha(sha: &str) -> bool {
     (7..=40).contains(&sha.len()) && sha.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Whether a link is to a GitLab issue, which `leaf pr` doesn't read.
+pub(crate) fn is_gitlab_issue_link(url: &str) -> bool {
+    is_gitlab_issue_link_in(url, &configured_gitlab_hosts())
+}
+
+fn is_gitlab_issue_link_in(url: &str, configured: &[String]) -> bool {
+    let url = url.trim();
+    let rest = strip_scheme(url);
+    // Without a scheme, text is a link only when its first part is a host
+    // with a dot or a port: `group/issues/app!3` is a target.
+    let first = rest.split('/').next().unwrap_or("");
+    if rest.len() == url.len() && !first.contains(['.', ':']) {
+        return false;
+    }
+    // The host is read as a link's is, so credentials can't name another.
+    let Some(host) = bare_host(url) else {
+        return false;
+    };
+    let path = rest.find('/').map_or("", |at| &rest[at..]);
+    let path = path.split(['?', '#']).next().unwrap_or(path);
+    match forge_of_hosts(&host, configured) {
+        Some(Forge::GitHub) => false,
+        // A host that is GitLab by name or by setting also has the older form.
+        Some(Forge::GitLab) => is_issue_path(path, true),
+        Some(Forge::Forgejo) | None => is_issue_path(path, false),
+    }
+}
+
+/// Whether a path is a project (a group and a name, nested as deep as its
+/// groups are) followed by `issues/<number>` or `work_items/<number>`, and
+/// maybe more. `/-/` comes before it, and `older` allows it to be left out.
+fn is_issue_path(path: &str, older: bool) -> bool {
+    let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    parts.windows(2).enumerate().any(|(at, pair)| {
+        let [page, number] = pair else { return false };
+        let dashed = at > 0 && parts[at - 1] == "-";
+        let project = &parts[..at - usize::from(dashed)];
+        matches!(*page, "issues" | "work_items")
+            && !number.is_empty()
+            && number.chars().all(|c| c.is_ascii_digit())
+            && (dashed || older)
+            && project.len() >= 2
+            && project.iter().all(|part| !part.is_empty() && *part != "-")
+    })
 }
 
 /// A diff fetched from a forge, and where it came from.
@@ -547,8 +693,8 @@ fn github_diff(resource: &Resource) -> Result<String, GithubFailed> {
 
 /// The `glab` command that prints a merge request's patch, when it can help:
 /// the CLI is installed, the page is a merge request (`glab mr diff` is the
-/// only command of its that prints a raw patch), and the host is one leaf
-/// would give a GitLab token to, so a link pasted from anywhere else starts no
+/// only command of its that prints a raw patch), and the host is a GitLab by
+/// its name or by `GITLAB_HOST`, so a link pasted from anywhere else starts no
 /// conversation at all. `None` means "ask the page instead".
 fn glab_command(
     resource: &Resource,
@@ -583,7 +729,7 @@ fn gitlab_diff(resource: &Resource) -> Result<String, GithubFailed> {
     let mut said: Vec<(&str, String)> = Vec::new();
     if let Some(args) = glab_command(resource, *GLAB, &configured_gitlab_hosts()) {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        match glab_in(&args) {
+        match glab_in(&resource.host, &args) {
             Ok(patch) if patch.trim().is_empty() || patch.starts_with("diff --git") => {
                 return Ok(patch);
             }
@@ -598,7 +744,15 @@ fn gitlab_diff(resource: &Resource) -> Result<String, GithubFailed> {
         }
     }
 
-    // A token is only ever offered to a host that names itself GitLab or that
+    if let Some(withheld) = token_withheld(
+        &resource.host,
+        environment_token().is_some(),
+        &configured_gitlab_hosts(),
+    ) {
+        said.push(("leaf", withheld));
+    }
+
+    // A token is only ever offered to gitlab.com or a host that
     // `GITLAB_HOST` names, and it is spent on the API: the web routes that
     // serve a patch refuse a personal access token, answering with the sign-in
     // page, so a private project is read here instead.
@@ -615,19 +769,19 @@ fn gitlab_diff(resource: &Resource) -> Result<String, GithubFailed> {
     };
 
     let url = resource.diff_url();
-    let page =
-        http_get_forge(&url, "text/plain", Forge::GitLab, &resource.host).and_then(|patch| {
-            // GitLab answers a project it won't show with a page rather than an
-            // error, and a token doesn't change that: the sign-in page comes back.
-            if patch.trim().is_empty() || patch.starts_with("diff --git") {
-                Ok(patch)
-            } else {
-                Err(GithubFailed::NotDiff {
-                    forge: Forge::GitLab.title(),
-                    url,
-                })
-            }
-        });
+    let page = http_get_with(&url, "text/plain", Forge::GitLab, None).and_then(|patch| {
+        // GitLab answers a project it won't show with a page rather than an
+        // error, and a token doesn't change that: the sign-in page comes back.
+        // So the page request sends none, and follows redirects as before.
+        if patch.trim().is_empty() || patch.starts_with("diff --git") {
+            Ok(patch)
+        } else {
+            Err(GithubFailed::NotDiff {
+                forge: Forge::GitLab.title(),
+                url,
+            })
+        }
+    });
 
     match (refused, page) {
         // With a token the API is the one that knows why, so it leads.
@@ -1126,25 +1280,48 @@ fn http_get_forge(
     forge: Forge,
     host: &str,
 ) -> Result<String, GithubFailed> {
+    let credential = match forge {
+        Forge::GitHub => token().map(|token| ("authorization", format!("Bearer {token}"))),
+        Forge::GitLab => gitlab_token(host).map(|token| ("private-token", token)),
+        Forge::Forgejo => unreachable!("Forgejo uses its own API client"),
+    };
+    http_get_with(url, accept, forge, credential)
+}
+
+/// A request to `forge` that sends `credential`, a header name and its value.
+/// It is a plain `ureq::get`, with two differences for GitLab. For a
+/// self-hosted one it trusts the system's certificates, as leaf's other
+/// requests there do. And with a token it doesn't follow redirects, because the new address may be
+/// another host and the header would go with it.
+fn http_get_with(
+    url: &str,
+    accept: &str,
+    forge: Forge,
+    credential: Option<(&'static str, String)>,
+) -> Result<String, GithubFailed> {
+    let guarded = forge == Forge::GitLab && credential.is_some();
     let mut request = ureq::get(url)
         .header("user-agent", "leaf-reader (diff)")
         .header("accept", accept);
-    match forge {
-        Forge::GitHub => {
-            if let Some(token) = token() {
-                request = request.header("authorization", &format!("Bearer {token}"));
-            }
-        }
-        Forge::GitLab => {
-            if let Some(token) = gitlab_token(host) {
-                request = request.header("private-token", &token);
-            }
-        }
-        Forge::Forgejo => unreachable!("Forgejo uses its own API client"),
+    if forge == Forge::GitLab && !url.starts_with("https://gitlab.com/") {
+        request = request.config().tls_config(SYSTEM_TLS.clone()).build();
+    }
+    if guarded {
+        request = request.config().max_redirects(0).build();
+    }
+    if let Some((name, value)) = &credential {
+        request = request.header(*name, value);
     }
     let response = request
         .call()
         .map_err(|e| http_failure(e, "fetching the diff", forge))?;
+    let status = response.status().as_u16();
+    if guarded && matches!(status, 301 | 302 | 303 | 307 | 308) {
+        return Err(GithubFailed::Redirected {
+            forge: forge.title(),
+            status,
+        });
+    }
     let bytes = response
         .into_body()
         .with_config()
@@ -1213,8 +1390,39 @@ fn gh_in(dir: Option<&std::path::Path>, args: &[&str]) -> Result<String, GithubF
     tool_in("gh", dir, args)
 }
 
-fn glab_in(args: &[&str]) -> Result<String, GithubFailed> {
-    tool_in("glab", None, args)
+fn glab_in(host: &str, args: &[&str]) -> Result<String, GithubFailed> {
+    past_renewal(
+        || run_tool("glab", glab_for(host), args),
+        |failed| failed.to_string(),
+    )
+}
+
+/// `glab`, for a request to `host`. It reads tokens from the environment
+/// itself, so they are taken out unless they may go there. A sign-in it has
+/// stored for the host still works.
+pub(crate) fn glab_for(host: &str) -> Command {
+    glab_for_in(host, &configured_gitlab_hosts())
+}
+
+fn glab_for_in(host: &str, configured: &[String]) -> Command {
+    let mut command = Command::new("glab");
+    if !takes_gitlab_token(host, configured) {
+        for name in [
+            "GITLAB_TOKEN",
+            "GITLAB_ACCESS_TOKEN",
+            "OAUTH_TOKEN",
+            "CI_JOB_TOKEN",
+            "JOB_TOKEN",
+        ] {
+            command.env_remove(name);
+        }
+    }
+    // `glab` sends every request, and any sign-in, to the API host this
+    // names, whichever host it was asked for.
+    if !bare_host(host).is_some_and(|host| configured.contains(&host)) {
+        command.env_remove("GITLAB_API_HOST");
+    }
+    command
 }
 
 /// Runs a forge's CLI. Its own words are kept, so a signed-out `glab` explains
@@ -1225,14 +1433,22 @@ fn tool_in(
     args: &[&str],
 ) -> Result<String, GithubFailed> {
     let mut command = Command::new(tool);
+    if let Some(dir) = dir {
+        command.current_dir(dir);
+    }
+    run_tool(tool, command, args)
+}
+
+fn run_tool(
+    tool: &'static str,
+    mut command: Command,
+    args: &[&str],
+) -> Result<String, GithubFailed> {
     command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(dir) = dir {
-        command.current_dir(dir);
-    }
     let output = command.output().map_err(|e| GithubFailed::Cli {
         tool,
         command: args.join(" "),
@@ -1302,14 +1518,70 @@ fn token() -> Option<String> {
     })
 }
 
-fn gitlab_token(host: &str) -> Option<String> {
-    let token = ["GITLAB_TOKEN", "GL_TOKEN"].into_iter().find_map(|name| {
+/// Whether this host is a GitLab, where `glab`'s own sign-in may be used.
+pub(crate) fn gitlab_trusts(host: &str) -> bool {
+    is_gitlab_host(host, &configured_gitlab_hosts())
+}
+
+/// Whether a GitLab token from the environment may be used on this host.
+pub(crate) fn gitlab_token_allowed(host: &str) -> bool {
+    takes_gitlab_token(host, &configured_gitlab_hosts())
+}
+
+pub(crate) fn glab_installed() -> bool {
+    *GLAB
+}
+
+/// The host, with its port, that serves the pages of a GitLab remote.
+pub(crate) fn gitlab_web_host(remote: &str) -> Option<String> {
+    web_host_in(remote, &std::env::var("GITLAB_HOST").unwrap_or_default())
+}
+
+fn web_host_in(remote: &str, setting: &str) -> Option<String> {
+    let authority = |text: &str| {
+        let text = text.trim();
+        let text = strip_scheme(text).split('/').next()?;
+        let text = after_credentials(text)?;
+        authority_with_port(text.trim_end_matches(":443"))
+    };
+    if remote
+        .get(..8)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+    {
+        return authority(remote);
+    }
+    // Any other scheme's port isn't the web's.
+    let (host, _) = host_and_path(remote)?;
+    setting
+        .split([',', ';', ' '])
+        .filter_map(authority)
+        .find(|named| bare_host(named).as_deref() == Some(host.as_str()))
+        .or(Some(host))
+}
+
+pub(crate) fn gitlab_token(host: &str) -> Option<String> {
+    gitlab_token_in(host, environment_token(), &configured_gitlab_hosts())
+}
+
+fn gitlab_token_in(host: &str, token: Option<String>, configured: &[String]) -> Option<String> {
+    token.filter(|_| takes_gitlab_token(host, configured))
+}
+
+fn environment_token() -> Option<String> {
+    ["GITLAB_TOKEN", "GL_TOKEN"].into_iter().find_map(|name| {
         std::env::var(name)
             .ok()
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
-    })?;
-    is_gitlab_host(host, &configured_gitlab_hosts()).then_some(token)
+    })
+}
+
+/// What to say when there is a token and it was kept from this host.
+fn token_withheld(host: &str, has_token: bool, configured: &[String]) -> Option<String> {
+    (has_token && is_gitlab_host(host, configured) && !takes_gitlab_token(host, configured))
+        .then(|| {
+            format!("your GitLab token wasn't sent to {host}. If that is your GitLab, name {host} in GITLAB_HOST")
+        })
 }
 
 /// What a failure said, without the forge it already named and without the
@@ -2091,8 +2363,7 @@ mod tests {
             forge_of_hosts("gitlab.example.com", none),
             Some(Forge::GitLab)
         );
-        // A name that says nothing is a GitLab once GITLAB_HOST names it, and
-        // that is the only host its token goes to.
+        // A name that says nothing is a GitLab once GITLAB_HOST names it.
         assert_eq!(forge_of_hosts("code.example.com", none), None);
         let configured = parse_hosts("code.example.com, https://git2.example.com:8443/");
         assert_eq!(configured, ["code.example.com", "git2.example.com"]);
@@ -2198,5 +2469,446 @@ mod tests {
     fn json_strings_are_escaped() {
         assert_eq!(json_escape("a\"b\nc\\d"), "a\\\"b\\nc\\\\d");
         assert_eq!(json_escape("tab\there"), "tab\\there");
+    }
+
+    #[test]
+    fn a_gitlab_remote_names_the_host_that_serves_its_pages() {
+        let web = |remote| web_host_in(remote, "https://code.example.com:8443, git.example.org");
+        // An HTTPS remote's port serves the pages too.
+        assert_eq!(
+            web("https://user:secret@gitlab.example.com:8443/g/p.git").as_deref(),
+            Some("gitlab.example.com:8443")
+        );
+        assert_eq!(
+            web("https://gitlab.com:443/g/p.git").as_deref(),
+            Some("gitlab.com")
+        );
+        // An SSH remote's port is SSH's own, so GITLAB_HOST gives the web port.
+        assert_eq!(
+            web("ssh://git@code.example.com:2222/g/p.git").as_deref(),
+            Some("code.example.com:8443")
+        );
+        assert_eq!(
+            web("git@git.example.org:g/p.git").as_deref(),
+            Some("git.example.org")
+        );
+        assert_eq!(web("git@gitlab.com:g/p.git").as_deref(), Some("gitlab.com"));
+    }
+
+    #[test]
+    fn a_host_that_is_not_a_plain_name_is_refused_everywhere() {
+        // A URL parser ends the host at `?` or `#`, so the first two reach
+        // evil.test while a check that stops at `/` sees a gitlab.com name.
+        // The rest are malformed, and parsers don't read them alike.
+        for url in [
+            "https://evil.test?.gitlab.com/g/p/-/merge_requests/1",
+            "https://evil.test#.gitlab.com/g/p/-/merge_requests/1",
+            "https://evil.test\\.gitlab.com/g/p/-/merge_requests/1",
+            "https://github.com?.gitlab.com/o/r/pull/1",
+            "https://evil%2etest.gitlab.com/g/p/-/merge_requests/1",
+            "https://evil test.gitlab.com/g/p/-/merge_requests/1",
+            "https://gitlab.example.com:99999/g/p/-/merge_requests/1",
+            "https:///g/p/-/merge_requests/1",
+        ] {
+            assert_eq!(Resource::parse_url(url), None, "{url}");
+            assert_eq!(host_and_path(url), None, "{url}");
+            assert_eq!(web_host_in(url, ""), None, "{url}");
+        }
+        for host in [
+            "evil.test?.gitlab.com",
+            "evil.test#.gitlab.com",
+            "evil.test\\.gitlab.com",
+            "gitlab.com:70000",
+            "",
+        ] {
+            assert!(!is_gitlab_host(host, &["evil.test".to_owned()]), "{host}");
+        }
+        let remote = "git@evil.test#.gitlab.com:g/p";
+        assert_eq!(host_and_path(remote), None);
+        assert_eq!(web_host_in(remote, ""), None);
+        // Well-formed hosts still pass.
+        assert_eq!(
+            bare_host("https://user@Gitlab.Example.com:8443/g/p"),
+            Some("gitlab.example.com".into())
+        );
+        assert_eq!(
+            bare_host("my_host-1.example.com"),
+            Some("my_host-1.example.com".into())
+        );
+    }
+
+    #[test]
+    fn an_ipv6_host_is_one_host_with_or_without_a_port() {
+        let named = parse_hosts("https://[2001:db8::1]");
+        assert_eq!(named, ["[2001:db8::1]"]);
+        assert!(is_gitlab_host("[2001:db8::1]", &named));
+        assert!(is_gitlab_host("[2001:db8::1]:8443", &named));
+        assert!(!is_gitlab_host("[2001:db8::2]", &named));
+        assert_eq!(
+            bare_host("https://user@[2001:db8::1]:8443/x"),
+            Some("[2001:db8::1]".into())
+        );
+        assert_eq!(
+            host_and_path("ssh://git@[2001:db8::1]:2222/g/p.git"),
+            Some(("[2001:db8::1]".into(), "g/p.git".into()))
+        );
+        assert_eq!(
+            Resource::parse_url("https://[2001:db8::1]:8443/g/p/-/merge_requests/1"),
+            gitlab("[2001:db8::1]:8443", pull("g/p", 1))
+        );
+        assert_eq!(bare_host("[2001:db8::1"), None);
+        assert_eq!(bare_host("[2001:db8::1]x"), None);
+    }
+
+    #[test]
+    fn a_remote_scheme_is_read_without_case() {
+        assert_eq!(
+            web_host_in("HTTPS://gitlab.example.com:8443/g/p", "").as_deref(),
+            Some("gitlab.example.com:8443")
+        );
+    }
+
+    #[test]
+    fn credentials_that_end_the_host_early_are_refused() {
+        // A URL parser ends the authority at `?`, `#` or `\`, even before an
+        // `@`, so `evil.test?@gitlab.com` reaches evil.test. `u:p?x` isn't a
+        // host at all, and parsers don't read it alike.
+        for credentials in ["evil.test?", "evil.test#", "evil.test\\", "u:p?x"] {
+            let authority = format!("{credentials}@gitlab.com");
+            assert_eq!(bare_host(&authority), None, "{authority}");
+            assert!(!is_gitlab_host(&authority, &[]), "{authority}");
+            let remote = format!("https://{authority}/g/p");
+            assert_eq!(host_and_path(&remote), None, "{remote}");
+            assert_eq!(web_host_in(&remote, ""), None, "{remote}");
+            // An scp-like remote has no password, and its first `:` ends
+            // the host, so only user names are tried there.
+            if !credentials.contains(':') {
+                let scp = format!("{authority}:g/p");
+                assert_eq!(host_and_path(&scp), None, "{scp}");
+                assert_eq!(web_host_in(&scp, ""), None, "{scp}");
+            }
+        }
+        // Ordinary credentials, even with an `@` in the password, still work.
+        assert_eq!(bare_host("user:p@ss@gitlab.com"), Some("gitlab.com".into()));
+        assert_eq!(
+            host_and_path("https://user:p@ss@gitlab.example.com/g/p.git"),
+            Some(("gitlab.example.com".into(), "g/p.git".into()))
+        );
+        assert_eq!(
+            web_host_in("https://user:p@ss@gitlab.example.com:8443/g/p", "").as_deref(),
+            Some("gitlab.example.com:8443")
+        );
+    }
+
+    #[test]
+    fn an_empty_port_is_no_port() {
+        assert_eq!(
+            Resource::parse_url("https://gitlab.com:/g/p/-/merge_requests/1"),
+            gitlab("gitlab.com", pull("g/p", 1))
+        );
+        assert_eq!(
+            host_and_path("ssh://git@gitlab.com:/g/p"),
+            Some(("gitlab.com".into(), "g/p".into()))
+        );
+        assert_eq!(
+            authority_with_port("gitlab.com:"),
+            Some("gitlab.com".into())
+        );
+        assert_eq!(
+            web_host_in("https://gitlab.com:/g/p", "").as_deref(),
+            Some("gitlab.com")
+        );
+        assert_eq!(bare_host("gitlab.com:"), Some("gitlab.com".into()));
+    }
+
+    #[test]
+    fn a_configured_host_may_carry_any_scheme() {
+        assert_eq!(
+            parse_hosts("ssh://git@host.example.com"),
+            ["host.example.com"]
+        );
+        assert_eq!(
+            parse_hosts("git+ssh://host.example.com:2222/x"),
+            ["host.example.com"]
+        );
+        // Only a scheme is stripped: a later `://` in a path names nothing.
+        assert_eq!(
+            bare_host("evil.test/x?u=http://gitlab.com"),
+            Some("evil.test".into())
+        );
+    }
+
+    #[test]
+    fn a_gitlab_issue_link_is_told_from_a_merge_request_and_a_github_issue() {
+        let configured = ["code.example.com".to_owned()];
+        for url in [
+            "https://gitlab.com/a/b/-/issues/12",
+            "https://gitlab.example.com:8443/a/b/c/-/work_items/3#note_1",
+            // Without a scheme, as a merge request link may be written.
+            "gitlab.com/a/b/-/issues/12",
+            // The older form, on a host that is GitLab by name or by setting.
+            "https://gitlab.com/a/b/issues/12",
+            "gitlab.com/a/b/issues/12?x=1",
+            "https://gitlab.com/a/b/issues/12/designs#x",
+            "https://gitlab.com/a/b/-/work_items/12?x=1",
+            "localhost:8080/a/b/-/issues/12",
+            "https://code.example.com/a/b/issues/12",
+            // A host that says nothing is read by its `/-/`, as in a link.
+            "https://other.example.com/a/b/-/issues/12",
+        ] {
+            assert!(is_gitlab_issue_link_in(url, &configured), "{url}");
+        }
+        for url in [
+            "https://gitlab.com/a/b/-/merge_requests/12",
+            "https://gitlab.com/a/b/merge_requests/12",
+            // An `issues` folder in a repository, or a name that isn't an issue's number.
+            "https://gitlab.com/a/b/-/blob/main/issues/x",
+            "https://gitlab.com/a/b/-/blob/main/issues/12",
+            "https://gitlab.com/a/b/-/tree/main/work_items/3",
+            "https://gitlab.com/a/b/issues/x",
+            "https://gitlab.com/a/b/-/issues/",
+            // A project has a group and a name.
+            "https://gitlab.com/issues/12",
+            // A target, not a link: its first part has no dot or port.
+            "gitlab/issues/app!3",
+            "gitlab/issues/12",
+            "https://github.com/a/b/issues/12",
+            "github.com/a/b/issues/12",
+            // GitHub is GitHub, whatever its path says.
+            "https://github.com/a/-/issues/12",
+            "https://gitlab.com@github.com/a/b/-/issues/12",
+            "https://gitlab.com\\@evil.test/a/b/-/issues/12",
+            // A host that says nothing, and isn't named, has no older form.
+            "https://other.example.com/a/b/issues/12",
+            "https://codeberg.org/a/b/issues/12",
+            "12",
+        ] {
+            assert!(!is_gitlab_issue_link_in(url, &configured), "{url}");
+        }
+    }
+
+    /// Answers one request with `response`, and returns the request it read.
+    fn serve_once(response: String) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let thread = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut seen = Vec::new();
+            let mut chunk = [0; 1024];
+            while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                let read = stream.read(&mut chunk).unwrap();
+                seen.extend_from_slice(&chunk[..read]);
+            }
+            stream.write_all(response.as_bytes()).unwrap();
+            String::from_utf8(seen).unwrap()
+        });
+        (address, thread)
+    }
+
+    /// A listener that nothing should reach: the redirect's destination. It
+    /// answers a request if one comes, so a leak fails the test and doesn't
+    /// hang it, and returns the request it saw, if any.
+    fn untouched() -> (String, std::thread::JoinHandle<Option<String>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let thread = std::thread::spawn(move || {
+            for _ in 0..40 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    stream.set_nonblocking(false).unwrap();
+                    let mut chunk = [0; 2048];
+                    let read = stream.read(&mut chunk).unwrap_or(0);
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    );
+                    return Some(String::from_utf8_lossy(&chunk[..read]).into_owned());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            None
+        });
+        (address, thread)
+    }
+
+    fn redirect_to(location: &str) -> String {
+        format!(
+            "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+    }
+
+    #[test]
+    fn a_gitlab_token_goes_only_to_gitlab_com_and_named_hosts() {
+        let named = parse_hosts("code.example.com, gitlab.example.com:8443, github.com");
+        for host in [
+            "gitlab.com",
+            "GitLab.com",
+            "code.example.com",
+            "gitlab.example.com:8443",
+        ] {
+            assert!(takes_gitlab_token(host, &named), "{host}");
+        }
+        // A GitLab by its name alone is read, but gets no token.
+        for host in [
+            "gitlab.example.com",
+            "gitlab.com.evil.test",
+            "gitlab.evil.test",
+        ] {
+            assert!(is_gitlab_host(host, &[]), "{host}");
+            assert!(!takes_gitlab_token(host, &[]), "{host}");
+        }
+        assert!(!takes_gitlab_token("github.com", &named));
+        let token = |host| gitlab_token_in(host, Some("fixture".to_owned()), &named);
+        assert_eq!(token("gitlab.com").as_deref(), Some("fixture"));
+        assert_eq!(token("gitlab.other.example"), None);
+        assert!(!takes_gitlab_token("other.example.com", &named));
+    }
+
+    #[test]
+    fn glab_keeps_another_api_host_only_for_a_host_you_named() {
+        let kept = |host: &str, named: &str| {
+            !glab_for_in(host, &parse_hosts(named))
+                .get_envs()
+                .any(|(name, value)| name == "GITLAB_API_HOST" && value.is_none())
+        };
+        assert!(!kept("gitlab.com", ""));
+        assert!(!kept("gitlab.com", "code.example.com"));
+        assert!(!kept("gitlab.example.com", ""));
+        assert!(kept("code.example.com:8443", "code.example.com"));
+    }
+
+    #[test]
+    fn a_withheld_token_is_explained() {
+        let host = "gitlab.example.com:8443";
+        let said = token_withheld(host, true, &[]).unwrap();
+        assert!(
+            said.contains(&format!("name {host} in GITLAB_HOST")),
+            "{said}"
+        );
+        assert_eq!(token_withheld(host, false, &[]), None);
+        assert_eq!(token_withheld(host, true, &parse_hosts(host)), None);
+        assert_eq!(token_withheld("gitlab.com", true, &[]), None);
+        assert_eq!(token_withheld("code.example.com", true, &[]), None);
+    }
+
+    #[test]
+    fn glab_reads_environment_tokens_only_where_they_may_go() {
+        let taken_out = |host: &str, named: &str| {
+            glab_for_in(host, &parse_hosts(named))
+                .get_envs()
+                .filter(|(_, value)| value.is_none())
+                .map(|(name, _)| name.to_string_lossy().into_owned())
+                .filter(|name| name.ends_with("TOKEN"))
+                .collect::<Vec<_>>()
+        };
+        let all = [
+            "CI_JOB_TOKEN",
+            "GITLAB_ACCESS_TOKEN",
+            "GITLAB_TOKEN",
+            "JOB_TOKEN",
+            "OAUTH_TOKEN",
+        ];
+        assert_eq!(taken_out("gitlab.example.com", ""), all);
+        assert!(taken_out("gitlab.example.com", "gitlab.example.com").is_empty());
+        assert!(taken_out("gitlab.com", "").is_empty());
+    }
+
+    #[test]
+    fn a_gitlab_token_is_not_sent_on_after_a_redirect() {
+        let (elsewhere, watcher) = untouched();
+        let (address, served) = serve_once(redirect_to(&format!("{elsewhere}/other")));
+        let failed = http_get_with(
+            &format!("{address}/api/v4/x"),
+            "text/plain",
+            Forge::GitLab,
+            Some(("private-token", "fixture-token".to_owned())),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            failed,
+            GithubFailed::Redirected { status: 302, .. }
+        ));
+        let message = failed.to_string();
+        assert!(message.contains("didn't send your token on"), "{message}");
+        assert!(message.contains("current link"), "{message}");
+        assert!(
+            served
+                .join()
+                .unwrap()
+                .to_ascii_lowercase()
+                .contains("private-token: fixture-token")
+        );
+        // The second address got no request, so nothing was sent to it.
+        assert_eq!(watcher.join().unwrap(), None);
+    }
+
+    #[test]
+    fn a_request_without_a_gitlab_token_still_follows_a_redirect() {
+        let (elsewhere, served_there) = serve_once(
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_owned(),
+        );
+        let (address, served) = serve_once(redirect_to(&format!("{elsewhere}/other")));
+        let body = http_get_with(&format!("{address}/x"), "text/plain", Forge::GitLab, None);
+        assert_eq!(body.unwrap(), "ok");
+        served.join().unwrap();
+        served_there.join().unwrap();
+    }
+
+    #[test]
+    fn a_github_request_follows_a_redirect_with_its_token_as_before() {
+        let (elsewhere, served_there) = serve_once(
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_owned(),
+        );
+        let (address, served) = serve_once(redirect_to(&format!("{elsewhere}/other")));
+        let credential = Some(("authorization", "Bearer fixture-token".to_owned()));
+        let body = http_get_with(
+            &format!("{address}/x"),
+            "text/plain",
+            Forge::GitHub,
+            credential,
+        );
+        assert_eq!(body.unwrap(), "ok");
+        served.join().unwrap();
+        served_there.join().unwrap();
+    }
+
+    #[test]
+    fn only_a_request_with_a_gitlab_token_reports_a_redirect() {
+        let not_modified =
+            "HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let (address, served) = serve_once(not_modified.to_owned());
+        let credential = Some(("authorization", "Bearer fixture-token".to_owned()));
+        let body = http_get_with(
+            &format!("{address}/x"),
+            "text/plain",
+            Forge::GitHub,
+            credential,
+        );
+        assert_eq!(body.unwrap(), "");
+        served.join().unwrap();
+        let (address, served) = serve_once(not_modified.to_owned());
+        let body = http_get_with(&format!("{address}/x"), "text/plain", Forge::GitLab, None);
+        assert_eq!(body.unwrap(), "");
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn a_bad_status_with_a_gitlab_token_is_the_usual_http_failure() {
+        let missing =
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnope";
+        let (address, served) = serve_once(missing.to_owned());
+        let failed = http_get_with(
+            &format!("{address}/x"),
+            "text/plain",
+            Forge::GitLab,
+            Some(("private-token", "fixture-token".to_owned())),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(failed, GithubFailed::Http { status: 404, .. }),
+            "{failed}"
+        );
+        served.join().unwrap();
     }
 }

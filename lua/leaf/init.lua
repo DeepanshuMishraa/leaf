@@ -910,12 +910,13 @@ exit "$status"
   action("pr", {
     name = "leaf_pr",
     title = "Leaf: Pull Requests & Issues",
-    description = "Your open pull requests and issues across GitHub, newest first, in this"
-      .. " pane. Pick one to read its summary and timeline; pull requests also show a diff"
-      .. " and can be merged, closed, approved or commented, and issues can be commented"
-      .. " on, replied to, closed or reopened.",
+    description = "Your open pull requests and issues across GitHub, or your GitLab merge"
+      .. " requests in a GitLab checkout, newest first, in this pane. Pick one to read its"
+      .. " summary and timeline; pull requests also show a diff and can be merged, closed,"
+      .. " approved or commented, and issues can be commented on, replied to, closed or"
+      .. " reopened.",
     category = "Leaf",
-    keywords = "leaf pr pull request issue issues github review merge squash rebase checks timeline branch",
+    keywords = "leaf pr pull request issue issues github gitlab merge requests review merge squash rebase checks timeline branch",
     args = { target = "string?" },
     run = function(ctx, args)
       local target = args.target

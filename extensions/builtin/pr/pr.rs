@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use crate::forgejo::{self, Instance};
 use crate::github::{self, Forge, Page, Resource};
+use crate::gitlab;
 
 static GH: LazyLock<bool> = LazyLock::new(|| {
     Command::new("gh")
@@ -40,25 +41,52 @@ pub enum PrFailed {
     )]
     BadTarget { target: String },
     #[error(
-        "#{number} needs a repository, and this folder isn't a GitHub repository. Use owner/repo#{number} or the pull request's link. In a self-hosted GitLab on a name without `gitlab` in it, set GITLAB_HOST to that name."
+        "#{number} needs a repository, and this folder isn't a GitHub repository. Use owner/repo#{number} or the pull request's link. For a self-hosted GitLab on a name without `gitlab` between dots, such as gitlab-prod.example.com, set GITLAB_HOST to that name."
     )]
     NoRepo { number: u64 },
     #[error(
-        "`leaf pr` doesn't read GitLab merge requests. Open its diff with `leaf diff {url}`, or merge requests in your browser."
+        "{target} isn't a merge request. Use a number (12), 'group/project!12', or a link like https://gitlab.com/group/project/-/merge_requests/12."
     )]
-    GitLab { url: String },
+    BadMergeRequest { target: String },
+    #[error(transparent)]
+    GitLab(#[from] gitlab::GitLabFailed),
+    #[error("{}", gitlab::READ_ONLY)]
+    GitLabReadOnly,
     #[error(
-        "This folder is a GitLab repository ({project}), and `leaf pr` doesn't read GitLab merge requests. Open a merge request's diff with `leaf diff <merge request link>`."
+        "`leaf pr` doesn't read GitLab issues. Open the issue in your browser. For a merge request, use its number or link."
     )]
-    GitLabRepo { project: String },
+    GitLabIssue,
+    #[error(
+        "!{number} needs a project, and this folder isn't a GitLab checkout. Use 'group/project!{number}' or the merge request's link. For a self-hosted GitLab on a name without `gitlab` between dots, such as gitlab-prod.example.com, set GITLAB_HOST to that name."
+    )]
+    NoProject { number: u64 },
 }
 
 /// The repository selected by the checkout's remotes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Checkout {
     GitHub(String),
-    GitLab(String),
+    GitLab { host: String, project: String },
     Forgejo(Instance, String),
+}
+
+/// Where a pull request lives.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Host {
+    GitHub,
+    /// The web authority, with its port when it isn't the default.
+    GitLab(String),
+    Forgejo(Instance),
+}
+
+impl Host {
+    pub fn forge(&self) -> Forge {
+        match self {
+            Host::GitHub => Forge::GitHub,
+            Host::GitLab(_) => Forge::GitLab,
+            Host::Forgejo(_) => Forge::Forgejo,
+        }
+    }
 }
 
 /// A pull request or issue identified by its repository and number.
@@ -66,7 +94,7 @@ pub enum Checkout {
 pub struct PrRef {
     pub repo: String,
     pub number: u64,
-    pub instance: Option<Instance>,
+    pub host: Host,
 }
 
 impl PrRef {
@@ -74,7 +102,7 @@ impl PrRef {
         Self {
             repo: repo.into(),
             number,
-            instance: None,
+            host: Host::GitHub,
         }
     }
 
@@ -91,17 +119,62 @@ impl PrRef {
         if let Some(resource) = Resource::parse_url(target)
             && let Page::Pull { project, number } = resource.page
         {
-            if resource.forge != Forge::GitHub {
-                return Err(PrFailed::GitLab {
-                    url: target.to_owned(),
-                });
-            }
-            return Ok((Self::github(project, number), Kind::Pull));
+            let host = match resource.forge {
+                Forge::GitHub => Host::GitHub,
+                Forge::GitLab => Host::GitLab(resource.host),
+                // `forgejo::parse_link` has read these already.
+                Forge::Forgejo => return Err(bad()),
+            };
+            let pr = Self {
+                repo: project,
+                number,
+                host,
+            };
+            return Ok((pr, Kind::Pull));
+        }
+        if github::is_gitlab_issue_link(target) {
+            return Err(PrFailed::GitLabIssue);
         }
         if let Some(Checkout::Forgejo(instance, repo)) = here {
             return forgejo::parse_short(target, instance, repo)
                 .map(|pr| (pr, Kind::Pull))
                 .ok_or_else(bad);
+        }
+        if let Some((project, number)) = target.split_once('!') {
+            let bad = || PrFailed::BadMergeRequest {
+                target: target.to_owned(),
+            };
+            let number = number
+                .parse()
+                .ok()
+                .filter(|&n: &u64| n > 0)
+                .ok_or_else(bad)?;
+            let (host, repo) = match (project, here) {
+                ("", Some(Checkout::GitLab { host, project })) => (host.clone(), project.clone()),
+                ("", _) => return Err(PrFailed::NoProject { number }),
+                (project, here) => {
+                    let project = Some(project)
+                        .filter(|project| project.chars().all(is_project_char))
+                        .and_then(github::clean_project)
+                        .filter(|project| project.contains('/'))
+                        .ok_or_else(bad)?;
+                    let host = match here {
+                        Some(Checkout::GitLab { host, .. }) => host.clone(),
+                        _ => "gitlab.com".to_owned(),
+                    };
+                    (host, project)
+                }
+            };
+            let pr = Self {
+                repo,
+                number,
+                host: Host::GitLab(host),
+            };
+            return Ok((pr, Kind::Pull));
+        }
+        // GitLab writes an issue's number with `#`.
+        if matches!(here, Some(Checkout::GitLab { .. })) && target.starts_with('#') {
+            return Err(PrFailed::GitLabIssue);
         }
         if let Some((repo, number)) = target.split_once('#')
             && !repo.is_empty()
@@ -119,15 +192,25 @@ impl PrRef {
         let number: u64 = target.trim_start_matches('#').parse().map_err(|_| bad())?;
         match here {
             Some(Checkout::GitHub(repo)) => Ok((Self::github(repo, number), Kind::Pull)),
-            Some(Checkout::GitLab(project)) => Err(PrFailed::GitLabRepo {
-                project: project.clone(),
-            }),
+            Some(Checkout::GitLab { host, project }) => {
+                let pr = Self {
+                    repo: project.clone(),
+                    number: Some(number).filter(|&n| n > 0).ok_or_else(bad)?,
+                    host: Host::GitLab(host.clone()),
+                };
+                Ok((pr, Kind::Pull))
+            }
             _ => Err(PrFailed::NoRepo { number }),
         }
     }
 
     pub fn label(&self) -> String {
-        format!("{}#{}", self.repo, self.number)
+        format!("{}{}", self.repo, self.number_label())
+    }
+
+    /// The number as its forge writes it: `#12`, or `!12` on GitLab.
+    pub fn number_label(&self) -> String {
+        format!("{}{}", self.host.forge().sign(), self.number)
     }
 
     pub fn url(&self) -> String {
@@ -135,15 +218,24 @@ impl PrRef {
     }
 
     pub fn issue_url(&self) -> String {
-        let host = self
-            .instance
-            .as_ref()
-            .map_or("github.com", Instance::authority);
-        format!("https://{host}/{}/issues/{}", self.repo, self.number)
+        let (repo, number) = (&self.repo, self.number);
+        match &self.host {
+            Host::GitHub => format!("https://github.com/{repo}/issues/{number}"),
+            Host::GitLab(host) => format!("https://{host}/{repo}/-/issues/{number}"),
+            Host::Forgejo(instance) => {
+                format!("https://{}/{repo}/issues/{number}", instance.authority())
+            }
+        }
     }
 
     pub fn read_only(&self) -> bool {
-        self.instance.is_some()
+        self.host.forge().read_only()
+    }
+
+    /// Whether leaf reads this forge's checks. An empty list says nothing
+    /// about a forge whose checks it doesn't read.
+    pub fn loads_checks(&self) -> bool {
+        self.host == Host::GitHub
     }
 
     pub fn resource(&self) -> Resource {
@@ -151,13 +243,18 @@ impl PrRef {
             project: self.repo.clone(),
             number: self.number,
         };
-        match &self.instance {
-            Some(instance) => Resource {
+        match &self.host {
+            Host::GitHub => Resource::github(page),
+            Host::GitLab(host) => Resource {
+                forge: Forge::GitLab,
+                host: host.clone(),
+                page,
+            },
+            Host::Forgejo(instance) => Resource {
                 forge: Forge::Forgejo,
                 host: instance.authority().to_owned(),
                 page,
             },
-            None => Resource::github(page),
         }
     }
 
@@ -718,6 +815,8 @@ pub enum Verdict {
     ChangesRequested,
     Commented,
     Dismissed,
+    /// Approved, then took the approval back.
+    Withdrawn,
 }
 
 impl Verdict {
@@ -738,6 +837,7 @@ impl Verdict {
             Verdict::ChangesRequested => "requested changes",
             Verdict::Commented => "commented",
             Verdict::Dismissed => "dismissed",
+            Verdict::Withdrawn => "withdrew approval",
         }
     }
 }
@@ -791,6 +891,8 @@ pub struct Event {
     pub at: String,
     pub actor: String,
     pub kind: EventKind,
+    /// Whether its thread is resolved. Only GitLab's are read.
+    pub resolved: bool,
 }
 
 impl Event {
@@ -824,6 +926,8 @@ pub(crate) enum InlineComments {
     Complete,
     Stale,
     Unavailable,
+    /// The forge has more than leaf reads.
+    Partial,
 }
 
 /// A pull request or issue read in full. An issue leaves the branch, size,
@@ -1020,6 +1124,12 @@ fn git(args: &[&str]) -> Option<String> {
     (output.status.success() && !text.is_empty()).then_some(text)
 }
 
+/// A character a project path may hold in a target: GitLab's names are
+/// letters, digits, `-`, `_` and `.`, nested with `/`.
+fn is_project_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/')
+}
+
 /// The forge and repository (`owner/name`, or a GitLab project) of the
 /// current folder, read from its remotes without asking either forge:
 /// `upstream` first, so a fork lists its parent.
@@ -1032,7 +1142,10 @@ pub fn current_forge_repo() -> Option<Checkout> {
         let (forge, project) = forge_repo(&url)?;
         match forge {
             Forge::GitHub => Some(Checkout::GitHub(project)),
-            Forge::GitLab => Some(Checkout::GitLab(project)),
+            Forge::GitLab => Some(Checkout::GitLab {
+                host: github::gitlab_web_host(&url)?,
+                project,
+            }),
             Forge::Forgejo => None,
         }
     })
@@ -1104,6 +1217,10 @@ pub enum Source {
         repo: String,
         kind: Kind,
     },
+    GitLab {
+        host: String,
+        search: gitlab::Search,
+    },
     Authored(Kind),
     Reviewing,
     Owned(Kind),
@@ -1111,9 +1228,19 @@ pub enum Source {
 }
 
 impl Source {
+    pub fn forge(&self) -> Forge {
+        match self {
+            Source::ForgejoRepo { .. } => Forge::Forgejo,
+            Source::GitLab { .. } => Forge::GitLab,
+            _ => Forge::GitHub,
+        }
+    }
+
     pub fn kind(&self) -> Kind {
         match self {
-            Source::Branch { .. } | Source::Repo(_) | Source::Reviewing => Kind::Pull,
+            Source::Branch { .. } | Source::Repo(_) | Source::Reviewing | Source::GitLab { .. } => {
+                Kind::Pull
+            }
             Source::ForgejoRepo { kind, .. } => *kind,
             Source::Authored(kind) | Source::Owned(kind) | Source::Assigned(kind) => *kind,
         }
@@ -1123,7 +1250,9 @@ impl Source {
         let filter = match (self, status) {
             (Source::Branch { repo, branch }, _) => format!("repo:{repo} head:{branch}"),
             (Source::Repo(repo), _) => format!("repo:{repo}"),
-            (Source::ForgejoRepo { .. }, _) => unreachable!("Forgejo uses REST searches"),
+            (Source::ForgejoRepo { .. } | Source::GitLab { .. }, _) => {
+                unreachable!("only GitHub is searched this way")
+            }
             (Source::Authored(_), _) => "author:@me".to_owned(),
             // A request leaves once it's answered, so done ones are those you reviewed.
             (Source::Reviewing, Status::Open) => "review-requested:@me".to_owned(),
@@ -1146,7 +1275,9 @@ impl Source {
         let key = match self {
             Source::Branch { repo, branch } => format!("list-branch-{repo}-{branch}"),
             Source::Repo(repo) => format!("list-repo-{repo}"),
-            Source::ForgejoRepo { .. } => unreachable!("Forgejo results stay in memory"),
+            Source::ForgejoRepo { .. } | Source::GitLab { .. } => {
+                unreachable!("only GitHub's results are kept on disk")
+            }
             Source::Authored(kind) => format!("list-authored-{}", kind.key()),
             Source::Reviewing => "list-reviewing".to_owned(),
             Source::Owned(kind) => format!("list-owned-{}", kind.key()),
@@ -1277,6 +1408,9 @@ pub fn search(source: &Source, status: Status) -> Result<SearchResults, PrFailed
     {
         return Ok(forgejo::search(instance, repo, *kind, status)?);
     }
+    if let Source::GitLab { host, search } = source {
+        return Ok(gitlab::search(host, search, status)?);
+    }
     if !*GH {
         return Err(PrFailed::NoGh);
     }
@@ -1348,7 +1482,7 @@ fn complete_since(nodes: Vec<Value>) -> Vec<Value> {
 
 /// What `search` found last time, if it has run before.
 pub fn cached_search(source: &Source, status: Status) -> Option<Vec<Entry>> {
-    if matches!(source, Source::ForgejoRepo { .. }) {
+    if source.forge() != Forge::GitHub {
         return None;
     }
     let nodes: Value = serde_json::from_str(&load(&source.cache_key(status))?).ok()?;
@@ -1414,7 +1548,7 @@ fn entry(item: &Value, repo: String) -> Entry {
         pr: PrRef {
             repo,
             number: number(item, "number"),
-            instance: None,
+            host: Host::GitHub,
         },
         title: text(item, "title"),
         author: login(item, "author"),
@@ -1516,8 +1650,10 @@ fn view_key(pr: &PrRef) -> String {
 
 /// Reads a pull request or an issue in full.
 pub fn view(pr: &PrRef, kind: Kind) -> Result<Detail, PrFailed> {
-    if let Some(instance) = &pr.instance {
-        return Ok(forgejo::view(pr, instance, kind)?);
+    match &pr.host {
+        Host::Forgejo(instance) => return Ok(forgejo::view(pr, instance, kind)?),
+        Host::GitLab(host) => return Ok(gitlab::view(pr, host)?),
+        Host::GitHub => {}
     }
     if !*GH {
         return Err(PrFailed::NoGh);
@@ -1530,17 +1666,26 @@ pub fn view(pr: &PrRef, kind: Kind) -> Result<Detail, PrFailed> {
 
 /// The page or issue as `view` read it last time, if it has been read before.
 pub fn cached_view(pr: &PrRef, kind: Kind) -> Option<Detail> {
-    // A private Forgejo response should not be shown later without its token.
-    if pr.instance.is_some() {
+    cached_view_from(pr, kind, load)
+}
+
+fn cached_view_from(
+    pr: &PrRef,
+    kind: Kind,
+    read: impl Fn(&str) -> Option<String>,
+) -> Option<Detail> {
+    // A private Forgejo or GitLab response should not be shown later without
+    // its token.
+    if pr.host != Host::GitHub {
         return None;
     }
     match kind {
         Kind::Pull => {
-            let saved = load_pull(&view_key(pr))?;
+            let saved = load_pull(&read(&view_key(pr))?)?;
             Some(parse_saved(pr.clone(), &saved))
         }
         Kind::Issue => {
-            let page: Value = serde_json::from_str(&load(&issue_key(pr))?).ok()?;
+            let page: Value = serde_json::from_str(&read(&issue_key(pr))?).ok()?;
             Some(parse_issue(pr.clone(), &page))
         }
     }
@@ -1630,8 +1775,8 @@ fn parse_issue(issue: PrRef, page: &Value) -> Detail {
     }
 }
 
-fn load_pull(key: &str) -> Option<Value> {
-    serde_json::from_str(&load(key)?).ok()
+fn load_pull(saved: &str) -> Option<Value> {
+    serde_json::from_str(saved).ok()
 }
 
 fn fetch_inline(
@@ -1699,7 +1844,7 @@ fn view_pull(pr: &PrRef) -> Result<Detail, PrFailed> {
         page,
         settings,
         inline,
-        || load_pull(&key),
+        || load_pull(&load(&key)?),
         |saved| store(&key, &saved.to_string()),
     );
     // Without the rendered body, uploads are signed through github.com instead.
@@ -1749,18 +1894,46 @@ fn patch_key(pr: &PrRef, head: &str) -> String {
 /// The pull request's patch at commit `head`, if it was fetched before.
 /// A push moves the head, so a stale patch is never shown.
 pub fn cached_patch(pr: &PrRef, head: &str) -> Option<String> {
-    (pr.instance.is_none() && !head.is_empty())
-        .then(|| load(&patch_key(pr, head)))
+    cached_patch_from(pr, head, load)
+}
+
+fn cached_patch_from(
+    pr: &PrRef,
+    head: &str,
+    read: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    (pr.host == Host::GitHub && !head.is_empty())
+        .then(|| read(&patch_key(pr, head)))
         .flatten()
 }
 
 /// Fetches the pull request's patch, keeping it against `head` when known.
 pub fn fetch_patch(pr: &PrRef, head: &str) -> Result<String, String> {
-    let fetched = crate::github::fetch(&pr.url()).map_err(|e| e.to_string())?;
-    if pr.instance.is_none() && !head.is_empty() {
-        store(&patch_key(pr, head), &fetched.patch);
+    fetch_patch_with(
+        pr,
+        head,
+        |url| {
+            crate::github::fetch(url)
+                .map(|fetched| fetched.patch)
+                .map_err(|e| e.to_string())
+        },
+        store,
+    )
+}
+
+/// Only GitHub's patches are kept: a private forge's should not be shown
+/// later without its token.
+fn fetch_patch_with(
+    pr: &PrRef,
+    head: &str,
+    fetch: impl FnOnce(&str) -> Result<String, String>,
+    keep: impl FnOnce(&str, &str),
+) -> Result<String, String> {
+    let patch = fetch(&pr.url())?;
+    if pr.host == Host::GitHub && !head.is_empty() {
+        keep(&patch_key(pr, head), &patch);
     }
-    Ok(fetched.patch)
+    Ok(patch)
 }
 
 fn parse_saved(pr: PrRef, saved: &Value) -> Detail {
@@ -1910,6 +2083,7 @@ fn timeline(page: &Value, inline: &Value, author: &str, created: &str, state: St
         at: created.to_owned(),
         actor: author.to_owned(),
         kind: EventKind::Opened,
+        resolved: false,
     }];
     for commit in array(page, "commits") {
         let actor = array(commit, "authors")
@@ -1929,6 +2103,7 @@ fn timeline(page: &Value, inline: &Value, author: &str, created: &str, state: St
                 sha: sha.chars().take(7).collect(),
                 headline: text(commit, "messageHeadline"),
             },
+            resolved: false,
         });
     }
     for comment in array(page, "comments") {
@@ -1939,6 +2114,7 @@ fn timeline(page: &Value, inline: &Value, author: &str, created: &str, state: St
             kind: EventKind::Comment {
                 body: text(comment, "body"),
             },
+            resolved: false,
         });
     }
     for review in array(page, "reviews") {
@@ -1955,6 +2131,7 @@ fn timeline(page: &Value, inline: &Value, author: &str, created: &str, state: St
             at: text(review, "submittedAt"),
             actor: login(review, "author"),
             kind: EventKind::Review { verdict, body },
+            resolved: false,
         });
     }
     for comment in inline.as_array().map(Vec::as_slice).unwrap_or_default() {
@@ -1969,6 +2146,7 @@ fn timeline(page: &Value, inline: &Value, author: &str, created: &str, state: St
                 path: text(comment, "path"),
                 body: text(comment, "body"),
             },
+            resolved: false,
         });
     }
     match state {
@@ -1977,12 +2155,14 @@ fn timeline(page: &Value, inline: &Value, author: &str, created: &str, state: St
             at: text(page, "mergedAt"),
             actor: String::new(),
             kind: EventKind::Merged,
+            resolved: false,
         }),
         State::Closed | State::Completed | State::NotPlanned => events.push(Event {
             id: None,
             at: text(page, "closedAt"),
             actor: String::new(),
             kind: EventKind::Closed,
+            resolved: false,
         }),
         State::Open | State::Draft => {}
     }
@@ -2011,8 +2191,10 @@ pub fn visible(body: &str) -> String {
 
 /// Does `action` to the pull request or issue and says what was done.
 pub fn perform(pr: &PrRef, kind: Kind, action: &Action) -> Result<String, PrFailed> {
-    if pr.read_only() {
-        return Err(PrFailed::ReadOnly);
+    match pr.host {
+        Host::GitHub => {}
+        Host::GitLab(_) => return Err(PrFailed::GitLabReadOnly),
+        Host::Forgejo(_) => return Err(PrFailed::ReadOnly),
     }
     let args = action.args(pr, kind);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -2032,9 +2214,9 @@ pub fn open_issue(issue: &PrRef) -> Result<(), PrFailed> {
     gh(&["issue", "view", &number, "-R", &issue.repo, "--web"]).map(|_| ())
 }
 
-// Forgejo pages call this off the terminal thread. Some Linux launchers
+// Read-only pages call this off the terminal thread. Some Linux launchers
 // stay alive until the browser closes, even after handing it the link.
-pub(crate) fn open_forgejo_url(url: &str) -> Result<(), PrFailed> {
+pub(crate) fn open_url(url: &str) -> Result<(), PrFailed> {
     let launcher = if cfg!(target_os = "macos") {
         "open"
     } else {
@@ -2084,6 +2266,39 @@ pub fn seconds(iso: &str) -> Option<i64> {
     Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
 }
 
+pub(crate) fn utc(stamp: &str) -> String {
+    // The viewer reads UTC dates. Forgejo and GitLab can send a local offset.
+    let Some(instant) = stamp.get(19..).and_then(|zone| {
+        let zone = zone.trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
+        let [sign @ (b'+' | b'-'), _, _, b':', _, _] = zone.as_bytes() else {
+            return None;
+        };
+        let hours = zone[1..3].parse::<i64>().ok()?;
+        let minutes = zone[4..6].parse::<i64>().ok()?;
+        let offset = if *sign == b'+' {
+            hours * 3600 + minutes * 60
+        } else {
+            -(hours * 3600 + minutes * 60)
+        };
+        Some(seconds(stamp)? - offset)
+    }) else {
+        return stamp.to_owned();
+    };
+    // Invert the viewer's civil date calculation after applying the offset.
+    let days = instant.div_euclid(86_400) + 719_468;
+    let era = days.div_euclid(146_097);
+    let doe = days.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    let seconds = instant.rem_euclid(86_400);
+    let (hour, minute, second) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
 pub fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2110,6 +2325,38 @@ pub fn ago(iso: &str, now: i64) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn server_dates_are_converted_to_utc_even_when_the_day_changes() {
+        assert_eq!(utc("2026-01-01T00:38:46.25+01:00"), "2025-12-31T23:38:46Z");
+        assert_eq!(utc("2024-02-29T22:08:46-05:30"), "2024-03-01T03:38:46Z");
+        assert_eq!(utc("2026-12-02T15:38:46Z"), "2026-12-02T15:38:46Z");
+    }
+
+    #[test]
+    fn an_item_is_named_the_way_its_forge_writes_it() {
+        let on = |host| PrRef {
+            repo: "group/team/app".into(),
+            number: 12,
+            host,
+        };
+        let gitlab = on(Host::GitLab("gitlab.example.com:8443".into()));
+        assert_eq!(gitlab.label(), "group/team/app!12");
+        assert_eq!(gitlab.number_label(), "!12");
+        assert_eq!(
+            gitlab.url(),
+            "https://gitlab.example.com:8443/group/team/app/-/merge_requests/12"
+        );
+        assert_eq!(gitlab.host.forge().pull_noun(), "merge request");
+        assert!(gitlab.read_only() && !gitlab.loads_checks());
+
+        let github = on(Host::GitHub);
+        assert_eq!(github.number_label(), "#12");
+        assert_eq!(github.host.forge().pull_noun(), "pull request");
+        assert!(!github.read_only() && github.loads_checks());
+        // The same project and number on two hosts are two merge requests.
+        assert_ne!(gitlab, on(Host::GitLab("gitlab.com".into())));
+    }
 
     #[cfg(unix)]
     #[test]
@@ -2178,12 +2425,200 @@ mod tests {
     }
 
     #[test]
-    fn a_gitlab_merge_request_is_sent_to_leaf_diff() {
-        let url = "https://gitlab.com/a/b/-/merge_requests/9";
+    fn gitlab_targets_name_a_merge_request_on_their_host() {
+        let here = Checkout::GitLab {
+            host: "gitlab.example.com".into(),
+            project: "group/team/app".into(),
+        };
+        let on = |host: &str, repo: &str, number| {
+            let pr = PrRef {
+                repo: repo.into(),
+                number,
+                host: Host::GitLab(host.into()),
+            };
+            (pr, Kind::Pull)
+        };
+        for target in ["12", "!12"] {
+            assert_eq!(
+                PrRef::parse(target, Some(&here)).unwrap(),
+                on("gitlab.example.com", "group/team/app", 12)
+            );
+        }
+        assert_eq!(
+            PrRef::parse("a/b/c!3", Some(&here)).unwrap(),
+            on("gitlab.example.com", "a/b/c", 3)
+        );
+        assert_eq!(
+            PrRef::parse("a/b/c!3", None).unwrap(),
+            on("gitlab.com", "a/b/c", 3)
+        );
+        assert_eq!(
+            PrRef::parse(
+                "https://code.example.com:8443/a/b/-/merge_requests/9/diffs",
+                None
+            )
+            .unwrap(),
+            on("code.example.com:8443", "a/b", 9)
+        );
+        // `#` with a project is still GitHub's, wherever leaf runs.
+        assert_eq!(
+            PrRef::parse("o/r#5", Some(&here)).unwrap(),
+            (PrRef::github("o/r", 5), Kind::Pull)
+        );
+        // Anything before `!` but a project path is refused with GitLab's forms.
+        for bad in [
+            "app!3",
+            "a/b!",
+            "a/b!0",
+            "a//b!3",
+            "o/r#5!3",
+            "a b/c!3",
+            "a/b?x/c!3",
+            "a/b:c/d!3",
+        ] {
+            for checkout in [None, Some(&here)] {
+                assert!(
+                    matches!(
+                        PrRef::parse(bad, checkout),
+                        Err(PrFailed::BadMergeRequest { .. })
+                    ),
+                    "{bad}"
+                );
+            }
+        }
+        for good in ["a-b/c_d.e/f9!3", "A/B!3", "gitlab/issues/app!3"] {
+            assert!(PrRef::parse(good, None).is_ok(), "{good}");
+        }
+        assert!(
+            PrFailed::BadMergeRequest {
+                target: "app!3".into()
+            }
+            .to_string()
+            .contains("'group/project!12'")
+        );
         assert!(matches!(
-            PrRef::parse(url, None),
-            Err(PrFailed::GitLab { .. })
+            PrRef::parse("!12", None),
+            Err(PrFailed::NoProject { number: 12 })
         ));
+    }
+
+    #[test]
+    fn a_gitlab_issue_says_leaf_does_not_read_it() {
+        let here = Checkout::GitLab {
+            host: "gitlab.com".into(),
+            project: "a/b".into(),
+        };
+        for target in [
+            "#12",
+            "https://gitlab.com/a/b/-/issues/12",
+            "https://gitlab.com/a/b/-/work_items/12",
+        ] {
+            assert!(
+                matches!(
+                    PrRef::parse(target, Some(&here)),
+                    Err(PrFailed::GitLabIssue)
+                ),
+                "{target}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_forgejo_checkout_still_refuses_a_gitlab_target() {
+        let (instance, repo) = forgejo::remote("git@codeberg.org:o/r.git").unwrap();
+        let here = Checkout::Forgejo(instance, repo);
+        assert!(matches!(
+            PrRef::parse("a/b!3", Some(&here)),
+            Err(PrFailed::BadTarget { .. })
+        ));
+        assert!(matches!(
+            PrRef::parse("app!3", Some(&here)),
+            Err(PrFailed::BadTarget { .. })
+        ));
+    }
+
+    #[test]
+    fn nothing_is_sent_to_gitlab_when_asked_to_change_it() {
+        let pr = PrRef {
+            repo: "a/b".into(),
+            number: 1,
+            host: Host::GitLab("gitlab.com".into()),
+        };
+        assert!(matches!(
+            perform(&pr, Kind::Pull, &Action::Close),
+            Err(PrFailed::GitLabReadOnly)
+        ));
+    }
+
+    #[test]
+    fn a_gitlab_search_has_no_cache_on_disk() {
+        let source = Source::GitLab {
+            host: "gitlab.com".into(),
+            search: gitlab::Search::Authored,
+        };
+        for status in [Status::Open, Status::Done] {
+            assert!(cached_search(&source, status).is_none());
+        }
+    }
+
+    #[test]
+    fn a_patch_is_kept_on_disk_for_github_only() {
+        let kept = std::cell::RefCell::new(Vec::new());
+        let keep =
+            |key: &str, patch: &str| kept.borrow_mut().push((key.to_owned(), patch.to_owned()));
+        let fetch = |_: &str| Ok("diff".to_owned());
+        let github = PrRef::github("a/b", 1);
+        assert_eq!(
+            fetch_patch_with(&github, "abc", fetch, keep).unwrap(),
+            "diff"
+        );
+        assert_eq!(
+            kept.take(),
+            [("patch-a/b-1-abc".to_owned(), "diff".to_owned())]
+        );
+        // Without a head there is nothing to key the patch by.
+        fetch_patch_with(&github, "", fetch, keep).unwrap();
+        assert!(kept.take().is_empty());
+        for host in [
+            Host::GitLab("gitlab.com".into()),
+            Host::Forgejo(forgejo::remote("git@codeberg.org:o/r.git").unwrap().0),
+        ] {
+            let pr = PrRef {
+                host,
+                ..github.clone()
+            };
+            assert_eq!(fetch_patch_with(&pr, "abc", fetch, keep).unwrap(), "diff");
+            assert!(kept.take().is_empty());
+        }
+        assert_eq!(
+            fetch_patch_with(&github, "abc", |_| Err("down".to_owned()), keep),
+            Err("down".to_owned())
+        );
+        assert!(kept.take().is_empty());
+    }
+
+    #[test]
+    fn private_answers_are_not_read_back_from_disk() {
+        // Whatever the disk holds under a GitHub key, a GitLab item with the
+        // same project and number must not be shown it.
+        let page = json!({"title": "kept", "state": "OPEN"});
+        let saved = json!({"page": page, "settings": null, "inline": []}).to_string();
+        let github = PrRef::github("a/b", 1);
+        assert!(cached_view_from(&github, Kind::Pull, |_| Some(saved.clone())).is_some());
+        assert!(cached_view_from(&github, Kind::Issue, |_| Some(page.to_string())).is_some());
+        assert!(cached_patch_from(&github, "abc", |_| Some("diff".to_owned())).is_some());
+        for host in [
+            Host::GitLab("gitlab.com".into()),
+            Host::Forgejo(forgejo::remote("git@codeberg.org:o/r.git").unwrap().0),
+        ] {
+            let pr = PrRef {
+                host,
+                ..github.clone()
+            };
+            assert!(cached_view_from(&pr, Kind::Pull, |_| Some(saved.clone())).is_none());
+            assert!(cached_view_from(&pr, Kind::Issue, |_| Some(page.to_string())).is_none());
+            assert!(cached_patch_from(&pr, "abc", |_| Some("diff".to_owned())).is_none());
+        }
     }
 
     #[test]
@@ -2343,7 +2778,7 @@ mod tests {
         let pr = PrRef {
             repo: "o/r".into(),
             number: 3,
-            instance: None,
+            host: Host::GitHub,
         };
         let saved =
             json!({ "page": {"title": "t", "state": "OPEN"}, "settings": null, "inline": null });
@@ -2357,7 +2792,7 @@ mod tests {
         PrRef {
             repo: "o/r".into(),
             number: 7,
-            instance: None,
+            host: Host::GitHub,
         }
     }
 
@@ -2669,7 +3104,7 @@ mod tests {
         let pr = PrRef {
             repo: "o/r".into(),
             number: 7,
-            instance: None,
+            host: Host::GitHub,
         };
         let detail = parse_detail(pr, &page, Some(&settings), &inline);
         assert_eq!(detail.state, State::Open);
@@ -2733,7 +3168,7 @@ mod tests {
         let pr = PrRef {
             repo: "o/r".into(),
             number: 1,
-            instance: None,
+            host: Host::GitHub,
         };
         let state = |page: Value| parse_detail(pr.clone(), &page, None, &Value::Null).state;
         assert_eq!(
@@ -2756,7 +3191,7 @@ mod tests {
             pr: PrRef {
                 repo: "o/r".into(),
                 number,
-                instance: None,
+                host: Host::GitHub,
             },
             title: String::new(),
             author: String::new(),
@@ -2778,7 +3213,7 @@ mod tests {
             pr: PrRef {
                 repo: "o/r".into(),
                 number: 7,
-                instance: None,
+                host: Host::GitHub,
             },
             title: title.into(),
             author: String::new(),
@@ -2801,7 +3236,7 @@ mod tests {
             pr: PrRef {
                 repo: repo.into(),
                 number,
-                instance: None,
+                host: Host::GitHub,
             },
             title: String::new(),
             author: String::new(),
@@ -2827,7 +3262,7 @@ mod tests {
             pr: PrRef {
                 repo: repo.into(),
                 number: 1,
-                instance: None,
+                host: Host::GitHub,
             },
             title: String::new(),
             author: author.into(),
@@ -2846,7 +3281,7 @@ mod tests {
         let pr = PrRef {
             repo: "o/r".into(),
             number: 7,
-            instance: None,
+            host: Host::GitHub,
         };
         assert_eq!(
             Action::Merge(MergeMethod::Squash).args(&pr, Kind::Pull),
@@ -2883,7 +3318,7 @@ mod tests {
         let issue = PrRef {
             repo: "o/r".into(),
             number: 3,
-            instance: None,
+            host: Host::GitHub,
         };
         let detail = parse_issue(
             issue,

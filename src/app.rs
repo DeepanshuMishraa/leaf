@@ -112,6 +112,7 @@ mod find;
 mod follow;
 mod font;
 mod forgejo;
+mod forgenet;
 mod format;
 #[path = "../extensions/builtin/aloud/gec.rs"]
 mod gec;
@@ -126,6 +127,7 @@ mod gitgraph;
 mod github;
 #[path = "../extensions/builtin/git/gitkeys.rs"]
 mod gitkeys;
+mod gitlab;
 #[path = "../extensions/builtin/git/gitlist.rs"]
 mod gitlist;
 #[path = "../extensions/builtin/git/gitops.rs"]
@@ -341,7 +343,7 @@ fn usage() -> String {
         ),
         (
             Some(Pr),
-            "pr [number | owner/repo#number | url]   browse your queue or the current repository; a link opens a pull request or issue",
+            "pr [number | owner/repo#number | group/project!number | url]   browse your queue or the current repository; a link opens a pull request, merge request or issue",
         ),
         (
             Some(Audio),

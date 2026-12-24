@@ -5,7 +5,7 @@ description: Use leaf, a terminal reader, code reviewer, whiteboard and (in Rex 
 
 # leaf
 
-leaf reads PDFs, EPUBs, Markdown, saved HTML pages, Word documents, slide decks, spreadsheets, pictures and web articles in the terminal. It also reviews diffs and GitHub pull requests, runs a whiteboard you can draw on together, and in Rex on macOS opens a WebKit browser or a simulator in a pane. The person uses leaf. You start it, hand it things, and act on what they send back.
+leaf reads PDFs, EPUBs, Markdown, saved HTML pages, Word documents, slide decks, spreadsheets, pictures and web articles in the terminal. It also reviews diffs and pull requests (GitHub, and read-only GitLab and Forgejo), runs a whiteboard you can draw on together, and in Rex on macOS opens a WebKit browser or a simulator in a pane. The person uses leaf. You start it, hand it things, and act on what they send back.
 
 ## Putting something in front of the person
 
@@ -62,6 +62,7 @@ If an install or removal succeeds but Leaf reports a cleanup failure, suggest `l
 | Review your changes and send a verdict | `leaf review …` (`leaf-review` skill) |
 | Approve or revise your plan | `leaf plan plan.md` (`leaf-plan` skill) |
 | Browse, merge or comment on PRs and issues | `leaf pr`, `leaf pr 12`, `leaf pr owner/repo#12`, or a PR link |
+| Read GitLab merge requests | `leaf pr` in a GitLab checkout, `leaf pr 12`, or a merge request link (read-only) |
 
 For a Git handoff, run `leaf git handoff "Task title" --checks "what you ran" --message "feat(scope): Summary of the change"` in the target worktree when you finish. The message fills the person's empty commit draft, so write it as the commit should read. Add `--reply-to PANE` only when you know the agent pane ID. The checks are shown as reported. The person can open `leaf git`, press `4` to choose a worktree, `m` to comment, `S` to send feedback and `R` to compare the next revision in that session.
 
@@ -169,7 +170,7 @@ Documents open in the pane the palette was called from. If that pane is busy (an
 
 **Outline** (`t` beside, `T` over, in the reader and the diff): one tree of where the person can go. In the reader it lists a PDF's bookmarks or an EPUB's table of contents, or the headings on the page when the document has none. In a diff it lists the files grouped by folder, each with its status, any `+`/`−` counts (a pure rename has none), and `✓` viewed or `●` noted. While the outline is open, `j/k` and `g/G` move between its entries and take the text or diff with them, `h/l` fold and open groups, `/` filters by typed characters in order (`tab` next match, `enter` go, `esc` cancel; while it is typed every letter, `q` among them, goes to the filter), `<`/`>` or dragging its right edge narrow or widen the sidebar, and `q` or `esc` close it (press `esc` once more after a filter). A diff file it opens goes to the top of the screen. Suggest it to someone who wants to get around a long document, a book or a large diff.
 
-**Pull request:** `tab` or `1`–`5` for Summary, Timeline, Comments, Code, Checks. `m` merge, `a` approve, `c` comment, `]`/`[` pick a comment and `enter` to reply, `x` close/reopen, `r` ready/draft. On Checks, `enter` opens a job's log and `r` re-runs. `o` opens on GitHub, `q` returns to the list. In the list, `←/→` switch PRs and issues, `tab` switches open and done, `@` shows only assigned, `R` reloads. Needs `gh` signed in.
+**Pull request:** `tab` or `1`–`5` for Summary, Timeline, Comments, Code, Checks. `m` merge, `a` approve, `c` comment, `]`/`[` pick a comment and `enter` to reply, `x` close/reopen, `r` ready/draft. On Checks, `enter` opens a job's log and `r` re-runs. `o` opens in the browser, `q` returns to the list. In the list, `←/→` switch PRs and issues, `tab` switches open and done, `@` shows only assigned, `R` reloads. On GitHub this needs `gh` signed in. GitLab and Forgejo are read-only, so the keys that change something are refused there.
 
 **Board:** `v` select, `h` hand, `r` box, `d` diamond, `o` ellipse, `a` arrow, `l` line, `p` pen, `t` text, `F` frame, `e` eraser, `1`–`6` ink, `B` background, `b` fill, `u`/`U` undo/redo, `f` fit, `E` export, `@` ask the agent, `?` keys, `q` quit.
 
