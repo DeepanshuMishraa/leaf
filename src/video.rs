@@ -25,6 +25,10 @@ pub enum PlayFailed {
     NoFfmpeg,
     #[error("ffmpeg couldn't start ({0}). The video is unchanged; click it again to retry.")]
     Start(String),
+    #[error(
+        "The video's link isn't an `http` or `https` address, so it wasn't played. Press `o` to open the page in the browser."
+    )]
+    NotWeb,
 }
 
 /// A video playing: the newest frame, and the processes making it.
@@ -86,18 +90,37 @@ fn ffmpeg(args: &[String]) -> Result<Child, PlayFailed> {
         })
 }
 
-fn input(url: &str) -> Vec<String> {
-    ["-v", "error", "-re", "-user_agent", USER_AGENT, "-i", url]
+/// What ffmpeg may use to read a web video: HTTP and HTTPS, and what they run
+/// on. ffmpeg holds every redirect and playlist entry to this list too.
+const WEB_PROTOCOLS: &str = "http,https,httpproxy,tcp,tls";
+
+/// ffmpeg's arguments to read the video at `url`, or `None` when it isn't a
+/// web link. The list alone would let a page name a bare `tcp:` address.
+pub fn web_input(url: &str) -> Option<[&str; 6]> {
+    crate::is_url(url).then_some([
+        "-protocol_whitelist",
+        WEB_PROTOCOLS,
+        "-user_agent",
+        USER_AGENT,
+        "-i",
+        url,
+    ])
+}
+
+fn input(url: &str) -> Result<Vec<String>, PlayFailed> {
+    let source = web_input(url).ok_or(PlayFailed::NotWeb)?;
+    Ok(["-v", "error", "-re"]
         .iter()
+        .chain(&source)
         .map(|s| (*s).to_owned())
-        .collect()
+        .collect())
 }
 
 impl Playback {
     /// Starts playing `url`, decoded at `size` pixels.
     pub fn start(url: &str, size: (u32, u32)) -> Result<Self, PlayFailed> {
         let (width, height) = size;
-        let mut args = input(url);
+        let mut args = input(url)?;
         args.extend(
             [
                 "-an",
@@ -150,7 +173,7 @@ impl Playback {
     }
 
     fn sound(url: &str, stop: Arc<AtomicBool>) -> Option<(Child, rodio::MixerDeviceSink)> {
-        let mut args = input(url);
+        let mut args = input(url).ok()?;
         args.extend(
             [
                 "-vn",
@@ -304,5 +327,20 @@ mod tests {
         assert_eq!(sound.next(), Some(-0.5));
         drop(tx);
         assert_eq!(sound.next(), None);
+    }
+
+    #[test]
+    fn only_a_web_link_is_played() {
+        if !has_ffmpeg() {
+            return;
+        }
+        for link in [
+            "/nonexistent/leaf-test.mp4",
+            "file:///nonexistent/a.mp4",
+            "a.mp4",
+        ] {
+            let played = Playback::start(link, (2, 2));
+            assert!(matches!(played, Err(PlayFailed::NotWeb)), "{link}");
+        }
     }
 }

@@ -1235,25 +1235,12 @@ pub(crate) fn oriented(bytes: &[u8]) -> Option<image::DynamicImage> {
 
 /// A frame from early in the video, taken with ffmpeg when it's installed.
 fn poster(url: &str) -> Option<RgbaImage> {
+    let source = video::web_input(url)?;
     ["0.5", "0"].iter().find_map(|at| {
         let output = Command::new("ffmpeg")
-            .args([
-                "-v",
-                "error",
-                "-user_agent",
-                USER_AGENT,
-                "-ss",
-                at,
-                "-i",
-                url,
-                "-frames:v",
-                "1",
-                "-f",
-                "image2pipe",
-                "-vcodec",
-                "png",
-                "-",
-            ])
+            .args(["-v", "error", "-ss", at])
+            .args(source)
+            .args(["-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()
@@ -1759,5 +1746,73 @@ mod tests {
         }
         let upload = "https://github.com/user-attachments/assets/a";
         assert_eq!(token_for(upload, || Some("fixture")), Some("fixture"));
+    }
+
+    /// Answers every request with a stream description whose media comes over
+    /// UDP to `port`, and gives the link to it.
+    fn serve_udp_description(port: u16) -> String {
+        let body = format!(
+            "v=0\no=- 0 0 IN IP4 127.0.0.1\ns=x\nc=IN IP4 127.0.0.1\nt=0 0\n\
+             m=video {port} RTP/AVP 96\na=rtpmap:96 H264/90000\n"
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let link = format!("http://{}/v.mp4", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = io::Read::read(&mut stream, &mut [0; 4096]);
+                let _ = io::Write::write_all(
+                    &mut stream,
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/sdp\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        link
+    }
+
+    #[test]
+    fn a_poster_is_taken_only_from_a_web_link() {
+        if !video::has_ffmpeg() {
+            return;
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let link = format!("tcp://{}", listener.local_addr().unwrap());
+        let (tx, connections) = mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                drop(stream);
+                let _ = tx.send(());
+            }
+        });
+        assert!(poster(&link).is_none());
+        assert!(
+            connections
+                .recv_timeout(Duration::from_millis(200))
+                .is_err(),
+            "ffmpeg connected to {link}"
+        );
+    }
+
+    #[test]
+    fn a_web_video_cannot_lead_ffmpeg_to_another_protocol() {
+        if !video::has_ffmpeg() {
+            return;
+        }
+        let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let link = serve_udp_description(port);
+        let taking = std::thread::spawn(move || poster(&link));
+        while !taking.is_finished() {
+            assert!(
+                std::net::UdpSocket::bind(("127.0.0.1", port)).is_ok(),
+                "ffmpeg opened UDP port {port}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(taking.join().unwrap().is_none());
     }
 }
