@@ -698,11 +698,13 @@ struct Page {
     tab_hits: Vec<(Rect, TabHit)>,
     /// Where the header shows the pull request's number; a click copies it.
     number_hit: Option<Rect>,
-    /// The check picked on the Checks tab, in the order it lists them.
+    /// The row picked on the Checks tab, in the order it lists them.
     check: usize,
+    /// The stages whose fold is open on the Checks tab.
+    opened: HashSet<String>,
     /// Scroll the picked check, or the log's last error, into view on the next draw.
     follow: bool,
-    /// The body lines the Checks tab drew each check on, and its index.
+    /// The body line the Checks tab drew each row on, and the row's index.
     check_rows: Vec<(usize, usize)>,
     /// The Actions job whose steps and log the Checks tab shows instead of the list.
     log: Option<u64>,
@@ -750,6 +752,7 @@ impl Page {
             tab_hits: Vec::new(),
             number_hit: None,
             check: 0,
+            opened: HashSet::new(),
             follow: false,
             check_rows: Vec::new(),
             log: None,
@@ -960,12 +963,24 @@ impl Page {
         }
     }
 
-    /// The check picked on the Checks tab.
+    /// The rows the Checks tab lists.
+    fn rows(&self) -> Vec<Row> {
+        match &self.detail {
+            Load::Ready(detail) => list_rows(&detail.checks, &self.opened),
+            _ => Vec::new(),
+        }
+    }
+
+    fn picked_row(&self) -> Option<Row> {
+        self.rows().into_iter().nth(self.check)
+    }
+
+    /// The check picked on the Checks tab, or `None` on a fold.
     fn picked_check(&self) -> Option<&pr::Check> {
-        let Load::Ready(detail) = &self.detail else {
+        let (Load::Ready(detail), Some(Row::Check(index))) = (&self.detail, self.picked_row())
+        else {
             return None;
         };
-        let index = *check_order(&detail.checks).get(self.check)?;
         detail.checks.get(index)
     }
 
@@ -2316,7 +2331,7 @@ impl App {
         };
         let checks = page.tab == Tab::Checks;
         let log = page.log.is_some();
-        let count = detail.map_or(0, |d| d.checks.len());
+        let count = page.rows().len();
         let at = page.fold_rows.iter().position(|(_, f)| *f == page.pick);
         let fold = |index: usize| page.fold_rows.get(index).map(|(_, f)| *f);
         // Leaves a job's log for the list of checks.
@@ -3563,6 +3578,9 @@ fn draw_page(
             let mut groups: Vec<_> = page.open_groups.iter().collect();
             groups.sort();
             groups.hash(&mut hasher);
+            let mut opened: Vec<_> = page.opened.iter().collect();
+            opened.sort();
+            opened.hash(&mut hasher);
             // Running checks count their seconds.
             if pr::any_running(&detail.checks) {
                 now.hash(&mut hasher);
@@ -3587,7 +3605,8 @@ fn draw_page(
         heading_color,
     );
     if page.cache.as_ref().is_none_or(|(k, _)| *k != key) {
-        page.check = page.check.min(detail.checks.len().saturating_sub(1));
+        let count = list_rows(&detail.checks, &page.opened).len();
+        page.check = page.check.min(count.saturating_sub(1));
         let body = match page.tab {
             Tab::Summary => summary(detail, w, gallery, heading_color),
             Tab::Timeline => {
@@ -3633,7 +3652,7 @@ fn draw_page(
                     }
                 }
                 None => {
-                    let (lines, rows) = checks_tab(detail, page.check, w, now);
+                    let (lines, rows) = checks_tab(detail, page.check, &page.opened, w, now);
                     page.check_rows = rows;
                     Body {
                         lines,
@@ -4372,11 +4391,119 @@ fn check_order(checks: &[pr::Check]) -> Vec<usize> {
         .collect()
 }
 
+/// A GitLab pipeline with more jobs than this folds those that need no one.
+const FOLD_OVER: usize = 30;
+
+/// A row of the Checks list that can be picked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Row {
+    /// A check, by its index in `Detail::checks`.
+    Check(usize),
+    /// The named stage's jobs that need no one, behind one row.
+    Rest(String),
+}
+
+/// A workflow or stage as the Checks list shows it.
+struct Stage {
+    name: String,
+    /// Its checks, worst first.
+    members: Vec<usize>,
+    /// How many of them always show. The rest are behind a fold.
+    shown: usize,
+    open: bool,
+}
+
+impl Stage {
+    fn rest(&self) -> &[usize] {
+        &self.members[self.shown..]
+    }
+
+    fn rows(&self) -> Vec<Row> {
+        let checks = |members: &[usize]| members.iter().map(|&i| Row::Check(i)).collect::<Vec<_>>();
+        let mut rows = checks(&self.members[..self.shown]);
+        if !self.rest().is_empty() {
+            rows.push(Row::Rest(self.name.clone()));
+            if self.open {
+                rows.extend(checks(self.rest()));
+            }
+        }
+        rows
+    }
+}
+
+/// The checks by workflow or stage, folded when it's a long GitLab list.
+/// `opened` names the stages whose fold is open.
+fn stages(checks: &[pr::Check], opened: &HashSet<String>) -> Vec<Stage> {
+    let folds = checks.len() > FOLD_OVER && checks.iter().all(|c| c.project.is_some());
+    check_groups(checks)
+        .into_iter()
+        .map(|(name, members)| {
+            // `rank` puts the jobs that need someone first.
+            let needed = members.partition_point(|&i| {
+                matches!(
+                    checks[i].status,
+                    CheckStatus::Failed | CheckStatus::Running | CheckStatus::NeedsStart
+                )
+            });
+            // A fold of one job would take the row the job can have.
+            let shown = if folds && members.len() - needed > 1 {
+                needed
+            } else {
+                members.len()
+            };
+            Stage {
+                open: opened.contains(&name),
+                name,
+                members,
+                shown,
+            }
+        })
+        .collect()
+}
+
+/// Every row that can be picked, in the order the Checks tab lists them.
+fn list_rows(checks: &[pr::Check], opened: &HashSet<String>) -> Vec<Row> {
+    stages(checks, opened)
+        .iter()
+        .flat_map(Stage::rows)
+        .collect()
+}
+
+/// What a fold holds: `79 passed · ! 1 allowed failure`.
+fn rest_words(checks: &[pr::Check], rest: &[usize]) -> Vec<Span<'static>> {
+    let dim = Style::default().fg(DIM);
+    let mut words = Vec::new();
+    for (status, what) in [
+        (CheckStatus::Passed, "passed"),
+        (CheckStatus::Queued, "waiting"),
+        (CheckStatus::AllowedFailure, "allowed failure"),
+        (CheckStatus::Canceled, "canceled"),
+        (CheckStatus::Manual, "manual"),
+        (CheckStatus::Skipped, "skipped"),
+    ] {
+        let count = rest.iter().filter(|&&i| checks[i].status == status).count();
+        if count == 0 {
+            continue;
+        }
+        if !words.is_empty() {
+            words.push(Span::styled(" · ", dim));
+        }
+        words.push(if status == CheckStatus::AllowedFailure {
+            let s = if count == 1 { "" } else { "s" };
+            Span::styled(format!("! {count} {what}{s}"), Style::default().fg(YELLOW))
+        } else {
+            Span::styled(format!("{count} {what}"), dim)
+        });
+    }
+    words
+}
+
 /// The Checks tab: each workflow's checks under its name, with how long each
-/// took, and the body rows each check is on.
+/// took, and the body line each row that can be picked is on.
 fn checks_tab(
     detail: &Detail,
     picked: usize,
+    opened: &HashSet<String>,
     width: usize,
     now: i64,
 ) -> (Vec<Line<'static>>, Vec<(usize, usize)>) {
@@ -4426,27 +4553,34 @@ fn checks_tab(
         return (lines, Vec::new());
     }
     let mut rows = Vec::new();
-    let mut index = 0;
-    for (workflow, members) in check_groups(&detail.checks) {
+    for stage in stages(&detail.checks, opened) {
         if !lines.is_empty() {
             lines.push(Line::default());
         }
-        let title = if workflow.is_empty() {
+        let title = if stage.name.is_empty() {
             "Other checks".to_owned()
         } else {
-            workflow
+            stage.name.clone()
         };
         lines.push(Line::from(vec![
             Span::styled(
                 clip(&title.to_uppercase(), width),
                 dim.add_modifier(Modifier::BOLD),
             ),
-            Span::styled(format!("  {}", members.len()), dim),
+            Span::styled(format!("  {}", stage.members.len()), dim),
         ]));
         lines.push(Line::default());
-        for member in members {
+        for row in stage.rows() {
+            let on = rows.len() == picked;
+            let bar = Span::styled(if on { "▌ " } else { "  " }, bold);
+            rows.push((lines.len(), rows.len()));
+            let Row::Check(member) = row else {
+                let mut left = vec![bar, Span::raw(if stage.open { "▾  " } else { "▸  " })];
+                left.extend(rest_words(&detail.checks, stage.rest()));
+                lines.push(spread(left, Vec::new(), width));
+                continue;
+            };
             let check = &detail.checks[member];
-            let on = index == picked;
             let (glyph, color) = check_glyph(check.status);
             let took = check.elapsed(now).map(pr::duration).unwrap_or_default();
             let aside = if took.is_empty() {
@@ -4454,17 +4588,15 @@ fn checks_tab(
             } else {
                 took
             };
-            rows.push((lines.len(), index));
             lines.push(spread(
                 vec![
-                    Span::styled(if on { "▌ " } else { "  " }, bold),
+                    bar,
                     Span::styled(format!("{glyph}  "), Style::default().fg(color)),
                     Span::styled(check.name.clone(), if on { bold } else { Style::default() }),
                 ],
                 vec![Span::styled(aside, dim)],
                 width,
             ));
-            index += 1;
         }
     }
     (lines, rows)
@@ -7329,7 +7461,7 @@ mod tests {
 
         let mut d = detail(State::Open);
         d.checks.clear();
-        let (lines, _) = checks_tab(&d, 0, 80, 0);
+        let (lines, _) = checks_tab(&d, 0, &HashSet::new(), 80, 0);
         assert_eq!(texts(&lines), ["No checks ran on this pull request."]);
 
         d.timeline.truncate(1);
@@ -7368,7 +7500,7 @@ mod tests {
         assert!(status(&d).contains("No merge conflicts reported"));
         d.mergeability = Mergeability::Unknown;
         assert!(status(&d).contains("Mergeability not reported"));
-        let (lines, _) = checks_tab(&d, 0, 100, 0);
+        let (lines, _) = checks_tab(&d, 0, &HashSet::new(), 100, 0);
         assert_eq!(
             texts(&lines),
             ["Leaf doesn't load Forgejo checks yet. Open this PR in your browser to see them."]
@@ -7761,7 +7893,7 @@ mod tests {
     }
 
     fn tab_text(d: &Detail) -> Vec<String> {
-        texts(&checks_tab(d, 0, 90, 0).0)
+        texts(&checks_tab(d, 0, &HashSet::new(), 90, 0).0)
     }
 
     fn with_jobs(status: &str, checks: Vec<Check>) -> Detail {
@@ -7794,6 +7926,73 @@ mod tests {
             "ties keep the pipeline's order: {lines:?}"
         );
         assert!(lines[at("deploy")].ends_with("waiting to be started"));
+    }
+
+    /// `count` jobs with one status, named in order.
+    fn many(prefix: &str, stage: &str, status: CheckStatus, count: usize) -> Vec<Check> {
+        (0..count)
+            .map(|n| job_row(&format!("{prefix}.{n:02}"), stage, status))
+            .collect()
+    }
+
+    fn opened_text(checks: Vec<Check>, opened: &[&str]) -> Vec<String> {
+        let opened = opened.iter().map(|s| s.to_string()).collect();
+        texts(&checks_tab(&with_jobs("FAILED", checks), 0, &opened, 90, 0).0)
+    }
+
+    #[test]
+    fn a_long_pipeline_folds_the_jobs_that_need_no_one() {
+        use CheckStatus::*;
+        let mut checks = many("ok", "test", Passed, 28);
+        checks.push(job_row("lint", "test", Failed));
+        checks.push(job_row("slow", "test", Running));
+        checks.push(job_row("ask", "test", NeedsStart));
+        checks.push(job_row("drift", "test", AllowedFailure));
+        checks.extend(many("later", "test", Queued, 2));
+        checks.push(job_row("gone", "test", Canceled));
+        checks.push(job_row("hand", "test", Manual));
+        checks.push(job_row("not", "test", Skipped));
+        let lines = opened_text(checks.clone(), &[]);
+        let shown: Vec<_> = lines.iter().skip(4).map(|l| l.trim_end()).collect();
+        assert!(
+            shown[0].contains("lint") && shown[1].contains("slow"),
+            "{shown:?}"
+        );
+        assert!(shown[2].contains("ask"), "{shown:?}");
+        assert_eq!(
+            shown[3],
+            "  ▸  28 passed · 2 waiting · ! 1 allowed failure · 1 canceled · 1 manual · 1 skipped"
+        );
+        assert_eq!(shown.len(), 4);
+
+        let lines = opened_text(checks, &["test"]);
+        assert!(lines[7].starts_with("  ▾  28 passed"), "{lines:?}");
+        assert!(lines[8].contains("drift"), "worst first: {lines:?}");
+        assert_eq!(lines.len(), 8 + 34);
+    }
+
+    #[test]
+    fn a_short_list_and_a_fold_of_one_show_every_job() {
+        use CheckStatus::Passed;
+        let folds = |lines: &[String]| lines.iter().filter(|l| l.contains('▸')).count();
+        assert_eq!(folds(&opened_text(many("a", "test", Passed, 30), &[])), 0);
+        let mut checks = many("a", "test", Passed, 30);
+        checks.push(job_row("alone", "deploy", Passed));
+        let lines = opened_text(checks, &[]);
+        assert_eq!(folds(&lines), 1);
+        assert!(lines.iter().any(|l| l.contains("✓  alone")), "{lines:?}");
+    }
+
+    #[test]
+    fn a_github_list_never_folds() {
+        let mut d = detail(State::Open);
+        d.checks = many("a", "CI", CheckStatus::Passed, 200);
+        for check in &mut d.checks {
+            check.project = None;
+        }
+        let (lines, rows) = checks_tab(&d, 0, &HashSet::new(), 90, 0);
+        assert_eq!(rows.len(), 200);
+        assert!(!texts(&lines).iter().any(|l| l.contains('▸')));
     }
 
     #[test]
