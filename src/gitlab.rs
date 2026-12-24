@@ -1024,7 +1024,7 @@ mod tests {
     const REQUEST_LIMIT: Duration = Duration::from_secs(30);
 
     /// Answers each request in turn, and returns the requests it read.
-    fn mock(
+    pub(super) fn mock(
         answers: Vec<(&'static str, String)>,
     ) -> (String, std::thread::JoinHandle<Vec<String>>) {
         let (base, _, thread) = mock_open(answers);
@@ -1099,7 +1099,7 @@ mod tests {
         (base, open, thread)
     }
 
-    fn client(base: String, token: Option<&str>) -> Client {
+    pub(super) fn client(base: String, token: Option<&str>) -> Client {
         Client {
             host: "gitlab.example.com".into(),
             base,
