@@ -16,6 +16,8 @@ use crate::pr::{
 };
 use crate::prmedia::{self, FILE_TIMEOUT};
 
+pub(crate) mod pipeline;
+
 const GLAB_TIMEOUT: Duration = Duration::from_secs(12);
 pub(crate) const READ_ONLY: &str =
     "GitLab is read-only in leaf. Open this page in your browser to make changes.";
@@ -487,7 +489,7 @@ pub(crate) fn viewer(host: &str) -> Result<Option<String>, GitLabFailed> {
 /// How many pages of 100 threads, or of 100 done rows, leaf reads.
 const MAX_PAGES: usize = 3;
 
-const VIEW: &str = "query($project: ID!, $iid: String!, $after: String) { currentUser { username } project(fullPath: $project) { id mergeRequest(iid: $iid) { iid title description state draft createdAt updatedAt mergedAt closedAt author { username } mergeUser { username } sourceBranch targetBranch diffHeadSha detailedMergeStatus diffStatsSummary { additions deletions } labels(first: 100) { nodes { title } } reviewers(first: 100) { nodes { username mergeRequestInteraction { reviewState } } } approvedBy(first: 100) { nodes { username } } commits(first: 100) { pageInfo { hasNextPage } nodes { sha shortId title committedDate author { username } authorName } } ...threads } } } ";
+const VIEW: &str = "query($project: ID!, $iid: String!, $after: String) { currentUser { username } project(fullPath: $project) { id mergeRequest(iid: $iid) { iid title description state draft createdAt updatedAt mergedAt closedAt author { username } mergeUser { username } sourceBranch targetBranch diffHeadSha headPipeline { id status updatedAt mergeRequestEventType project { fullPath } } detailedMergeStatus diffStatsSummary { additions deletions } labels(first: 100) { nodes { title } } reviewers(first: 100) { nodes { username mergeRequestInteraction { reviewState } } } approvedBy(first: 100) { nodes { username } } commits(first: 100) { pageInfo { hasNextPage } nodes { sha shortId title committedDate author { username } authorName } } ...threads } } } ";
 const MORE_THREADS: &str = "query($project: ID!, $iid: String!, $after: String) { currentUser { username } project(fullPath: $project) { mergeRequest(iid: $iid) { ...threads } } } ";
 const THREADS: &str = "fragment threads on MergeRequest { discussions(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { resolved notes(first: 100) { pageInfo { hasNextPage } nodes { id system body createdAt author { username } systemNoteMetadata { action } position { newPath oldPath newLine oldLine } } } } } }";
 
@@ -573,6 +575,15 @@ fn view_with(client: &Client, pr: &PrRef) -> Result<Detail, GitLabFailed> {
         link_uploads(&mut detail, &uploads);
         detail.uploads = Some(uploads);
     }
+    detail.pipeline = match pipeline::head(page) {
+        Some(found) => pipeline::Head::Found(found),
+        None if answer.me.is_some() => pipeline::Head::Missing(pipeline::NO_PIPELINE.to_owned()),
+        None => pipeline::Head::Missing(format!(
+            "{} You're signed out, so it may be hidden. {}",
+            pipeline::NO_PIPELINE,
+            client.sign_in()
+        )),
+    };
     Ok(detail)
 }
 
@@ -992,6 +1003,7 @@ fn detail(pr: PrRef, page: &Value, threads: &[Value], partial: bool) -> Detail {
         can_write: false,
         media: Default::default(),
         uploads: None,
+        pipeline: Default::default(),
         timeline,
         inline_comments: if partial {
             InlineComments::Partial
@@ -1373,6 +1385,34 @@ mod tests {
         // The commit's local time is read as UTC.
         assert_eq!(d.timeline[1].at, "2026-12-01T08:30:00Z");
         assert_eq!(d.timeline[1].actor, "Ann Example");
+    }
+
+    #[test]
+    fn the_head_pipeline_is_read_with_the_merge_request() {
+        let mut with = page();
+        with["headPipeline"] = json!({
+            "id": "gid://gitlab/Ci::Pipeline/901", "status": "RUNNING",
+            "updatedAt": "2026-12-02T08:00:00Z", "mergeRequestEventType": "MERGED_RESULT",
+            "project": {"fullPath": "fork/app"}
+        });
+        let d = viewed(vec![answer(with, Vec::new(), None)]);
+        let pipeline::Head::Found(found) = d.pipeline else {
+            panic!("no pipeline: {:?}", d.pipeline)
+        };
+        // A fork's pipeline is in the fork.
+        assert_eq!((found.id, found.project.as_str()), (901, "fork/app"));
+        assert_eq!(found.jobs, pipeline::Jobs::Loading);
+        assert!(found.stale());
+    }
+
+    #[test]
+    fn a_merge_request_without_a_pipeline_says_so_and_how_to_sign_in() {
+        let d = viewed(vec![answer(page(), Vec::new(), None)]);
+        let pipeline::Head::Missing(why) = d.pipeline else {
+            panic!("a pipeline: {:?}", d.pipeline)
+        };
+        assert!(why.starts_with(pipeline::NO_PIPELINE), "{why}");
+        assert!(why.contains("glab auth login"), "{why}");
     }
 
     #[test]

@@ -986,6 +986,8 @@ pub struct Detail {
     pub labels: Vec<String>,
     pub reviewers: Vec<Reviewer>,
     pub checks: Vec<Check>,
+    /// The GitLab pipeline the checks come from.
+    pub(crate) pipeline: crate::gitlab::pipeline::Head,
     pub mergeability: Mergeability,
     /// The merge methods the repository allows, in the order offered.
     pub methods: Vec<MergeMethod>,
@@ -1805,6 +1807,7 @@ fn parse_issue(issue: PrRef, page: &Value) -> Detail {
         can_write: true,
         media: std::collections::HashMap::new(),
         uploads: None,
+        pipeline: Default::default(),
         timeline: timeline(page, &Value::Null, &author, &created, state),
         inline_comments: InlineComments::Complete,
         author,
@@ -2064,6 +2067,7 @@ fn parse_detail(pr: PrRef, page: &Value, settings: Option<&Value>, inline: &Valu
         can_write,
         media: std::collections::HashMap::new(),
         uploads: None,
+        pipeline: Default::default(),
         timeline: timeline(page, inline, &author, &created, state),
         inline_comments: if inline.is_array() {
             InlineComments::Complete

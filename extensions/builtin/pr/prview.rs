@@ -5467,6 +5467,7 @@ mod tests {
             can_write: true,
             media: Default::default(),
             uploads: None,
+            pipeline: Default::default(),
             inline_comments: pr::InlineComments::Complete,
             timeline: vec![
                 pr::Event {
