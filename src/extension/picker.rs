@@ -85,7 +85,10 @@ fn actions(row: &Row, state: &State, index: Option<&Catalog>) -> Vec<(&'static s
     } else if row.status == "disabled" {
         choices.push(("enable", "Enable"));
     }
-    if state.packages.get(id).is_some_and(|p| p.source.is_some())
+    if state
+        .packages
+        .get(id)
+        .is_some_and(|p| p.source.is_some() && p.check_name().is_ok())
         && index
             .and_then(|c| c.find(id))
             .is_none_or(|l| l.artifact().is_ok())
@@ -99,7 +102,11 @@ fn actions(row: &Row, state: &State, index: Option<&Catalog>) -> Vec<(&'static s
     {
         choices.push(("rollback", "Restore previous version"));
     }
-    if !builtin::find(id).is_some_and(|f| f.linked()) {
+    // `remove` takes an extension before the feature that took its name, so
+    // only the extension's row offers it while both are here.
+    if row.kind == "community"
+        || !(state.packages.contains_key(id) || builtin::find(id).is_some_and(|f| f.linked()))
+    {
         choices.push(("remove", "Remove…"));
     }
     choices
@@ -353,5 +360,38 @@ mod tests {
         assert_eq!(options("board"), ["info", "disable"]);
         assert!(listing(&entries, "whiteboard", true).1.is_empty());
         assert_eq!(listing(&entries, "whiteboard", false).1[0].id, "board");
+    }
+
+    #[test]
+    fn an_extension_whose_name_was_reserved_later_offers_only_details_and_removal() {
+        let mut state = State::default();
+        for id in ["board", "whiteboard"] {
+            let manifest = Manifest::parse(&format!(
+                "id='{id}'\nversion='1.0.0'\napi=1\nauthor='Sam'\ndescription='Time'\nexecutable='show'"
+            ))
+            .unwrap();
+            let package = Installed {
+                manifest,
+                sha256: "a".repeat(64),
+                source: Some("https://example.org".into()),
+            };
+            state.packages.insert(id.into(), package.clone());
+            state.previous.insert(id.into(), package);
+        }
+        let entries = rows(&state, None, false);
+        let options = |kind, id| {
+            let item = entries
+                .iter()
+                .find(|r| r.kind == kind && r.id == id)
+                .unwrap();
+            actions(item, &state, None)
+                .into_iter()
+                .map(|a| a.0)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(options("community", "board"), ["info", "remove"]);
+        assert_eq!(options("community", "whiteboard"), ["info", "remove"]);
+        assert_eq!(options("builtin", "board"), ["info", "disable"]);
+        assert!(listing(&entries, "", true).1.is_empty());
     }
 }

@@ -763,6 +763,11 @@ pub fn check() -> Result<(), String> {
             "leaf: {name} isn't set, so translation has no API key. Set it, then run `leaf config check`."
         );
     }
+    for package in state.packages.values() {
+        if let Err(why) = package.check_name() {
+            eprintln!("leaf: {why}");
+        }
+    }
     for (id, value) in &config.extensions {
         if !crate::extmanifest::valid_id(id) || !value.is_table() {
             return Err(format!(
@@ -771,6 +776,10 @@ pub fn check() -> Result<(), String> {
             ));
         }
         if let Some(package) = state.packages.get(id) {
+            // A blocked extension doesn't read its settings.
+            if package.check_name().is_err() {
+                continue;
+            }
             package.manifest.resolve(Some(value))?;
         } else if let Some(feature) = crate::builtin::find(id)
             && state.installed(feature)

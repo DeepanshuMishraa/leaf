@@ -52,6 +52,8 @@ leaf ytdl --url https://youtu.be/jNQXAC9IVRw --start 0:02 --end 0:06 --format mp
 
 `leaf extension update clock` checks for a listed release. For a local install, install the folder again instead. `leaf extension rollback clock` switches to the previous verified copy; `leaf extension remove clock` removes both copies and keeps your settings.
 
+A new Leaf release can reserve a name that one of your extensions already uses. The built-in command takes the name, and `leaf extension list` shows the extension as `blocked`. Your other extensions keep working. `leaf extension remove clock` removes the blocked extension and leaves the built-in command. Leaf refuses a new extension with a reserved name.
+
 If Leaf saves an install or removal but can't delete an old program, close any panes still using it and run `leaf extension cleanup`. This retries only pending deletions. It keeps the active and rollback copies.
 
 To build a command with a coding agent, run `leaf agent setup` to install the [leaf-extensions skill](../skills/leaf-extensions/SKILL.md), or `leaf agent skill leaf-extensions` to print it. The skill walks through a working command, settings, local checks and a catalog submission.

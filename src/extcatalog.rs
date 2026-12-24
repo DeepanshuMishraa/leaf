@@ -130,8 +130,7 @@ impl Listing {
     fn validate(&self) -> Result<(), String> {
         let manifest = &self.manifest;
         manifest.check()?;
-        if builtin::reserved(&manifest.id)
-            || !https(&self.source)
+        if !https(&self.source)
             || !https(&self.support)
             || self.license.is_empty()
             || self.license.contains(char::is_control)
@@ -160,6 +159,7 @@ impl Listing {
 
     pub fn artifact(&self) -> Result<&Artifact, String> {
         let id = &self.manifest.id;
+        builtin::check_name(id)?;
         if self.withdrawn.contains(&self.manifest.version) {
             return Err(format!(
                 "the publisher withdrew {id} {}. Run `leaf extension info {id}`.",
@@ -316,12 +316,7 @@ pub fn read_local(folder: &Path) -> Result<(Manifest, Vec<u8>), String> {
     let data = extstore::read(&folder.join("extension.toml"), 64 * 1024)?;
     let manifest =
         Manifest::parse(std::str::from_utf8(&data).map_err(|_| "extension.toml must be UTF-8.")?)?;
-    if builtin::reserved(&manifest.id) {
-        return Err(format!(
-            "`{}` is reserved by Leaf. Choose a different extension ID.",
-            manifest.id
-        ));
-    }
+    builtin::check_name(&manifest.id)?;
     let path = folder.join(&manifest.executable);
     let bytes = extstore::read(&path, MAX_PROGRAM)?;
     #[cfg(unix)]
@@ -545,7 +540,27 @@ mod tests {
                 .is_err()
         );
         list["extensions"][0]["manifest"]["id"] = json!("git");
-        assert!(decode(&sign(&list)).is_err());
+        let reserved = decode(&sign(&list)).unwrap();
+        assert!(reserved.find("git").unwrap().artifact().is_err());
         assert!(decode(&list).is_err());
+    }
+
+    #[test]
+    fn a_listing_whose_name_was_reserved_later_leaves_the_others_available() {
+        let listing = |id: &str| {
+            json!({
+                "manifest":{"id":id,"version":"1.0.0","author":"Maker","description":"Clock","api":1,"executable":"clock"},
+                "license":"MIT","source":"https://example.org/clock","support":"https://example.org/issues",
+                "deprecated":false,"withdrawn":[],"artifacts":{(TARGET):{"url":"https://example.org/v1/clock","bytes":2,"sha256":digest(b"ok")}}
+            })
+        };
+        for id in ["board", "whiteboard", "open"] {
+            let list = json!({"schema":1,"published":1,"revision":4,"extensions":[listing("clock"), listing(id)]});
+            let index = Catalog::parse(&serde_json::to_vec(&list).unwrap())
+                .unwrap_or_else(|why| panic!("{id}: {why}"));
+            index.find("clock").unwrap().artifact().unwrap();
+            let why = index.find(id).unwrap().artifact().unwrap_err();
+            assert!(why.contains("reserved by Leaf"), "{why}");
+        }
     }
 }

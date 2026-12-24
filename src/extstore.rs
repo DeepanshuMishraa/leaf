@@ -47,8 +47,7 @@ pub struct Installed {
 impl Installed {
     pub fn check(&self) -> Result<(), String> {
         self.manifest.check()?;
-        if builtin::reserved(&self.manifest.id)
-            || !valid_digest(&self.sha256)
+        if !valid_digest(&self.sha256)
             || self
                 .source
                 .as_ref()
@@ -59,7 +58,21 @@ impl Installed {
         Ok(())
     }
 
+    /// Refuses an extension installed before a leaf release reserved its name.
+    /// This isn't part of `check`: one such entry would make the whole record
+    /// unreadable, and with it every other extension and built-in command.
+    pub fn check_name(&self) -> Result<(), String> {
+        let id = &self.manifest.id;
+        if builtin::reserved(id) {
+            return Err(format!(
+                "`{id}` is now built into Leaf, so your `{id}` extension no longer runs. Run `leaf extension remove {id}` to remove it."
+            ));
+        }
+        Ok(())
+    }
+
     pub fn allowed(&self, catalog: Option<&Catalog>) -> Result<(), String> {
+        self.check_name()?;
         let id = &self.manifest.id;
         if let Some(source) = &self.source {
             let listing = catalog.and_then(|c| c.find(id)).ok_or_else(|| {
@@ -1017,6 +1030,15 @@ impl Store {
         Ok(path)
     }
 
+    /// Checks a package against the cached catalog, which a local install doesn't need.
+    pub fn check_allowed(&self, package: &Installed) -> Result<(), String> {
+        let catalog = match package.source {
+            Some(_) => Catalog::cached(self)?,
+            None => None,
+        };
+        package.allowed(catalog.as_ref())
+    }
+
     pub fn up_to_date(&self, expected: &Installed, package: &Installed) -> Result<bool, String> {
         let _lock = self.lock()?;
         let mut state = self.active()?;
@@ -1037,6 +1059,7 @@ impl Store {
     ) -> Result<(), String> {
         package.check()?;
         let id = package.manifest.id.clone();
+        builtin::check_name(&id)?;
         if bytes.is_empty() || bytes.len() as u64 > MAX_PROGRAM || package.sha256 != digest(bytes) {
             return Err(format!(
                 "the download for {id} did not match its checksum. Nothing changed."
@@ -1049,9 +1072,7 @@ impl Store {
                 }
                 state.check_update(expected)?;
             }
-            if package.source.is_some() {
-                package.allowed(Catalog::cached(self)?.as_ref())?;
-            }
+            self.check_allowed(&package)?;
             if let Some(old) = state.packages.get(&id) {
                 package.replaces(old)?;
                 if old != &package
@@ -1172,8 +1193,12 @@ impl Store {
         error.map_or(Ok(()), Err)
     }
 
+    /// Removes a community extension or a built-in feature. If a feature took
+    /// the name of an installed extension, the extension goes first.
     pub fn remove(&self, id: &str) -> Result<(), String> {
-        if let Some(feature) = builtin::find(id) {
+        if let Some(feature) = builtin::find(id)
+            && !self.load()?.packages.contains_key(id)
+        {
             if feature.linked() {
                 return Err(format!(
                     "{id} is linked into this portable build. Run `leaf extension disable {id}` or use the modular installer to remove its files."
@@ -1226,9 +1251,7 @@ impl Store {
                 .previous
                 .remove(id)
                 .ok_or_else(|| format!("there's no previous version of {id}."))?;
-            if old.source.is_some() {
-                old.allowed(Catalog::cached(self)?.as_ref())?;
-            }
+            self.check_allowed(&old)?;
             self.verified(&old)?;
             if let Some(current) = state.packages.insert(id.to_owned(), old) {
                 state.previous.insert(id.to_owned(), current);
@@ -2263,5 +2286,102 @@ mod tests {
         symlink(&file, store.root.join("lock")).unwrap();
         assert!(store.lock().is_err());
         assert_eq!(fs::read_to_string(file).unwrap(), "not leaf's");
+    }
+
+    fn local_package(id: &str, version: &str, data: &[u8]) -> Installed {
+        Installed {
+            manifest: Manifest::parse(&format!(
+                "id='{id}'\nversion='{version}'\napi=1\nauthor='Sam'\ndescription='Time'\nexecutable='show'"
+            ))
+            .unwrap(),
+            sha256: digest(data),
+            source: None,
+        }
+    }
+
+    /// Installs an unrelated `clock`, plus two versions of `id` as an older
+    /// leaf that didn't reserve that name would have.
+    fn with_later_reserved(home: &Path, id: &str) -> Store {
+        let store = store(home);
+        for (name, version) in [
+            ("clock", "1.0.0"),
+            ("tea-time", "1.0.0"),
+            ("tea-time", "1.1.0"),
+        ] {
+            let data = version.as_bytes();
+            store
+                .install(local_package(name, version, data), data, None)
+                .unwrap();
+        }
+        let record = fs::read_to_string(store.record()).unwrap();
+        fs::write(store.record(), record.replace("tea-time", id)).unwrap();
+        let community = store.root.join("community");
+        fs::rename(community.join("tea-time"), community.join(id)).unwrap();
+        store
+    }
+
+    #[test]
+    fn a_name_reserved_after_installation_leaves_other_extensions_working() {
+        for id in ["board", "whiteboard", "open"] {
+            let home = tempfile::tempdir().unwrap();
+            let store = with_later_reserved(home.path(), id);
+            let state = store.load().unwrap_or_else(|why| panic!("{id}: {why}"));
+            store.verified(&state.packages["clock"]).unwrap();
+            state.packages["clock"].allowed(None).unwrap();
+            store.edit(|state| state.toggle("clock", false)).unwrap();
+            assert!(store.load().unwrap().packages.contains_key(id));
+        }
+    }
+
+    #[test]
+    fn an_extension_whose_name_was_reserved_later_is_blocked_and_names_the_fix() {
+        for id in ["board", "whiteboard", "open"] {
+            let home = tempfile::tempdir().unwrap();
+            let store = with_later_reserved(home.path(), id);
+            let state = store.load().unwrap();
+            for why in [
+                state.packages[id].allowed(None).unwrap_err(),
+                store.rollback(id).unwrap_err(),
+            ] {
+                assert!(
+                    why.contains(&format!("leaf extension remove {id}")),
+                    "{why}"
+                );
+            }
+            assert_eq!(store.load().unwrap().packages[id].manifest.version, "1.1.0");
+        }
+    }
+
+    #[test]
+    fn an_extension_whose_name_was_reserved_later_can_be_removed() {
+        for id in ["board", "whiteboard", "open"] {
+            let home = tempfile::tempdir().unwrap();
+            let store = with_later_reserved(home.path(), id);
+            store
+                .edit(|state| {
+                    state.disabled.insert(id.into());
+                    Ok(())
+                })
+                .unwrap();
+            store.remove(id).unwrap_or_else(|why| panic!("{id}: {why}"));
+            let state = store.load().unwrap();
+            assert!(!state.packages.contains_key(id) && !state.previous.contains_key(id));
+            assert!(!state.disabled.contains(id) && !state.removed.contains(id));
+            assert!(state.packages.contains_key("clock"));
+            assert!(!store.root.join("community").join(id).exists());
+        }
+    }
+
+    #[test]
+    fn a_reserved_name_cannot_be_newly_installed() {
+        for id in ["board", "whiteboard", "open"] {
+            let home = tempfile::tempdir().unwrap();
+            let store = store(home.path());
+            let why = store
+                .install(local_package(id, "1.0.0", b"new"), b"new", None)
+                .unwrap_err();
+            assert!(why.contains("reserved by Leaf"), "{why}");
+            assert!(store.load().unwrap().packages.is_empty());
+        }
     }
 }
