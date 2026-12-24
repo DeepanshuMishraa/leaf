@@ -14,11 +14,9 @@ use crate::pr::{
     self, Detail, Ended, Ending, Entry, Event, EventKind, Host, InlineComments, Kind, Mergeability,
     PrRef, Reviewer, SearchResults, State, Status, Verdict,
 };
-use crate::prmedia;
+use crate::prmedia::{self, FILE_TIMEOUT};
 
 const GLAB_TIMEOUT: Duration = Duration::from_secs(12);
-/// A picture can be much larger than an answer.
-const FILE_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const READ_ONLY: &str =
     "GitLab is read-only in leaf. Open this page in your browser to make changes.";
 pub(crate) const CAN_MERGE: &str = "GitLab says it can merge";
@@ -815,6 +813,11 @@ impl Uploads {
     /// of these, there is no sign-in, or it can't be read.
     pub(crate) fn read(&self, link: &str) -> Option<Vec<u8>> {
         Client::new(&self.host).file(&self.path(link)?)
+    }
+
+    /// Whether `link` names one of these.
+    pub(crate) fn holds(&self, link: &str) -> bool {
+        self.path(link).is_some()
     }
 
     /// What the API calls the upload that `link` names, if it is one of these.

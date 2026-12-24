@@ -6,6 +6,7 @@
 - `GITLAB_TOKEN` is used for gitlab.com and the hosts that `GITLAB_HOST` names. For a self-hosted GitLab with `gitlab` in its name, set `GITLAB_HOST` too. A sign-in stored by `glab` works as before (#207).
 - `leaf diff` trusts the system's certificates when it reads from GitLab (#207).
 - `leaf pr` shows pictures uploaded to private GitLab projects when you're signed in, and pictures on a GitLab whose certificate only your system trusts (#209).
+- `leaf pr` no longer shows a picture as loading forever when its server stalls. Each request for a picture ends after a minute (#209).
 
 ## 0.22.2
 
