@@ -85,6 +85,9 @@ const RELOADING: &str = "Already reloading";
 const POLL: Duration = Duration::from_secs(10);
 /// How often a running job's steps are read again while they're shown.
 const JOB_POLL: Duration = Duration::from_secs(5);
+/// The longest a forge is left alone when it asks. The clock can't count to
+/// every time it could name.
+const LONGEST_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 /// What a footer offers: the keys, as `[keys.pr]` binds them, and what they do.
 type Offer = (String, &'static str);
@@ -1755,10 +1758,12 @@ impl App {
         let held = self.logs.held.get(&page.pr.host);
         if held.is_some_and(|until| Instant::now() < *until) {
             // The forge asked to be left alone. A job that was run again is
-            // still read, because nothing else would ask for it.
+            // still read, because nothing else would ask for it. So are jobs
+            // that weren't read yet, or that `R` asked for.
             if let Some(job) = rejob {
                 self.read_job(job);
             }
+            self.want_jobs(true);
             return;
         }
         if read && page.polled.elapsed() >= POLL {
@@ -1769,11 +1774,12 @@ impl App {
         if let Some(job) = job {
             self.read_job(job);
         }
-        self.want_jobs();
+        self.want_jobs(false);
     }
 
-    /// Reads the shown merge request's jobs when it's time to.
-    fn want_jobs(&mut self) {
+    /// Reads the shown merge request's jobs when it's time to. While its forge
+    /// is `held`, only a first read is due.
+    fn want_jobs(&mut self, held: bool) {
         let Some(Load::Ready(detail)) = self.page.as_ref().map(|page| &page.detail) else {
             return;
         };
@@ -1783,7 +1789,10 @@ impl App {
         };
         let key = (detail.pr.clone(), found.id);
         let ended = self.jobs.ended.get(&key).map(Instant::elapsed);
-        if !jobs_due(detail, ended) || !self.jobs.inflight.insert(key.clone()) {
+        if (held && ended.is_some())
+            || !jobs_due(detail, ended)
+            || !self.jobs.inflight.insert(key.clone())
+        {
             return;
         }
         let (tx, host, found) = (self.tx.clone(), host.clone(), found.clone());
@@ -1801,8 +1810,10 @@ impl App {
                 self.logs.held.remove(&job.0);
             }
             Err(e) => {
-                if let Some(until) = e.wait.and_then(|wait| Instant::now().checked_add(wait)) {
-                    self.logs.held.insert(job.0.clone(), until);
+                if let Some(wait) = e.wait {
+                    let until = Instant::now() + wait.min(LONGEST_WAIT);
+                    let held = self.logs.held.entry(job.0.clone()).or_insert(until);
+                    *held = until.max(*held);
                 }
             }
         }
@@ -8581,11 +8592,11 @@ mod tests {
         let mut app = app_with_page(piped(901, "RUNNING"));
         let key = (gitlab_ref(7), 901);
         app.jobs.inflight.insert(key.clone());
-        app.want_jobs();
+        app.want_jobs(false);
         assert!(app.jobs.ended.is_empty() && app.jobs.inflight.len() == 1);
         let unit = job_row("unit", "test", CheckStatus::Running);
         app.jobs_arrived(key.0, key.1, Ok(jobs_read("RUNNING", vec![unit])));
-        app.want_jobs();
+        app.want_jobs(false);
         assert!(app.jobs.inflight.is_empty(), "it waits before the next");
     }
 
@@ -9812,6 +9823,8 @@ mod tests {
                 app.logs.inflight.insert(key.clone());
                 app.inflight.insert(pr.clone());
                 app.jobs.inflight.clear();
+                // The jobs are due to be read again, not for the first time.
+                app.jobs.ended.insert((pr.clone(), 901), before);
                 before
             };
             let throttled = |wait| Unread {
@@ -9838,6 +9851,7 @@ mod tests {
             // Neither does leaf, once the time is up or GitLab answers.
             for answered in [false, true] {
                 let wait = Duration::from_secs(if answered { 60 } else { 0 });
+                app.logs.held.clear();
                 app.logged(key.clone(), Err(throttled(wait)));
                 if answered {
                     app.logged(key.clone(), Ok(long_log(3, false)));
@@ -9871,18 +9885,45 @@ mod tests {
     }
 
     #[test]
-    fn a_wait_too_long_to_count_is_no_wait() {
+    fn jobs_not_read_yet_are_read_though_gitlab_asked_to_wait() {
+        // Nothing listens there, so the read fails at once.
+        let host = pr::Host::GitLab("127.0.0.1:1".into());
+        let mut detail = piped(901, "RUNNING");
+        detail.pr.host = host.clone();
+        let key = (detail.pr.clone(), 901);
+        let mut app = app_with_page(detail);
+        let until = Instant::now() + Duration::from_secs(60);
+        app.logs.held.insert(host, until);
+        let before = Instant::now().checked_sub(POLL).unwrap();
+        app.jobs.ended.insert(key.clone(), before);
+        app.poll();
+        assert!(app.jobs.inflight.is_empty(), "leaf's own refresh waits");
+        // A page just opened has no last read, and `R` forgets it.
+        app.jobs.ended.clear();
+        app.poll();
+        assert!(app.jobs.inflight.contains(&key));
+    }
+
+    #[test]
+    fn the_longest_wait_gitlab_asked_for_counts() {
         let mut app = reading_app();
         let key = app.page.as_ref().unwrap().log_key().unwrap();
-        let failed = Unread {
+        let throttled = |wait| Unread {
             why: "Too many requests.".into(),
             last: false,
             again: true,
-            wait: Some(Duration::MAX),
+            wait: Some(wait),
             ended: None,
         };
-        app.logged(key, Err(failed));
-        assert!(app.logs.held.is_empty());
+        let hour = Duration::from_secs(3600);
+        for wait in [hour, Duration::from_secs(1)] {
+            app.logged(key.clone(), Err(throttled(wait)));
+        }
+        let left = |app: &App| app.logs.held[&key.0] - Instant::now();
+        assert!(left(&app) > hour / 2, "{:?}", left(&app));
+        // One too long to count is still a wait.
+        app.logged(key.clone(), Err(throttled(Duration::MAX)));
+        assert!(left(&app) > hour, "{:?}", left(&app));
     }
 
     #[test]

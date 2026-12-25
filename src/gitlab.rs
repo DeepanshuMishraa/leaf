@@ -234,20 +234,21 @@ enum FileFailed {
     Read(String),
 }
 
-/// What the first of `sign_ins` that works reads. A server that was asked too
-/// often isn't asked again with the next.
+/// What the first of `sign_ins` that works reads. When none does and one was
+/// asked too often, that's the answer, because it may say how long to wait.
 fn first_read(
     sign_ins: impl Iterator<Item = Credential>,
     read: impl Fn(&Credential) -> Result<Part, FileFailed>,
 ) -> Result<Part, FileFailed> {
-    let mut last = Err(FileFailed::SignedOut);
+    let mut failed = FileFailed::SignedOut;
     for credential in sign_ins {
-        last = read(&credential);
-        if matches!(last, Ok(_) | Err(FileFailed::Throttled(_))) {
-            break;
+        match read(&credential) {
+            Ok(part) => return Ok(part),
+            Err(_) if matches!(failed, FileFailed::Throttled(_)) => {}
+            Err(e) => failed = e,
         }
     }
-    last
+    Err(failed)
 }
 
 impl Client {
@@ -414,7 +415,8 @@ impl Client {
             .header(*name, value)
             .call()
             .map_err(|e| broken(&e))?;
-        if response.status().is_redirection() {
+        let redirected = response.status().is_redirection();
+        if redirected {
             let moved = response
                 .headers()
                 .get("location")
@@ -446,9 +448,11 @@ impl Client {
                 });
             }
             429 => {
+                // How long storage asks to be left alone isn't about GitLab.
                 let wait = response
                     .headers()
                     .get("retry-after")
+                    .filter(|_| !redirected)
                     .and_then(|wait| wait.to_str().ok()?.trim().parse().ok())
                     .map(Duration::from_secs);
                 return Err(FileFailed::Throttled(wait));
@@ -2438,20 +2442,41 @@ mod tests {
     }
 
     #[test]
-    fn a_second_sign_in_is_not_tried_on_a_server_asked_too_often() {
+    fn a_second_sign_in_is_tried_and_a_wait_is_not_forgotten() {
         let sign_ins = || ["one", "two"].map(|token| ("private-token", token.to_owned()));
-        for (throttled, tries) in [(true, 1), (false, 2)] {
-            let tried = std::cell::Cell::new(0);
-            let read = first_read(sign_ins().into_iter(), |_| {
-                tried.set(tried.get() + 1);
-                Err(match throttled {
-                    true => FileFailed::Throttled(None),
+        let wait = Some(Duration::from_secs(30));
+        let read = first_read(sign_ins().into_iter(), |(_, token)| match token.as_str() {
+            "one" => Err(FileFailed::Throttled(wait)),
+            _ => Ok(Part {
+                bytes: b"log".to_vec(),
+                cut: false,
+            }),
+        });
+        assert_eq!(read.unwrap().bytes, b"log");
+        for throttled in ["one", "two"] {
+            let read = first_read(sign_ins().into_iter(), |(_, token)| {
+                Err(match token == throttled {
+                    true => FileFailed::Throttled(wait),
                     false => FileFailed::Refused(401),
                 })
             });
-            assert!(read.is_err());
-            assert_eq!(tried.get(), tries, "throttled: {throttled}");
+            assert!(
+                matches!(read, Err(FileFailed::Throttled(said)) if said == wait),
+                "{throttled}"
+            );
         }
+    }
+
+    #[test]
+    fn the_wait_storage_asks_for_is_not_gitlabs() {
+        let throttled = "429 Too Many Requests\r\nRetry-After: 30";
+        let (storage, stored) = mock(vec![(throttled, String::new())]);
+        let moved = format!("302 Found\r\nLocation: {storage}/bucket/log?signed=1");
+        let (base, asked) = mock(vec![(moved.leak(), String::new())]);
+        let read = client(base, Some("fixture-token")).tail("projects/42", 8);
+        asked.join().unwrap();
+        stored.join().unwrap();
+        assert!(matches!(read, Err(FileFailed::Throttled(None))));
     }
 
     #[test]
