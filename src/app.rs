@@ -479,7 +479,7 @@ fn usage() -> String {
   --staged           staged changes
   --branch           working tree (including untracked files) against the branch's merge base
   --base <ref>       like --branch, with <ref> as the base branch
-  --range <spec>     any revision or range, such as main...HEAD
+  --range <spec>     a revision or range in the checkout's own syntax, such as main...HEAD in Git
   --patch <file>     a .diff or .patch file
   --inline           one column, removed lines above added ones (i switches)
 

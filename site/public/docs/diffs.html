@@ -61,7 +61,7 @@ leaf diff changes.patch</code></pre>
         <li><strong>Working tree:</strong> the first command compares against HEAD, including untracked files.</li>
         <li><strong>Staged:</strong> check only what the next commit contains.</li>
         <li><strong>Branch:</strong> compare the current working tree with the merge base. This includes work you haven’t committed.</li>
-        <li><strong>Range:</strong> use <code>main...HEAD</code> for the committed branch changes since the common ancestor.</li>
+        <li><strong>Range:</strong> use your checkout’s own syntax. In Git, <code>main...HEAD</code> shows the committed branch changes since the common ancestor. In Jujutsu, use a revset such as <code>main..@</code>.</li>
         <li><strong>Patch:</strong> pass a file to read a diff someone sent you.</li>
       </ul>
 
