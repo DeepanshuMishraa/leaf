@@ -960,10 +960,12 @@ impl Page {
         now
     }
 
-    /// Whether the last draw of the Checks list showed the picked row.
+    /// Whether the last draw of the Checks list showed the picked row. Until
+    /// a refresh is drawn, its rows aren't the ones on the screen.
     fn pick_in_view(&self) -> bool {
         let shown = self.scroll..self.scroll.saturating_add(self.body_area.height as usize);
-        self.tab == Tab::Checks
+        self.cache.is_some()
+            && self.tab == Tab::Checks
             && self.log.is_none()
             && self
                 .check_rows
@@ -8274,6 +8276,31 @@ mod tests {
             page.scroll = usize::MAX;
             page.refreshed(jobs(CheckStatus::Failed));
         }
+    }
+
+    #[test]
+    fn two_refreshes_before_a_draw_leave_you_where_you_scrolled() {
+        // `unit` is after the jobs of the first stage.
+        let jobs = |before| {
+            let mut checks = many("bad", "build", CheckStatus::Failed, before);
+            checks.push(job_row("unit", "test", CheckStatus::Failed));
+            checks.extend(many("worse", "test", CheckStatus::Failed, 28 - before));
+            with_jobs("FAILED", checks)
+        };
+        let mut app = app_with_page(jobs(2));
+        let page = app.page.as_mut().unwrap();
+        page.show(Tab::Checks);
+        page.check = 2;
+        screen(90, 20, |f| app.draw(f));
+        app.page.as_mut().unwrap().scroll = usize::MAX;
+        screen(90, 20, |f| app.draw(f));
+        let page = app.page.as_mut().unwrap();
+        let scroll = page.scroll;
+        // The first gives the pick the number of a row that was in view.
+        page.refreshed(jobs(26));
+        page.refreshed(jobs(3));
+        screen(90, 20, |f| app.draw(f));
+        assert_eq!(app.page.as_ref().unwrap().scroll, scroll);
     }
 
     #[test]
