@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::filelock::FileLock;
+
 pub const PREFIX: &str = "android-";
 pub const ADB_PREFIX: &str = "adb-";
 pub const SETUP: &str = "Install Android Emulator and SDK Platform-Tools in Android Studio, then create a phone in Device Manager (or connect a device over ADB). If your SDK is outside ~/Library/Android/sdk, set ANDROID_HOME.";
@@ -906,7 +908,7 @@ pub struct Boot {
     pub target: Target,
     emulator_name: Option<String>,
     child: Option<Child>,
-    _lock: Option<std::fs::File>,
+    _lock: Option<FileLock>,
 }
 
 impl Boot {
@@ -964,13 +966,11 @@ impl Boot {
                     .write(true)
                     .open(path)
                     .ok()?;
-                if !lock_now(&file) {
-                    return None;
-                }
+                let lock = FileLock::try_new(file).ok()?;
                 let _console = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).ok()?;
                 let _adb = TcpListener::bind((Ipv4Addr::LOCALHOST, port + 1)).ok()?;
                 let _grpc = TcpListener::bind((Ipv4Addr::LOCALHOST, port + GRPC_OFFSET)).ok()?;
-                Some((port, file))
+                Some((port, lock))
             })
             .ok_or("No Android Emulator ports are free.")?;
         let log_path = lock_dir.join(format!("{PREFIX}{name}.log"));
@@ -1073,31 +1073,18 @@ impl Boot {
 
 /// Takes the lock `Boot::open` holds for `name`. `None` means another
 /// process holds it.
-fn boot_lock(lock_dir: &Path, name: &str) -> Result<Option<std::fs::File>, String> {
+fn boot_lock(lock_dir: &Path, name: &str) -> Result<Option<FileLock>, String> {
     boot_lock_for_key(lock_dir, &format!("{PREFIX}{name}"))
 }
 
-fn boot_lock_for_key(lock_dir: &Path, key: &str) -> Result<Option<std::fs::File>, String> {
-    let lock = std::fs::File::options()
+fn boot_lock_for_key(lock_dir: &Path, key: &str) -> Result<Option<FileLock>, String> {
+    let file = std::fs::File::options()
         .create(true)
         .truncate(false)
         .write(true)
         .open(lock_dir.join(format!("{key}.boot")))
         .map_err(|e| e.to_string())?;
-    Ok(lock_now(&lock).then_some(lock))
-}
-
-/// Takes an exclusive lock on `file` without waiting; false when another
-/// process holds it. The lock goes with the file handle.
-#[cfg(unix)]
-fn lock_now(file: &std::fs::File) -> bool {
-    use std::os::fd::AsRawFd;
-    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
-}
-
-#[cfg(windows)]
-fn lock_now(file: &std::fs::File) -> bool {
-    file.try_lock().is_ok()
+    Ok(FileLock::try_new(file).ok())
 }
 
 /// Waits for the pane's helper to exit, then stops the emulator, as long as

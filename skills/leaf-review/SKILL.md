@@ -12,10 +12,13 @@ description: Hand your code changes to the person for review in leaf. They go fi
    leaf review                 # unstaged changes
    leaf review --staged        # staged changes
    leaf review --branch        # this branch against its base
-   leaf review main...HEAD     # any range
+   leaf review --base <ref>    # this branch against another base
+   leaf review main...HEAD     # a Git range; in Jujutsu, main..@
    leaf review https://github.com/owner/repo/pull/12
    leaf review changes.patch   # a .diff or .patch file
    ```
+
+   For a branch, use `--branch` or `--base <ref>`. They work the same in Git, Jujutsu and Sapling. Write a range in the checkout's own syntax.
 
    GitLab merge request links open too, but notes can't be posted to GitLab.
 

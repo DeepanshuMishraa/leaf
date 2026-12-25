@@ -75,7 +75,7 @@ const requestReview = (pi: ExtensionAPI) =>
 			source: Type.Optional(
 				Type.String({
 					description:
-						"What to review: empty for unstaged changes, or --staged, --branch, a range such as main...HEAD, or a pull request link",
+						"What to review: empty for unstaged changes, or --staged, --branch, --base <ref>, a range in the checkout's own syntax such as main...HEAD in Git, or a pull request link",
 				}),
 			),
 		}),

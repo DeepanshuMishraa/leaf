@@ -1438,11 +1438,12 @@ impl Repo {
         paths: &[String],
         include_untracked: bool,
     ) -> Result<String, DiffFailed> {
+        // Paths come out relative to the root because `sl` runs there. With most
+        // revisions, `--root-relative` refuses a path filter.
         let mut args = vec![
             "status".to_owned(),
             "--rev".to_owned(),
             spec.to_owned(),
-            "--root-relative".to_owned(),
             "--deleted".to_owned(),
             "--no-status".to_owned(),
             "--print0".to_owned(),
@@ -1926,6 +1927,7 @@ impl Loaded {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     #[cfg(unix)]
@@ -1953,12 +1955,17 @@ mod tests {
 
     impl TempRepo {
         fn new() -> Self {
+            // Two tests can read the same time, so it can't tell them apart.
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
             let stamp = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
-            let root = std::env::temp_dir()
-                .join(format!("leaf-branch-diff-{}-{stamp}", std::process::id()));
+            let root = std::env::temp_dir().join(format!(
+                "leaf-branch-diff-{}-{stamp}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
             std::fs::create_dir(&root).unwrap();
             let temp = Self(Repo {
                 root,
@@ -2667,5 +2674,36 @@ new file mode 100644
         let diff = Diff::parse(patch);
         let paths: Vec<_> = diff.files().iter().map(|file| file.path()).collect();
         assert!(paths == ["left", "working.txt"] || paths == ["right", "working.txt"]);
+    }
+
+    #[test]
+    fn sl_filters_changes_since_another_commit_by_path() {
+        let Some((_dir, repo)) = sl_test_repo() else {
+            return;
+        };
+        for name in ["tracked.txt", "deleted.txt"] {
+            std::fs::write(repo.root.join(name), "one\n").unwrap();
+        }
+        repo.sl_text(&["commit", "-A", "-m", "init"]).unwrap();
+        repo.sl_text(&["bookmark", "--inactive", "main"]).unwrap();
+        std::fs::write(repo.root.join("tracked.txt"), "two\n").unwrap();
+        std::fs::remove_file(repo.root.join("deleted.txt")).unwrap();
+        std::fs::create_dir(repo.root.join("sub")).unwrap();
+        std::fs::write(repo.root.join("sub/new.txt"), "new\n").unwrap();
+
+        for (path, expected) in [
+            ("tracked.txt", "tracked.txt"),
+            ("deleted.txt", "deleted.txt"),
+            ("sub", "sub/new.txt"),
+        ] {
+            let (patch, _) = repo.branch_patch(None, &[path.to_owned()]).unwrap();
+            let diff = Diff::parse(patch);
+            let paths: Vec<_> = diff.files().iter().map(|file| file.path()).collect();
+            assert_eq!(paths, [expected]);
+        }
+        let range = repo
+            .range_patch("main", &["tracked.txt".to_owned()])
+            .unwrap();
+        assert_eq!(Diff::parse(range).files().len(), 1);
     }
 }

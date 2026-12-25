@@ -1656,27 +1656,35 @@ mod tests {
         }
     }
 
-    fn sends_the_key(setting: &str) {
+    /// Reads a whole request, as its head and its body. A server that closes
+    /// with some of the request unread resets the connection, and the client
+    /// can lose the reply.
+    fn read_request(stream: &std::net::TcpStream) -> (String, String) {
         use std::io::{BufRead, BufReader, Read};
+        let mut reader = BufReader::new(stream);
+        let (mut head, mut length) = (String::new(), 0);
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line.trim().is_empty() {
+                break;
+            }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap();
+            }
+            head.push_str(&line);
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        (head, String::from_utf8(body).unwrap())
+    }
+
+    fn sends_the_key(setting: &str) {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = server.local_addr().unwrap().port();
         let seen = std::thread::spawn(move || {
             let (mut stream, _) = server.accept().unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let (mut head, mut length) = (String::new(), 0);
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                if line.trim().is_empty() {
-                    break;
-                }
-                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                    length = value.trim().parse().unwrap();
-                }
-                head.push_str(&line);
-            }
-            let mut body = vec![0; length];
-            reader.read_exact(&mut body).unwrap();
+            let request = read_request(&stream);
             let reply = r#"{"choices":[{"message":{"content":"你好"}}]}"#;
             write!(
                 stream,
@@ -1684,7 +1692,7 @@ mod tests {
                 reply.len()
             )
             .unwrap();
-            (head, String::from_utf8(body).unwrap())
+            request
         });
         let output = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "translate::tests::authenticated_request_child"])
@@ -1770,7 +1778,6 @@ mod tests {
 
     #[test]
     fn the_api_does_not_follow_redirects() {
-        use std::io::{BufRead, BufReader};
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = server.local_addr().unwrap().port();
         let destination = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1778,14 +1785,7 @@ mod tests {
         let redirect = destination.local_addr().unwrap();
         let serving = std::thread::spawn(move || {
             let (mut stream, _) = server.accept().unwrap();
-            let mut reader = BufReader::new(&mut stream);
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                if line.trim().is_empty() {
-                    break;
-                }
-            }
+            read_request(&stream);
             write!(stream, "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{redirect}/other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
         });
         let mut api = api(&format!("http://127.0.0.1:{port}/v1"));
@@ -1931,24 +1931,11 @@ mod tests {
 
     /// What a service that refuses the key `FAKE-KEY/123` with `reply` shows.
     fn refusal(reply: &'static str) -> String {
-        use std::io::{BufRead, BufReader, Read};
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = server.local_addr().unwrap().port();
         std::thread::spawn(move || {
             let (mut stream, _) = server.accept().unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut length = 0;
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                if line.trim().is_empty() {
-                    break;
-                }
-                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                    length = value.trim().parse().unwrap();
-                }
-            }
-            reader.read_exact(&mut vec![0; length]).unwrap();
+            read_request(&stream);
             write!(
                 stream,
                 "HTTP/1.1 401 Unauthorized\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
