@@ -14,6 +14,8 @@ use ratatui::style::{Color, Modifier, Style};
 use regex::Regex;
 use unicode_width::UnicodeWidthChar;
 
+use crate::diffblock::DiffBlock;
+use crate::difftint::Palette;
 use crate::scheme::Colors;
 use crate::syntax;
 use crate::{font, math};
@@ -28,6 +30,7 @@ pub const CODE: Color = Color::Indexed(3);
 pub struct MarkdownColors {
     headings: [Color; 3],
     link: Option<Color>,
+    diff: Palette,
 }
 
 impl MarkdownColors {
@@ -35,6 +38,7 @@ impl MarkdownColors {
         Self {
             headings: [colors.heading_color(); 3],
             link: None,
+            diff: Palette::of(colors),
         }
     }
 
@@ -50,6 +54,7 @@ impl MarkdownColors {
             } else {
                 Color::LightCyan
             }),
+            diff: Palette::of(colors),
         }
     }
 }
@@ -274,6 +279,9 @@ enum Node {
     Quote(Option<BlockQuoteKind>, Vec<Node>),
     Code {
         lang: Option<String>,
+        /// The language of the code in a `diff` block, when its fence names
+        /// one, as ```` ```diff rust ```` does.
+        diff_of: Option<String>,
         text: String,
         /// The first line's number, for a block that shows line numbers
         /// in a gutter instead of a rule (a whole file, see `text`).
@@ -310,9 +318,7 @@ struct Builder {
     images: Vec<Image>,
     /// Open links and wikilink embeds, innermost last.
     links: Vec<Link>,
-    /// The open code block: its language, its first line's number when it
-    /// shows line numbers, and its text so far.
-    code: Option<(Option<String>, Option<usize>, String)>,
+    code: Option<Fence>,
     html: Option<String>,
     table: Option<TableParts>,
     /// Whether HTML blocks are converted to markdown and read; off while reading a converted block.
@@ -471,6 +477,26 @@ impl Builder {
     }
 }
 
+/// An open code block: what its fence asks for, and its text so far.
+#[derive(Default)]
+struct Fence {
+    lang: Option<String>,
+    diff_of: Option<String>,
+    first_line: Option<usize>,
+    text: String,
+}
+
+impl Fence {
+    fn open(info: &str) -> Self {
+        Fence {
+            lang: fence_lang(info),
+            diff_of: fence_diff_of(info),
+            first_line: fence_first_line(info),
+            text: String::new(),
+        }
+    }
+}
+
 /// The fence's language, when it names one. An unknown name is kept so a
 /// guess doesn't replace it. PDF and EPUB fences have no language.
 fn fence_lang(info: &str) -> Option<String> {
@@ -478,6 +504,14 @@ fn fence_lang(info: &str) -> Option<String> {
         .split(|c: char| c.is_whitespace() || c == ',')
         .find(|part| !part.is_empty() && !part.starts_with("line="))?;
     Some(name.to_owned())
+}
+
+/// The language of the code in a diff: `rust` in ```` ```diff rust ````.
+fn fence_diff_of(info: &str) -> Option<String> {
+    let mut words = info.split_whitespace();
+    (words.next()? == "diff")
+        .then(|| words.next().map(str::to_owned))
+        .flatten()
 }
 
 /// The first line number a fence asks for with `line=N`, as in
@@ -575,11 +609,10 @@ fn parse_with_offsets(
                 }
                 Tag::CodeBlock(kind) => {
                     b.flush_paragraph();
-                    let (lang, first_line) = match kind {
-                        CodeBlockKind::Fenced(info) => (fence_lang(&info), fence_first_line(&info)),
-                        CodeBlockKind::Indented => (None, None),
-                    };
-                    b.code = Some((lang, first_line, String::new()));
+                    b.code = Some(match kind {
+                        CodeBlockKind::Fenced(info) => Fence::open(&info),
+                        CodeBlockKind::Indented => Fence::default(),
+                    });
                 }
                 Tag::HtmlBlock => {
                     b.flush_paragraph();
@@ -698,7 +731,13 @@ fn parse_with_offsets(
                     }
                 }
                 TagEnd::CodeBlock => {
-                    if let Some((lang, first_line, mut text)) = b.code.take() {
+                    if let Some(Fence {
+                        lang,
+                        diff_of,
+                        first_line,
+                        mut text,
+                    }) = b.code.take()
+                    {
                         if text.ends_with('\n') {
                             text.pop();
                         }
@@ -707,6 +746,7 @@ fn parse_with_offsets(
                         }
                         b.emit(Node::Code {
                             lang,
+                            diff_of,
                             text,
                             first_line,
                         });
@@ -827,8 +867,8 @@ fn parse_with_offsets(
                 _ => {}
             },
             Event::Text(text) => {
-                if let Some((_, _, code)) = b.code.as_mut() {
-                    code.push_str(&text);
+                if let Some(code) = b.code.as_mut() {
+                    code.text.push_str(&text);
                 } else if image_depth == 0 {
                     b.text(&text);
                 }
@@ -1523,7 +1563,16 @@ impl Ctx<'_> {
 
     /// Whole files get line numbers, fenced blocks a rule. Wrap the recorded
     /// text directly: a single line of minified code can be several megabytes.
-    fn code(&mut self, code: &str, lang: Option<&str>, first: Option<usize>, x: u16, width: u16) {
+    /// `diff` has the colors of a diff whose code's language is known.
+    fn code(
+        &mut self,
+        code: &str,
+        lang: Option<&str>,
+        diff: Option<&DiffBlock>,
+        first: Option<usize>,
+        x: u16,
+        width: u16,
+    ) {
         let numbers = first.and_then(|first| {
             let last = first.checked_add(memchr::memchr_iter(b'\n', code.as_bytes()).count())?;
             let digits = last.to_string().len() as u16;
@@ -1534,7 +1583,10 @@ impl Ctx<'_> {
         let first_row = self.laid.rows.len();
         let start = self.record(code);
         let text = &self.laid.text[start..self.laid.text.len() - 1];
-        let kinds = syntax::kinds(code, lang);
+        let kinds = match diff {
+            Some(_) => Vec::new(),
+            None => syntax::kinds(code, lang),
+        };
         let mut offset = 0;
         for (n, line) in text.split(|&c| c == '\n').enumerate() {
             for (row, range) in wrap_ranges(line, room, Wrap::Char).into_iter().enumerate() {
@@ -1560,10 +1612,12 @@ impl Ctx<'_> {
                 let mut col = x + gutter;
                 let mut rest = part;
                 while !rest.is_empty() {
-                    let style =
-                        |i| code_style(kinds.get(i).copied().unwrap_or(syntax::Kind::Plain));
+                    let style = |i| match diff {
+                        Some(diff) => diff.styles.get(i).copied().unwrap_or_default(),
+                        None => code_style(kinds.get(i).copied().unwrap_or(syntax::Kind::Plain)),
+                    };
                     let current = style(offset);
-                    let len = if kinds.is_empty() {
+                    let len = if diff.is_none() && kinds.is_empty() {
                         rest.len()
                     } else {
                         (1..rest.len())
@@ -1580,6 +1634,17 @@ impl Ctx<'_> {
                     col += cells_width(run, room);
                     offset += len;
                     rest = tail;
+                }
+                let edge = x + gutter + room;
+                if let Some(fill) = diff.and_then(|diff| diff.fills[n])
+                    && col < edge
+                {
+                    segs.push(Seg {
+                        x: col,
+                        text: " ".repeat(usize::from(edge - col)),
+                        style: Style::default().bg(fill),
+                        offset: None,
+                    });
                 }
                 self.laid.rows.push(Row { segs });
             }
@@ -1847,6 +1912,7 @@ impl Ctx<'_> {
             Node::Quote(kind, blocks) => self.quote(*kind, blocks, x, width),
             Node::Code {
                 lang,
+                diff_of,
                 text,
                 first_line,
             } => {
@@ -1857,7 +1923,10 @@ impl Ctx<'_> {
                             .any(|alias| lang.eq_ignore_ascii_case(alias))
                     });
                 if !math_fence || !self.display_math(&math::href(text, true), text, x, width) {
-                    self.code(text, lang.as_deref(), *first_line, x, width);
+                    let diff = diff_of
+                        .as_deref()
+                        .and_then(|lang| DiffBlock::new(text, lang, self.colors.diff));
+                    self.code(text, lang.as_deref(), diff.as_ref(), *first_line, x, width);
                 }
             }
             Node::List {
@@ -2126,7 +2195,7 @@ fn segs(line: &[Cell<'_>], x: u16) -> Vec<Seg> {
     out
 }
 
-/// Lays a page out `width` columns wide with the active heading color.
+/// Lays a page out `width` columns wide in `colors`, with its link URLs shown.
 /// Each block has a blank row below it; headings and figures have one above too.
 pub fn layout(
     markdown: &str,
@@ -2410,6 +2479,129 @@ mod tests {
                 .collect();
             assert_eq!(fg, [expected[1], expected[2], expected[2]].map(Some));
             assert_eq!(MarkdownColors::colorful(colors).headings, expected);
+        }
+    }
+
+    /// The style of the first character of `text`, on the row that holds it.
+    fn style_of(laid: &Laid, text: &str) -> Style {
+        for row in &laid.rows {
+            let whole: String = row.segs.iter().map(|seg| seg.text.as_str()).collect();
+            let Some(at) = whole.find(text) else { continue };
+            let mut end = 0;
+            for seg in &row.segs {
+                end += seg.text.len();
+                if at < end {
+                    return seg.style;
+                }
+            }
+        }
+        panic!("{text:?} isn't drawn");
+    }
+
+    #[test]
+    fn a_diff_block_that_names_a_language_colors_its_code_over_the_line_tints() {
+        let tints = Palette::of(Colors::DARK);
+        let laid = layout(
+            "```diff rust\n@@ -1,3 +1,3 @@ fn a() {\n let x = 1;\n-return old_name;\n+return new_name;\n```",
+            60,
+            (8, 16),
+            &no_images,
+        );
+        let keyword = code_style(syntax::Kind::Keyword);
+        assert_eq!(style_of(&laid, "let"), keyword);
+        assert_eq!(style_of(&laid, "return old"), keyword.bg(tints.removed));
+        assert_eq!(style_of(&laid, "return new"), keyword.bg(tints.added));
+        // The words that changed stand out from the rest of their line.
+        assert_eq!(style_of(&laid, "old_name").bg, Some(tints.removed_word));
+        assert_eq!(style_of(&laid, "new_name").bg, Some(tints.added_word));
+        assert_eq!(style_of(&laid, "-return").fg, Some(Color::Indexed(1)));
+        assert_eq!(style_of(&laid, "+return").fg, Some(Color::Indexed(2)));
+        assert_eq!(style_of(&laid, "@@ -1,3").fg, Some(DIM));
+        assert_eq!(style_of(&laid, "@@ -1,3").bg, None);
+        assert_eq!(
+            laid.text.iter().collect::<String>().trim_end(),
+            "@@ -1,3 +1,3 @@ fn a() {\n let x = 1;\n-return old_name;\n+return new_name;"
+        );
+    }
+
+    #[test]
+    fn a_diff_blocks_tint_reaches_the_edge_on_every_row_a_line_wraps_to() {
+        let tints = Palette::of(Colors::DARK);
+        let laid = layout(
+            "```diff rust\n+let abc = 12345;\n x\n```",
+            12,
+            (8, 16),
+            &no_images,
+        );
+        let ends = |row: &Row| {
+            let last = row.segs.last().expect("a drawn row");
+            (last.x + last.text.chars().count() as u16, last.style.bg)
+        };
+        assert_eq!(ends(&laid.rows[0]), (12, Some(tints.added)));
+        assert_eq!(ends(&laid.rows[1]), (12, Some(tints.added)));
+        assert_eq!(ends(&laid.rows[2]).1, None);
+        // What fills the row isn't part of the text, so it's never copied.
+        assert!(
+            laid.rows[1]
+                .segs
+                .last()
+                .is_some_and(|seg| seg.offset.is_none())
+        );
+    }
+
+    #[test]
+    fn file_headers_in_a_diff_block_are_not_changes() {
+        let laid = layout(
+            "```diff rust\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,1 @@\n--- gone\n kept\n```",
+            60,
+            (8, 16),
+            &no_images,
+        );
+        assert_eq!(style_of(&laid, "--- a/src").bg, None);
+        assert_eq!(style_of(&laid, "+++ b/src").bg, None);
+        let removed = Palette::of(Colors::DARK).removed;
+        assert_eq!(style_of(&laid, "--- gone").bg, Some(removed));
+    }
+
+    #[test]
+    fn a_comment_left_open_in_one_hunk_does_not_color_the_next() {
+        let laid = layout(
+            "```diff rust\n@@ -1,1 +1,1 @@\n /* open\n@@ -9,1 +9,1 @@\n return 1;\n```",
+            60,
+            (8, 16),
+            &no_images,
+        );
+        assert_eq!(style_of(&laid, "open"), code_style(syntax::Kind::Comment));
+        assert_eq!(style_of(&laid, "return"), code_style(syntax::Kind::Keyword));
+    }
+
+    #[test]
+    fn a_binary_files_line_in_a_diff_block_is_a_header() {
+        let laid = layout(
+            "```diff rust\nBinary files a/x and b/x differ\n+let a = 1;\n```",
+            60,
+            (8, 16),
+            &no_images,
+        );
+        assert_eq!(style_of(&laid, "Binary"), Style::default().fg(DIM));
+    }
+
+    #[test]
+    fn a_diff_block_without_a_known_language_keeps_the_diff_colors() {
+        for fence in ["diff", "diff title=example", "diff line=3"] {
+            let md = format!("```{fence}\n+let a = 1;\n-let b = 2;\n```");
+            let laid = layout(&md, 40, (8, 16), &no_images);
+            assert_eq!(
+                style_of(&laid, "let a").fg,
+                Some(Color::Indexed(2)),
+                "{fence}"
+            );
+            assert_eq!(
+                style_of(&laid, "let b").fg,
+                Some(Color::Indexed(1)),
+                "{fence}"
+            );
+            assert_eq!(style_of(&laid, "let a").bg, None, "{fence}");
         }
     }
 

@@ -91,6 +91,7 @@ mod designnotes;
 mod designview;
 #[path = "../extensions/builtin/diff/diff.rs"]
 mod diff;
+mod diffblock;
 #[path = "../extensions/builtin/diff/diffedit.rs"]
 mod diffedit;
 #[path = "../extensions/builtin/diff/diffkeys.rs"]

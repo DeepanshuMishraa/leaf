@@ -14,6 +14,7 @@
 - In `leaf pr`, clicking a picture or opening a check opens only `http` and `https` links. For any other link, leaf says why it didn't open (#211).
 - When an agent runs `leaf review` and the changes can't be read, or there are none, it gets the error and exit code 1, and no pane opens. Before, leaf said the review was open, and with `--wait` that it was closed without a verdict (#214).
 - After `mise upgrade`, running `leaf` updates the Rex palette even if `mise prune` removed the old version. On macOS and Linux, `leaf rex install` uses `HOME` for paths under your home directory so you can share `init.lua` across machines (#215).
+- A Markdown code block that starts with ` ```diff rust ` colors its code as Rust, over the green and red backgrounds that `leaf diff` uses. It works for any language Leaf colors, in documents, `leaf plan` and `leaf pr` (#219).
 
 ## 0.22.2
 
