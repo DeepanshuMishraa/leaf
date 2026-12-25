@@ -46,7 +46,7 @@ pub struct DiffBlock {
 impl DiffBlock {
     /// `None` when `lang` isn't one leaf can lex, or the block is too long to.
     pub fn new(text: &str, lang: &str, tints: Palette) -> Option<Self> {
-        if !syntax::knows(lang) {
+        if text.len() > syntax::MAX_BYTES || !syntax::knows(lang) {
             return None;
         }
         let lines: Vec<&str> = text.split('\n').collect();
@@ -113,15 +113,43 @@ fn lex(code: &[&str], kinds: &[Line], lang: &str) -> Option<Vec<syntax::Kind>> {
     let mut tokens = Vec::new();
     let mut at = 0;
     while at < code.len() {
-        let lines = kinds[at..].iter().take_while(|&&k| k != Line::Header);
-        let end = (at + lines.count()).max(at + 1);
-        let hunk = code[at..end].join("\n");
-        let found = syntax::kinds(&hunk, Some(lang));
-        if found.is_empty() && !hunk.is_empty() {
-            return None;
+        if kinds[at] == Line::Header {
+            tokens.push(syntax::Kind::Plain);
+            at += 1;
+            continue;
         }
-        tokens.extend(found);
-        tokens.push(syntax::Kind::Plain);
+        let end = at
+            + kinds[at..]
+                .iter()
+                .take_while(|&&k| k != Line::Header)
+                .count();
+        let side = |skip| {
+            let text = (at..end)
+                .filter(|&n| kinds[n] != skip)
+                .map(|n| code[n])
+                .collect::<Vec<_>>()
+                .join("\n");
+            let mut found = syntax::kinds(&text, Some(lang));
+            if found.is_empty() && !text.is_empty() {
+                return None;
+            }
+            found.push(syntax::Kind::Plain);
+            Some(found.into_iter())
+        };
+        let mut old = side(Line::Added)?;
+        let mut new = side(Line::Removed)?;
+        for n in at..end {
+            let len = code[n].chars().count() + 1;
+            if kinds[n] == Line::Context {
+                old.nth(len - 1);
+            }
+            let source = if kinds[n] == Line::Removed {
+                &mut old
+            } else {
+                &mut new
+            };
+            tokens.extend(source.take(len));
+        }
         at = end;
     }
     Some(tokens)
@@ -133,22 +161,30 @@ fn classify(lines: &[&str]) -> Vec<Line> {
     let names_file = |n: usize| {
         starts(n, "--- ") && starts(n + 1, "+++ ") && (starts(n + 2, "@@") || n + 2 == lines.len())
     };
-    (0..lines.len())
-        .map(|n| {
-            if HEADERS.iter().any(|header| starts(n, header))
-                || names_file(n)
-                || (n > 0 && names_file(n - 1))
-            {
-                Line::Header
-            } else if starts(n, "-") {
-                Line::Removed
-            } else if starts(n, "+") {
-                Line::Added
-            } else {
-                Line::Context
+    let mut kinds = Vec::with_capacity(lines.len());
+    let (mut old, mut new) = (0u32, 0u32);
+    while kinds.len() < lines.len() {
+        let n = kinds.len();
+        if HEADERS.iter().any(|header| starts(n, header)) {
+            if !starts(n, "\\ ") {
+                [(_, old), (_, new)] = crate::diff::hunk_ranges(lines[n]).unwrap_or_default();
             }
-        })
-        .collect()
+            kinds.push(Line::Header);
+        } else if old == 0 && new == 0 && names_file(n) {
+            kinds.extend([Line::Header; 2]);
+        } else if starts(n, "-") {
+            old = old.saturating_sub(1);
+            kinds.push(Line::Removed);
+        } else if starts(n, "+") {
+            new = new.saturating_sub(1);
+            kinds.push(Line::Added);
+        } else {
+            old = old.saturating_sub(1);
+            new = new.saturating_sub(1);
+            kinds.push(Line::Context);
+        }
+    }
+    kinds
 }
 
 /// The changed characters of each line that pairs with one on the other side,

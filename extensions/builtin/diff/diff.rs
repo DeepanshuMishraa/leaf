@@ -26,6 +26,16 @@ static HUNK: LazyLock<Regex> = LazyLock::new(|| {
         .expect("the hunk header pattern is valid")
 });
 
+pub(crate) fn hunk_ranges(text: &str) -> Option<[(u32, u32); 2]> {
+    let caps = HUNK.captures(text)?;
+    let number = |index| {
+        caps.get(index)
+            .and_then(|m| m.as_str().parse().ok())
+            .unwrap_or(1)
+    };
+    Some([(number(1), number(2)), (number(3), number(4))])
+}
+
 /// What a row of a diff is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -541,18 +551,9 @@ impl<'a> Builder<'a> {
         let Some(file) = self.file else {
             return;
         };
-        let Some(caps) = HUNK.captures(text) else {
+        let Some([(old_start, old_count), (new_start, new_count)]) = hunk_ranges(text) else {
             return;
         };
-        let number = |index: usize, default: u32| {
-            caps.get(index)
-                .and_then(|m| m.as_str().parse().ok())
-                .unwrap_or(default)
-        };
-        let old_start = number(1, 1);
-        let old_count = number(2, 1);
-        let new_start = number(3, 1);
-        let new_count = number(4, 1);
 
         let hunk = self.files[file].hunks.len();
         let header_row = self.rows.len();

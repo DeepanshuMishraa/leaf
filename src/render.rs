@@ -2564,6 +2564,48 @@ mod tests {
     }
 
     #[test]
+    fn changes_that_look_like_file_headers_keep_their_tints_inside_a_hunk() {
+        let laid = layout(
+            "```diff js\n@@ -1,2 +1,2 @@\n kept\n--- x;\n+++ x;\n--- a/y.js\n+++ b/y.js\n@@ -2 +2 @@\n--- y;\n+++ y;\n```",
+            60,
+            (8, 16),
+            &no_images,
+        );
+        let tints = Palette::of(Colors::DARK);
+        assert_eq!(style_of(&laid, "--- x;").bg, Some(tints.removed));
+        assert_eq!(style_of(&laid, "+++ x;").bg, Some(tints.added));
+        assert_eq!(style_of(&laid, "--- a/y.js").bg, None);
+        assert_eq!(style_of(&laid, "+++ b/y.js").bg, None);
+        assert_eq!(style_of(&laid, "--- y;").bg, Some(tints.removed));
+        assert_eq!(style_of(&laid, "+++ y;").bg, Some(tints.added));
+    }
+
+    #[test]
+    fn each_side_of_a_hunk_closes_its_own_comment() {
+        let laid = layout(
+            "```diff rust\n@@ -1,4 +1,4 @@\n /* café\n-old */\n+new */\n let x = 1;\n-return x;\n+return x + 1;\n```",
+            60,
+            (8, 16),
+            &no_images,
+        );
+        for word in ["old", "new"] {
+            let style = style_of(&laid, word);
+            assert!(style.add_modifier.contains(Modifier::ITALIC), "{word}");
+        }
+        let keyword = code_style(syntax::Kind::Keyword);
+        assert_eq!(style_of(&laid, "let"), keyword);
+        assert_eq!(style_of(&laid, "return x;").fg, keyword.fg);
+        assert_eq!(style_of(&laid, "return x +").fg, keyword.fg);
+    }
+
+    #[test]
+    fn the_highlighting_limit_applies_to_the_whole_diff_block() {
+        let hunk = format!("@@ -0,0 +1 @@\n+{}\n", "é".repeat(50_000));
+        let tints = Palette::of(Colors::DARK);
+        assert!(DiffBlock::new(&hunk.repeat(2), "rust", tints).is_none());
+    }
+
+    #[test]
     fn a_comment_left_open_in_one_hunk_does_not_color_the_next() {
         let laid = layout(
             "```diff rust\n@@ -1,1 +1,1 @@\n /* open\n@@ -9,1 +9,1 @@\n return 1;\n```",

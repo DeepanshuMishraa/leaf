@@ -32,7 +32,7 @@ pub enum Kind {
 const INPUT: usize = 65_536;
 const SLACK: usize = 96;
 /// A code block larger than this stays plain. Layout is already the slow part.
-const MAX_BYTES: usize = 200_000;
+pub(crate) const MAX_BYTES: usize = 200_000;
 
 /// One kind per character of `code`, or empty when the block stays plain.
 pub fn kinds(code: &str, hint: Option<&str>) -> Vec<Kind> {
