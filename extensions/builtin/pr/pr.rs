@@ -638,6 +638,18 @@ pub fn any_going(checks: &[Check]) -> bool {
 /// How many of a step's last lines are kept; the error is nearly always at the end.
 const STEP_LINES: usize = 5_000;
 
+impl PrFailed {
+    /// Whether asking again soon could go better. GitHub's own refusals, such
+    /// as for a job that's gone or a spent rate limit, stay.
+    pub(crate) fn may_mend(&self) -> bool {
+        match self {
+            PrFailed::NoGh => false,
+            PrFailed::Gh { cause, .. } => !cause.contains("(HTTP 4"),
+            _ => true,
+        }
+    }
+}
+
 /// Reads an Actions job's steps and, once it's done, its log.
 pub fn job_log(repo: &str, job: u64) -> Result<JobLog, PrFailed> {
     let json = gh_json(&["api", &format!("repos/{repo}/actions/jobs/{job}")])?;
@@ -3124,6 +3136,27 @@ mod tests {
             check(CheckStatus::Failed),
             check(CheckStatus::Passed)
         ]));
+    }
+
+    #[test]
+    fn a_failure_that_time_can_mend_is_told_from_one_it_cannot() {
+        let gh = |cause: &str| PrFailed::Gh {
+            command: "api repos/o/r/actions/jobs/7".into(),
+            cause: cause.into(),
+        };
+        for mends in [
+            "gh: Server Error (HTTP 502)",
+            "error connecting to api.github.com",
+        ] {
+            assert!(gh(mends).may_mend(), "{mends}");
+        }
+        for lasts in [
+            "gh: Not Found (HTTP 404)",
+            "gh: API rate limit exceeded (HTTP 403)",
+        ] {
+            assert!(!gh(lasts).may_mend(), "{lasts}");
+        }
+        assert!(!PrFailed::NoGh.may_mend());
     }
 
     #[test]
