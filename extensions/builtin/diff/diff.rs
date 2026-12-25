@@ -1927,6 +1927,7 @@ impl Loaded {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     #[cfg(unix)]
@@ -1954,12 +1955,17 @@ mod tests {
 
     impl TempRepo {
         fn new() -> Self {
+            // Two tests can read the same time, so it can't tell them apart.
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
             let stamp = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
-            let root = std::env::temp_dir()
-                .join(format!("leaf-branch-diff-{}-{stamp}", std::process::id()));
+            let root = std::env::temp_dir().join(format!(
+                "leaf-branch-diff-{}-{stamp}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
             std::fs::create_dir(&root).unwrap();
             let temp = Self(Repo {
                 root,

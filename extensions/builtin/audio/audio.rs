@@ -283,6 +283,7 @@ pub fn clock(seconds: f64) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// A 16-bit mono WAV of a 440 Hz tone, `seconds` long at `rate`.
     pub(crate) fn tone_wav(seconds: f32, rate: u32) -> Vec<u8> {
@@ -310,7 +311,13 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn temp_wav(name: &str, seconds: f32) -> PathBuf {
-        let path = std::env::temp_dir().join(format!("leaf-{name}-{}.wav", std::process::id()));
+        // Tests that ask for the same name each remove their own file.
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "leaf-{name}-{}-{}.wav",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         std::fs::write(&path, tone_wav(seconds, 8_000)).unwrap();
         path
     }

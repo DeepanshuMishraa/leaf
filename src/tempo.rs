@@ -280,6 +280,28 @@ mod tests {
         assert!((out.len() / 2).abs_diff(left.len() * 2 / 3) <= fast.hop * 2);
     }
 
+    /// The processor time this thread has used, which leaves out the time it
+    /// waits while other threads and programs run.
+    #[cfg(unix)]
+    fn worked() -> std::time::Duration {
+        let mut time = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `time` is valid for the call to write to.
+        let failed = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+        assert_eq!(failed, 0, "{}", std::io::Error::last_os_error());
+        std::time::Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+    }
+
+    /// Without a thread clock here, a busy machine counts against the test.
+    #[cfg(not(unix))]
+    fn worked() -> std::time::Duration {
+        static START: std::sync::LazyLock<std::time::Instant> =
+            std::sync::LazyLock::new(std::time::Instant::now);
+        START.elapsed()
+    }
+
     /// Music at 44.1 kHz stereo, sped up, must stretch much faster than it
     /// plays, even unoptimized, or the audio device runs dry and crackles.
     #[test]
@@ -292,9 +314,9 @@ mod tests {
             .collect();
         for speed in [0.75, 1.5, 2.0] {
             let mut stretch = Stretch::new(2, 44_100);
-            let started = std::time::Instant::now();
+            let started = worked();
             let out: Vec<f32> = std::iter::from_fn(|| stretch.next(&clip, speed)).collect();
-            let took = started.elapsed().as_secs_f32();
+            let took = (worked() - started).as_secs_f32();
             let played = out.len() as f32 / 2.0 / 44_100.0;
             assert!(
                 took < played / 4.0,

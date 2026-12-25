@@ -14,6 +14,7 @@ use tempfile::NamedTempFile;
 use crate::builtin::{self, Feature};
 use crate::extcatalog::{self, Catalog, MAX_PROGRAM, TARGET, digest, valid_digest};
 use crate::extmanifest::{Manifest, valid_executable, valid_id};
+use crate::filelock::FileLock;
 use crate::upgrade::Version;
 
 const RELEASE: &str = env!("CARGO_PKG_VERSION");
@@ -776,7 +777,7 @@ impl Store {
         Ok(())
     }
 
-    fn claim_refresh(&self) -> Result<Option<(File, bool)>, String> {
+    fn claim_refresh(&self) -> Result<Option<(FileLock, bool)>, String> {
         let path = self.refreshing();
         let fail = |e| format!("couldn't start the Rex refresh ({e}).");
         let (delivery, retry) = if path.try_exists().map_err(fail)? {
@@ -786,11 +787,11 @@ impl Store {
         } else {
             return Ok(None);
         };
-        match delivery.try_lock() {
-            Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
-            Err(std::fs::TryLockError::Error(e)) => return Err(fail(e)),
-        }
+        let delivery = match FileLock::try_new(delivery) {
+            Ok(lock) => lock,
+            Err(fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(fs::TryLockError::Error(e)) => return Err(fail(e)),
+        };
         self.clear_refresh()?;
         Ok(Some((delivery, retry)))
     }

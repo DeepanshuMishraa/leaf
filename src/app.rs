@@ -108,6 +108,7 @@ mod docs;
 mod drawing;
 #[path = "../extensions/builtin/aloud/edge.rs"]
 mod edge;
+mod filelock;
 mod find;
 mod follow;
 mod font;
