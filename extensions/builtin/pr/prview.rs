@@ -1642,9 +1642,15 @@ impl App {
 
     /// Reads a job's log because it was asked for, which clears an error.
     fn ask_for_log(&mut self, job: u64) {
-        if let Some(page) = &self.page {
+        if let Some(page) = &mut self.page {
             let key = (page.pr.host.clone(), job);
-            if let Some(Load::Failed(_)) = self.logs.jobs.get(&key) {
+            if let Some(Load::Failed(e)) = self.logs.jobs.get_mut(&key) {
+                // How the job ended isn't part of the error, so it stays.
+                if let Some((left, ended)) = page.left.as_mut().zip(e.ended.take())
+                    && left.status.going()
+                {
+                    *left = ended_as(left, &ended);
+                }
                 self.logs.jobs.remove(&key);
                 self.logs.generation += 1;
             }
@@ -1732,7 +1738,7 @@ impl App {
                     && match self.logs.jobs.get(&key) {
                         // Still running, or its log failed to download: GitHub's
                         // log endpoint often answers 5xx for a moment after a job ends.
-                        Some(Load::Ready(log)) => !log.settled(),
+                        Some(Load::Ready(log)) => log.again(),
                         Some(Load::Failed(e)) => e.again,
                         _ => false,
                     }
@@ -5025,6 +5031,18 @@ struct JobView {
     numbered: Vec<(usize, usize, usize)>,
 }
 
+/// `check` once its job has ended.
+fn ended_as(check: &pr::Check, (status, completed): &(CheckStatus, String)) -> pr::Check {
+    pr::Check {
+        status: match status {
+            CheckStatus::Failed if check.may_fail => CheckStatus::AllowedFailure,
+            status => *status,
+        },
+        completed: completed.clone(),
+        ..check.clone()
+    }
+}
+
 /// A job like its forge shows it: its steps, each opened to its log
 /// with line numbers, groups folded until `e`, and the log's own colors.
 fn job_view(
@@ -5051,16 +5069,7 @@ fn job_view(
         _ => None,
     };
     let left = page.left.as_ref().filter(|left| left.status.going());
-    let ended = left
-        .zip(ended)
-        .map(|(left, (status, completed))| pr::Check {
-            status: match status {
-                CheckStatus::Failed if left.may_fail => CheckStatus::AllowedFailure,
-                status => *status,
-            },
-            completed: completed.clone(),
-            ..left.clone()
-        });
+    let ended = left.zip(ended).map(|(left, ended)| ended_as(left, ended));
     let check = ended.as_ref().or(check);
     if let Some(check) = check {
         let (glyph, color) = check_glyph(check.status);
@@ -5192,7 +5201,7 @@ fn job_view(
             let note = if !log.done && !gitlab {
                 "The log appears here once the job finishes. o follows it live on GitHub."
             } else if let Some(missing) = &log.missing {
-                missing.as_str()
+                missing.why.as_str()
             } else {
                 "No output."
             };
@@ -6104,10 +6113,11 @@ mod tests {
         let missing = Load::Ready(pr::JobLog {
             steps: quiet,
             done: true,
-            missing: Some(
-                "Couldn't read this job's log yet; trying again every few seconds. o opens it on GitHub. (HTTP 503)"
+            missing: Some(pr::Missing {
+                why: "Couldn't read this job's log yet; trying again every few seconds. o opens it on GitHub. (HTTP 503)"
                     .into(),
-            ),
+                again: true,
+            }),
             cut: false,
             ended: None,
         });
@@ -7190,25 +7200,34 @@ mod tests {
 
     #[test]
     fn a_finished_job_whose_log_failed_is_asked_again_while_shown() {
-        let mut app = app_with_page(detail(State::Open));
-        let before = Instant::now() - Duration::from_secs(6);
-        let page = app.page.as_mut().unwrap();
-        page.tab = Tab::Checks;
-        page.log = Some(34);
-        page.log_polled = before;
-        app.logs.jobs.insert(
-            (pr::Host::GitHub, 34),
-            Load::Ready(pr::JobLog {
-                steps: Vec::new(),
-                done: true,
-                missing: Some("HTTP 503".into()),
-                cut: false,
-                ended: None,
-            }),
-        );
-        app.logs.inflight.insert((pr::Host::GitHub, 34));
-        app.poll();
-        assert!(app.page.as_ref().unwrap().log_polled > before);
+        // A log GitHub refused is asked for again only when it's told to.
+        for again in [true, false] {
+            let mut app = app_with_page(detail(State::Open));
+            let before = Instant::now() - Duration::from_secs(6);
+            let page = app.page.as_mut().unwrap();
+            page.tab = Tab::Checks;
+            page.log = Some(34);
+            page.log_polled = before;
+            app.logs.jobs.insert(
+                (pr::Host::GitHub, 34),
+                Load::Ready(pr::JobLog {
+                    steps: Vec::new(),
+                    done: true,
+                    missing: Some(pr::Missing {
+                        why: "HTTP 503".into(),
+                        again,
+                    }),
+                    cut: false,
+                    ended: None,
+                }),
+            );
+            app.logs.inflight.insert((pr::Host::GitHub, 34));
+            app.poll();
+            assert_eq!(app.page.as_ref().unwrap().log_polled > before, again);
+            app.page.as_mut().unwrap().log_polled = before;
+            app.ask_for_log(34);
+            assert!(app.page.as_ref().unwrap().log_polled > before);
+        }
     }
 
     fn texts(lines: &[Line]) -> Vec<String> {
@@ -9702,9 +9721,23 @@ mod tests {
         let ended = (CheckStatus::Passed, String::new());
         app.logged(key.clone(), Err(failed(true, Some(ended))));
         // A later read that doesn't get as far doesn't take that back.
+        app.logged(key.clone(), Err(failed(false, None)));
+        let words = "From an earlier pipeline · test · succeeded";
+        let drawn = screen(90, 30, |f| app.draw(f));
+        assert!(
+            drawn.contains(words) && drawn.contains("This log is gone."),
+            "{drawn}"
+        );
+        // Neither does `R`, while it reads or when it fails.
+        app.logs.inflight.insert(key.clone());
+        app.ask_for_log(1);
+        let drawn = screen(90, 30, |f| app.draw(f));
+        assert!(
+            drawn.contains(words) && !drawn.contains("This log is gone."),
+            "{drawn}"
+        );
         app.logged(key, Err(failed(false, None)));
         let drawn = screen(90, 30, |f| app.draw(f));
-        let words = "From an earlier pipeline · test · succeeded";
         assert!(
             drawn.contains(words) && drawn.contains("This log is gone."),
             "{drawn}"
