@@ -819,6 +819,8 @@ impl Page {
         if self.tab != tab {
             self.tab = tab;
             self.scroll = 0;
+            // Not known until it's drawn.
+            self.end = usize::MAX;
             self.selection = None;
             self.cache = None;
             self.follow = true;
@@ -1716,7 +1718,8 @@ impl App {
             Ok(log) => {
                 // GitHub has a job's log only once it's done, so there's no
                 // growing one to follow.
-                if let Some(page) = page.filter(|page| page.pr.host.forge() == Forge::GitLab)
+                if let Some(page) = page
+                    .filter(|page| page.pr.host.forge() == Forge::GitLab && page.tab == Tab::Checks)
                     && let Some(Load::Ready(before)) = self.logs.jobs.get(&job)
                 {
                     // Its rows can move, and the selection would then be on
@@ -8839,6 +8842,22 @@ mod tests {
         app.page.as_mut().unwrap().scroll = usize::MAX;
         logged(&mut app, long_log(300, false));
         assert!(screen(90, 30, |f| app.draw(f)).contains("line 299"));
+    }
+
+    #[test]
+    fn a_log_that_grows_as_you_change_tabs_leaves_the_new_tab_at_its_top() {
+        // The log fits, so its top is its end.
+        let mut app = reading_app();
+        logged(&mut app, long_log(3, false));
+        screen(90, 30, |f| app.draw(f));
+        app.page.as_mut().unwrap().show(Tab::Summary);
+        logged(&mut app, long_log(200, false));
+        assert_eq!(app.page.as_ref().unwrap().scroll, 0);
+        // So does the summary, on the way back.
+        screen(90, 60, |f| app.draw(f));
+        app.page.as_mut().unwrap().show(Tab::Checks);
+        logged(&mut app, long_log(300, false));
+        assert_eq!(app.page.as_ref().unwrap().scroll, 0);
     }
 
     #[test]
