@@ -18,7 +18,7 @@
 - Leaf's skills, help and docs suggest `--branch` or `--base <ref>` for comparing a branch, since they work in Git, Jujutsu and Sapling. A range such as `main...HEAD` is Git's own syntax. Before, the skills suggested it for every checkout (#216).
 - `leaf pr` shows a GitLab merge request's pipeline in Checks: its jobs by stage, the jobs of its child pipelines, and external statuses. `o` opens the picked job. In a pipeline with more than 30 jobs, the ones that need you keep their rows, and each stage folds the others into one row, which `enter` opens. The summary and Rex's status say what failed, what runs, and what waits to be started (#218).
 - A Markdown code block that starts with ` ```diff rust ` colors its code as Rust, over the green and red backgrounds that `leaf diff` uses. It works for any language Leaf colors, in documents, `leaf plan` and `leaf pr` (#219).
-- `leaf pr` shows a GitLab job's log: press `enter` on a job in Checks. Its sections are steps that open and close, a failed job opens at its error, and a running job's log updates every few seconds. You need to be signed in to GitLab.
+- `leaf pr` shows a GitLab job's log: press `enter` on a job in Checks. Its sections are steps that open and close, a failed job opens at its error, and a running job's log updates every few seconds. You need to be signed in to GitLab (#220).
 
 ## 0.22.2
 
