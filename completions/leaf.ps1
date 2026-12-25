@@ -10,6 +10,7 @@ Register-ArgumentCompleter -Native -CommandName leaf -ScriptBlock {
         'docs'       = 'Read documentation by name, topic or URL'
         'play'       = 'Play a song from a link or found by name'
         'diff'       = 'Review a diff'
+        'git'        = 'Review, stage and commit changes in a Git worktree'
         'pr'         = 'Pull requests and issues that concern you'
         'mr'         = 'Pull requests and issues that concern you'
         'plan'       = 'Review a plan block by block and send a verdict'
@@ -18,6 +19,8 @@ Register-ArgumentCompleter -Native -CommandName leaf -ScriptBlock {
         'extension'  = 'Manage built-in and community extensions'
         'config'     = 'Show where settings live, check them, or print examples'
         'browser'    = 'Open Terminal Browser in this pane'
+        'sim'        = 'Open and drive iOS and Android simulators'
+        'design'     = 'Open and check .leaf designs on a canvas'
         'board'      = 'Draw on a whiteboard with the agent'
         'whiteboard' = 'Draw on a whiteboard with the agent'
         'comments'   = 'List saved diff comments'
@@ -27,6 +30,7 @@ Register-ArgumentCompleter -Native -CommandName leaf -ScriptBlock {
         'voices'     = 'Pick a voice from every voice there is'
         'font'       = 'Choose a reader font'
         'agents'     = 'Pick the installed agent questions go to'
+        'ui'         = 'Show or switch the dithered look'
         'version'    = 'Print the installed version'
         'upgrade'    = 'Install the newest release'
         'sponsor'    = 'Open the sponsor page in the browser'
@@ -78,6 +82,80 @@ Register-ArgumentCompleter -Native -CommandName leaf -ScriptBlock {
         'font'       = [ordered]@{ '--pick' = 'Show each font in open readers as you move to it' }
         'upgrade'    = [ordered]@{ '--check' = 'Only say if there is a newer release' }
         'update'     = [ordered]@{ '--check' = 'Only say if there is a newer release' }
+    }
+
+    # What `git`, `sim` and `design` do, and the flags of each action.
+    $actions = @{
+        'git'    = [ordered]@{
+            'status'  = 'Print the worktree''s changes'
+            'handoff' = 'Hand a finished task over for review'
+            'propose' = 'Suggest commits from a JSON proposal on stdin'
+        }
+        'design' = [ordered]@{
+            'new'      = 'Start a design'
+            'check'    = 'List artboards, tokens and problems'
+            'tree'     = 'Outline an artboard''s layers'
+            'comments' = 'Print the comments written on the canvas'
+            'shot'     = 'Save artboards as PNG'
+        }
+        'sim'    = [ordered]@{
+            'install'      = 'Download the selected platform''s models'
+            'list'         = 'List installed iOS and Android simulators'
+            'open'         = 'Show a simulator in this pane'
+            'info'         = 'Show the device and its screen size'
+            'snapshot'     = 'List the screen''s elements'
+            'screenshot'   = 'Save the screen'
+            'tap'          = 'Tap an element or a point'
+            'swipe'        = 'Swipe between two points'
+            'scroll'       = 'Scroll the screen or an element'
+            'type'         = 'Type on the simulator''s keyboard'
+            'fill'         = 'Clear a field and type in it'
+            'key'          = 'Press a key or chord'
+            'button'       = 'Press a device button'
+            'wait'         = 'Wait for text to appear'
+            'apps'         = 'List installed apps'
+            'launch'       = 'Start an installed app'
+            'open-url'     = 'Open a link or deep link'
+            'help'         = 'Show simulator usage'
+        }
+    }
+    $actionFlags = @{
+        'git status'      = [ordered]@{ '--json' = 'Include proposal hunk IDs in JSON' }
+        'git handoff'     = [ordered]@{
+            '--reply-to' = 'Agent pane ID'
+            '--checks'   = 'Reported checks'
+            '--message'  = 'Suggested commit message'
+        }
+        'design new'      = [ordered]@{ '--title' = 'The design title' }
+        'design comments' = [ordered]@{ '--json' = 'Machine-readable JSON' }
+        'design shot'     = [ordered]@{
+            '-o'       = 'PNG file'
+            '--canvas' = 'The whole canvas'
+            '--light'  = 'Light theme'
+            '--dark'   = 'Dark theme'
+        }
+        'sim install'     = [ordered]@{
+            '--platform' = 'Download models for this platform'
+            '--yes'      = 'Install without prompting'
+        }
+        'sim list'        = [ordered]@{ '--json' = 'Machine-readable JSON' }
+        'sim open'        = [ordered]@{
+            '--overlay'            = 'Use a floating window'
+            '--2d'                 = 'Show a flat screen'
+            '--stay-awake'         = 'Keep the Android device awake'
+            '--turn-screen-off'    = 'Turn the Android device screen off'
+            '--screen-off-timeout' = 'Android screen timeout in seconds'
+            '--power-off-on-close' = 'Turn the Android device screen off on close'
+            '--scrcpy-arg'         = 'Pass key=value to scrcpy'
+        }
+        'sim snapshot'    = [ordered]@{
+            '--device' = 'Choose a device'
+            '-i'       = 'Show interactive elements'
+            '--diff'   = 'Show changes'
+        }
+    }
+    foreach ($action in 'info', 'screenshot', 'tap', 'swipe', 'scroll', 'type', 'fill', 'key', 'button', 'wait', 'apps', 'launch', 'open-url') {
+        $actionFlags["sim $action"] = [ordered]@{ '--device' = 'Choose a device' }
     }
 
     $voices = @(
@@ -173,15 +251,26 @@ Register-ArgumentCompleter -Native -CommandName leaf -ScriptBlock {
             & $matching @($refs) | ForEach-Object { & $result $_ 'Ref' }
             return
         }
-        { $_ -in '--range', '-r', '--reply-to', '--title', '--question' } { return }
+        '--platform' { & $matching @('ios', 'android') | ForEach-Object { & $result $_ 'Platform' }; return }
+        { $_ -in '--range', '-r', '--reply-to', '--title', '--question', '--checks', '--message', '--device', '--screen-off-timeout', '--scrcpy-arg' } { return }
     }
 
-    if ($wordToComplete -like '-*' -and $flags.ContainsKey($sub)) {
-        $subFlags = $flags[$sub]
+    $subFlags = if ($actions.ContainsKey($sub)) { $actionFlags["$sub $($rest[0])"] } else { $flags[$sub] }
+    if ($wordToComplete -like '-*' -and $subFlags) {
         foreach ($flag in $subFlags.Keys) {
             if ($flag -like "$wordToComplete*") {
                 [System.Management.Automation.CompletionResult]::new($flag, $flag, 'ParameterName', $subFlags[$flag])
             }
+        }
+        return
+    }
+
+    if ($actions.ContainsKey($sub)) {
+        if ($rest.Count -eq 0) {
+            foreach ($name in $actions[$sub].Keys) {
+                if ($name -like "$wordToComplete*") { & $result $name $actions[$sub][$name] }
+            }
+            if ($sub -ne 'sim') { [System.Management.Automation.CompletionCompleters]::CompleteFilename($wordToComplete) }
         }
         return
     }
@@ -202,12 +291,17 @@ Register-ArgumentCompleter -Native -CommandName leaf -ScriptBlock {
             if ($rest.Count -eq 0) {
                 & $result 'install' 'Add the Rex command palette actions'
                 & $result 'uninstall' 'Remove the Rex command palette actions'
+                & $result 'links' 'Open Markdown clicked in Rex in Leaf'
+            } elseif ($rest[0] -eq 'links' -and $rest.Count -eq 1) {
+                & $matching @('on', 'off') | ForEach-Object { & $result $_ 'Open Markdown clicked in Rex in Leaf' }
             }
         }
         'browser' {
             if ($rest.Count -eq 0) {
                 & $matching @('bar') | ForEach-Object { & $result $_ 'The built-in WebKit address bar' }
                 & $matching @('setup') | ForEach-Object { & $result $_ 'Offer to install Terminal Browser' }
+            } elseif ($rest[0] -eq 'bar' -and $rest.Count -eq 1) {
+                & $matching @('minimal', 'full', 'toggle') | ForEach-Object { & $result $_ 'Address bar mode' }
             }
         }
         'config' {
@@ -219,6 +313,7 @@ Register-ArgumentCompleter -Native -CommandName leaf -ScriptBlock {
             }
         }
         'font' { if ($rest.Count -eq 0) { & $matching @('list', 'select', 'reset') | ForEach-Object { & $result $_ 'Font action' } } }
+        'ui' { if ($rest.Count -eq 0) { & $matching @('dither', 'classic', 'toggle') | ForEach-Object { & $result $_ 'Look' } } }
         'voice' { if ($rest.Count -eq 0) { & $matching $voices | ForEach-Object { & $result $_ 'Voice' } } }
     }
 }
