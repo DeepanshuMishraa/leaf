@@ -8853,10 +8853,26 @@ mod tests {
         app.page.as_mut().unwrap().show(Tab::Summary);
         logged(&mut app, long_log(200, false));
         assert_eq!(app.page.as_ref().unwrap().scroll, 0);
-        // So does the summary, on the way back.
+        // So does the summary, once it's drawn and on the way back.
         screen(90, 60, |f| app.draw(f));
+        logged(&mut app, long_log(250, false));
+        assert_eq!(app.page.as_ref().unwrap().scroll, 0);
         app.page.as_mut().unwrap().show(Tab::Checks);
         logged(&mut app, long_log(300, false));
+        assert_eq!(app.page.as_ref().unwrap().scroll, 0);
+    }
+
+    #[test]
+    fn a_log_that_grows_behind_another_tab_opens_at_its_top() {
+        let mut app = reading_app();
+        logged(&mut app, long_log(100, false));
+        screen(90, 30, |f| app.draw(f));
+        let page = app.page.as_mut().unwrap();
+        page.show(Tab::Summary);
+        page.scroll = 20;
+        logged(&mut app, long_log(200, false));
+        app.page.as_mut().unwrap().show(Tab::Checks);
+        screen(90, 30, |f| app.draw(f));
         assert_eq!(app.page.as_ref().unwrap().scroll, 0);
     }
 
