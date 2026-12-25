@@ -611,17 +611,52 @@ pub struct JobLog {
     /// Whether the job finished; GitHub has its log only then.
     pub done: bool,
     /// Why there's no log, when the steps were read but the log wasn't.
-    pub missing: Option<String>,
+    pub missing: Option<Missing>,
     /// Whether only the end of the log was read.
     pub cut: bool,
     /// How the job ended, and when. GitLab says it only of a job it's asked about.
     pub ended: Option<(CheckStatus, String)>,
 }
 
+/// Why a job that's done has no log here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Missing {
+    pub why: String,
+    /// Whether to ask again without being told to.
+    pub again: bool,
+}
+
+impl Missing {
+    /// The job was just read, so a log GitHub can't find may only be late.
+    fn from(failed: &PrFailed) -> Self {
+        let late = matches!(failed, PrFailed::Gh { cause, .. } if cause.contains("(HTTP 404)"));
+        Missing::new(&failed.to_string(), late || failed.may_mend())
+    }
+
+    pub(crate) fn new(cause: &str, again: bool) -> Self {
+        let next = match again {
+            true => " yet; trying again every few seconds.",
+            false => ". R tries again,",
+        };
+        Missing {
+            why: format!("Couldn't read this job's log{next} o opens it on GitHub. ({cause})"),
+            again,
+        }
+    }
+}
+
 impl JobLog {
     /// Whether this is the job's final log, so it needn't be read again.
     pub fn settled(&self) -> bool {
         self.done && self.missing.is_none()
+    }
+
+    /// Whether to read it again without being told to.
+    pub fn again(&self) -> bool {
+        match &self.missing {
+            Some(missing) => missing.again,
+            None => !self.done,
+        }
     }
 }
 
@@ -638,6 +673,18 @@ pub fn any_going(checks: &[Check]) -> bool {
 /// How many of a step's last lines are kept; the error is nearly always at the end.
 const STEP_LINES: usize = 5_000;
 
+impl PrFailed {
+    /// Whether asking again soon could go better. GitHub's own refusals, such
+    /// as for a job that's gone or a spent rate limit, stay.
+    pub(crate) fn may_mend(&self) -> bool {
+        match self {
+            PrFailed::NoGh => false,
+            PrFailed::Gh { cause, .. } => !cause.contains("(HTTP 4"),
+            _ => true,
+        }
+    }
+}
+
 /// Reads an Actions job's steps and, once it's done, its log.
 pub fn job_log(repo: &str, job: u64) -> Result<JobLog, PrFailed> {
     let json = gh_json(&["api", &format!("repos/{repo}/actions/jobs/{job}")])?;
@@ -648,11 +695,7 @@ pub fn job_log(repo: &str, job: u64) -> Result<JobLog, PrFailed> {
         let path = format!("repos/{repo}/actions/jobs/{job}/logs");
         match github::gh_raw(&["api", &path], gh) {
             Ok(log) => split_log(&log, &mut steps),
-            Err(e) => {
-                missing = Some(format!(
-                    "Couldn't read this job's log yet; trying again every few seconds. o opens it on GitHub. ({e})"
-                ))
-            }
+            Err(e) => missing = Some(Missing::from(&e)),
         }
     }
     Ok(JobLog {
@@ -3127,6 +3170,48 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_that_time_can_mend_is_told_from_one_it_cannot() {
+        let gh = |cause: &str| PrFailed::Gh {
+            command: "api repos/o/r/actions/jobs/7".into(),
+            cause: cause.into(),
+        };
+        for mends in [
+            "gh: Server Error (HTTP 502)",
+            "error connecting to api.github.com",
+        ] {
+            assert!(gh(mends).may_mend(), "{mends}");
+        }
+        for lasts in [
+            "gh: Not Found (HTTP 404)",
+            "gh: API rate limit exceeded (HTTP 403)",
+        ] {
+            assert!(!gh(lasts).may_mend(), "{lasts}");
+        }
+        assert!(!PrFailed::NoGh.may_mend());
+    }
+
+    #[test]
+    fn a_log_github_no_longer_has_is_not_asked_for_again() {
+        for (cause, again) in [
+            ("gh: Server Error (HTTP 502)", true),
+            // The job was just read, so its log may only be late.
+            ("gh: Not Found (HTTP 404)", true),
+            // What GitHub says of a log it deleted for its age.
+            ("gh: Server Error (HTTP 410)", false),
+            ("gh: API rate limit exceeded (HTTP 403)", false),
+        ] {
+            let missing = Missing::from(&PrFailed::Gh {
+                command: "api repos/o/r/actions/jobs/7/logs".into(),
+                cause: cause.into(),
+            });
+            assert_eq!(missing.again, again, "{cause}");
+            let says = missing.why.contains("trying again every few seconds");
+            assert_eq!(says, again, "{}", missing.why);
+            assert!(missing.why.contains(cause), "{}", missing.why);
+        }
+    }
+
+    #[test]
     fn a_job_says_how_and_when_it_ended() {
         let job = |status, conclusion| json!({"status": status, "conclusion": conclusion, "completed_at": "2026-12-24T10:00:00Z"});
         for (conclusion, status) in [
@@ -3146,7 +3231,10 @@ mod tests {
         let log = |missing: Option<&str>| JobLog {
             steps: Vec::new(),
             done: true,
-            missing: missing.map(str::to_owned),
+            missing: missing.map(|why| Missing {
+                why: why.to_owned(),
+                again: true,
+            }),
             cut: false,
             ended: None,
         };

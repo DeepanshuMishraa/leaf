@@ -257,10 +257,10 @@ pub enum Start {
     Item(PrRef, Kind),
 }
 
-enum Load<T> {
+enum Load<T, E = String> {
     Loading,
     Ready(T),
-    Failed(String),
+    Failed(E),
 }
 
 enum Msg {
@@ -1215,6 +1215,8 @@ struct Unread {
     why: String,
     /// Whether asking again would say the same.
     last: bool,
+    /// Whether to ask again without being told to, when no log is here yet.
+    again: bool,
     /// How the job ended and when, if that was read.
     ended: Option<(CheckStatus, String)>,
 }
@@ -1222,7 +1224,7 @@ struct Unread {
 /// Jobs' steps and logs.
 #[derive(Default)]
 struct Logs {
-    jobs: HashMap<JobKey, Load<pr::JobLog>>,
+    jobs: HashMap<JobKey, Load<pr::JobLog, Unread>>,
     inflight: HashSet<JobKey>,
     /// Bumped whenever a job arrives, so the Checks tab is laid out again.
     generation: u64,
@@ -1634,8 +1636,26 @@ impl App {
         let key = (page.pr.host.clone(), job);
         let settled = matches!(self.logs.jobs.get(&key), Some(Load::Ready(log)) if log.settled());
         if !settled {
-            self.read_job(job);
+            self.ask_for_log(job);
         }
+    }
+
+    /// Reads a job's log because it was asked for, which clears an error.
+    fn ask_for_log(&mut self, job: u64) {
+        if let Some(page) = &mut self.page {
+            let key = (page.pr.host.clone(), job);
+            if let Some(Load::Failed(e)) = self.logs.jobs.get_mut(&key) {
+                // How the job ended isn't part of the error, so it stays.
+                if let Some((left, ended)) = page.left.as_mut().zip(e.ended.take())
+                    && left.status.going()
+                {
+                    *left = ended_as(left, &ended);
+                }
+                self.logs.jobs.remove(&key);
+                self.logs.generation += 1;
+            }
+        }
+        self.read_job(job);
     }
 
     /// Reads a job's steps and log, keeping what's shown of it meanwhile.
@@ -1659,9 +1679,8 @@ impl App {
         if !self.logs.inflight.insert(key.clone()) {
             return;
         }
-        if !matches!(self.logs.jobs.get(&key), Some(Load::Ready(_))) {
-            self.logs.jobs.insert(key.clone(), Load::Loading);
-        }
+        // An error stays while the log is asked for again.
+        self.logs.jobs.entry(key.clone()).or_insert(Load::Loading);
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let result = match source {
@@ -1669,6 +1688,7 @@ impl App {
                     joblog::follow(&host, &project, job).map_err(|e| Unread {
                         why: e.why.to_string(),
                         last: e.last,
+                        again: !e.last && !e.why.throttled(),
                         ended: e.ended,
                     })
                 }
@@ -1676,11 +1696,13 @@ impl App {
                     .map_err(|e| Unread {
                         why: e.to_string(),
                         last: e.lasts() && !status.going(),
+                        again: (!e.lasts() || status.going()) && !e.throttled(),
                         ended: None,
                     }),
                 None => pr::job_log(&repo, job).map_err(|e| Unread {
                     why: e.to_string(),
                     last: false,
+                    again: e.may_mend(),
                     ended: None,
                 }),
             };
@@ -1713,9 +1735,13 @@ impl App {
             let key = page.log_key()?;
             page.log.filter(|_| {
                 page.tab == Tab::Checks
-                    // Still running, or its log failed to download: GitHub's
-                    // log endpoint often answers 5xx for a moment after a job ends.
-                    && matches!(self.logs.jobs.get(&key), Some(Load::Ready(log)) if !log.settled())
+                    && match self.logs.jobs.get(&key) {
+                        // Still running, or its log failed to download: GitHub's
+                        // log endpoint often answers 5xx for a moment after a job ends.
+                        Some(Load::Ready(log)) => log.again(),
+                        Some(Load::Failed(e)) => e.again,
+                        _ => false,
+                    }
                     && page.log_polled.elapsed() >= JOB_POLL
             })
         });
@@ -1780,12 +1806,23 @@ impl App {
                 Some(Load::Ready(log)) => {
                     log.done |= e.last;
                     log.ended = e.ended.or(log.ended.take());
+                    if let Some(missing) = &mut log.missing {
+                        *missing = pr::Missing::new(&e.why, e.again);
+                    }
                     if let Some(page) = page {
                         page.toast = Some(e.why);
                     }
                 }
-                _ => {
-                    self.logs.jobs.insert(job, Load::Failed(e.why));
+                before => {
+                    // How the job ended stays known.
+                    let known = match before {
+                        Some(Load::Failed(before)) => before.ended.take(),
+                        _ => None,
+                    };
+                    let ended = e.ended.or(known);
+                    self.logs
+                        .jobs
+                        .insert(job, Load::Failed(Unread { ended, ..e }));
                 }
             },
         }
@@ -2674,7 +2711,7 @@ impl App {
             A::Help => page.mode = Mode::Help,
             A::ReloadLog if checks && log => {
                 if let Some(job) = page.log {
-                    self.read_job(job);
+                    self.ask_for_log(job);
                 }
             }
             A::ReloadLog => return Ok(None),
@@ -4997,11 +5034,23 @@ struct JobView {
     numbered: Vec<(usize, usize, usize)>,
 }
 
+/// `check` once its job has ended.
+fn ended_as(check: &pr::Check, (status, completed): &(CheckStatus, String)) -> pr::Check {
+    pr::Check {
+        status: match status {
+            CheckStatus::Failed if check.may_fail => CheckStatus::AllowedFailure,
+            status => *status,
+        },
+        completed: completed.clone(),
+        ..check.clone()
+    }
+}
+
 /// A job like its forge shows it: its steps, each opened to its log
 /// with line numbers, groups folded until `e`, and the log's own colors.
 fn job_view(
     check: Option<&pr::Check>,
-    job: Option<&Load<pr::JobLog>>,
+    job: Option<&Load<pr::JobLog, Unread>>,
     page: &Page,
     width: usize,
     now: i64,
@@ -5017,19 +5066,13 @@ fn job_view(
     let gitlab = page.pr.host.forge() == Forge::GitLab;
     let lines = &mut view.lines;
     // A job that left the list says how it ended itself.
-    let ended = match (&page.left, job) {
-        (Some(left), Some(Load::Ready(log))) if left.status.going() => {
-            log.ended.clone().map(|(status, completed)| pr::Check {
-                status: match status {
-                    CheckStatus::Failed if left.may_fail => CheckStatus::AllowedFailure,
-                    status => status,
-                },
-                completed,
-                ..left.clone()
-            })
-        }
+    let ended = match job {
+        Some(Load::Ready(log)) => log.ended.as_ref(),
+        Some(Load::Failed(e)) => e.ended.as_ref(),
         _ => None,
     };
+    let left = page.left.as_ref().filter(|left| left.status.going());
+    let ended = left.zip(ended).map(|(left, ended)| ended_as(left, ended));
     let check = ended.as_ref().or(check);
     if let Some(check) = check {
         let (glyph, color) = check_glyph(check.status);
@@ -5086,16 +5129,16 @@ fn job_view(
             return view;
         }
         Some(Load::Failed(e)) => {
-            lines.extend(wrap(e, width).into_iter().map(Line::from));
+            lines.extend(wrap(&e.why, width).into_iter().map(Line::from));
             lines.push(Line::default());
-            lines.push(Line::from(Span::styled(
-                if gitlab {
-                    "R tries again, o opens it on GitLab"
-                } else {
-                    "R tries again, o opens it on GitHub"
-                },
-                dim,
-            )));
+            let next = match e.again {
+                true => "Trying again every few seconds.",
+                false => "R tries again,",
+            };
+            let site = page.pr.host.forge().title();
+            for line in wrap(&format!("{next} o opens it on {site}"), width) {
+                lines.push(Line::from(Span::styled(line, dim)));
+            }
             return view;
         }
         Some(Load::Ready(log)) => log,
@@ -5160,7 +5203,7 @@ fn job_view(
             let note = if !log.done && !gitlab {
                 "The log appears here once the job finishes. o follows it live on GitHub."
             } else if let Some(missing) = &log.missing {
-                missing.as_str()
+                missing.why.as_str()
             } else {
                 "No output."
             };
@@ -6072,10 +6115,11 @@ mod tests {
         let missing = Load::Ready(pr::JobLog {
             steps: quiet,
             done: true,
-            missing: Some(
-                "Couldn't read this job's log yet; trying again every few seconds. o opens it on GitHub. (HTTP 503)"
+            missing: Some(pr::Missing {
+                why: "Couldn't read this job's log yet; trying again every few seconds. o opens it on GitHub. (HTTP 503)"
                     .into(),
-            ),
+                again: true,
+            }),
             cut: false,
             ended: None,
         });
@@ -6089,7 +6133,15 @@ mod tests {
             Load::Loading,
         );
         page.open_steps.insert(0);
-        for job in [&job, &missing] {
+        let failed = |again| {
+            Load::Failed(Unread {
+                why: "The network is down.".into(),
+                last: false,
+                again,
+                ended: None,
+            })
+        };
+        for job in [&job, &missing, &failed(true), &failed(false)] {
             for width in [12, 16, 24, 40] {
                 let view = job_view(None, Some(job), &page, width, 0);
                 for line in &view.lines {
@@ -6310,6 +6362,7 @@ mod tests {
             Err(Unread {
                 why: "This log is gone.".into(),
                 last: true,
+                again: false,
                 ended: Some((CheckStatus::Canceled, String::new())),
             }),
         );
@@ -7157,25 +7210,77 @@ mod tests {
 
     #[test]
     fn a_finished_job_whose_log_failed_is_asked_again_while_shown() {
-        let mut app = app_with_page(detail(State::Open));
-        let before = Instant::now() - Duration::from_secs(6);
-        let page = app.page.as_mut().unwrap();
-        page.tab = Tab::Checks;
-        page.log = Some(34);
-        page.log_polled = before;
-        app.logs.jobs.insert(
-            (pr::Host::GitHub, 34),
-            Load::Ready(pr::JobLog {
-                steps: Vec::new(),
-                done: true,
-                missing: Some("HTTP 503".into()),
-                cut: false,
-                ended: None,
-            }),
-        );
-        app.logs.inflight.insert((pr::Host::GitHub, 34));
-        app.poll();
-        assert!(app.page.as_ref().unwrap().log_polled > before);
+        // A log GitHub refused is asked for again only when it's told to.
+        for again in [true, false] {
+            let mut app = app_with_page(detail(State::Open));
+            let before = Instant::now() - Duration::from_secs(6);
+            let page = app.page.as_mut().unwrap();
+            page.tab = Tab::Checks;
+            page.log = Some(34);
+            page.log_polled = before;
+            app.logs.jobs.insert(
+                (pr::Host::GitHub, 34),
+                Load::Ready(pr::JobLog {
+                    steps: Vec::new(),
+                    done: true,
+                    missing: Some(pr::Missing {
+                        why: "HTTP 503".into(),
+                        again,
+                    }),
+                    cut: false,
+                    ended: None,
+                }),
+            );
+            app.logs.inflight.insert((pr::Host::GitHub, 34));
+            app.poll();
+            assert_eq!(app.page.as_ref().unwrap().log_polled > before, again);
+            app.page.as_mut().unwrap().log_polled = before;
+            app.ask_for_log(34);
+            assert!(app.page.as_ref().unwrap().log_polled > before);
+        }
+    }
+
+    #[test]
+    fn a_refusal_stops_the_wait_for_a_finished_jobs_log() {
+        for again in [true, false] {
+            let mut d = detail(State::Open);
+            d.checks = vec![build_in(1, 1, CheckStatus::Passed)];
+            let mut app = app_with_page(d);
+            let page = app.page.as_mut().unwrap();
+            page.show(Tab::Checks);
+            page.log = Some(1);
+            page.log_init = true;
+            page.open_steps.insert(0);
+            let key = page.log_key().unwrap();
+            let mut log = long_log(1, true);
+            log.steps[0].items.clear();
+            log.missing = Some(pr::Missing {
+                why: "Trying again every few seconds. (HTTP 503)".into(),
+                again: true,
+            });
+            app.logs.jobs.insert(key.clone(), Load::Ready(log));
+            app.logged(
+                key.clone(),
+                Err(Unread {
+                    why: "HTTP 403".into(),
+                    last: false,
+                    again,
+                    ended: None,
+                }),
+            );
+            let before = Instant::now().checked_sub(JOB_POLL).unwrap();
+            let page = app.page.as_mut().unwrap();
+            page.toast = None;
+            page.log_polled = before;
+            // A read that looks under way keeps the test off the network.
+            app.logs.inflight.insert(key);
+            app.poll();
+            let asked = app.page.as_ref().unwrap().log_polled != before;
+            assert_eq!(asked, again);
+            let drawn = screen(160, 30, |f| app.draw(f));
+            assert!(drawn.contains("HTTP 403"), "{drawn}");
+            assert_eq!(drawn.contains("rying again every"), again, "{drawn}");
+        }
     }
 
     fn texts(lines: &[Line]) -> Vec<String> {
@@ -9438,10 +9543,11 @@ mod tests {
                 Some(Err(Unread {
                     why: "It broke.".to_owned(),
                     last: false,
+                    again: true,
                     ended: None,
                 })),
                 Failed,
-                "R tries again, o opens it on GitLab",
+                "Trying again every few seconds. o opens it on GitLab",
             ),
             (Some(log("", Passed, false)), Passed, "This job has no log."),
             (
@@ -9602,6 +9708,96 @@ mod tests {
     }
 
     #[test]
+    fn a_log_whose_first_read_failed_is_read_again() {
+        for (forge, again) in [
+            (Forge::GitLab, true),
+            (Forge::GitLab, false),
+            (Forge::GitHub, true),
+            (Forge::GitHub, false),
+        ] {
+            let mut app = match forge {
+                Forge::GitLab => reading_app(),
+                _ => {
+                    let mut d = detail(State::Open);
+                    d.checks = vec![build_in(1, 1, CheckStatus::Running)];
+                    let mut app = app_with_page(d);
+                    let page = app.page.as_mut().unwrap();
+                    page.show(Tab::Checks);
+                    page.log = Some(1);
+                    app
+                }
+            };
+            let page = app.page.as_ref().unwrap();
+            let (key, pr) = (page.log_key().unwrap(), page.pr.clone());
+            let failed = Unread {
+                why: "The network is down.".into(),
+                last: false,
+                again,
+                ended: None,
+            };
+            app.logged(key.clone(), Err(failed));
+            let before = Instant::now().checked_sub(JOB_POLL).unwrap();
+            app.page.as_mut().unwrap().log_polled = before;
+            // Reads that look under way keep the test off the network.
+            app.logs.inflight.insert(key.clone());
+            app.jobs.inflight.insert((pr, 901));
+            app.poll();
+            let asked = app.page.as_ref().unwrap().log_polled != before;
+            assert_eq!(asked, again, "{forge:?}");
+            // What went wrong stays on screen meanwhile, but not after `R`.
+            let words = match again {
+                true => "Trying again every few seconds. o opens it on Git",
+                false => "R tries again, o opens it on Git",
+            };
+            let drawn = screen(100, 30, |f| app.draw(f));
+            assert!(
+                drawn.contains("The network is down.") && drawn.contains(words),
+                "{drawn}"
+            );
+            app.ask_for_log(1);
+            assert!(!screen(100, 30, |f| app.draw(f)).contains("The network is down."));
+        }
+    }
+
+    #[test]
+    fn how_an_earlier_job_ended_shows_without_its_log() {
+        let mut app = reading_app();
+        let page = app.page.as_mut().unwrap();
+        page.refreshed(pushed());
+        let key = page.log_key().unwrap();
+        let failed = |last, ended| Unread {
+            why: "This log is gone.".into(),
+            last,
+            again: !last,
+            ended,
+        };
+        let ended = (CheckStatus::Passed, String::new());
+        app.logged(key.clone(), Err(failed(true, Some(ended))));
+        // A later read that doesn't get as far doesn't take that back.
+        app.logged(key.clone(), Err(failed(false, None)));
+        let words = "From an earlier pipeline · test · succeeded";
+        let drawn = screen(90, 30, |f| app.draw(f));
+        assert!(
+            drawn.contains(words) && drawn.contains("This log is gone."),
+            "{drawn}"
+        );
+        // Neither does `R`, while it reads or when it fails.
+        app.logs.inflight.insert(key.clone());
+        app.ask_for_log(1);
+        let drawn = screen(90, 30, |f| app.draw(f));
+        assert!(
+            drawn.contains(words) && !drawn.contains("This log is gone."),
+            "{drawn}"
+        );
+        app.logged(key, Err(failed(false, None)));
+        let drawn = screen(90, 30, |f| app.draw(f));
+        assert!(
+            drawn.contains(words) && drawn.contains("This log is gone."),
+            "{drawn}"
+        );
+    }
+
+    #[test]
     fn a_job_that_ended_is_not_asked_forever_for_a_log_it_cannot_give() {
         for (last, asks) in [(true, false), (false, true)] {
             let mut app = reading_app();
@@ -9617,6 +9813,7 @@ mod tests {
                 Err(Unread {
                     why,
                     last,
+                    again: !last,
                     ended: None,
                 }),
             );
