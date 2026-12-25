@@ -5018,7 +5018,10 @@ fn job_view(
     let ended = match (&page.left, job) {
         (Some(left), Some(Load::Ready(log))) if left.status.going() => {
             log.ended.clone().map(|(status, completed)| pr::Check {
-                status,
+                status: match status {
+                    CheckStatus::Failed if left.may_fail => CheckStatus::AllowedFailure,
+                    status => status,
+                },
                 completed,
                 ..left.clone()
             })
@@ -5984,6 +5987,7 @@ mod tests {
             job_id: Some(99),
             project: None,
             note: String::new(),
+            may_fail: false,
         });
         assert_eq!(page.refreshed(next), None);
         assert_eq!(
@@ -6115,6 +6119,7 @@ mod tests {
             job_id: job,
             project: None,
             note: String::new(),
+            may_fail: false,
         };
         let open = check(1, Some(10));
         let next = |checks: &[Check]| next_job(checks, &open);
@@ -6172,6 +6177,7 @@ mod tests {
                     job_id: None,
                     project: None,
                     note: String::new(),
+                    may_fail: false,
                 },
                 Check {
                     name: "test".into(),
@@ -6184,6 +6190,7 @@ mod tests {
                     job_id: Some(34),
                     project: None,
                     note: String::new(),
+                    may_fail: false,
                 },
             ],
             mergeability: Mergeability::Ready,
@@ -6418,6 +6425,31 @@ mod tests {
     }
 
     #[test]
+    fn a_job_its_trigger_allows_to_fail_says_so_after_a_push() {
+        for (may_fail, words) in [
+            (
+                true,
+                "From an earlier pipeline · test · failed, which is allowed",
+            ),
+            (false, "From an earlier pipeline · test · failed "),
+        ] {
+            let mut app = reading_app();
+            let page = app.page.as_mut().unwrap();
+            let Load::Ready(detail) = &mut page.detail else {
+                unreachable!()
+            };
+            detail.checks.last_mut().unwrap().may_fail = may_fail;
+            page.refreshed(pushed());
+            // Asked about alone, the job has only its own setting.
+            let mut log = long_log(3, true);
+            log.ended = Some((CheckStatus::Failed, String::new()));
+            logged(&mut app, log);
+            let drawn = screen(90, 30, |f| app.draw(f));
+            assert!(drawn.contains(words), "{drawn}");
+        }
+    }
+
+    #[test]
     fn a_pick_is_kept_while_a_new_pipelines_jobs_load() {
         // From its log, left before they come, or from the list.
         for log in [Some(1), None] {
@@ -6482,6 +6514,7 @@ mod tests {
             job_id: Some(job),
             project: None,
             note: String::new(),
+            may_fail: false,
         }
     }
 
@@ -8290,6 +8323,7 @@ mod tests {
             job_id: Some(1),
             project: Some("group/app".into()),
             note: String::new(),
+            may_fail: false,
         }
     }
 

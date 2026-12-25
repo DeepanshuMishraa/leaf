@@ -464,6 +464,8 @@ pub struct Check {
     pub project: Option<String>,
     /// What to say in place of how long it took; empty when there's nothing.
     pub note: String,
+    /// Whether a trigger allows the whole GitLab pipeline it's in to fail.
+    pub may_fail: bool,
 }
 
 impl Check {
@@ -2238,6 +2240,7 @@ fn parse_check(check: &Value) -> Check {
         job_id,
         project: None,
         note: String::new(),
+        may_fail: false,
     }
 }
 
@@ -3106,6 +3109,7 @@ mod tests {
             job_id: None,
             project: None,
             note: String::new(),
+            may_fail: false,
         }
     }
 
@@ -3241,6 +3245,7 @@ mod tests {
             job_id: None,
             project: None,
             note: String::new(),
+            may_fail: false,
         };
         assert_eq!(describe_checks(&[]), "No checks");
         assert_eq!(

@@ -304,6 +304,7 @@ fn check(host: &str, pipeline: &Wanted, node: &Value) -> Check {
         job_id: number(&node["id"]).filter(|_| !external && !trigger),
         project: Some(pipeline.project.clone()),
         note,
+        may_fail: pipeline.may_fail,
     }
 }
 
@@ -578,6 +579,7 @@ mod tests {
             answer(&["run"], vec![job(2, "deps", "run", "FAILED")], None),
         ]);
         assert_eq!(read.checks[0].status, CheckStatus::AllowedFailure);
+        assert!(read.checks[0].may_fail);
     }
 
     #[test]
