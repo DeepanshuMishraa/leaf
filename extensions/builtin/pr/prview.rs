@@ -745,6 +745,9 @@ struct Page {
     log: Option<u64>,
     /// The check whose log is open, once the list no longer has its run.
     left: Option<pr::Check>,
+    /// What was picked before the list emptied, which a new GitLab pipeline's
+    /// does until its jobs are read.
+    sought: Option<Picked>,
     /// The step or group picked in the job, and those opened.
     pick: Fold,
     open_steps: HashSet<usize>,
@@ -803,6 +806,7 @@ impl Page {
             drawn_check: 0,
             log: None,
             left: None,
+            sought: None,
             pick: Fold::Step(0),
             open_steps: HashSet::new(),
             open_groups: HashSet::new(),
@@ -987,9 +991,12 @@ impl Page {
         // A refresh can reorder the checks; the picked one stays picked.
         let picked = match open.clone() {
             Some(open) => Some(Picked::Check(Box::new(open))),
-            None => self.picked(),
+            None => self.picked().or_else(|| self.sought.take()),
         };
-        let found = picked.and_then(|picked| find_row(&detail.checks, &self.opened, &picked));
+        let found = picked
+            .as_ref()
+            .and_then(|picked| find_row(&detail.checks, &self.opened, picked));
+        self.sought = picked.filter(|_| detail.checks.is_empty());
         if let Some(at) = found {
             // Moved out of view, it comes back, unless you had scrolled away.
             self.follow |= at != self.check && self.pick_in_view();
@@ -1091,13 +1098,6 @@ impl Page {
     /// The check whose log is open, or that `enter` would open.
     fn log_check(&self) -> Option<&pr::Check> {
         self.left.as_ref().or_else(|| self.picked_check())
-    }
-
-    /// Whether the open log is of a GitLab job that ran when the list last had
-    /// it. Its state is read with its pipeline, so leaf can't tell when it ends.
-    fn adrift(&self) -> bool {
-        self.pr.host.forge() == Forge::GitLab
-            && self.left.as_ref().is_some_and(|left| left.status.going())
     }
 
     /// The check picked on the Checks tab, or `None` on a fold.
@@ -1211,6 +1211,8 @@ struct Unread {
     why: String,
     /// Whether asking again would say the same.
     last: bool,
+    /// How the job ended and when, if that was read.
+    ended: Option<(CheckStatus, String)>,
 }
 
 /// Jobs' steps and logs.
@@ -1644,7 +1646,8 @@ impl App {
                 };
                 // A job of a fork's pipeline is in the fork.
                 let project = check.project.clone().unwrap_or_else(|| repo.clone());
-                Some((host.clone(), project, check.status))
+                let gone = page.left.is_some() && check.status.going();
+                Some((host.clone(), project, check.status, gone))
             }
             _ => None,
         };
@@ -1658,14 +1661,23 @@ impl App {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let result = match source {
-                Some((host, project, status)) => joblog::read(&host, &project, job, status)
+                Some((host, project, _, true)) => {
+                    joblog::follow(&host, &project, job).map_err(|e| Unread {
+                        why: e.why.to_string(),
+                        last: e.last,
+                        ended: e.ended,
+                    })
+                }
+                Some((host, project, status, false)) => joblog::read(&host, &project, job, status)
                     .map_err(|e| Unread {
                         why: e.to_string(),
                         last: e.lasts() && !status.going(),
+                        ended: None,
                     }),
                 None => pr::job_log(&repo, job).map_err(|e| Unread {
                     why: e.to_string(),
                     last: false,
+                    ended: None,
                 }),
             };
             let _ = tx.send(Msg::Logged(key, result));
@@ -1697,7 +1709,6 @@ impl App {
             let key = page.log_key()?;
             page.log.filter(|_| {
                 page.tab == Tab::Checks
-                    && !page.adrift()
                     // Still running, or its log failed to download: GitHub's
                     // log endpoint often answers 5xx for a moment after a job ends.
                     && matches!(self.logs.jobs.get(&key), Some(Load::Ready(log)) if !log.settled())
@@ -1764,6 +1775,7 @@ impl App {
             Err(e) => match self.logs.jobs.get_mut(&job) {
                 Some(Load::Ready(log)) => {
                     log.done |= e.last;
+                    log.ended = e.ended.or(log.ended.take());
                     if let Some(page) = page {
                         page.toast = Some(e.why);
                     }
@@ -5000,10 +5012,7 @@ fn job_view(
     };
     let gitlab = page.pr.host.forge() == Forge::GitLab;
     let lines = &mut view.lines;
-    // Without the job's state, there's no telling how long it ran.
-    let lost = page.adrift();
-    let now = if lost { 0 } else { now };
-    // GitHub's log says how a job that left the list ended.
+    // A job that left the list says how it ended itself.
     let ended = match (&page.left, job) {
         (Some(left), Some(Load::Ready(log))) if left.status.going() => {
             log.ended.clone().map(|(status, completed)| pr::Check {
@@ -5023,7 +5032,6 @@ fn job_view(
         ]));
         let took = check.elapsed(now).map(pr::duration);
         let state = match (check.status, took) {
-            _ if lost => "was running".to_owned(),
             (CheckStatus::Failed, Some(t)) => format!("failed after {t}"),
             (CheckStatus::Passed, Some(t)) => format!("succeeded in {t}"),
             (CheckStatus::Running, Some(t)) => format!("running for {t}"),
@@ -5046,7 +5054,6 @@ fn job_view(
         let from = match (&page.left, gitlab) {
             (None, _) => "",
             (_, false) => "From an earlier run · ",
-            _ if lost => "From an earlier pipeline, R reads it again · ",
             _ => "From an earlier pipeline · ",
         };
         let about = format!("{from}{about}");
@@ -5248,7 +5255,7 @@ fn job_view(
     }
     // GitLab's list can say that a job ended before its log is read again.
     let ended = gitlab && check.is_some_and(|check| !check.status.going());
-    if !log.done && !ended && !lost {
+    if !log.done && !ended {
         lines.push(Line::default());
         lines.push(Line::from(Span::styled(
             if gitlab {
@@ -6269,7 +6276,7 @@ mod tests {
                 "{drawn}"
             );
         }
-        // Leaf doesn't know when that job ends, so only `R` reads it again.
+        // That job is still followed.
         let before = Instant::now().checked_sub(JOB_POLL).unwrap();
         let page = app.page.as_mut().unwrap();
         page.log_polled = before;
@@ -6277,14 +6284,27 @@ mod tests {
         app.logs.inflight.insert(key);
         app.jobs.inflight.insert((gitlab_ref(7), 902));
         app.poll();
-        assert_eq!(app.page.as_ref().unwrap().log_polled, before);
-        app.read_job(1);
         let page = app.page.as_mut().unwrap();
         assert!(page.log_polled != before);
         page.scroll = 0;
         let drawn = screen(90, 30, |f| app.draw(f));
         assert!(
-            drawn.contains("From an earlier pipeline, R reads it again · test · was running"),
+            drawn.contains("From an earlier pipeline · test · waiting"),
+            "{drawn}"
+        );
+        // It ends, but its log can't be read any more.
+        let key = app.page.as_ref().unwrap().log_key().unwrap();
+        app.logged(
+            key,
+            Err(Unread {
+                why: "This log is gone.".into(),
+                last: true,
+                ended: Some((CheckStatus::Canceled, String::new())),
+            }),
+        );
+        let drawn = screen(90, 30, |f| app.draw(f));
+        assert!(
+            drawn.contains("From an earlier pipeline · test · canceled"),
             "{drawn}"
         );
         assert!(!drawn.contains("Still running"), "{drawn}");
@@ -6393,6 +6413,32 @@ mod tests {
         app.jobs.inflight.insert((gitlab_ref(7), 902));
         app.poll();
         assert!(app.page.as_ref().unwrap().log_polled != before);
+    }
+
+    #[test]
+    fn a_pick_is_kept_while_a_new_pipelines_jobs_load() {
+        // From its log, left before they come, or from the list.
+        for log in [Some(1), None] {
+            let mut app = reading_app();
+            let page = app.page.as_mut().unwrap();
+            page.log = log;
+            assert_eq!(page.picked_check().unwrap().name, "unit");
+            page.refreshed(piped(902, "RUNNING"));
+            screen(90, 30, |f| app.draw(f));
+            if log.is_some() {
+                press(&mut app, KeyCode::Esc);
+                screen(90, 30, |f| app.draw(f));
+            }
+            // Another job is listed ahead of it by then.
+            let mut next = pushed();
+            next.checks.push(Check {
+                job_id: Some(3),
+                ..job_row("lint", "test", CheckStatus::Failed)
+            });
+            let page = app.page.as_mut().unwrap();
+            page.refreshed(next);
+            assert_eq!(page.picked_check().unwrap().name, "unit", "{log:?}");
+        }
     }
 
     #[test]
@@ -9338,6 +9384,7 @@ mod tests {
                 Some(Err(Unread {
                     why: "It broke.".to_owned(),
                     last: false,
+                    ended: None,
                 })),
                 Failed,
                 "R tries again, o opens it on GitLab",
@@ -9511,7 +9558,14 @@ mod tests {
             page.refreshed(with_jobs("SUCCESS", checks));
             let key = page.log_key().unwrap();
             let why = "This log is gone.".to_owned();
-            app.logged(key.clone(), Err(Unread { why, last }));
+            app.logged(
+                key.clone(),
+                Err(Unread {
+                    why,
+                    last,
+                    ended: None,
+                }),
+            );
             let said = app.page.as_ref().unwrap().toast.clone();
             assert_eq!(said.as_deref(), Some("This log is gone."));
             let drawn = screen(90, 30, |f| app.draw(f));

@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::{Client, FileFailed};
+use super::{Client, FileFailed, pipeline};
 use crate::pr::{self, CheckStatus, JobLog, LineKind, LogItem, LogLine, Step};
 
 /// The runner's stamp: the time, the stream, and `+` when the line goes on
@@ -53,6 +53,20 @@ pub(crate) enum LogFailed {
 }
 
 impl LogFailed {
+    fn from(client: &Client, failed: FileFailed) -> Self {
+        let host = client.host.clone();
+        match failed {
+            FileFailed::SignedOut | FileFailed::Refused(401) => {
+                LogFailed::SignedOut(client.sign_in())
+            }
+            FileFailed::Refused(403) => LogFailed::Forbidden,
+            FileFailed::Refused(404) => LogFailed::Missing,
+            FileFailed::Refused(status) => LogFailed::Http { host, status },
+            FileFailed::TooBig => LogFailed::TooBig(host),
+            FileFailed::Read(cause) => LogFailed::Read { host, cause },
+        }
+    }
+
     /// Whether asking again, for a job that's over, would say the same.
     pub(crate) fn lasts(&self) -> bool {
         matches!(
@@ -72,6 +86,55 @@ pub(crate) fn read(
     read_with(&Client::new(host), project, job, status)
 }
 
+/// Why a followed job's log couldn't be read.
+pub(crate) struct Unfollowed {
+    pub(crate) why: LogFailed,
+    /// Whether asking again would say the same.
+    pub(crate) last: bool,
+    /// How the job ended and when, if it did.
+    pub(crate) ended: Option<(CheckStatus, String)>,
+}
+
+/// The log of a job that ran when its list was last read, and how the job is
+/// now. A push replaces the list, so GitLab is asked about the job alone.
+pub(crate) fn follow(host: &str, project: &str, job: u64) -> Result<JobLog, Unfollowed> {
+    follow_with(&Client::new(host), project, job)
+}
+
+fn follow_with(client: &Client, project: &str, job: u64) -> Result<JobLog, Unfollowed> {
+    // Asked before the log, so the log of a job that ended is all of it.
+    let (status, at) = job_state(client, project, job).map_err(|why| Unfollowed {
+        last: why.lasts(),
+        why,
+        ended: None,
+    })?;
+    let ended = at.map(|at| (status, at));
+    match read_with(client, project, job, status) {
+        Ok(log) => Ok(JobLog { ended, ..log }),
+        Err(why) => Err(Unfollowed {
+            last: why.lasts() && ended.is_some(),
+            why,
+            ended,
+        }),
+    }
+}
+
+fn job_state(
+    client: &Client,
+    project: &str,
+    job: u64,
+) -> Result<(CheckStatus, Option<String>), LogFailed> {
+    let path = format!("projects/{}/jobs/{job}", project.replace('/', "%2F"));
+    let part = client
+        .signed(|credential| client.fetch(&path, credential, None))
+        .map_err(|failed| LogFailed::from(client, failed))?;
+    let job = serde_json::from_slice(&part.bytes).map_err(|e| LogFailed::Read {
+        host: client.host.clone(),
+        cause: e.to_string(),
+    })?;
+    Ok(pipeline::rest_state(&job))
+}
+
 fn read_with(
     client: &Client,
     project: &str,
@@ -79,19 +142,9 @@ fn read_with(
     status: CheckStatus,
 ) -> Result<JobLog, LogFailed> {
     let project = project.replace('/', "%2F");
-    let host = client.host.clone();
     let part = client
         .tail(&format!("projects/{project}/jobs/{job}/trace"), LOG_BYTES)
-        .map_err(|failed| match failed {
-            FileFailed::SignedOut | FileFailed::Refused(401) => {
-                LogFailed::SignedOut(client.sign_in())
-            }
-            FileFailed::Refused(403) => LogFailed::Forbidden,
-            FileFailed::Refused(404) => LogFailed::Missing,
-            FileFailed::Refused(status) => LogFailed::Http { host, status },
-            FileFailed::TooBig => LogFailed::TooBig(host),
-            FileFailed::Read(cause) => LogFailed::Read { host, cause },
-        })?;
+        .map_err(|failed| LogFailed::from(client, failed))?;
     Ok(JobLog {
         steps: steps(&String::from_utf8_lossy(&part.bytes), part.cut, status),
         done: !status.going(),
@@ -603,6 +656,59 @@ mod tests {
         // Only what a later read would say again ends the reading.
         assert!(LogFailed::Missing.lasts() && LogFailed::Forbidden.lasts());
         assert!(!LogFailed::SignedOut(String::new()).lasts());
+    }
+
+    #[test]
+    fn a_job_the_list_no_longer_has_is_asked_how_it_is() {
+        let follow = |answers: Vec<(&'static str, String)>| {
+            let (base, thread) = mock(answers);
+            let read = follow_with(&client(base, Some("fixture-token")), "group/app", 7);
+            (read, thread.join().unwrap())
+        };
+        let job = |status: &str, allowed: bool| {
+            let job = serde_json::json!({
+                "status": status, "allow_failure": allowed, "finished_at": "2026-12-24T07:44:00.840+01:00",
+            });
+            ("200 OK", job.to_string())
+        };
+        let trace = || ("200 OK", "one\n".to_owned());
+        let (log, asked) = follow(vec![job("running", false), trace()]);
+        let log = log.ok().unwrap();
+        assert!(!log.done && log.ended.is_none());
+        assert!(asked[0].starts_with("GET /api/v4/projects/group%2Fapp/jobs/7 "));
+        assert!(asked[1].starts_with("GET /api/v4/projects/group%2Fapp/jobs/7/trace "));
+        for (status, allowed, ended) in [
+            ("success", false, CheckStatus::Passed),
+            ("canceled", false, CheckStatus::Canceled),
+            ("failed", false, CheckStatus::Failed),
+            ("failed", true, CheckStatus::AllowedFailure),
+        ] {
+            let log = follow(vec![job(status, allowed), trace()]).0.ok().unwrap();
+            assert!(log.settled());
+            let at = "2026-12-24T06:44:00Z".to_owned();
+            assert_eq!(log.ended, Some((ended, at)));
+        }
+        // Its log can be gone by then, and how it ended is still known.
+        let (failed, _) = follow(vec![
+            job("success", false),
+            ("404 Not Found", String::new()),
+        ]);
+        let failed = failed.err().unwrap();
+        assert!(matches!(failed.why, LogFailed::Missing) && failed.last);
+        assert_eq!(failed.ended.unwrap().0, CheckStatus::Passed);
+        let (failed, _) = follow(vec![("500 Oops", String::new())]);
+        let failed = failed.err().unwrap();
+        assert!(failed.ended.is_none() && !failed.last);
+        // One that still runs can get a log yet, but one that's gone can't.
+        for (answers, last) in [
+            (
+                vec![job("running", false), ("404 Not Found", String::new())],
+                false,
+            ),
+            (vec![("404 Not Found", String::new())], true),
+        ] {
+            assert_eq!(follow(answers).0.err().unwrap().last, last);
+        }
     }
 
     #[test]

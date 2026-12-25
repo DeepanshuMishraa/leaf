@@ -612,7 +612,7 @@ pub struct JobLog {
     pub missing: Option<String>,
     /// Whether only the end of the log was read.
     pub cut: bool,
-    /// How an Actions job ended, and when. GitLab's log doesn't say.
+    /// How the job ended, and when. GitLab says it only of a job it's asked about.
     pub ended: Option<(CheckStatus, String)>,
 }
 
