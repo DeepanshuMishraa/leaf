@@ -974,23 +974,22 @@ impl Page {
         let same = open
             .as_ref()
             .and_then(|open| next_job(&detail.checks, open));
-        // A fold that takes the job whose log is open opens, so its row stays picked.
-        if let Some(index) = same
+        // The row to pick is the open log's, or the one with its name in a new
+        // run. A fold that has it opens, so leaving the log is back at it.
+        let row = open
+            .as_ref()
+            .and_then(|open| find_check(&detail.checks, open));
+        if let Some(index) = row
             && !list_rows(&detail.checks, &self.opened).contains(&Row::Check(index))
         {
             self.opened.insert(detail.checks[index].workflow.clone());
         }
         // A refresh can reorder the checks; the picked one stays picked.
-        let found = match same {
-            Some(index) => list_rows(&detail.checks, &self.opened)
-                .iter()
-                .position(|row| *row == Row::Check(index)),
-            None => open
-                .as_ref()
-                .map(|open| Picked::Check(Box::new(open.clone())))
-                .or_else(|| self.picked())
-                .and_then(|picked| find_row(&detail.checks, &self.opened, &picked)),
+        let picked = match open.clone() {
+            Some(open) => Some(Picked::Check(Box::new(open))),
+            None => self.picked(),
         };
+        let found = picked.and_then(|picked| find_row(&detail.checks, &self.opened, &picked));
         if let Some(at) = found {
             // Moved out of view, it comes back, unless you had scrolled away.
             self.follow |= at != self.check && self.pick_in_view();
@@ -1094,10 +1093,11 @@ impl Page {
         self.left.as_ref().or_else(|| self.picked_check())
     }
 
-    /// Whether the open log is a GitLab job's that the list no longer has.
-    /// Its state was read with its pipeline, so leaf can't tell when it ends.
+    /// Whether the open log is of a GitLab job that ran when the list last had
+    /// it. Its state is read with its pipeline, so leaf can't tell when it ends.
     fn adrift(&self) -> bool {
-        self.left.is_some() && self.pr.host.forge() == Forge::GitLab
+        self.pr.host.forge() == Forge::GitLab
+            && self.left.as_ref().is_some_and(|left| left.status.going())
     }
 
     /// The check picked on the Checks tab, or `None` on a fold.
@@ -2745,7 +2745,11 @@ impl App {
                 page.toast = Some(match (page.busy.is_some(), detail) {
                     (true, _) => "Wait for the last action to finish".to_owned(),
                     (false, None) => "Still loading".to_owned(),
-                    (false, Some(detail)) => match reruns(detail, page.log_check()) {
+                    (false, Some(_)) if page.left.is_some() => {
+                        "This job is from an earlier run. Go back to the list to re-run the new one"
+                            .to_owned()
+                    }
+                    (false, Some(detail)) => match reruns(detail, page.picked_check()) {
                         Ok(choices) => {
                             page.mode = Mode::Rerun(choices);
                             return Ok(Some(true));
@@ -2886,6 +2890,17 @@ fn same_check(checks: &[pr::Check], was: &pr::Check) -> Option<usize> {
     };
     find(&|c| c.job_id == was.job_id && (c.job_id.is_some() || c.url == was.url))
         .or_else(|| find(&|c| c.run_id.is_some() && c.run_id == was.run_id))
+}
+
+/// The check to pick for `was`. A push replaces them all, which leaves the
+/// name to go by.
+fn find_check(checks: &[pr::Check], was: &pr::Check) -> Option<usize> {
+    same_check(checks, was).or_else(|| {
+        let label = was.label();
+        check_order(checks)
+            .into_iter()
+            .find(|&i| checks[i].label() == label)
+    })
 }
 
 /// Which of `checks` is the open log's job. A push starts another run, whose
@@ -4796,13 +4811,7 @@ fn find_row(checks: &[pr::Check], opened: &HashSet<String>, picked: &Picked) -> 
     let at = |wanted: Row| rows.iter().position(|row| *row == wanted);
     match picked {
         Picked::Check(check) => {
-            // A push replaces them all, which leaves the name to go by.
-            let index = same_check(checks, check).or_else(|| {
-                let label = check.label();
-                check_order(checks)
-                    .into_iter()
-                    .find(|&i| checks[i].label() == label)
-            })?;
+            let index = find_check(checks, check)?;
             at(Row::Check(index)).or_else(|| at(Row::Rest(checks[index].workflow.clone())))
         }
         Picked::Rest(stage) => at(Row::Rest(stage.clone())).or_else(|| {
@@ -4992,27 +5001,28 @@ fn job_view(
     let gitlab = page.pr.host.forge() == Forge::GitLab;
     let lines = &mut view.lines;
     // Without the job's state, there's no telling how long it ran.
-    let lost = page.adrift() && check.is_some_and(|check| check.status.going());
+    let lost = page.adrift();
     let now = if lost { 0 } else { now };
+    // GitHub's log says how a job that left the list ended.
+    let ended = match (&page.left, job) {
+        (Some(left), Some(Load::Ready(log))) if left.status.going() => {
+            log.ended.clone().map(|(status, completed)| pr::Check {
+                status,
+                completed,
+                ..left.clone()
+            })
+        }
+        _ => None,
+    };
+    let check = ended.as_ref().or(check);
     if let Some(check) = check {
-        let status = match job {
-            // GitHub's log says how a job that left the list ended.
-            Some(Load::Ready(log)) if page.left.is_some() && check.status.going() && log.done => {
-                if log.steps.iter().any(|s| s.status == CheckStatus::Failed) {
-                    CheckStatus::Failed
-                } else {
-                    CheckStatus::Passed
-                }
-            }
-            _ => check.status,
-        };
-        let (glyph, color) = check_glyph(status);
+        let (glyph, color) = check_glyph(check.status);
         lines.push(Line::from(vec![
             Span::styled(format!("{glyph}  "), Style::default().fg(color)),
             Span::styled(clip(&check.name, width.saturating_sub(3)), bold),
         ]));
         let took = check.elapsed(now).map(pr::duration);
-        let state = match (status, took) {
+        let state = match (check.status, took) {
             _ if lost => "was running".to_owned(),
             (CheckStatus::Failed, Some(t)) => format!("failed after {t}"),
             (CheckStatus::Passed, Some(t)) => format!("succeeded in {t}"),
@@ -5033,6 +5043,13 @@ fn job_view(
         } else {
             format!("{} · {state}", check.workflow)
         };
+        let from = match (&page.left, gitlab) {
+            (None, _) => "",
+            (_, false) => "From an earlier run · ",
+            _ if lost => "From an earlier pipeline, R reads it again · ",
+            _ => "From an earlier pipeline · ",
+        };
+        let about = format!("{from}{about}");
         lines.push(Line::from(Span::styled(
             format!("   {}", clip(&about, width.saturating_sub(3))),
             dim,
@@ -5079,19 +5096,6 @@ fn job_view(
         };
         lines.push(Line::from(Span::styled(note, dim)));
         return view;
-    }
-    if page.left.is_some() {
-        let note = if !gitlab {
-            "From an earlier run."
-        } else if lost {
-            "From an earlier pipeline. R reads the log again."
-        } else {
-            "From an earlier pipeline."
-        };
-        for line in wrap(note, width) {
-            lines.push(Line::from(Span::styled(line, dim)));
-        }
-        lines.push(Line::default());
     }
     if log.cut {
         let note = "Showing the end of a long log. o opens all of it.";
@@ -6014,6 +6018,7 @@ mod tests {
             done: true,
             missing: None,
             cut: false,
+            ended: None,
         };
         let (steps, groups, pick) = job_opening(&log);
         assert_eq!(steps, HashSet::from([0]));
@@ -6047,6 +6052,7 @@ mod tests {
             done: true,
             missing: None,
             cut: false,
+            ended: None,
         });
         let missing = Load::Ready(pr::JobLog {
             steps: quiet,
@@ -6056,6 +6062,7 @@ mod tests {
                     .into(),
             ),
             cut: false,
+            ended: None,
         });
         let mut page = Page::new(
             PrRef {
@@ -6243,12 +6250,19 @@ mod tests {
         logged(&mut app, long_log(100, false));
         screen(90, 30, |f| app.draw(f));
         app.page.as_mut().unwrap().scroll = 20;
-        screen(90, 30, |f| app.draw(f));
+        let top = |app: &mut App| {
+            let drawn = screen(90, 30, |f| app.draw(f));
+            let row = app.page.as_ref().unwrap().body_area.y as usize;
+            drawn.chars().skip(row * 90).take(90).collect::<String>()
+        };
+        let before = top(&mut app);
+        assert!(before.contains("line "), "{before}");
         // The new pipeline's jobs come after the pipeline does.
         for next in [piped(902, "RUNNING"), pushed()] {
             let page = app.page.as_mut().unwrap();
             assert_eq!(page.refreshed(next), None);
             assert_eq!((page.log, page.scroll), (Some(1), 20));
+            assert_eq!(top(&mut app), before);
             let drawn = screen(90, 30, |f| app.draw(f));
             assert!(
                 drawn.contains("line 20") && drawn.contains("on GitLab"),
@@ -6270,10 +6284,9 @@ mod tests {
         page.scroll = 0;
         let drawn = screen(90, 30, |f| app.draw(f));
         assert!(
-            drawn.contains("From an earlier pipeline. R reads the log again."),
+            drawn.contains("From an earlier pipeline, R reads it again · test · was running"),
             "{drawn}"
         );
-        assert!(drawn.contains("test · was running"), "{drawn}");
         assert!(!drawn.contains("Still running"), "{drawn}");
         // Leaving it picks the same job in the new pipeline.
         press(&mut app, KeyCode::Esc);
@@ -6308,11 +6321,91 @@ mod tests {
         app.poll();
         assert!(app.page.as_ref().unwrap().log_polled != before);
         log.done = true;
-        log.steps[0].status = CheckStatus::Failed;
+        log.ended = Some((CheckStatus::Failed, String::new()));
         logged(&mut app, log);
         let drawn = screen(90, 30, |f| app.draw(f));
-        assert!(drawn.contains("From an earlier run."), "{drawn}");
-        assert!(drawn.contains("CI · failed"), "{drawn}");
+        assert!(
+            drawn.contains("From an earlier run · CI · failed"),
+            "{drawn}"
+        );
+    }
+
+    #[test]
+    fn a_github_job_from_an_earlier_run_ends_as_github_says() {
+        // Canceled while it waited for a runner, a job has no steps.
+        for steps in [Vec::new(), long_log(3, true).steps] {
+            let mut d = detail(State::Open);
+            d.checks = vec![build_in(1, 10, CheckStatus::Running)];
+            d.checks[0].started = pr::iso(600);
+            let mut app = app_with_page(d.clone());
+            let page = app.page.as_mut().unwrap();
+            page.show(Tab::Checks);
+            page.log = Some(10);
+            d.checks = vec![build_in(2, 20, CheckStatus::Running)];
+            page.refreshed(d);
+            let mut log = long_log(0, true);
+            log.steps = steps;
+            log.ended = Some((CheckStatus::Failed, pr::iso(660)));
+            logged(&mut app, log);
+            for now in [700, 7_000] {
+                app.now = now;
+                let drawn = screen(90, 30, |f| app.draw(f));
+                let words = "From an earlier run · CI · failed after 1m 0s";
+                assert!(drawn.contains(words), "{drawn}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_job_from_an_earlier_run_is_not_run_again() {
+        let mut d = detail(State::Open);
+        d.can_write = true;
+        d.checks = vec![build_in(1, 10, CheckStatus::Failed)];
+        let mut app = app_with_page(d.clone());
+        let page = app.page.as_mut().unwrap();
+        page.show(Tab::Checks);
+        page.log = Some(10);
+        d.checks = vec![build_in(2, 20, CheckStatus::Failed)];
+        page.refreshed(d);
+        press(&mut app, KeyCode::Char('r'));
+        let page = app.page.as_ref().unwrap();
+        assert!(matches!(page.mode, Mode::Normal));
+        let words = "This job is from an earlier run. Go back to the list to re-run the new one";
+        assert_eq!(page.toast.as_deref(), Some(words));
+        // Back on the list, the new one can be.
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('r'));
+        assert!(matches!(app.page.as_ref().unwrap().mode, Mode::Rerun(_)));
+    }
+
+    #[test]
+    fn a_gitlab_job_that_ended_before_a_push_has_its_log_finished() {
+        let mut app = reading_app();
+        logged(&mut app, long_log(3, false));
+        let mut checks = many("ok", "test", CheckStatus::Passed, 40);
+        checks.push(job_row("unit", "test", CheckStatus::Passed));
+        let page = app.page.as_mut().unwrap();
+        page.refreshed(with_jobs("SUCCESS", checks));
+        page.refreshed(pushed());
+        let before = Instant::now().checked_sub(JOB_POLL).unwrap();
+        page.log_polled = before;
+        app.logs.inflight.insert(page.log_key().unwrap());
+        app.jobs.inflight.insert((gitlab_ref(7), 902));
+        app.poll();
+        assert!(app.page.as_ref().unwrap().log_polled != before);
+    }
+
+    #[test]
+    fn leaving_an_earlier_log_picks_its_job_in_a_fold_too() {
+        let mut app = reading_app();
+        logged(&mut app, long_log(3, false));
+        // The new pipeline's job waits, so it's behind the stage's fold.
+        let mut next = pushed();
+        next.checks.last_mut().unwrap().status = CheckStatus::Queued;
+        app.page.as_mut().unwrap().refreshed(next);
+        press(&mut app, KeyCode::Esc);
+        let page = app.page.as_ref().unwrap();
+        assert_eq!(page.picked_check().and_then(|c| c.job_id), Some(2));
     }
 
     /// `CI / build` in `run`, as GitHub lists it once for each event.
@@ -6839,6 +6932,7 @@ mod tests {
                 done: false,
                 missing: None,
                 cut: false,
+                ended: None,
             }),
         );
         app.logs.inflight.insert((pr::Host::GitHub, 34));
@@ -6977,6 +7071,7 @@ mod tests {
                 done: true,
                 missing: Some("HTTP 503".into()),
                 cut: false,
+                ended: None,
             }),
         );
         app.logs.inflight.insert((pr::Host::GitHub, 34));
@@ -9032,6 +9127,7 @@ mod tests {
             done,
             missing: None,
             cut: false,
+            ended: None,
         }
     }
 
@@ -9208,6 +9304,7 @@ mod tests {
                 done: false,
                 missing: None,
                 cut: false,
+                ended: None,
             }
         };
         let mut app = reading_app();
@@ -9230,6 +9327,7 @@ mod tests {
                 done: !status.going(),
                 missing: None,
                 cut,
+                ended: None,
             })
         };
         let empty_step = "section_start:1:prepare\r\x1b[0KPreparing\nsection_end:2:prepare\r\x1b[0K\nERROR: Job failed\n\
@@ -9303,6 +9401,7 @@ mod tests {
             done: false,
             missing: None,
             cut: false,
+            ended: None,
         }
     }
 
@@ -9347,6 +9446,7 @@ mod tests {
                 done: false,
                 missing: None,
                 cut: false,
+                ended: None,
             }
         };
         let mut app = reading_app();
@@ -9383,6 +9483,7 @@ mod tests {
                 done: false,
                 missing: None,
                 cut: false,
+                ended: None,
             }
         };
         let mut app = reading_app();

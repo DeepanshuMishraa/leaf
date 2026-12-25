@@ -97,6 +97,7 @@ fn read_with(
         done: !status.going(),
         missing: None,
         cut: part.cut,
+        ended: None,
     })
 }
 
