@@ -31,7 +31,7 @@ use crate::planblocks::{self, Block};
 use crate::plandiagrams::Diagrams;
 use crate::plankeys::{PlanAction, PlanNotesAction, PlanQuitAction};
 use crate::prmedia::Gallery;
-use crate::render::{self, DIM, Figure, Laid};
+use crate::render::{self, DIM, Figure, Laid, MarkdownColors};
 use crate::review::{Notes, Outcome, PlanEdit, PlanNote, PlanTarget, Review, Verdict};
 use crate::scheme::Colors;
 use crate::textbox::{self, TextBox};
@@ -323,10 +323,10 @@ struct App {
     before: Option<std::collections::HashMap<String, usize>>,
     /// How many of the round before's blocks are gone.
     dropped_blocks: usize,
-    /// Each block laid out at `laid_width` with `laid_heading_color`.
+    /// Each block laid out at `laid_width` with `laid_markdown_colors`.
     laid: Vec<Laid>,
     laid_width: u16,
-    laid_heading_color: Color,
+    laid_markdown_colors: MarkdownColors,
     /// `diagram_generation` when `laid` was laid out.
     laid_diagram_generation: u64,
     diagrams: Diagrams,
@@ -414,7 +414,7 @@ impl App {
             blocks,
             laid: Vec::new(),
             laid_width: 0,
-            laid_heading_color: look.colors().heading_color(),
+            laid_markdown_colors: MarkdownColors::uniform(look.colors()),
             laid_diagram_generation: 0,
             diagrams: Diagrams::new(mermaid::render),
             gallery: Gallery::plain(),
@@ -653,7 +653,7 @@ impl App {
     }
 
     fn lay_out(&mut self, width: u16) {
-        let heading_color = self.look.colors().heading_color();
+        let markdown_colors = MarkdownColors::uniform(self.look.colors());
         let colors = diagram_colors(self.look.colors(), self.asked_colors);
         let drawing = self.show_diagrams && self.gallery.shows_media();
         let fences: Vec<_> = self
@@ -671,11 +671,12 @@ impl App {
             && self.laid.len() == self.blocks.len()
             && self.laid_diagram_generation == self.diagram_generation
             && self.laid_figure_width == figure_width;
-        if same_layout && heading_color == self.laid_heading_color && colors == self.laid_colors {
+        if same_layout && markdown_colors == self.laid_markdown_colors && colors == self.laid_colors
+        {
             return;
         }
         self.laid_width = width;
-        self.laid_heading_color = heading_color;
+        self.laid_markdown_colors = markdown_colors;
         self.laid_colors = colors;
         self.laid_diagram_generation = self.diagram_generation;
         self.laid_figure_width = figure_width;
@@ -732,13 +733,8 @@ impl App {
             };
             // Layout spaces blocks apart; here the gaps are drawn between
             // blocks instead, so each starts on its first line of text.
-            let mut laid = render::layout_with_heading_color(
-                markdown.as_ref(),
-                width,
-                cell,
-                &image_size,
-                heading_color,
-            );
+            let mut laid =
+                render::layout(markdown.as_ref(), width, cell, &image_size, markdown_colors);
             let lead = laid.rows.iter().take_while(|r| r.segs.is_empty()).count();
             let lead = lead.min(laid.figures.iter().map(|f| f.top).min().unwrap_or(lead));
             laid.rows.drain(..lead);

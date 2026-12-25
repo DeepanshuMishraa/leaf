@@ -447,12 +447,12 @@ mod tests {
             crate::doc::ImageRef::Embedded(id) => doc.source.image_size(id).map(Into::into),
             _ => None,
         };
-        render::layout_with_heading_color(
+        render::layout(
             &doc.source.page(0),
             width,
             (8, 16),
             &sizes,
-            ratatui::style::Color::White,
+            render::MarkdownColors::uniform(crate::scheme::Colors::DARK),
         )
     }
 

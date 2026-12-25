@@ -23,6 +23,8 @@ Pictures opened on their own, including SVGs, start fitted to the pane. Scroll o
 
 Leaf renders TeX math offline in Markdown. Use `$…$`, `\(…\)`, or GitHub's `` $`…`$ `` for inline math. Use `$$…$$`, `\[…\]`, or a `math`, `latex`, `tex`, or `katex` fence for a display equation. Try `leaf open examples/math.md`.
 
+Name the language after `diff` to color a diff's code too, as in ` ```diff rust `. Changed lines and words get the same backgrounds as in `leaf diff`. A plain `diff` fence stays red and green.
+
 - `←/→` page, `j/k` scroll, `g/G` first/last, `f` find, `?` all keys, `q` quit
 - `m` marks a page or paragraph, and `'` lists bookmarks
 - Drag to select and copy; `y` highlights, `d` draws, `@` asks your agent about the selection

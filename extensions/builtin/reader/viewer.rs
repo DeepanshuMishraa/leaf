@@ -1302,7 +1302,7 @@ impl App {
         if self.options.colorful_markdown {
             render::MarkdownColors::colorful(colors)
         } else {
-            render::MarkdownColors::uniform(colors.heading_color())
+            render::MarkdownColors::uniform(colors)
         }
     }
 

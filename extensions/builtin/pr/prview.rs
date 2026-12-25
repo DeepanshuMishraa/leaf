@@ -53,7 +53,7 @@ use crate::pr::{
 use crate::prkeys::{PrAction, PrListAction};
 use crate::prmedia::{self, Gallery, Shown};
 use crate::prstatus;
-use crate::render::{self, DIM, Figure};
+use crate::render::{self, DIM, Figure, MarkdownColors};
 use crate::textbox::TextBox;
 use crate::usage;
 use crate::video::PlayFailed;
@@ -670,8 +670,8 @@ fn point_in(area: Rect, scroll: usize, column: u16, row: u16) -> Point {
 }
 
 /// What a body was laid out for: width, tab, expanded, media generation, a
-/// stamp for the Checks tab, and the Markdown heading color.
-type BodyKey = (u16, Tab, bool, u64, u64, Color);
+/// stamp for the Checks tab, and the Markdown colors.
+type BodyKey = (u16, Tab, bool, u64, u64, MarkdownColors);
 
 /// A tab's lines, and the figures drawn over them.
 struct Body {
@@ -3682,30 +3682,22 @@ fn draw_page(
         _ => None,
     };
     gallery.draw_for(page.pr.host.forge(), uploads);
-    let heading_color = look.colors().heading_color();
+    let colors = MarkdownColors::uniform(look.colors());
     let key = (
         width,
         page.tab,
         page.expanded,
         gallery.generation,
         stamp,
-        heading_color,
+        colors,
     );
     if page.cache.as_ref().is_none_or(|(k, _)| *k != key) {
         let count = list_rows(&detail.checks, &page.opened).len();
         page.check = page.check.min(count.saturating_sub(1));
         let body = match page.tab {
-            Tab::Summary => summary(detail, w, gallery, heading_color),
+            Tab::Summary => summary(detail, w, gallery, colors),
             Tab::Timeline => {
-                let listed = timeline(
-                    detail,
-                    w,
-                    now,
-                    page.expanded,
-                    page.focus,
-                    gallery,
-                    heading_color,
-                );
+                let listed = timeline(detail, w, now, page.expanded, page.focus, gallery, colors);
                 page.starts = listed.starts;
                 Body {
                     lines: listed.lines,
@@ -3713,15 +3705,7 @@ fn draw_page(
                 }
             }
             Tab::Comments => {
-                let listed = comments(
-                    detail,
-                    w,
-                    now,
-                    page.focus,
-                    page.expanded,
-                    gallery,
-                    heading_color,
-                );
+                let listed = comments(detail, w, now, page.focus, page.expanded, gallery, colors);
                 page.starts = listed.starts;
                 Body {
                     lines: listed.lines,
@@ -4291,7 +4275,7 @@ fn field(label: &str, value: Vec<Span<'static>>) -> Line<'static> {
 
 /// Status, then only what has something to say: reviewers, labels, checks
 /// that need you, then the description with its pictures.
-fn summary(detail: &Detail, width: usize, gallery: &mut Gallery, heading_color: Color) -> Body {
+fn summary(detail: &Detail, width: usize, gallery: &mut Gallery, colors: MarkdownColors) -> Body {
     let dim = Style::default().fg(DIM);
     let mut lines = Vec::new();
 
@@ -4319,7 +4303,7 @@ fn summary(detail: &Detail, width: usize, gallery: &mut Gallery, heading_color: 
                 vec![Span::styled(detail.labels.join("  "), dim)],
             ));
         }
-        return with_description(lines, detail, width, gallery, heading_color);
+        return with_description(lines, detail, width, gallery, colors);
     }
 
     let gitlab = detail.pr.host.forge() == Forge::GitLab;
@@ -4417,7 +4401,7 @@ fn summary(detail: &Detail, width: usize, gallery: &mut Gallery, heading_color: 
         }
     }
 
-    with_description(lines, detail, width, gallery, heading_color)
+    with_description(lines, detail, width, gallery, colors)
 }
 
 /// The summary's fields, then two blank lines and the description.
@@ -4426,13 +4410,13 @@ fn with_description(
     detail: &Detail,
     width: usize,
     gallery: &mut Gallery,
-    heading_color: Color,
+    colors: MarkdownColors,
 ) -> Body {
     lines.push(Line::default());
     lines.push(Line::default());
     let offset = lines.len();
     gallery.sign(&detail.media);
-    let description = description(&detail.body, width as u16, gallery, heading_color);
+    let description = description(&detail.body, width as u16, gallery, colors);
     lines.extend(description.lines);
     Body {
         lines,
@@ -5164,7 +5148,7 @@ fn wrap_spans(spans: Vec<Span<'static>>, first: usize, rest: usize) -> Vec<Vec<S
 
 /// The description laid out by the reader's markdown, with room held for its
 /// pictures when the terminal can draw them, and placeholders when it can't.
-fn description(body: &str, width: u16, gallery: &mut Gallery, heading_color: Color) -> Body {
+fn description(body: &str, width: u16, gallery: &mut Gallery, colors: MarkdownColors) -> Body {
     let body = pr::visible(body);
     if body.is_empty() {
         return Body {
@@ -5177,11 +5161,11 @@ fn description(body: &str, width: u16, gallery: &mut Gallery, heading_color: Col
     }
     if !gallery.shows_media() {
         return Body {
-            lines: markdown(&body, width, 0, heading_color),
+            lines: markdown(&body, width, 0, colors),
             figures: Vec::new(),
         };
     }
-    with_media(&body, width, 0, gallery, heading_color)
+    with_media(&body, width, 0, gallery, colors)
 }
 
 /// Markdown laid out by the reader, as lines `indent` columns in, with room
@@ -5192,18 +5176,18 @@ fn with_media(
     width: u16,
     indent: u16,
     gallery: &mut Gallery,
-    heading_color: Color,
+    colors: MarkdownColors,
 ) -> Body {
     let prepared = prmedia::prepare(body);
     gallery.learn(&prepared);
     let mut laid = {
         let gallery = &*gallery;
-        render::layout_with_heading_color(
+        render::layout(
             &prepared.markdown,
             width.max(10),
             gallery.cell(),
             &|href| gallery.size(href).map(render::ImageSize::from),
-            heading_color,
+            colors,
         )
     };
     for figure in &mut laid.figures {
@@ -5393,7 +5377,7 @@ fn timeline(
     expanded: bool,
     focus: Option<usize>,
     gallery: &mut Gallery,
-    heading_color: Color,
+    colors: MarkdownColors,
 ) -> Listed {
     events(
         detail,
@@ -5402,7 +5386,7 @@ fn timeline(
         focus,
         Events::All { expanded },
         gallery,
-        heading_color,
+        colors,
     )
 }
 
@@ -5415,7 +5399,7 @@ fn comments(
     focus: Option<usize>,
     quotes: bool,
     gallery: &mut Gallery,
-    heading_color: Color,
+    colors: MarkdownColors,
 ) -> Listed {
     let listed = events(
         detail,
@@ -5424,7 +5408,7 @@ fn comments(
         focus,
         Events::Comments { quotes },
         gallery,
-        heading_color,
+        colors,
     );
     if !listed.lines.is_empty() || detail.inline_comments != pr::InlineComments::Complete {
         return listed;
@@ -5455,7 +5439,7 @@ fn events(
     focus: Option<usize>,
     which: Events,
     gallery: &mut Gallery,
-    heading_color: Color,
+    colors: MarkdownColors,
 ) -> Listed {
     // The Comments tab shows each comment whole; `e` shows quotes too.
     let (quotes, expanded) = match which {
@@ -5589,7 +5573,7 @@ fn events(
             // A cut-short excerpt would cut a picture in two, so pictures
             // show only where comments are shown whole.
             let rendered = if expanded && gallery.shows_media() {
-                let laid = with_media(&body, room, indent, gallery, heading_color);
+                let laid = with_media(&body, room, indent, gallery, colors);
                 let top = lines.len();
                 figures.extend(laid.figures.into_iter().map(|mut figure| {
                     figure.top += top;
@@ -5597,7 +5581,7 @@ fn events(
                 }));
                 laid.lines
             } else {
-                markdown(&body, room, indent, heading_color)
+                markdown(&body, room, indent, colors)
             };
             let total = rendered.len();
             let shown = if expanded { total } else { total.min(EXCERPT) };
@@ -5662,10 +5646,9 @@ fn without_images(text: &str) -> String {
 
 /// Markdown laid out by the reader, as lines `indent` columns in. Images
 /// become a short placeholder: used where pictures can't be drawn.
-fn markdown(text: &str, width: u16, indent: u16, heading_color: Color) -> Vec<Line<'static>> {
+fn markdown(text: &str, width: u16, indent: u16, colors: MarkdownColors) -> Vec<Line<'static>> {
     let text = without_images(text);
-    let laid =
-        render::layout_with_heading_color(&text, width.max(10), (8, 16), &|_| None, heading_color);
+    let laid = render::layout(&text, width.max(10), (8, 16), &|_| None, colors);
     let mut lines = rows(&laid.rows, indent);
     while lines
         .last()
@@ -5852,7 +5835,9 @@ mod tests {
     use super::*;
     use crate::pr::{Check, MergeMethod, Reviewer};
 
-    const TEST_HEADING_COLOR: Color = Color::LightBlue;
+    fn test_colors() -> MarkdownColors {
+        MarkdownColors::uniform(crate::scheme::Colors::DARK)
+    }
 
     fn detail(state: State) -> Detail {
         Detail {
@@ -6172,7 +6157,7 @@ mod tests {
                 80,
                 0,
                 &mut Gallery::plain(),
-                colors.heading_color(),
+                MarkdownColors::uniform(colors),
             );
             assert_eq!(body.figures.len(), 1);
             let heading = body
@@ -6581,7 +6566,7 @@ mod tests {
             None,
             true,
             &mut Gallery::plain(),
-            TEST_HEADING_COLOR,
+            test_colors(),
         );
         let shown = texts(&lines);
         assert!(shown[0].starts_with("◆  bot commented"), "{shown:?}");
@@ -6593,7 +6578,7 @@ mod tests {
             Some(1),
             true,
             &mut Gallery::plain(),
-            TEST_HEADING_COLOR,
+            test_colors(),
         )
         .lines;
         let picked = texts(&picked);
@@ -6608,7 +6593,7 @@ mod tests {
             Some(1),
             true,
             &mut Gallery::plain(),
-            TEST_HEADING_COLOR,
+            test_colors(),
         )
         .lines;
         let narrow = texts(&narrow);
@@ -6631,7 +6616,7 @@ mod tests {
             None,
             true,
             &mut Gallery::plain(),
-            TEST_HEADING_COLOR,
+            test_colors(),
         )
         .lines;
         assert!(texts(&lines)[0].starts_with("No comments on this pull request yet"));
@@ -6740,7 +6725,7 @@ mod tests {
             &detail(State::Open),
             80,
             &mut Gallery::plain(),
-            TEST_HEADING_COLOR,
+            test_colors(),
         );
         let text = texts(&body.lines).join("\n");
         assert!(text.contains("Status     Ready to merge"), "{text}");
@@ -6763,7 +6748,7 @@ mod tests {
         bare.reviewers.clear();
         bare.labels.clear();
         let text =
-            texts(&summary(&bare, 80, &mut Gallery::plain(), TEST_HEADING_COLOR).lines).join("\n");
+            texts(&summary(&bare, 80, &mut Gallery::plain(), test_colors()).lines).join("\n");
         assert!(
             !text.contains("Reviewers") && !text.contains("Labels"),
             "{text}"
@@ -6781,7 +6766,7 @@ mod tests {
                 false,
                 None,
                 &mut Gallery::plain(),
-                TEST_HEADING_COLOR,
+                test_colors(),
             )
             .lines,
         );
@@ -6795,7 +6780,7 @@ mod tests {
                 true,
                 None,
                 &mut Gallery::plain(),
-                TEST_HEADING_COLOR,
+                test_colors(),
             )
             .lines,
         );
@@ -7389,7 +7374,7 @@ mod tests {
             Load::Loading,
         );
         page.cache = Some((
-            (80, Tab::Summary, false, 0, 0, TEST_HEADING_COLOR),
+            (80, Tab::Summary, false, 0, 0, test_colors()),
             Body {
                 lines: vec![
                     Line::from(vec![Span::raw("hello "), Span::raw("world")]),
@@ -7433,7 +7418,7 @@ mod tests {
         page.header_area = Rect::new(4, 0, 60, 3);
         page.body_area = Rect::new(4, 4, 60, 10);
         page.cache = Some((
-            (60, Tab::Summary, false, 0, 0, TEST_HEADING_COLOR),
+            (60, Tab::Summary, false, 0, 0, test_colors()),
             Body {
                 lines: vec![
                     Line::from("Status  Ready to merge"),
@@ -7588,7 +7573,7 @@ mod tests {
         let words = |mergeability| {
             let mut d = detail(State::Open);
             d.mergeability = mergeability;
-            texts(&summary(&d, 80, &mut Gallery::plain(), TEST_HEADING_COLOR).lines).join("\n")
+            texts(&summary(&d, 80, &mut Gallery::plain(), test_colors()).lines).join("\n")
         };
         assert!(words(Mergeability::Ready).contains("Ready to merge"));
         assert!(words(Mergeability::Blocked).contains("Blocked by required reviews or checks"));
@@ -7600,15 +7585,7 @@ mod tests {
         assert_eq!(texts(&lines), ["No checks ran on this pull request."]);
 
         d.timeline.truncate(1);
-        let empty = comments(
-            &d,
-            80,
-            0,
-            None,
-            true,
-            &mut Gallery::plain(),
-            TEST_HEADING_COLOR,
-        );
+        let empty = comments(&d, 80, 0, None, true, &mut Gallery::plain(), test_colors());
         assert_eq!(
             texts(&empty.lines),
             ["No comments on this pull request yet. c writes the first one."]
@@ -7630,7 +7607,7 @@ mod tests {
         d.pr = forgejo_ref(7);
         d.checks.clear();
         let status = |d: &Detail| {
-            texts(&summary(d, 80, &mut Gallery::plain(), TEST_HEADING_COLOR).lines).join("\n")
+            texts(&summary(d, 80, &mut Gallery::plain(), test_colors()).lines).join("\n")
         };
         assert!(status(&d).contains("No merge conflicts reported"));
         d.mergeability = Mergeability::Unknown;
@@ -7641,15 +7618,7 @@ mod tests {
             ["Leaf doesn't load Forgejo checks yet. Open this PR in your browser to see them."]
         );
         d.timeline.truncate(1);
-        let empty = comments(
-            &d,
-            80,
-            0,
-            None,
-            true,
-            &mut Gallery::plain(),
-            TEST_HEADING_COLOR,
-        );
+        let empty = comments(&d, 80, 0, None, true, &mut Gallery::plain(), test_colors());
         assert_eq!(
             texts(&empty.lines),
             ["No comments on this pull request yet."]
@@ -8015,21 +7984,13 @@ mod tests {
         let words = |mergeability| {
             let mut d = gitlab_detail(State::Open);
             d.mergeability = mergeability;
-            texts(&summary(&d, 100, &mut Gallery::plain(), TEST_HEADING_COLOR).lines).join("\n")
+            texts(&summary(&d, 100, &mut Gallery::plain(), test_colors()).lines).join("\n")
         };
         assert!(words(Mergeability::Ready).contains(crate::gitlab::CAN_MERGE));
         assert!(words(Mergeability::Blocked).contains(crate::gitlab::BLOCKED));
         let mut d = gitlab_detail(State::Open);
         d.timeline.truncate(1);
-        let empty = comments(
-            &d,
-            80,
-            0,
-            None,
-            true,
-            &mut Gallery::plain(),
-            TEST_HEADING_COLOR,
-        );
+        let empty = comments(&d, 80, 0, None, true, &mut Gallery::plain(), test_colors());
         assert_eq!(
             texts(&empty.lines),
             ["No comments on this merge request yet."]
@@ -8369,7 +8330,7 @@ mod tests {
     fn the_summary_lists_gitlab_jobs_in_the_order_checks_does() {
         let checks = ["c", "a", "b"].map(|name| job_row(name, "test", CheckStatus::Failed));
         let d = with_jobs("FAILED", checks.into());
-        let lines = texts(&summary(&d, 90, &mut Gallery::plain(), TEST_HEADING_COLOR).lines);
+        let lines = texts(&summary(&d, 90, &mut Gallery::plain(), test_colors()).lines);
         let names: Vec<_> = lines
             .iter()
             .filter_map(|l| l.split_once("✗ test / ").map(|(_, name)| name))
@@ -8486,15 +8447,14 @@ mod tests {
             .collect();
         jobs.push(job_row("drift", "plan", CheckStatus::AllowedFailure));
         let d = with_jobs("FAILED", jobs);
-        let shown =
-            texts(&summary(&d, 90, &mut Gallery::plain(), TEST_HEADING_COLOR).lines).join("\n");
+        let shown = texts(&summary(&d, 90, &mut Gallery::plain(), test_colors()).lines).join("\n");
         assert_eq!(shown.matches("✗").count(), 10, "{shown}");
         assert!(shown.contains("and 2 more"), "{shown}");
         assert!(!shown.contains("drift"), "{shown}");
         let github = {
             let mut d = detail(State::Open);
             d.checks = vec![d.checks[1].clone(); 12];
-            texts(&summary(&d, 90, &mut Gallery::plain(), TEST_HEADING_COLOR).lines).join("\n")
+            texts(&summary(&d, 90, &mut Gallery::plain(), test_colors()).lines).join("\n")
         };
         assert_eq!(
             github.matches("✗").count(),
@@ -8654,16 +8614,7 @@ mod tests {
             resolved,
         };
         d.timeline = vec![comment("done", true), comment("todo", false)];
-        let lines = comments(
-            &d,
-            80,
-            0,
-            None,
-            true,
-            &mut Gallery::plain(),
-            TEST_HEADING_COLOR,
-        )
-        .lines;
+        let lines = comments(&d, 80, 0, None, true, &mut Gallery::plain(), test_colors()).lines;
         let text = texts(&lines);
         let line = |id: &str| text.iter().find(|l| l.contains(id)).unwrap();
         assert!(line("src/done.rs:3").contains("· resolved"));
