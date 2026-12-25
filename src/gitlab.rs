@@ -234,28 +234,21 @@ enum FileFailed {
     Read(String),
 }
 
-/// What the first of `sign_ins` that works reads. When none does and one was
-/// asked too often, that's the answer, because it may say how long to wait.
+/// What the first of `sign_ins` that works reads. A server that was asked too
+/// often isn't asked again with the next, which is often the same token:
+/// `glab` gives the one in `GITLAB_TOKEN` when that's set.
 fn first_read(
     sign_ins: impl Iterator<Item = Credential>,
     read: impl Fn(&Credential) -> Result<Part, FileFailed>,
 ) -> Result<Part, FileFailed> {
-    let mut failed = FileFailed::SignedOut;
+    let mut last = Err(FileFailed::SignedOut);
     for credential in sign_ins {
-        match read(&credential) {
-            Ok(part) => return Ok(part),
-            Err(e) => {
-                failed = match (failed, e) {
-                    (FileFailed::Throttled(one), FileFailed::Throttled(two)) => {
-                        FileFailed::Throttled(one.max(two))
-                    }
-                    (throttled @ FileFailed::Throttled(_), _) => throttled,
-                    (_, e) => e,
-                }
-            }
+        last = read(&credential);
+        if matches!(last, Ok(_) | Err(FileFailed::Throttled(_))) {
+            break;
         }
     }
-    Err(failed)
+    last
 }
 
 impl Client {
@@ -2449,39 +2442,19 @@ mod tests {
     }
 
     #[test]
-    fn a_second_sign_in_is_tried_and_a_wait_is_not_forgotten() {
+    fn a_second_sign_in_is_not_tried_on_a_server_asked_too_often() {
         let sign_ins = || ["one", "two"].map(|token| ("private-token", token.to_owned()));
-        let wait = Some(Duration::from_secs(30));
-        let read = first_read(sign_ins().into_iter(), |(_, token)| match token.as_str() {
-            "one" => Err(FileFailed::Throttled(wait)),
-            _ => Ok(Part {
-                bytes: b"log".to_vec(),
-                cut: false,
-            }),
-        });
-        assert_eq!(read.unwrap().bytes, b"log");
-        for throttled in ["one", "two"] {
-            let read = first_read(sign_ins().into_iter(), |(_, token)| {
-                Err(match token == throttled {
-                    true => FileFailed::Throttled(wait),
+        for (throttled, tries) in [(true, 1), (false, 2)] {
+            let tried = std::cell::Cell::new(0);
+            let read = first_read(sign_ins().into_iter(), |_| {
+                tried.set(tried.get() + 1);
+                Err(match throttled {
+                    true => FileFailed::Throttled(None),
                     false => FileFailed::Refused(401),
                 })
             });
-            assert!(
-                matches!(read, Err(FileFailed::Throttled(said)) if said == wait),
-                "{throttled}"
-            );
-        }
-        // The longest wait counts when both were asked too often.
-        let short = Some(Duration::from_secs(1));
-        for waits in [[None, wait], [wait, None], [short, wait], [wait, short]] {
-            let read = first_read(sign_ins().into_iter(), |(_, token)| {
-                Err(FileFailed::Throttled(waits[usize::from(token == "two")]))
-            });
-            assert!(
-                matches!(read, Err(FileFailed::Throttled(said)) if said == wait),
-                "{waits:?}"
-            );
+            assert!(read.is_err());
+            assert_eq!(tried.get(), tries, "throttled: {throttled}");
         }
     }
 
