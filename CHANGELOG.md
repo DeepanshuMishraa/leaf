@@ -22,6 +22,7 @@
 - `leaf pr` shows a GitLab job's log: press `enter` on a job in Checks. Its sections are steps that open and close, a failed job opens at its error, and a running job's log updates every few seconds. You need to be signed in to GitLab (#220).
 - In `leaf pr`, a push no longer closes the job log you're reading, on GitHub or GitLab. The log says that it's from an earlier run, and `esc` goes to the new run's checks (#221).
 - In `leaf pr`, the check you picked stays picked after a refresh when another has the same name, as when a workflow runs for both a push and a pull request. Before, the first of them was picked, and `o` and `enter` opened that one (#221).
+- The diff viewer shows the keys along its bottom row: `j/k move`, `V select`, `c comment`, `? keys` and `q quit`. A pull request's Code tab labels `q back`, and `[keys.diff]` rebinds the hints (#225).
 
 ## 0.22.2
 

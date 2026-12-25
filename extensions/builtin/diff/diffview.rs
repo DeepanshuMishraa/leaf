@@ -3698,11 +3698,17 @@ impl App {
             ),
             _ => 0,
         };
+        // Tall enough, the footer keeps the status line above the key hints.
+        let footer = if area.height >= 6 && self.footer_has_hints() {
+            2
+        } else {
+            1
+        };
         let body = Rect::new(
             area.x + beside,
             area.y,
             area.width - beside,
-            area.height.saturating_sub(1),
+            area.height.saturating_sub(footer),
         );
         self.prepare_rows(body);
         // The cursor also moves without a key: by a reload.
@@ -3735,29 +3741,46 @@ impl App {
         }
     }
 
-    fn draw_footer(&self, f: &mut Frame, mut area: Rect) {
+    /// Whether the footer shows the status above the key hints instead of
+    /// one message alone.
+    fn footer_has_hints(&self) -> bool {
+        self.toast.is_none()
+            && self.note_editor.is_none()
+            && self.overview.is_none()
+            && self.composer.is_none()
+            && !self.stale
+    }
+
+    fn draw_footer(&self, f: &mut Frame, area: Rect) {
         if area.height == 0 {
             return;
         }
         if let Some(ink) = self.look.ink() {
             art::surface(f.buffer_mut(), area, ink);
         }
+        let hints_area =
+            (area.height > 1).then(|| Rect::new(area.x, area.y + area.height - 1, area.width, 1));
+        let mut row = if hints_area.is_some() {
+            Rect::new(area.x, area.y, area.width, 1)
+        } else {
+            Rect::new(area.x, area.y + area.height - 1, area.width, 1)
+        };
         if let Some(search) = &self.search
             && self.overview.is_none()
             && self.composer.is_none()
             && self.note_editor.is_none()
         {
             let count = format!(" {}/{}", search.current.map_or(0, |n| n + 1), search.total);
-            let width = area.width.min(count.len() as u16);
+            let width = row.width.min(count.len() as u16);
             f.render_widget(
                 Span::styled(
                     count,
                     Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
                 ),
-                area,
+                row,
             );
-            area.x += width;
-            area.width -= width;
+            row.x += width;
+            row.width -= width;
         }
         let line = if let Some(toast) = &self.toast {
             let style = if toast.error {
@@ -3765,7 +3788,7 @@ impl App {
             } else {
                 Style::default().fg(DIM)
             };
-            let text = clip(&toast.text, area.width.saturating_sub(2) as usize);
+            let text = clip(&toast.text, row.width.saturating_sub(2) as usize);
             Line::from(Span::styled(format!(" {text}"), style))
         } else if self.note_editor.is_some() {
             Line::from(Span::styled(
@@ -3774,7 +3797,7 @@ impl App {
                         " enter save · {} new line · empty clears it · esc discard",
                         crate::keyboard::newline()
                     ),
-                    area.width as usize,
+                    row.width as usize,
                 ),
                 Style::default().fg(DIM),
             ))
@@ -3785,7 +3808,7 @@ impl App {
                 1 => "1 note ".to_owned(),
                 n => format!("{n} notes "),
             };
-            let room = (area.width as usize).saturating_sub(cells(&right) + 1);
+            let room = (row.width as usize).saturating_sub(cells(&right) + 1);
             let mut spans = hints(
                 &[
                     ("enter", "open"),
@@ -3798,9 +3821,9 @@ impl App {
                 room,
             );
             let used: usize = spans.iter().map(|span| cells(&span.content)).sum();
-            spans.push(Span::raw(" ".repeat(
-                (area.width as usize).saturating_sub(used + cells(&right)),
-            )));
+            spans.push(Span::raw(
+                " ".repeat((row.width as usize).saturating_sub(used + cells(&right))),
+            ));
             spans.push(Span::styled(right, Style::default().fg(ACCENT)));
             Line::from(spans)
         } else if let Some(composer) = &self.composer {
@@ -3814,21 +3837,48 @@ impl App {
                 ),
             };
             Line::from(Span::styled(
-                clip(&keys, area.width as usize),
+                clip(&keys, row.width as usize),
                 Style::default().fg(DIM),
             ))
         } else if self.stale {
             Line::from(Span::styled(
                 clip(
                     " Diff out of date. Clear line comments on changed files to refresh.",
-                    area.width as usize,
+                    row.width as usize,
                 ),
                 Style::default().fg(ACCENT),
             ))
         } else {
-            self.status_line(area.width)
+            self.status_line(row.width)
         };
-        f.render_widget(Paragraph::new(line), area);
+        f.render_widget(Paragraph::new(line), row);
+        if let Some(hints_area) = hints_area {
+            f.render_widget(
+                Paragraph::new(self.hints_line(hints_area.width as usize)),
+                hints_area,
+            );
+        }
+    }
+
+    /// The diff's keys along the bottom, as many as fit, as `[keys.diff]` binds them.
+    fn hints_line(&self, room: usize) -> Line<'static> {
+        let keys = &self.keys.diff;
+        let offers: Vec<(String, &'static str)> = vec![
+            (keys.pair(DiffAction::Down, DiffAction::Up), "move"),
+            (keys.first(DiffAction::Select), "select"),
+            (keys.first(DiffAction::Comment), "comment"),
+            (keys.first(DiffAction::Comments), "comments"),
+            (keys.first(DiffAction::Find), "find"),
+            (keys.first(DiffAction::Help), "keys"),
+            (
+                keys.first(DiffAction::Quit),
+                if self.tabs { "back" } else { "quit" },
+            ),
+            (keys.first(DiffAction::Reload), "reload"),
+            (keys.first(DiffAction::Copy), "copy"),
+            (keys.first(DiffAction::OtherSide), "other side"),
+        ];
+        Line::from(hints(&offers, room))
     }
 
     fn status_line(&self, width: u16) -> Line<'static> {
@@ -4630,16 +4680,20 @@ impl App {
 }
 
 /// Key hints, `key action` apart, as many as fit `room` columns.
-fn hints(keys: &[(&str, &str)], room: usize) -> Vec<Span<'static>> {
+fn hints<K: AsRef<str>>(keys: &[(K, &str)], room: usize) -> Vec<Span<'static>> {
     let mut spans = vec![Span::raw(" ")];
     let mut used = 1;
     for (key, action) in keys {
+        let key = key.as_ref();
+        if key.is_empty() {
+            continue;
+        }
         let width = cells(key) + 1 + cells(action) + 3;
         if used + width > room {
             break;
         }
         used += width;
-        spans.push(Span::styled((*key).to_owned(), Style::default().fg(ACCENT)));
+        spans.push(Span::styled(key.to_owned(), Style::default().fg(ACCENT)));
         spans.push(Span::styled(
             format!(" {action}   "),
             Style::default().fg(DIM),
@@ -6665,20 +6719,61 @@ diff --git a/a.rs b/a.rs
     }
 
     #[test]
-    fn the_view_is_a_split_diff_with_one_footer() {
+    fn the_view_is_a_split_diff_with_a_status_and_key_hints() {
         let mut app = app();
         let screen = draw(&mut app, 100, 16);
         let lines: Vec<&str> = screen.lines().collect();
         assert!(!screen.contains("leaf diff"));
-        assert!(!screen.contains("j/k move"));
         assert!(screen.contains("src/main.rs +2 −1"));
         let paired = lines[3];
         let old = paired.find("let b = 2;").expect("the old line");
         let new = paired.find("let b = 3;").expect("the new line");
         assert!(old < new, "old code stays on the left: {paired}");
         assert!(lines[4].contains("let c = 4;"));
-        assert!(lines[15].contains("src/main.rs:10"));
-        assert!(lines[15].ends_with("+2 −1"));
+        assert!(lines[14].contains("src/main.rs:10"));
+        assert!(lines[14].ends_with("+2 −1"));
+        assert!(lines[15].contains("j/k move"), "{screen}");
+        assert!(lines[15].contains("c comment"), "{screen}");
+        assert!(lines[15].contains("? keys"), "{screen}");
+        assert!(lines[15].contains("q quit"), "{screen}");
+    }
+
+    #[test]
+    fn a_pull_requests_code_tab_shows_the_diff_keys_and_goes_back() {
+        let mut app = App::new(
+            loaded(PATCH),
+            Options {
+                tabs: true,
+                ..Options::default()
+            },
+        );
+        let screen = draw(&mut app, 100, 16);
+        assert!(screen.contains("1 summary"), "{screen}");
+        assert!(screen.contains("2 timeline"), "{screen}");
+        assert!(screen.contains("3 comments"), "{screen}");
+        assert!(screen.contains("5 checks"), "{screen}");
+        assert!(screen.contains("j/k move"), "{screen}");
+        assert!(screen.contains("c comment"), "{screen}");
+        assert!(screen.contains("? keys"), "{screen}");
+        assert!(screen.contains("q back"), "{screen}");
+        assert!(!screen.contains("q quit"), "{screen}");
+    }
+
+    #[test]
+    fn rebound_keys_show_in_the_hints() {
+        let config: crate::config::Config =
+            toml::from_str("[keys.diff]\ncomment = 'x'\nquit = 'Q'").unwrap();
+        let mut app = App::new(
+            loaded(PATCH),
+            Options {
+                keys: config.keys,
+                ..Options::default()
+            },
+        );
+        let screen = draw(&mut app, 100, 16);
+        assert!(screen.contains("x comment"), "{screen}");
+        assert!(screen.contains("Q quit"), "{screen}");
+        assert!(!screen.contains("c comment"), "{screen}");
     }
 
     #[test]
@@ -8463,7 +8558,8 @@ diff --git a/docs/links.md b/docs/links.md
     /// The outline's own columns of the screen, above the footer.
     fn beside(frame: &str) -> String {
         let rows: Vec<&str> = frame.lines().collect();
-        rows[..rows.len().saturating_sub(1)]
+        let footer = if rows.len() >= 6 { 2 } else { 1 };
+        rows[..rows.len().saturating_sub(footer)]
             .iter()
             .map(|row| {
                 row.chars()
