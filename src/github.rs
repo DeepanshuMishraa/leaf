@@ -657,14 +657,15 @@ fn github_diff(resource: &Resource) -> Result<String, GithubFailed> {
 
     let mut gh_error = None;
     if *GH {
-        match gh(&[
+        let request = [
             "api",
             "--method",
             "GET",
             "-H",
             "Accept: application/vnd.github.v3.diff",
             &path,
-        ]) {
+        ];
+        match gh_raw(&request, gh) {
             Ok(patch)
                 if patch.trim().is_empty()
                     || patch.starts_with("diff --git")
@@ -1386,6 +1387,20 @@ fn gh(args: &[&str]) -> Result<String, GithubFailed> {
     gh_in(None, args)
 }
 
+/// Runs a `gh api` request for something other than JSON, such as a diff or a
+/// job's log. Since 2.97, `gh` refuses to pass on the colors in one unless
+/// it's told to, with a flag that older versions don't know.
+pub(crate) fn gh_raw<E: std::fmt::Display>(
+    args: &[&str],
+    run: impl Fn(&[&str]) -> Result<String, E>,
+) -> Result<String, E> {
+    const FLAG: &str = "--allow-escape-sequences";
+    match run(&[args, &[FLAG]].concat()) {
+        Err(e) if e.to_string().contains(&format!("unknown flag: {FLAG}")) => run(args),
+        read => read,
+    }
+}
+
 fn gh_in(dir: Option<&std::path::Path>, args: &[&str]) -> Result<String, GithubFailed> {
     tool_in("gh", dir, args)
 }
@@ -1656,6 +1671,34 @@ mod tests {
             host: host.into(),
             page,
         })
+    }
+
+    #[test]
+    fn a_raw_answer_with_colors_is_read_from_any_gh() {
+        let args = ["api", "repos/o/r/actions/jobs/7/logs"];
+        let flag = "--allow-escape-sequences";
+        // 2.97 and later want the flag.
+        let new = |args: &[&str]| match args.contains(&flag) {
+            true => Ok("\x1b[32mgreen".to_owned()),
+            false => Err(format!(
+                "the response contains terminal escape sequences; pass {flag} to output it anyway"
+            )),
+        };
+        assert_eq!(gh_raw(&args, new).unwrap(), "\x1b[32mgreen");
+        // Older ones refuse it.
+        let old = |args: &[&str]| match args.contains(&flag) {
+            true => Err(format!("unknown flag: {flag}")),
+            false => Ok("\x1b[32mgreen".to_owned()),
+        };
+        assert_eq!(gh_raw(&args, old).unwrap(), "\x1b[32mgreen");
+        // Any other failure is the answer, and isn't asked for twice.
+        let asked = std::cell::Cell::new(0);
+        let gone = |args: &[&str]| {
+            asked.set(asked.get() + 1);
+            Err(format!("`gh {}` failed: HTTP 404", args.join(" ")))
+        };
+        assert!(gh_raw(&args, gone).unwrap_err().contains("HTTP 404"));
+        assert_eq!(asked.get(), 1);
     }
 
     #[test]

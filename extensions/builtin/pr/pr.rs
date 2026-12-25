@@ -641,7 +641,8 @@ pub fn job_log(repo: &str, job: u64) -> Result<JobLog, PrFailed> {
     let mut steps: Vec<Step> = array(&json, "steps").iter().map(parse_step).collect();
     let mut missing = None;
     if done && !steps.is_empty() {
-        match gh(&["api", &format!("repos/{repo}/actions/jobs/{job}/logs")]) {
+        let path = format!("repos/{repo}/actions/jobs/{job}/logs");
+        match github::gh_raw(&["api", &path], gh) {
             Ok(log) => split_log(&log, &mut steps),
             Err(e) => {
                 missing = Some(format!(
