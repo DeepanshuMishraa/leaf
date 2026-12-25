@@ -244,8 +244,15 @@ fn first_read(
     for credential in sign_ins {
         match read(&credential) {
             Ok(part) => return Ok(part),
-            Err(_) if matches!(failed, FileFailed::Throttled(_)) => {}
-            Err(e) => failed = e,
+            Err(e) => {
+                failed = match (failed, e) {
+                    (FileFailed::Throttled(one), FileFailed::Throttled(two)) => {
+                        FileFailed::Throttled(one.max(two))
+                    }
+                    (throttled @ FileFailed::Throttled(_), _) => throttled,
+                    (_, e) => e,
+                }
+            }
         }
     }
     Err(failed)
@@ -2463,6 +2470,17 @@ mod tests {
             assert!(
                 matches!(read, Err(FileFailed::Throttled(said)) if said == wait),
                 "{throttled}"
+            );
+        }
+        // The longest wait counts when both were asked too often.
+        let short = Some(Duration::from_secs(1));
+        for waits in [[None, wait], [wait, None], [short, wait], [wait, short]] {
+            let read = first_read(sign_ins().into_iter(), |(_, token)| {
+                Err(FileFailed::Throttled(waits[usize::from(token == "two")]))
+            });
+            assert!(
+                matches!(read, Err(FileFailed::Throttled(said)) if said == wait),
+                "{waits:?}"
             );
         }
     }

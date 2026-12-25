@@ -85,9 +85,9 @@ const RELOADING: &str = "Already reloading";
 const POLL: Duration = Duration::from_secs(10);
 /// How often a running job's steps are read again while they're shown.
 const JOB_POLL: Duration = Duration::from_secs(5);
-/// The longest a forge is left alone when it asks. The clock can't count to
-/// every time it could name.
-const LONGEST_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long a forge is left alone when it asks for longer than the clock can
+/// count.
+const ENDLESS_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 /// What a footer offers: the keys, as `[keys.pr]` binds them, and what they do.
 type Offer = (String, &'static str);
@@ -1811,7 +1811,8 @@ impl App {
             }
             Err(e) => {
                 if let Some(wait) = e.wait {
-                    let until = Instant::now() + wait.min(LONGEST_WAIT);
+                    let now = Instant::now();
+                    let until = now.checked_add(wait).unwrap_or(now + ENDLESS_WAIT);
                     let held = self.logs.held.entry(job.0.clone()).or_insert(until);
                     *held = until.max(*held);
                 }
@@ -9924,6 +9925,8 @@ mod tests {
         // One too long to count is still a wait.
         app.logged(key.clone(), Err(throttled(Duration::MAX)));
         assert!(left(&app) > hour, "{:?}", left(&app));
+        app.logged(key.clone(), Err(throttled(hour * 48)));
+        assert!(left(&app) > hour * 47, "{:?}", left(&app));
     }
 
     #[test]
