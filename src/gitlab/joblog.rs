@@ -74,6 +74,11 @@ impl LogFailed {
             LogFailed::Forbidden | LogFailed::Missing | LogFailed::TooBig(_)
         )
     }
+
+    /// Whether GitLab was asked too often, so asking on would only add to it.
+    pub(crate) fn throttled(&self) -> bool {
+        matches!(self, LogFailed::Http { status: 429, .. })
+    }
 }
 
 /// The log of a job in `project`, which can be another than the page's.
@@ -656,6 +661,10 @@ mod tests {
         // Only what a later read would say again ends the reading.
         assert!(LogFailed::Missing.lasts() && LogFailed::Forbidden.lasts());
         assert!(!LogFailed::SignedOut(String::new()).lasts());
+        for (status, throttled) in [(429, true), (502, false)] {
+            let failed = LogFailed::from(&signed_out, FileFailed::Refused(status));
+            assert_eq!(failed.throttled(), throttled, "{status}");
+        }
     }
 
     #[test]

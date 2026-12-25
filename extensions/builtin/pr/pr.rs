@@ -630,13 +630,16 @@ impl Missing {
     /// The job was just read, so a log GitHub can't find may only be late.
     fn from(failed: &PrFailed) -> Self {
         let late = matches!(failed, PrFailed::Gh { cause, .. } if cause.contains("(HTTP 404)"));
-        let again = late || failed.may_mend();
+        Missing::new(&failed.to_string(), late || failed.may_mend())
+    }
+
+    pub(crate) fn new(cause: &str, again: bool) -> Self {
         let next = match again {
             true => " yet; trying again every few seconds.",
             false => ". R tries again,",
         };
         Missing {
-            why: format!("Couldn't read this job's log{next} o opens it on GitHub. ({failed})"),
+            why: format!("Couldn't read this job's log{next} o opens it on GitHub. ({cause})"),
             again,
         }
     }

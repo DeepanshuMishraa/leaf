@@ -1688,7 +1688,7 @@ impl App {
                     joblog::follow(&host, &project, job).map_err(|e| Unread {
                         why: e.why.to_string(),
                         last: e.last,
-                        again: !e.last,
+                        again: !e.last && !e.why.throttled(),
                         ended: e.ended,
                     })
                 }
@@ -1696,7 +1696,7 @@ impl App {
                     .map_err(|e| Unread {
                         why: e.to_string(),
                         last: e.lasts() && !status.going(),
-                        again: !e.lasts() || status.going(),
+                        again: (!e.lasts() || status.going()) && !e.throttled(),
                         ended: None,
                     }),
                 None => pr::job_log(&repo, job).map_err(|e| Unread {
@@ -1806,6 +1806,9 @@ impl App {
                 Some(Load::Ready(log)) => {
                     log.done |= e.last;
                     log.ended = e.ended.or(log.ended.take());
+                    if let Some(missing) = &mut log.missing {
+                        *missing = pr::Missing::new(&e.why, e.again);
+                    }
                     if let Some(page) = page {
                         page.toast = Some(e.why);
                     }
@@ -5133,10 +5136,9 @@ fn job_view(
                 false => "R tries again,",
             };
             let site = page.pr.host.forge().title();
-            lines.push(Line::from(Span::styled(
-                format!("{next} o opens it on {site}"),
-                dim,
-            )));
+            for line in wrap(&format!("{next} o opens it on {site}"), width) {
+                lines.push(Line::from(Span::styled(line, dim)));
+            }
             return view;
         }
         Some(Load::Ready(log)) => log,
@@ -6131,7 +6133,15 @@ mod tests {
             Load::Loading,
         );
         page.open_steps.insert(0);
-        for job in [&job, &missing] {
+        let failed = |again| {
+            Load::Failed(Unread {
+                why: "The network is down.".into(),
+                last: false,
+                again,
+                ended: None,
+            })
+        };
+        for job in [&job, &missing, &failed(true), &failed(false)] {
             for width in [12, 16, 24, 40] {
                 let view = job_view(None, Some(job), &page, width, 0);
                 for line in &view.lines {
@@ -7227,6 +7237,49 @@ mod tests {
             app.page.as_mut().unwrap().log_polled = before;
             app.ask_for_log(34);
             assert!(app.page.as_ref().unwrap().log_polled > before);
+        }
+    }
+
+    #[test]
+    fn a_refusal_stops_the_wait_for_a_finished_jobs_log() {
+        for again in [true, false] {
+            let mut d = detail(State::Open);
+            d.checks = vec![build_in(1, 1, CheckStatus::Passed)];
+            let mut app = app_with_page(d);
+            let page = app.page.as_mut().unwrap();
+            page.show(Tab::Checks);
+            page.log = Some(1);
+            page.log_init = true;
+            page.open_steps.insert(0);
+            let key = page.log_key().unwrap();
+            let mut log = long_log(1, true);
+            log.steps[0].items.clear();
+            log.missing = Some(pr::Missing {
+                why: "Trying again every few seconds. (HTTP 503)".into(),
+                again: true,
+            });
+            app.logs.jobs.insert(key.clone(), Load::Ready(log));
+            app.logged(
+                key.clone(),
+                Err(Unread {
+                    why: "HTTP 403".into(),
+                    last: false,
+                    again,
+                    ended: None,
+                }),
+            );
+            let before = Instant::now().checked_sub(JOB_POLL).unwrap();
+            let page = app.page.as_mut().unwrap();
+            page.toast = None;
+            page.log_polled = before;
+            // A read that looks under way keeps the test off the network.
+            app.logs.inflight.insert(key);
+            app.poll();
+            let asked = app.page.as_ref().unwrap().log_polled != before;
+            assert_eq!(asked, again);
+            let drawn = screen(160, 30, |f| app.draw(f));
+            assert!(drawn.contains("HTTP 403"), "{drawn}");
+            assert_eq!(drawn.contains("rying again every"), again, "{drawn}");
         }
     }
 
