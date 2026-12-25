@@ -1220,8 +1220,8 @@ struct Unread {
     last: bool,
     /// Whether to ask again without being told to, when no log is here yet.
     again: bool,
-    /// How long the forge asks to be left alone first.
-    wait: Option<Duration>,
+    /// Until when the forge asks to be left alone first.
+    wait: Option<Instant>,
     /// How the job ended and when, if that was read.
     ended: Option<(CheckStatus, String)>,
 }
@@ -1252,6 +1252,12 @@ fn jobs_due(detail: &Detail, ended: Option<Duration>) -> bool {
         return false;
     };
     ended.is_none_or(|ago| ago >= POLL && (pipeline.stale() || pr::any_going(&detail.checks)))
+}
+
+/// When a `wait` that a forge asks for now is over.
+fn wait_ends(wait: Duration) -> Instant {
+    let now = Instant::now();
+    now.checked_add(wait).unwrap_or(now + ENDLESS_WAIT)
 }
 
 struct App {
@@ -1696,7 +1702,7 @@ impl App {
                         why: e.why.to_string(),
                         last: e.last,
                         again: !e.last && e.why.may_mend(),
-                        wait: e.why.wait(),
+                        wait: e.why.wait().map(wait_ends),
                         ended: e.ended,
                     })
                 }
@@ -1705,7 +1711,7 @@ impl App {
                         why: e.to_string(),
                         last: e.lasts() && !status.going(),
                         again: (!e.lasts() || status.going()) && e.may_mend(),
-                        wait: e.wait(),
+                        wait: e.wait().map(wait_ends),
                         ended: None,
                     }),
                 None => pr::job_log(&repo, job).map_err(|e| Unread {
@@ -1810,9 +1816,7 @@ impl App {
                 self.logs.held.remove(&job.0);
             }
             Err(e) => {
-                if let Some(wait) = e.wait {
-                    let now = Instant::now();
-                    let until = now.checked_add(wait).unwrap_or(now + ENDLESS_WAIT);
+                if let Some(until) = e.wait {
                     let held = self.logs.held.entry(job.0.clone()).or_insert(until);
                     *held = until.max(*held);
                 }
@@ -9832,7 +9836,7 @@ mod tests {
                 why: "Too many requests.".into(),
                 last: false,
                 again: true,
-                wait: Some(wait),
+                wait: Some(wait_ends(wait)),
                 ended: None,
             };
             app.logged(key.clone(), Err(throttled(Duration::from_secs(60))));
@@ -9906,6 +9910,23 @@ mod tests {
     }
 
     #[test]
+    fn a_wait_starts_when_gitlab_answers() {
+        // The answer waited a minute for the review to be closed.
+        let mut app = reading_app();
+        let key = app.page.as_ref().unwrap().log_key().unwrap();
+        let answered = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
+        let failed = Unread {
+            why: "Too many requests.".into(),
+            last: false,
+            again: true,
+            wait: Some(answered + Duration::from_secs(30)),
+            ended: None,
+        };
+        app.logged(key.clone(), Err(failed));
+        assert!(app.logs.held[&key.0] <= Instant::now());
+    }
+
+    #[test]
     fn the_longest_wait_gitlab_asked_for_counts() {
         let mut app = reading_app();
         let key = app.page.as_ref().unwrap().log_key().unwrap();
@@ -9913,7 +9934,7 @@ mod tests {
             why: "Too many requests.".into(),
             last: false,
             again: true,
-            wait: Some(wait),
+            wait: Some(wait_ends(wait)),
             ended: None,
         };
         let hour = Duration::from_secs(3600);
