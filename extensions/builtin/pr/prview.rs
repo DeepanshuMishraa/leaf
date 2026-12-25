@@ -760,8 +760,9 @@ struct Page {
     /// The step and number of a line to scroll to on the next draw, and how
     /// far below the top it goes.
     place: Option<(usize, usize, usize)>,
-    /// Whether the last draw showed the end of the tab.
-    at_end: bool,
+    /// How far the tab scrolled when it was drawn last. There or past it is
+    /// the end.
+    end: usize,
     /// When the shown job was last read.
     log_polled: Instant,
     /// When the page last asked again, including failed attempts.
@@ -808,7 +809,7 @@ impl Page {
             step_errors: HashMap::new(),
             numbered: Vec::new(),
             place: None,
-            at_end: false,
+            end: usize::MAX,
             log_polled: Instant::now(),
             polled: Instant::now(),
         }
@@ -1018,7 +1019,7 @@ impl Page {
         if before.done || !self.log_init {
             return;
         }
-        if !self.at_end {
+        if self.scroll < self.end {
             // Its oldest lines can go, which moves the rest up.
             self.place = self
                 .numbered
@@ -1034,9 +1035,7 @@ impl Page {
         if !self.expanded {
             self.open_groups.extend(groups.difference(&groups_before));
         }
-        if self.selection.is_none() {
-            self.scroll = usize::MAX;
-        }
+        self.scroll = usize::MAX;
     }
 
     /// Opens a step or group, or closes it.
@@ -1720,6 +1719,11 @@ impl App {
                 if let Some(page) = page.filter(|page| page.pr.host.forge() == Forge::GitLab)
                     && let Some(Load::Ready(before)) = self.logs.jobs.get(&job)
                 {
+                    // Its rows can move, and the selection would then be on
+                    // other text. It's read again once that's let go.
+                    if page.selection.is_some() && !before.settled() {
+                        return;
+                    }
                     page.follow_log(before, &log);
                 }
                 self.logs.jobs.insert(job, Load::Ready(log));
@@ -3919,7 +3923,7 @@ fn draw_page(
     }
     let last = body.lines.len().saturating_sub(body_height as usize);
     page.scroll = page.scroll.min(last);
-    page.at_end = page.scroll == last;
+    page.end = last;
     let visible: Vec<Line> = body
         .lines
         .iter()
@@ -8820,6 +8824,50 @@ mod tests {
     }
 
     #[test]
+    fn a_log_that_grows_before_the_next_draw_leaves_you_where_you_scrolled() {
+        let mut app = reading_app();
+        logged(&mut app, long_log(100, false));
+        screen(90, 30, |f| app.draw(f));
+        app.page.as_mut().unwrap().scroll = usize::MAX;
+        screen(90, 30, |f| app.draw(f));
+        // Home, and the log arrives before that's drawn.
+        app.page.as_mut().unwrap().scroll = 0;
+        logged(&mut app, long_log(200, false));
+        screen(90, 30, |f| app.draw(f));
+        assert_eq!(app.page.as_ref().unwrap().scroll, 0);
+        // End, the same way.
+        app.page.as_mut().unwrap().scroll = usize::MAX;
+        logged(&mut app, long_log(300, false));
+        assert!(screen(90, 30, |f| app.draw(f)).contains("line 299"));
+    }
+
+    #[test]
+    fn a_log_that_drops_its_oldest_lines_keeps_the_text_you_select() {
+        let mut app = reading_app();
+        logged(&mut app, long_log(5_100, false));
+        screen(90, 30, |f| app.draw(f));
+        let page = app.page.as_mut().unwrap();
+        page.scroll = usize::MAX;
+        screen(90, 30, |f| app.draw(f));
+        let page = app.page.as_mut().unwrap();
+        let line = page.header.len() + page.scroll;
+        page.selection = Some(Selection {
+            anchor: (line, 0),
+            head: (line, 60),
+        });
+        let before = page.selected_text();
+        assert!(before.contains("line 50"), "{before}");
+        // This read was under way when the selection started.
+        logged(&mut app, long_log(5_200, false));
+        screen(90, 30, |f| app.draw(f));
+        assert_eq!(app.page.as_ref().unwrap().selected_text(), before);
+        // Let go, the next read shows what it missed.
+        app.page.as_mut().unwrap().selection = None;
+        logged(&mut app, long_log(5_200, false));
+        assert!(screen(90, 30, |f| app.draw(f)).contains("line 5199"));
+    }
+
+    #[test]
     fn a_log_read_while_the_job_ran_is_read_once_more() {
         for (done, reads) in [(false, true), (true, false)] {
             let mut app = reading_app();
@@ -9036,7 +9084,7 @@ mod tests {
     }
 
     #[test]
-    fn a_step_that_starts_while_text_is_selected_opens() {
+    fn a_step_that_starts_while_text_is_selected_opens_after() {
         let log = |names: &[&str]| {
             let text: String = names
                 .iter()
@@ -9058,7 +9106,10 @@ mod tests {
             head: (0, 1),
         });
         logged(&mut app, log(&["prepare", "script"]));
-        assert!(app.page.as_ref().unwrap().open_steps.contains(&1));
+        assert!(!screen(90, 30, |f| app.draw(f)).contains("in script"));
+        app.page.as_mut().unwrap().selection = None;
+        logged(&mut app, log(&["prepare", "script"]));
+        assert!(screen(90, 30, |f| app.draw(f)).contains("in script"));
     }
 
     #[test]
