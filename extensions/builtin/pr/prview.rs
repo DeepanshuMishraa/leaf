@@ -978,21 +978,23 @@ impl Page {
         let same = open
             .as_ref()
             .and_then(|open| next_job(&detail.checks, open));
-        // The row to pick is the open log's, or the one with its name in a new
-        // run. A fold that has it opens, so leaving the log is back at it.
-        let row = open
-            .as_ref()
-            .and_then(|open| find_check(&detail.checks, open));
-        if let Some(index) = row
+        // A refresh can reorder the checks; the picked one stays picked.
+        let listed = self.picked();
+        let returns = open.is_some() || listed.is_none();
+        let picked = match open.clone() {
+            Some(open) => Some(Picked::Check(Box::new(open))),
+            None => listed.or_else(|| self.sought.take()),
+        };
+        // A fold that has the open log's check opens, or the one with its name
+        // in a new run, so leaving the log is back at it. So does the fold of a
+        // check that was picked before the list emptied.
+        if returns
+            && let Some(Picked::Check(check)) = &picked
+            && let Some(index) = find_check(&detail.checks, check)
             && !list_rows(&detail.checks, &self.opened).contains(&Row::Check(index))
         {
             self.opened.insert(detail.checks[index].workflow.clone());
         }
-        // A refresh can reorder the checks; the picked one stays picked.
-        let picked = match open.clone() {
-            Some(open) => Some(Picked::Check(Box::new(open))),
-            None => self.picked().or_else(|| self.sought.take()),
-        };
         let found = picked
             .as_ref()
             .and_then(|picked| find_row(&detail.checks, &self.opened, picked));
@@ -6443,15 +6445,26 @@ mod tests {
 
     #[test]
     fn leaving_an_earlier_log_picks_its_job_in_a_fold_too() {
-        let mut app = reading_app();
-        logged(&mut app, long_log(3, false));
         // The new pipeline's job waits, so it's behind the stage's fold.
         let mut next = pushed();
         next.checks.last_mut().unwrap().status = CheckStatus::Queued;
-        app.page.as_mut().unwrap().refreshed(next);
-        press(&mut app, KeyCode::Esc);
-        let page = app.page.as_ref().unwrap();
-        assert_eq!(page.picked_check().and_then(|c| c.job_id), Some(2));
+        // Left after its jobs are read, or before.
+        for early in [false, true] {
+            let mut app = reading_app();
+            logged(&mut app, long_log(3, false));
+            if early {
+                app.page.as_mut().unwrap().refreshed(piped(902, "RUNNING"));
+                press(&mut app, KeyCode::Esc);
+                screen(90, 30, |f| app.draw(f));
+            }
+            app.page.as_mut().unwrap().refreshed(next.clone());
+            if !early {
+                press(&mut app, KeyCode::Esc);
+            }
+            let page = app.page.as_ref().unwrap();
+            let picked = page.picked_check().and_then(|c| c.job_id);
+            assert_eq!(picked, Some(2), "early: {early}");
+        }
     }
 
     /// `CI / build` in `run`, as GitHub lists it once for each event.
