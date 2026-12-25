@@ -228,8 +228,26 @@ enum FileFailed {
     /// There's no sign-in to ask with.
     SignedOut,
     Refused(u16),
+    /// It was asked too often. It may say how long to wait.
+    Throttled(Option<Duration>),
     TooBig,
     Read(String),
+}
+
+/// What the first of `sign_ins` that works reads. A server that was asked too
+/// often isn't asked again with the next.
+fn first_read(
+    sign_ins: impl Iterator<Item = Credential>,
+    read: impl Fn(&Credential) -> Result<Part, FileFailed>,
+) -> Result<Part, FileFailed> {
+    let mut last = Err(FileFailed::SignedOut);
+    for credential in sign_ins {
+        last = read(&credential);
+        if matches!(last, Ok(_) | Err(FileFailed::Throttled(_))) {
+            break;
+        }
+    }
+    last
 }
 
 impl Client {
@@ -367,14 +385,7 @@ impl Client {
             .flatten()
             .and_then(|said| bearer(&said));
         let token = self.token.clone().map(|token| ("private-token", token));
-        let mut last = Err(FileFailed::SignedOut);
-        for credential in [stored, token].into_iter().flatten() {
-            last = read(&credential);
-            if last.is_ok() {
-                break;
-            }
-        }
-        last
+        first_read([stored, token].into_iter().flatten(), read)
     }
 
     /// Reads a file, or its last `most` bytes, with one sign-in. GitLab may
@@ -433,6 +444,14 @@ impl Client {
                     bytes: Vec::new(),
                     cut: false,
                 });
+            }
+            429 => {
+                let wait = response
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|wait| wait.to_str().ok()?.trim().parse().ok())
+                    .map(Duration::from_secs);
+                return Err(FileFailed::Throttled(wait));
             }
             status => return Err(FileFailed::Refused(status)),
         };
@@ -2399,6 +2418,40 @@ mod tests {
             client("http://127.0.0.1:1".into(), Some("fixture-token")).tail("projects/42", 8),
             Err(FileFailed::Read(_))
         ));
+    }
+
+    #[test]
+    fn a_server_asked_too_often_says_how_long_to_wait() {
+        for (status, wait) in [
+            ("429 Too Many Requests\r\nRetry-After: 30", Some(30)),
+            ("429 Too Many Requests\r\nRetry-After: soon", None),
+            ("429 Too Many Requests", None),
+        ] {
+            let (base, thread) = mock(vec![(status, String::new())]);
+            let read = client(base, Some("fixture-token")).tail("projects/42", 8);
+            thread.join().unwrap();
+            let Err(FileFailed::Throttled(said)) = read else {
+                panic!("{status}: {:?}", read.err());
+            };
+            assert_eq!(said, wait.map(Duration::from_secs), "{status}");
+        }
+    }
+
+    #[test]
+    fn a_second_sign_in_is_not_tried_on_a_server_asked_too_often() {
+        let sign_ins = || ["one", "two"].map(|token| ("private-token", token.to_owned()));
+        for (throttled, tries) in [(true, 1), (false, 2)] {
+            let tried = std::cell::Cell::new(0);
+            let read = first_read(sign_ins().into_iter(), |_| {
+                tried.set(tried.get() + 1);
+                Err(match throttled {
+                    true => FileFailed::Throttled(None),
+                    false => FileFailed::Refused(401),
+                })
+            });
+            assert!(read.is_err());
+            assert_eq!(tried.get(), tries, "throttled: {throttled}");
+        }
     }
 
     #[test]

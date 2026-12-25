@@ -3,6 +3,7 @@
 //! line with the time and the stream it came from.
 
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use regex::Regex;
 
@@ -46,10 +47,22 @@ pub(crate) enum LogFailed {
     Missing,
     #[error("This log is too big to read here, because GitLab at {0} didn't send only its end.")]
     TooBig(String),
+    #[error("GitLab at {host} got too many requests.{}", asks(.wait))]
+    Throttled {
+        host: String,
+        wait: Option<Duration>,
+    },
     #[error("GitLab at {host} returned HTTP {status}.")]
     Http { host: String, status: u16 },
     #[error("Could not reach GitLab at {host} ({cause}).")]
     Read { host: String, cause: String },
+}
+
+/// What GitLab asks of whoever asked it too often.
+fn asks(wait: &Option<Duration>) -> String {
+    wait.and_then(|wait| i64::try_from(wait.as_secs()).ok())
+        .map(|wait| format!(" It asks leaf to wait {}.", pr::duration(wait)))
+        .unwrap_or_default()
 }
 
 impl LogFailed {
@@ -62,6 +75,7 @@ impl LogFailed {
             FileFailed::Refused(403) => LogFailed::Forbidden,
             FileFailed::Refused(404) => LogFailed::Missing,
             FileFailed::Refused(status) => LogFailed::Http { host, status },
+            FileFailed::Throttled(wait) => LogFailed::Throttled { host, wait },
             FileFailed::TooBig => LogFailed::TooBig(host),
             FileFailed::Read(cause) => LogFailed::Read { host, cause },
         }
@@ -75,9 +89,18 @@ impl LogFailed {
         )
     }
 
-    /// Whether GitLab was asked too often, so asking on would only add to it.
-    pub(crate) fn throttled(&self) -> bool {
-        matches!(self, LogFailed::Http { status: 429, .. })
+    /// Whether to ask again without being told to. GitLab that was asked too
+    /// often and doesn't say how long to wait would only be asked more.
+    pub(crate) fn may_mend(&self) -> bool {
+        !matches!(self, LogFailed::Throttled { wait: None, .. })
+    }
+
+    /// How long GitLab asks to be left alone.
+    pub(crate) fn wait(&self) -> Option<Duration> {
+        match self {
+            LogFailed::Throttled { wait, .. } => *wait,
+            _ => None,
+        }
     }
 }
 
@@ -661,9 +684,30 @@ mod tests {
         // Only what a later read would say again ends the reading.
         assert!(LogFailed::Missing.lasts() && LogFailed::Forbidden.lasts());
         assert!(!LogFailed::SignedOut(String::new()).lasts());
-        for (status, throttled) in [(429, true), (502, false)] {
-            let failed = LogFailed::from(&signed_out, FileFailed::Refused(status));
-            assert_eq!(failed.throttled(), throttled, "{status}");
+        let throttled = |wait| LogFailed::from(&signed_out, FileFailed::Throttled(wait));
+        let wait = Some(Duration::from_secs(90));
+        for (failed, mends, wait, words) in [
+            (
+                throttled(wait),
+                true,
+                wait,
+                "GitLab at gitlab.example.com got too many requests. It asks leaf to wait 1m 30s.",
+            ),
+            (
+                throttled(None),
+                false,
+                None,
+                "GitLab at gitlab.example.com got too many requests.",
+            ),
+            (
+                LogFailed::from(&signed_out, FileFailed::Refused(502)),
+                true,
+                None,
+                "GitLab at gitlab.example.com returned HTTP 502.",
+            ),
+        ] {
+            assert_eq!((failed.may_mend(), failed.wait()), (mends, wait), "{words}");
+            assert_eq!(failed.to_string(), words);
         }
     }
 
