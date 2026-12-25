@@ -12,6 +12,7 @@
 - Window titles leave out control characters from the names of documents, songs, files and other sources (#212).
 - `leaf pr` plays a video, or shows its first frame, only from an `http` or `https` link. What the video refers to, such as a playlist's parts, must come over the web too (#211).
 - In `leaf pr`, clicking a picture or opening a check opens only `http` and `https` links. For any other link, leaf says why it didn't open (#211).
+- `leaf pr` and `leaf diff` read GitHub job logs and diffs that have color codes in them with `gh` 2.97 and later. That `gh` refuses to pass them on unless it's told to, so `leaf pr` kept saying it couldn't read a job's log yet (#222).
 - When an agent runs `leaf review` and the changes can't be read, or there are none, it gets the error and exit code 1, and no pane opens. Before, leaf said the review was open, and with `--wait` that it was closed without a verdict (#214).
 - After `mise upgrade`, running `leaf` updates the Rex palette even if `mise prune` removed the old version. On macOS and Linux, `leaf rex install` uses `HOME` for paths under your home directory so you can share `init.lua` across machines (#215).
 - `leaf diff --branch <path>` works in Sapling checkouts. It failed with `--root-relative not supported with patterns` (#216).
@@ -19,7 +20,6 @@
 - `leaf pr` shows a GitLab merge request's pipeline in Checks: its jobs by stage, the jobs of its child pipelines, and external statuses. `o` opens the picked job. In a pipeline with more than 30 jobs, the ones that need you keep their rows, and each stage folds the others into one row, which `enter` opens. The summary and Rex's status say what failed, what runs, and what waits to be started (#218).
 - A Markdown code block that starts with ` ```diff rust ` colors its code as Rust, over the green and red backgrounds that `leaf diff` uses. It works for any language Leaf colors, in documents, `leaf plan` and `leaf pr` (#219).
 - `leaf pr` shows a GitLab job's log: press `enter` on a job in Checks. Its sections are steps that open and close, a failed job opens at its error, and a running job's log updates every few seconds. You need to be signed in to GitLab (#220).
-- `leaf pr` and `leaf diff` read GitHub job logs and diffs that have color codes in them with `gh` 2.97 and later. That `gh` refuses to pass them on unless it's told to, so `leaf pr` kept saying it couldn't read a job's log yet (#222).
 
 ## 0.22.2
 
