@@ -987,7 +987,7 @@ impl Page {
                 .position(|row| *row == Row::Check(index)),
             None => open
                 .as_ref()
-                .map(|open| Picked::Check(open.label()))
+                .map(|open| Picked::Check(Box::new(open.clone())))
                 .or_else(|| self.picked())
                 .and_then(|picked| find_row(&detail.checks, &self.opened, &picked)),
         };
@@ -1111,7 +1111,7 @@ impl Page {
 
     fn picked(&self) -> Option<Picked> {
         Some(match self.picked_row()? {
-            Row::Check(_) => Picked::Check(self.picked_check()?.label()),
+            Row::Check(_) => Picked::Check(Box::new(self.picked_check()?.clone())),
             Row::Rest(stage) => Picked::Rest(stage),
         })
     }
@@ -2876,15 +2876,22 @@ fn available(detail: &Detail, key: char) -> Result<Next, String> {
     }
 }
 
-/// Which of `checks` is the open log's job: the same one, or the one that
-/// replaced it when the job was run again. A push starts another run, whose
+/// Which of `checks` is `was`, read again: the same job, or the same link when
+/// it has none, or else what replaced it in its run. Others can share its
+/// name, as when a workflow runs for both a push and a pull request.
+fn same_check(checks: &[pr::Check], was: &pr::Check) -> Option<usize> {
+    let label = was.label();
+    let find = |same: &dyn Fn(&pr::Check) -> bool| {
+        checks.iter().position(|c| c.label() == label && same(c))
+    };
+    find(&|c| c.job_id == was.job_id && (c.job_id.is_some() || c.url == was.url))
+        .or_else(|| find(&|c| c.run_id.is_some() && c.run_id == was.run_id))
+}
+
+/// Which of `checks` is the open log's job. A push starts another run, whose
 /// job isn't the one being read.
 fn next_job(checks: &[pr::Check], open: &pr::Check) -> Option<usize> {
-    let find = |wanted: &dyn Fn(&pr::Check) -> bool| {
-        checks.iter().position(|c| c.job_id.is_some() && wanted(c))
-    };
-    find(&|c| c.job_id == open.job_id)
-        .or_else(|| find(&|c| c.run_id == open.run_id && c.label() == open.label()))
+    same_check(checks, open).filter(|&i| checks[i].job_id.is_some())
 }
 
 /// Why a GitLab check has no log to open, after its name.
@@ -4775,10 +4782,9 @@ fn rest_words(checks: &[pr::Check], rest: &[usize]) -> Vec<Span<'static>> {
     words
 }
 
-/// What's picked on the Checks tab, in words that outlast a refresh.
+/// What's picked on the Checks tab, to find again after a refresh.
 enum Picked {
-    /// A check's label.
-    Check(String),
+    Check(Box<pr::Check>),
     /// The stage whose fold it is.
     Rest(String),
 }
@@ -4789,10 +4795,14 @@ fn find_row(checks: &[pr::Check], opened: &HashSet<String>, picked: &Picked) -> 
     let rows = list_rows(checks, opened);
     let at = |wanted: Row| rows.iter().position(|row| *row == wanted);
     match picked {
-        Picked::Check(label) => {
-            let index = check_order(checks)
-                .into_iter()
-                .find(|&i| checks[i].label() == *label)?;
+        Picked::Check(check) => {
+            // A push replaces them all, which leaves the name to go by.
+            let index = same_check(checks, check).or_else(|| {
+                let label = check.label();
+                check_order(checks)
+                    .into_iter()
+                    .find(|&i| checks[i].label() == label)
+            })?;
             at(Row::Check(index)).or_else(|| at(Row::Rest(checks[index].workflow.clone())))
         }
         Picked::Rest(stage) => at(Row::Rest(stage.clone())).or_else(|| {
@@ -6098,6 +6108,7 @@ mod tests {
         // A push starts another run, and two runs can share a name.
         assert_eq!(next(&[check(2, Some(20))]), None);
         assert_eq!(next(&[check(2, Some(20)), check(1, Some(10))]), Some(1));
+        assert_eq!(next(&[check(1, Some(11)), check(1, Some(10))]), Some(1));
         assert_eq!(next(&[check(1, None)]), None);
         assert_eq!(next(&[]), None);
     }
@@ -6302,6 +6313,80 @@ mod tests {
         let drawn = screen(90, 30, |f| app.draw(f));
         assert!(drawn.contains("From an earlier run."), "{drawn}");
         assert!(drawn.contains("CI · failed"), "{drawn}");
+    }
+
+    /// `CI / build` in `run`, as GitHub lists it once for each event.
+    fn build_in(run: u64, job: u64, status: CheckStatus) -> Check {
+        Check {
+            name: "build".into(),
+            workflow: "CI".into(),
+            status,
+            url: Some(format!(
+                "https://github.com/o/r/actions/runs/{run}/job/{job}"
+            )),
+            started: String::new(),
+            completed: String::new(),
+            run_id: Some(run),
+            job_id: Some(job),
+            project: None,
+            note: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_picked_check_stays_picked_beside_one_with_its_name() {
+        use CheckStatus::*;
+        let with = |checks: Vec<Check>| {
+            let mut d = detail(State::Open);
+            d.checks = checks;
+            d
+        };
+        let mut app = app_with_page(with(vec![
+            build_in(1, 10, Passed),
+            build_in(2, 20, Running),
+        ]));
+        let page = app.page.as_mut().unwrap();
+        page.show(Tab::Checks);
+        let picked = |page: &Page| page.picked_check().unwrap().job_id;
+        assert_eq!(picked(page), Some(20));
+        // It passes, so the one before it is listed first.
+        page.refreshed(with(vec![build_in(1, 10, Passed), build_in(2, 20, Passed)]));
+        assert_eq!(picked(page), Some(20));
+        // Run again, it's another job of its run.
+        page.refreshed(with(vec![
+            build_in(1, 10, Failed),
+            build_in(2, 21, Running),
+        ]));
+        assert_eq!(picked(page), Some(21));
+        // A push replaces both, and only the name is left to go by.
+        page.refreshed(with(vec![
+            build_in(3, 30, Running),
+            build_in(4, 40, Running),
+        ]));
+        assert_eq!(picked(page), Some(30));
+    }
+
+    #[test]
+    fn a_picked_status_stays_picked_beside_one_with_its_name() {
+        // External statuses have no job, so their links tell them apart.
+        let status = |link: &str, status| {
+            let mut check = build_in(1, 1, status);
+            check.url = Some(link.into());
+            (check.run_id, check.job_id) = (None, None);
+            check
+        };
+        let mut d = detail(State::Open);
+        d.checks = vec![
+            status("https://ci/a", CheckStatus::Passed),
+            status("https://ci/b", CheckStatus::Running),
+        ];
+        let mut app = app_with_page(d.clone());
+        let page = app.page.as_mut().unwrap();
+        page.show(Tab::Checks);
+        d.checks[1].status = CheckStatus::Passed;
+        page.refreshed(d);
+        let link = page.picked_check().unwrap().url.clone();
+        assert_eq!(link.as_deref(), Some("https://ci/b"));
     }
 
     #[test]
