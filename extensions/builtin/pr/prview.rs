@@ -720,6 +720,8 @@ struct Page {
     follow: bool,
     /// The body line the Checks tab drew each row on, and the row's index.
     check_rows: Vec<(usize, usize)>,
+    /// The row that was picked when `check_rows` was drawn.
+    drawn_check: usize,
     /// The Actions job whose steps and log the Checks tab shows instead of the list.
     log: Option<u64>,
     /// The step or group picked in the job, and those opened.
@@ -769,6 +771,7 @@ impl Page {
             opened: HashSet::new(),
             follow: false,
             check_rows: Vec::new(),
+            drawn_check: 0,
             log: None,
             pick: Fold::Step(0),
             open_steps: HashSet::new(),
@@ -960,17 +963,15 @@ impl Page {
         now
     }
 
-    /// Whether the last draw of the Checks list showed the picked row. Until
-    /// a refresh is drawn, its rows aren't the ones on the screen.
+    /// Whether the row picked when the Checks list was last drawn is in view.
     fn pick_in_view(&self) -> bool {
         let shown = self.scroll..self.scroll.saturating_add(self.body_area.height as usize);
-        self.cache.is_some()
-            && self.tab == Tab::Checks
+        self.tab == Tab::Checks
             && self.log.is_none()
             && self
                 .check_rows
                 .iter()
-                .any(|(line, row)| *row == self.check && shown.contains(line))
+                .any(|(line, row)| *row == self.drawn_check && shown.contains(line))
     }
 
     /// Opens a step or group, or closes it.
@@ -3740,6 +3741,7 @@ fn draw_page(
                 None => {
                     let (lines, rows) = checks_tab(detail, page.check, &page.opened, w, now);
                     page.check_rows = rows;
+                    page.drawn_check = page.check;
                     Body {
                         lines,
                         figures: Vec::new(),
@@ -8276,6 +8278,23 @@ mod tests {
             page.scroll = usize::MAX;
             page.refreshed(jobs(CheckStatus::Failed));
         }
+    }
+
+    #[test]
+    fn a_pick_in_view_stays_there_when_the_second_refresh_moves_it() {
+        let jobs = |unit| {
+            let mut checks = many("slow", "test", CheckStatus::Running, 40);
+            checks.push(job_row("unit", "build", unit));
+            with_jobs("RUNNING", checks)
+        };
+        let mut app = app_with_page(jobs(CheckStatus::Failed));
+        app.page.as_mut().unwrap().show(Tab::Checks);
+        screen(90, 30, |f| app.draw(f));
+        let page = app.page.as_mut().unwrap();
+        page.refreshed(jobs(CheckStatus::Failed));
+        page.refreshed(jobs(CheckStatus::Passed));
+        let drawn = screen(90, 30, |f| app.draw(f));
+        assert!(drawn.contains("▌ ✓  unit"), "{drawn}");
     }
 
     #[test]
