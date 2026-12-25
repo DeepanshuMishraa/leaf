@@ -7,6 +7,7 @@
 //! pull request is on screen or leaf quits.
 
 use crate::github::Forge;
+use crate::gitlab::pipeline::{Head, Jobs, Pipeline};
 use crate::pr::{CheckStatus, Detail, Kind, Mergeability, State};
 
 /// The record's id, beside `leaf/reader` and `leaf/diff`.
@@ -48,8 +49,17 @@ impl Report {
     /// that's merged or closed.
     pub fn of(detail: &Detail) -> Option<Report> {
         let statuses: Vec<CheckStatus> = detail.checks.iter().map(|c| c.status).collect();
-        // leaf doesn't load a read-only forge's checks (Forgejo, GitLab), so
-        // its empty list says nothing about them.
+        if let Head::Found(pipeline) = &detail.pipeline {
+            return Report::of_pipeline(
+                pipeline,
+                &statuses,
+                detail.state,
+                detail.mergeability,
+                &detail.base,
+            );
+        }
+        // leaf doesn't read Forgejo's checks, and a merge request without a
+        // pipeline has none, so an empty list says nothing about them.
         let checks = if !detail.pr.loads_checks() {
             Checks::Unread(detail.pr.host.forge())
         } else {
@@ -62,6 +72,64 @@ impl Report {
             detail.mergeability,
             &detail.base,
         )
+    }
+
+    /// What a GitLab pipeline's jobs come to. Whether it can merge is GitLab's
+    /// to say, so "ready" also needs every job to have been read.
+    fn of_pipeline(
+        pipeline: &Pipeline,
+        jobs: &[CheckStatus],
+        state: State,
+        mergeability: Mergeability,
+        base: &str,
+    ) -> Option<Report> {
+        // The report only tells running from finished.
+        let jobs: Vec<CheckStatus> = jobs
+            .iter()
+            .map(|job| {
+                if job.going() {
+                    CheckStatus::Running
+                } else {
+                    *job
+                }
+            })
+            .collect();
+        let count = |status| jobs.iter().filter(|&&job| job == status).count();
+        let report = |checks| Report::from_parts(Kind::Pull, state, checks, mergeability, base);
+        let said = report(Checks::Unread(Forge::GitLab))?;
+        let need = |phase, msg: String| {
+            Some(Report {
+                phase,
+                progress: None,
+                msg,
+            })
+        };
+        if count(CheckStatus::Failed) > 0 {
+            return report(Checks::Read(&jobs));
+        }
+        if matches!(pipeline.jobs, Jobs::Read | Jobs::Partial) && pipeline.failed() {
+            return need(Phase::Error, "The pipeline failed".to_owned());
+        }
+        if count(CheckStatus::Running) > 0 {
+            return report(Checks::Read(&jobs));
+        }
+        match count(CheckStatus::NeedsStart) {
+            0 => {}
+            1 => return need(Phase::Blocked, "1 job waits to be started".to_owned()),
+            n => return need(Phase::Blocked, format!("{n} jobs wait to be started")),
+        }
+        let read = pipeline.jobs == Jobs::Read;
+        if read && pipeline.outcome().going() {
+            return need(
+                Phase::Working,
+                format!("The pipeline is {}", pipeline.state()),
+            );
+        }
+        let known = read && pipeline.fine() && count(CheckStatus::Canceled) == 0;
+        if known && mergeability == Mergeability::Ready {
+            return report(Checks::Read(&jobs));
+        }
+        Some(said)
     }
 
     /// Failed checks come first, then running ones, then whether the forge
@@ -327,5 +395,81 @@ mod tests {
             "\x1b]7501;id=leaf/pr:state=working:progress=50:app=leaf:title=IzcgdA==:msg=MSBvZiAyIGNoZWNrcyBydW5uaW5n\x1b\\"
         );
         assert_eq!(clearing(), "\x1b]7501;id=leaf/pr:state=clear\x1b\\");
+    }
+
+    #[test]
+    fn gitlab_jobs_report_like_checks_and_are_ready_only_when_all_are_known() {
+        use CheckStatus::{AllowedFailure, Canceled, NeedsStart, Queued};
+        let report = |jobs: Jobs, status: &str, checks: &[CheckStatus], can: Mergeability| {
+            let pipeline = Pipeline {
+                project: "group/app".into(),
+                id: 901,
+                status: status.into(),
+                updated: String::new(),
+                event: String::new(),
+                why: String::new(),
+                jobs,
+                read_at: None,
+            };
+            Report::of_pipeline(&pipeline, checks, State::Open, can, "main")
+                .map(|r| (r.phase, r.progress, r.msg))
+                .unwrap()
+        };
+        let ready = Mergeability::Ready;
+        assert_eq!(
+            report(Jobs::Read, "FAILED", &[Passed, Failed], ready),
+            (Phase::Error, None, "1 of 2 checks failed".into())
+        );
+        assert_eq!(
+            report(
+                Jobs::Read,
+                "RUNNING",
+                &[Passed, Queued, Running, Passed],
+                ready
+            ),
+            (Phase::Working, Some(50), "2 of 4 checks running".into())
+        );
+        assert_eq!(
+            report(Jobs::Read, "MANUAL", &[Passed, NeedsStart], ready),
+            (Phase::Blocked, None, "1 job waits to be started".into())
+        );
+        assert_eq!(
+            report(Jobs::Read, "SUCCESS", &[Passed, AllowedFailure], ready),
+            (Phase::Done, None, "Ready to merge".into())
+        );
+        // A failure in a job leaf didn't read, or in none.
+        for jobs in [Jobs::Read, Jobs::Partial] {
+            assert_eq!(
+                report(jobs, "FAILED", &[], ready),
+                (Phase::Error, None, "The pipeline failed".into())
+            );
+        }
+        // Not everything is known to have passed.
+        let said = (Phase::Idle, None, crate::gitlab::CAN_MERGE.to_owned());
+        assert_eq!(report(Jobs::Partial, "SUCCESS", &[Passed], ready), said);
+        assert_eq!(
+            report(Jobs::Read, "CANCELED", &[Passed, Canceled], ready),
+            said
+        );
+        assert_eq!(report(Jobs::Loading, "FAILED", &[], ready), said);
+        // The pipeline started again, and its jobs haven't been read since.
+        for (status, msg) in [
+            ("RUNNING", "The pipeline is running"),
+            ("CREATED", "The pipeline is waiting"),
+        ] {
+            assert_eq!(
+                report(Jobs::Read, status, &[Passed], ready),
+                (Phase::Working, None, msg.into())
+            );
+        }
+        assert_eq!(report(Jobs::Read, "CANCELED", &[Passed], ready), said);
+        assert_eq!(
+            report(Jobs::Failed("no".into()), "SUCCESS", &[], ready),
+            said
+        );
+        assert_eq!(
+            report(Jobs::Read, "SUCCESS", &[Passed], Mergeability::Blocked).2,
+            crate::gitlab::BLOCKED
+        );
     }
 }

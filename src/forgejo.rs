@@ -805,6 +805,7 @@ fn detail(
         can_write: false,
         media: Default::default(),
         uploads: None,
+        pipeline: Default::default(),
         timeline: events,
         inline_comments: pr::InlineComments::Complete,
     }

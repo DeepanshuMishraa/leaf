@@ -41,6 +41,7 @@ use crate::config::KeysConfig;
 use crate::diff;
 use crate::diffview::Leave;
 use crate::github::Forge;
+use crate::gitlab::pipeline::{self, Head, Jobs, PipelineJobs};
 use crate::keymap::Keymap;
 use crate::look::Look;
 use crate::news::News;
@@ -115,6 +116,31 @@ impl Footers<'_> {
         vec![
             (self.tabs(), "tabs"),
             (self.of(PrAction::Open), "browser"),
+            (self.of(PrAction::Help), "keys"),
+            (self.of(PrAction::Quit), "back"),
+        ]
+    }
+
+    /// `page` is whether the picked job has a page to open.
+    fn pipeline(&self, page: bool) -> Vec<Offer> {
+        let mut offers = vec![(self.tabs(), "tabs"), (self.pick(), "pick")];
+        if page {
+            offers.push((self.of(PrAction::OpenCheck), "open"));
+        }
+        offers.push((self.of(PrAction::Help), "keys"));
+        offers.push((self.of(PrAction::Quit), "back"));
+        offers
+    }
+
+    fn fold(&self, open: bool) -> Vec<Offer> {
+        vec![
+            (self.tabs(), "tabs"),
+            (self.pick(), "pick"),
+            (
+                self.of(PrAction::OpenLog),
+                if open { "close" } else { "open" },
+            ),
+            (self.of(PrAction::Expand), "all"),
             (self.of(PrAction::Help), "keys"),
             (self.of(PrAction::Quit), "back"),
         ]
@@ -229,6 +255,8 @@ enum Msg {
     Patched(PrRef, String, Result<String, String>),
     /// An Actions job's steps and log.
     Logged(u64, Result<pr::JobLog, String>),
+    /// The jobs of a merge request's pipeline, by the pipeline's id.
+    Jobs(PrRef, u64, Box<Result<PipelineJobs, String>>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -684,12 +712,16 @@ struct Page {
     tab_hits: Vec<(Rect, TabHit)>,
     /// Where the header shows the pull request's number; a click copies it.
     number_hit: Option<Rect>,
-    /// The check picked on the Checks tab, in the order it lists them.
+    /// The row picked on the Checks tab, in the order it lists them.
     check: usize,
+    /// The stages whose fold is open on the Checks tab.
+    opened: HashSet<String>,
     /// Scroll the picked check, or the log's last error, into view on the next draw.
     follow: bool,
-    /// The body lines the Checks tab drew each check on, and its index.
+    /// The body line the Checks tab drew each row on, and the row's index.
     check_rows: Vec<(usize, usize)>,
+    /// The row that was picked when `check_rows` was drawn.
+    drawn_check: usize,
     /// The Actions job whose steps and log the Checks tab shows instead of the list.
     log: Option<u64>,
     /// The step or group picked in the job, and those opened.
@@ -736,8 +768,10 @@ impl Page {
             tab_hits: Vec::new(),
             number_hit: None,
             check: 0,
+            opened: HashSet::new(),
             follow: false,
             check_rows: Vec::new(),
+            drawn_check: 0,
             log: None,
             pick: Fold::Step(0),
             open_steps: HashSet::new(),
@@ -902,13 +936,12 @@ impl Page {
         }
         self.focus = focus;
         // A refresh can reorder the checks; the picked one stays picked.
-        let picked = self.picked_check().map(pr::Check::label);
-        let found = picked.and_then(|label| {
-            check_order(&detail.checks)
-                .iter()
-                .position(|&i| detail.checks[i].label() == label)
-        });
+        let found = self
+            .picked()
+            .and_then(|picked| find_row(&detail.checks, &self.opened, &picked));
         if let Some(at) = found {
+            // Moved out of view, it comes back, unless you had scrolled away.
+            self.follow |= at != self.check && self.pick_in_view();
             self.check = at;
         }
         self.detail = Load::Ready(detail);
@@ -930,6 +963,17 @@ impl Page {
         now
     }
 
+    /// Whether the row picked when the Checks list was last drawn is in view.
+    fn pick_in_view(&self) -> bool {
+        let shown = self.scroll..self.scroll.saturating_add(self.body_area.height as usize);
+        self.tab == Tab::Checks
+            && self.log.is_none()
+            && self
+                .check_rows
+                .iter()
+                .any(|(line, row)| *row == self.drawn_check && shown.contains(line))
+    }
+
     /// Opens a step or group, or closes it.
     fn toggle(&mut self, fold: Fold) {
         match fold {
@@ -946,13 +990,68 @@ impl Page {
         }
     }
 
-    /// The check picked on the Checks tab.
+    /// The rows the Checks tab lists.
+    fn rows(&self) -> Vec<Row> {
+        match &self.detail {
+            Load::Ready(detail) => list_rows(&detail.checks, &self.opened),
+            _ => Vec::new(),
+        }
+    }
+
+    fn picked_row(&self) -> Option<Row> {
+        self.rows().into_iter().nth(self.check)
+    }
+
+    /// The check picked on the Checks tab, or `None` on a fold.
     fn picked_check(&self) -> Option<&pr::Check> {
-        let Load::Ready(detail) = &self.detail else {
+        let (Load::Ready(detail), Some(Row::Check(index))) = (&self.detail, self.picked_row())
+        else {
             return None;
         };
-        let index = *check_order(&detail.checks).get(self.check)?;
         detail.checks.get(index)
+    }
+
+    fn picked(&self) -> Option<Picked> {
+        Some(match self.picked_row()? {
+            Row::Check(_) => Picked::Check(self.picked_check()?.label()),
+            Row::Rest(stage) => Picked::Rest(stage),
+        })
+    }
+
+    /// Opens a stage's fold, or closes it.
+    fn toggle_rest(&mut self, stage: String) {
+        // The lines under a selection move.
+        self.selection = None;
+        if !self.opened.remove(&stage) {
+            self.opened.insert(stage);
+        }
+    }
+
+    /// Opens every fold, or closes them all when all are open. False when the
+    /// list has none.
+    fn toggle_every_rest(&mut self) -> bool {
+        let picked = self.picked();
+        let Load::Ready(detail) = &self.detail else {
+            return false;
+        };
+        let folds: Vec<String> = stages(&detail.checks, &self.opened)
+            .into_iter()
+            .filter(|stage| !stage.rest().is_empty())
+            .map(|stage| stage.name)
+            .collect();
+        if folds.is_empty() {
+            return false;
+        }
+        self.selection = None;
+        if folds.iter().all(|stage| self.opened.contains(stage)) {
+            self.opened.clear();
+        } else {
+            self.opened.extend(folds);
+        }
+        if let Some(at) = picked.and_then(|p| find_row(&detail.checks, &self.opened, &p)) {
+            self.check = at;
+        }
+        true
     }
 
     fn head(&self) -> String {
@@ -1015,6 +1114,23 @@ struct Logs {
     generation: u64,
 }
 
+/// Reads of GitLab pipelines' jobs, by merge request and pipeline.
+#[derive(Default)]
+struct JobReads {
+    inflight: HashSet<(PrRef, u64)>,
+    /// When the last read of each ended.
+    ended: HashMap<(PrRef, u64), Instant>,
+}
+
+/// Whether to read the pipeline's jobs, when the last read ended this long
+/// ago: at once the first time, and later only if they can have changed.
+fn jobs_due(detail: &Detail, ended: Option<Duration>) -> bool {
+    let Head::Found(pipeline) = &detail.pipeline else {
+        return false;
+    };
+    ended.is_none_or(|ago| ago >= POLL && (pipeline.stale() || pr::any_going(&detail.checks)))
+}
+
 struct App {
     tx: Sender<Msg>,
     /// The theme and the UI setting, followed while the view is open.
@@ -1039,6 +1155,7 @@ struct App {
     patches: HashMap<PrRef, (String, String)>,
     patching: HashSet<PrRef>,
     logs: Logs,
+    jobs: JobReads,
     gallery: Gallery,
     now: i64,
     /// The keys it answers to, as `[keys.pr_list]` and `[keys.pr]` set them.
@@ -1083,6 +1200,7 @@ pub fn run(
         patches: HashMap::new(),
         patching: HashSet::new(),
         logs: Logs::default(),
+        jobs: JobReads::default(),
         gallery,
         now: pr::now(),
         keys,
@@ -1366,11 +1484,31 @@ impl App {
     }
 
     /// Shows the picked check's steps and log, reading them unless they're here.
+    /// On a fold, opens or closes it instead.
     fn open_log(&mut self) {
         let Some(page) = &mut self.page else { return };
+        if let Some(Row::Rest(stage)) = page.picked_row() {
+            page.toggle_rest(stage);
+            page.follow = true;
+            return;
+        }
         let Some(check) = page.picked_check() else {
             return;
         };
+        // Its log isn't read yet, and its job isn't one GitHub knows.
+        if check.project.is_some() {
+            page.toast = Some(match check.job_id {
+                Some(_) => format!(
+                    "Leaf doesn't load GitLab job logs yet. o opens {} in your browser",
+                    check.label()
+                ),
+                None if check.url.is_some() => {
+                    format!("{} has no log on GitLab. o opens it", check.label())
+                }
+                None => format!("{} has no log on GitLab", check.label()),
+            });
+            return;
+        }
         let Some(job) = check.job_id else {
             page.toast = Some(format!(
                 "{} isn't a GitHub Actions job, so its log is on its own site. o opens it",
@@ -1446,6 +1584,46 @@ impl App {
         if let Some(job) = job {
             self.read_job(job);
         }
+        self.want_jobs();
+    }
+
+    /// Reads the shown merge request's jobs when it's time to.
+    fn want_jobs(&mut self) {
+        let Some(Load::Ready(detail)) = self.page.as_ref().map(|page| &page.detail) else {
+            return;
+        };
+        let (Head::Found(found), pr::Host::GitLab(host)) = (&detail.pipeline, &detail.pr.host)
+        else {
+            return;
+        };
+        let key = (detail.pr.clone(), found.id);
+        let ended = self.jobs.ended.get(&key).map(Instant::elapsed);
+        if !jobs_due(detail, ended) || !self.jobs.inflight.insert(key.clone()) {
+            return;
+        }
+        let (tx, host, found) = (self.tx.clone(), host.clone(), found.clone());
+        std::thread::spawn(move || {
+            let read = pipeline::jobs(&host, &found).map_err(|e| e.to_string());
+            let _ = tx.send(Msg::Jobs(key.0, key.1, Box::new(read)));
+        });
+    }
+
+    fn jobs_arrived(&mut self, pr: PrRef, id: u64, read: Result<PipelineJobs, String>) {
+        let key = (pr.clone(), id);
+        self.jobs.inflight.remove(&key);
+        self.jobs.ended.insert(key, Instant::now());
+        let Some((detail, _)) = self.details.get_mut(&pr) else {
+            return;
+        };
+        let stale = detail.take_jobs(id, read);
+        let detail = detail.clone();
+        if let Some(page) = self.page.as_mut().filter(|page| page.pr == pr) {
+            // A GitLab check has no log here yet, so there's no job to follow.
+            page.refreshed(detail);
+            if stale.is_some() {
+                page.toast = stale;
+            }
+        }
     }
 
     /// The Code tab: the reviewer at once when the patch is here, else when it lands.
@@ -1498,7 +1676,10 @@ impl App {
                 self.inflight.remove(&pr);
                 let shown = self.page.as_ref().is_some_and(|p| p.pr == pr);
                 match *result {
-                    Ok(detail) => {
+                    Ok(mut detail) => {
+                        if let Some((old, _)) = self.details.get(&pr) {
+                            detail.keep_jobs(old);
+                        }
                         if shown && detail.kind == Kind::Pull {
                             // The diff is fetched while the page is read, so Code opens at once.
                             let head = detail.head_sha.clone();
@@ -1526,6 +1707,7 @@ impl App {
                     }
                 }
             }
+            Msg::Jobs(pr, id, read) => self.jobs_arrived(pr, id, *read),
             Msg::Acted(pr, kind, result) => {
                 if let Some(page) = self.page.as_mut().filter(|p| p.pr == pr) {
                     page.busy = None;
@@ -1774,13 +1956,17 @@ impl App {
                 }
                 let point = page.point(mouse.column, mouse.row);
                 let line = page.body_line(point);
-                // A click on a check picks it.
+                // A click on a check picks it, and one on a fold opens or closes it.
                 if page.tab == Tab::Checks
                     && page.log.is_none()
                     && let Some(&(_, index)) =
                         line.and_then(|line| page.check_rows.iter().find(|(row, _)| *row == line))
                 {
                     page.check = index;
+                    if let Some(Row::Rest(stage)) = page.picked_row() {
+                        page.toggle_rest(stage);
+                        return Ok(());
+                    }
                 }
                 // A click on a step opens or closes it.
                 if page.tab == Tab::Checks
@@ -2225,7 +2411,7 @@ impl App {
         };
         let checks = page.tab == Tab::Checks;
         let log = page.log.is_some();
-        let count = detail.map_or(0, |d| d.checks.len());
+        let count = page.rows().len();
         let at = page.fold_rows.iter().position(|(_, f)| *f == page.pick);
         let fold = |index: usize| page.fold_rows.get(index).map(|(_, f)| *f);
         // Leaves a job's log for the list of checks.
@@ -2311,8 +2497,12 @@ impl App {
             A::Checks if page.kind == Kind::Pull => page.show(Tab::Checks),
             A::Code | A::Checks => return Ok(None),
             A::Expand => {
-                page.expanded = !page.expanded;
-                page.cache = None;
+                if checks && !log && page.toggle_every_rest() {
+                    page.follow = true;
+                } else {
+                    page.expanded = !page.expanded;
+                    page.cache = None;
+                }
             }
             A::Help => page.mode = Mode::Help,
             A::ReloadLog if checks && log => {
@@ -2323,7 +2513,23 @@ impl App {
             A::ReloadLog => return Ok(None),
             A::Reload => {
                 let (pr, kind) = (page.pr.clone(), page.kind);
+                // The next poll then reads the jobs again, whatever their state.
+                self.jobs.ended.retain(|(of, _), _| *of != pr);
                 self.fetch(pr, kind, true);
+            }
+            // `o` also opens the merge request, which isn't what was asked for.
+            A::OpenCheck if checks && matches!(page.picked_row(), Some(Row::Rest(_))) => {
+                page.toast = Some("Pick a job to open it".to_owned());
+            }
+            A::OpenCheck
+                if checks
+                    && page
+                        .picked_check()
+                        .is_some_and(|c| c.project.is_some() && c.url.is_none()) =>
+            {
+                page.toast = page
+                    .picked_check()
+                    .map(|c| format!("{} has no page to open", c.label()));
             }
             A::OpenCheck => {
                 let Some(url) = page
@@ -2621,8 +2827,10 @@ fn check_glyph(status: CheckStatus) -> (&'static str, Color) {
     match status {
         CheckStatus::Passed => ("✓", GREEN),
         CheckStatus::Failed => ("✗", RED),
-        CheckStatus::Running => ("●", YELLOW),
-        CheckStatus::Skipped => ("–", DIM),
+        CheckStatus::Running | CheckStatus::NeedsStart => ("●", YELLOW),
+        CheckStatus::AllowedFailure => ("!", YELLOW),
+        CheckStatus::Queued => ("○", DIM),
+        CheckStatus::Skipped | CheckStatus::Canceled | CheckStatus::Manual => ("–", DIM),
     }
 }
 
@@ -3120,18 +3328,23 @@ fn keys_line(keys: &[(String, &str)], width: usize) -> Line<'static> {
 }
 
 /// `left` and `right` on one line `width` wide, `left` cut short to make room.
+/// A cut leaves two columns before `right`: many fonts draw the ellipsis wider
+/// than its column, over the one after it.
 fn spread(left: Vec<Span<'static>>, right: Vec<Span<'static>>, width: usize) -> Line<'static> {
     let right_width: usize = right.iter().map(|s| s.content.width()).sum();
-    let room = width.saturating_sub(right_width + 1);
+    let left_width: usize = left.iter().map(|s| s.content.width()).sum();
+    let whole = left_width < width.saturating_sub(right_width);
+    let room = width.saturating_sub(right_width + if whole { 1 } else { 2 });
     let mut spans = Vec::new();
     let mut used = 0;
     for span in left {
         let w = span.content.width();
-        if used + w <= room {
+        // A cut line keeps a column for its ellipsis.
+        if whole || used + w < room {
             used += w;
             spans.push(span);
         } else {
-            let cut = clip(&span.content, room.saturating_sub(used));
+            let cut = clip(&format!("{}…", span.content), room.saturating_sub(used));
             used += cut.width();
             spans.push(Span::styled(cut, span.style));
             break;
@@ -3383,12 +3596,12 @@ fn draw_page(
         tabs.push(Span::styled(text, if on { bold } else { dim }));
         tabs.push(Span::raw("    "));
     }
-    let checks = match pr::checks_status(&detail.checks) {
-        Some(status) => {
+    let checks = match detail.checks_line() {
+        Some((status, words)) => {
             let (glyph, color) = check_glyph(status);
             vec![
                 Span::styled(format!("{glyph} "), Style::default().fg(color)),
-                Span::styled(pr::describe_checks(&detail.checks), dim),
+                Span::styled(words, dim),
             ]
         }
         None => Vec::new(),
@@ -3452,6 +3665,9 @@ fn draw_page(
             let mut groups: Vec<_> = page.open_groups.iter().collect();
             groups.sort();
             groups.hash(&mut hasher);
+            let mut opened: Vec<_> = page.opened.iter().collect();
+            opened.sort();
+            opened.hash(&mut hasher);
             // Running checks count their seconds.
             if pr::any_running(&detail.checks) {
                 now.hash(&mut hasher);
@@ -3476,7 +3692,8 @@ fn draw_page(
         colors,
     );
     if page.cache.as_ref().is_none_or(|(k, _)| *k != key) {
-        page.check = page.check.min(detail.checks.len().saturating_sub(1));
+        let count = list_rows(&detail.checks, &page.opened).len();
+        page.check = page.check.min(count.saturating_sub(1));
         let body = match page.tab {
             Tab::Summary => summary(detail, w, gallery, colors),
             Tab::Timeline => {
@@ -3506,8 +3723,9 @@ fn draw_page(
                     }
                 }
                 None => {
-                    let (lines, rows) = checks_tab(detail, page.check, w, now);
+                    let (lines, rows) = checks_tab(detail, page.check, &page.opened, w, now);
                     page.check_rows = rows;
+                    page.drawn_check = page.check;
                     Body {
                         lines,
                         figures: Vec::new(),
@@ -3766,6 +3984,17 @@ fn footer(f: &mut Frame, page: &Page, area: Rect, x: u16, width: u16, keys: &Key
                 format!("{} Loading the diff…", spinner()),
                 dim,
             )),
+            _ if page.tab == Tab::Checks
+                && let Some(Row::Rest(stage)) = page.picked_row() =>
+            {
+                let open = page.opened.contains(&stage);
+                keys_line(&offers.fold(open), width as usize)
+            }
+            _ if page.tab == Tab::Checks
+                && let Some(check) = page.picked_check().filter(|c| c.project.is_some()) =>
+            {
+                keys_line(&offers.pipeline(check.url.is_some()), width as usize)
+            }
             _ if page.pr.read_only() => keys_line(&offers.read_only(), width as usize),
             _ if page.tab == Tab::Comments => keys_line(&offers.comments(), width as usize),
             _ if page.tab == Tab::Checks && page.log.is_some() => {
@@ -3819,7 +4048,7 @@ fn help_rows(kind: Kind, forge: Forge, keys: &Keymap<PrAction>) -> Vec<(String, 
     );
     let on_comments = format!("{} on Comments", keys.pair(A::Down, A::Up));
     let quit = join(&[A::Quit, A::Escape]);
-    let rows = match (kind, read_only) {
+    let mut rows = match (kind, read_only) {
         (kind, true) => vec![
             (
                 tabs,
@@ -3832,7 +4061,14 @@ fn help_rows(kind: Kind, forge: Forge, keys: &Keymap<PrAction>) -> Vec<(String, 
             (scroll, "scroll a line, half a screen"),
             (screens, "a screen, top and bottom"),
             ("drag".to_owned(), "select text; it's copied"),
-            (first(A::Expand), "expand long comments and quotes"),
+            (
+                first(A::Expand),
+                if forge == Forge::GitLab && kind == Kind::Pull {
+                    "long comments, or every stage"
+                } else {
+                    "expand long comments and quotes"
+                },
+            ),
             (on_comments, "pick the next or previous comment"),
             (
                 first(A::Open),
@@ -3916,6 +4152,16 @@ fn help_rows(kind: Kind, forge: Forge, keys: &Keymap<PrAction>) -> Vec<(String, 
             (quit, "back to the list, or quit"),
         ],
     };
+    if forge == Forge::GitLab && kind == Kind::Pull {
+        let job = format!(
+            "{}{}, {}",
+            keys.arrow(A::Up),
+            keys.arrow(A::Down),
+            first(A::OpenCheck)
+        );
+        rows.insert(1, (job, "Checks: pick a job, open it"));
+        rows.insert(2, (first(A::OpenLog), "Checks: open the rest of a stage"));
+    }
     // An action left with no key has nothing to show.
     rows.into_iter()
         .filter(|(keys, _)| !keys.trim_matches([',', ' ']).is_empty())
@@ -4115,15 +4361,29 @@ fn summary(detail: &Detail, width: usize, gallery: &mut Gallery, colors: Markdow
     }
 
     // Passing checks are summed up beside the tabs; only those that need you show here.
-    let mut checks: Vec<_> = detail
-        .checks
-        .iter()
-        .filter(|c| matches!(c.status, CheckStatus::Failed | CheckStatus::Running))
+    // GitHub's keep the order they came in.
+    let order: Vec<usize> = if gitlab {
+        check_order(&detail.checks)
+    } else {
+        (0..detail.checks.len()).collect()
+    };
+    let mut checks: Vec<_> = order
+        .into_iter()
+        .map(|i| &detail.checks[i])
+        .filter(|c| {
+            matches!(
+                c.status,
+                CheckStatus::Failed | CheckStatus::Running | CheckStatus::NeedsStart
+            )
+        })
         .collect();
     if !checks.is_empty() {
-        checks.sort_by_key(|c| c.status != CheckStatus::Failed);
+        checks.sort_by_key(|c| rank(c.status));
         lines.push(Line::default());
-        for check in checks {
+        // A pipeline can have hundreds of jobs, which would push the description away.
+        let limit = if gitlab { 10 } else { usize::MAX };
+        let more = checks.len().saturating_sub(limit);
+        for check in checks.into_iter().take(limit) {
             let (glyph, color) = check_glyph(check.status);
             lines.push(field(
                 "",
@@ -4131,6 +4391,12 @@ fn summary(detail: &Detail, width: usize, gallery: &mut Gallery, colors: Markdow
                     Span::styled(format!("{glyph} "), Style::default().fg(color)),
                     Span::raw(clip(&check.label(), width.saturating_sub(LABEL + 2))),
                 ],
+            ));
+        }
+        if more > 0 {
+            lines.push(field(
+                "",
+                vec![Span::styled(format!("and {more} more"), dim)],
             ));
         }
     }
@@ -4170,8 +4436,13 @@ fn rank(status: CheckStatus) -> u8 {
     match status {
         CheckStatus::Failed => 0,
         CheckStatus::Running => 1,
-        CheckStatus::Passed => 2,
-        CheckStatus::Skipped => 3,
+        CheckStatus::NeedsStart => 2,
+        CheckStatus::AllowedFailure => 3,
+        CheckStatus::Queued => 4,
+        CheckStatus::Canceled => 5,
+        CheckStatus::Passed => 6,
+        CheckStatus::Skipped => 7,
+        CheckStatus::Manual => 8,
     }
 }
 
@@ -4189,10 +4460,16 @@ fn check_groups(checks: &[pr::Check]) -> Vec<(String, Vec<usize>)> {
         members.sort_by_key(|&i| (rank(checks[i].status), checks[i].name.to_lowercase()));
     }
     groups.sort_by_key(|(name, members)| {
+        // A pipeline's stages have an order of their own, which ties keep.
+        let staged = members.iter().any(|&i| checks[i].project.is_some());
         (
             name.is_empty(),
             members.first().map_or(u8::MAX, |&i| rank(checks[i].status)),
-            name.to_lowercase(),
+            if staged {
+                String::new()
+            } else {
+                name.to_lowercase()
+            },
         )
     });
     groups
@@ -4206,67 +4483,239 @@ fn check_order(checks: &[pr::Check]) -> Vec<usize> {
         .collect()
 }
 
+/// A GitLab pipeline with more jobs than this folds those that need no one.
+const FOLD_OVER: usize = 30;
+
+/// A row of the Checks list that can be picked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Row {
+    /// A check, by its index in `Detail::checks`.
+    Check(usize),
+    /// The named stage's jobs that need no one, behind one row.
+    Rest(String),
+}
+
+/// A workflow or stage as the Checks list shows it.
+struct Stage {
+    name: String,
+    /// Its checks, worst first.
+    members: Vec<usize>,
+    /// How many of them always show. The rest are behind a fold.
+    shown: usize,
+    open: bool,
+}
+
+impl Stage {
+    fn rest(&self) -> &[usize] {
+        &self.members[self.shown..]
+    }
+
+    fn rows(&self) -> Vec<Row> {
+        let checks = |members: &[usize]| members.iter().map(|&i| Row::Check(i)).collect::<Vec<_>>();
+        let mut rows = checks(&self.members[..self.shown]);
+        if !self.rest().is_empty() {
+            rows.push(Row::Rest(self.name.clone()));
+            if self.open {
+                rows.extend(checks(self.rest()));
+            }
+        }
+        rows
+    }
+}
+
+/// The checks by workflow or stage, folded when it's a long GitLab list.
+/// `opened` names the stages whose fold is open.
+fn stages(checks: &[pr::Check], opened: &HashSet<String>) -> Vec<Stage> {
+    let folds = checks.len() > FOLD_OVER && checks.iter().all(|c| c.project.is_some());
+    check_groups(checks)
+        .into_iter()
+        .map(|(name, members)| {
+            // `rank` puts the jobs that need someone first.
+            let needed = members.partition_point(|&i| {
+                matches!(
+                    checks[i].status,
+                    CheckStatus::Failed | CheckStatus::Running | CheckStatus::NeedsStart
+                )
+            });
+            // A fold of one job would take the row the job can have.
+            let shown = if folds && members.len() - needed > 1 {
+                needed
+            } else {
+                members.len()
+            };
+            Stage {
+                open: opened.contains(&name),
+                name,
+                members,
+                shown,
+            }
+        })
+        .collect()
+}
+
+/// Every row that can be picked, in the order the Checks tab lists them.
+fn list_rows(checks: &[pr::Check], opened: &HashSet<String>) -> Vec<Row> {
+    stages(checks, opened)
+        .iter()
+        .flat_map(Stage::rows)
+        .collect()
+}
+
+/// What a fold holds: `79 passed · ! 1 allowed failure`.
+fn rest_words(checks: &[pr::Check], rest: &[usize]) -> Vec<Span<'static>> {
+    let dim = Style::default().fg(DIM);
+    let mut words = Vec::new();
+    for (status, what) in [
+        (CheckStatus::Passed, "passed"),
+        (CheckStatus::Queued, "waiting"),
+        (CheckStatus::AllowedFailure, "allowed failure"),
+        (CheckStatus::Canceled, "canceled"),
+        (CheckStatus::Manual, "manual"),
+        (CheckStatus::Skipped, "skipped"),
+    ] {
+        let count = rest.iter().filter(|&&i| checks[i].status == status).count();
+        if count == 0 {
+            continue;
+        }
+        if !words.is_empty() {
+            words.push(Span::styled(" · ", dim));
+        }
+        words.push(if status == CheckStatus::AllowedFailure {
+            let s = if count == 1 { "" } else { "s" };
+            Span::styled(format!("! {count} {what}{s}"), Style::default().fg(YELLOW))
+        } else {
+            Span::styled(format!("{count} {what}"), dim)
+        });
+    }
+    words
+}
+
+/// What's picked on the Checks tab, in words that outlast a refresh.
+enum Picked {
+    /// A check's label.
+    Check(String),
+    /// The stage whose fold it is.
+    Rest(String),
+}
+
+/// The row that shows `picked`: a hidden check's is its fold, and a fold
+/// that's gone leaves its stage's first row.
+fn find_row(checks: &[pr::Check], opened: &HashSet<String>, picked: &Picked) -> Option<usize> {
+    let rows = list_rows(checks, opened);
+    let at = |wanted: Row| rows.iter().position(|row| *row == wanted);
+    match picked {
+        Picked::Check(label) => {
+            let index = check_order(checks)
+                .into_iter()
+                .find(|&i| checks[i].label() == *label)?;
+            at(Row::Check(index)).or_else(|| at(Row::Rest(checks[index].workflow.clone())))
+        }
+        Picked::Rest(stage) => at(Row::Rest(stage.clone())).or_else(|| {
+            rows.iter()
+                .position(|row| matches!(row, Row::Check(i) if checks[*i].workflow == *stage))
+        }),
+    }
+}
+
 /// The Checks tab: each workflow's checks under its name, with how long each
-/// took, and the body rows each check is on.
+/// took, and the body line each row that can be picked is on.
 fn checks_tab(
     detail: &Detail,
     picked: usize,
+    opened: &HashSet<String>,
     width: usize,
     now: i64,
 ) -> (Vec<Line<'static>>, Vec<(usize, usize)>) {
     let dim = Style::default().fg(DIM);
     let bold = Style::default().add_modifier(Modifier::BOLD);
-    if detail.checks.is_empty() {
-        return (
-            vec![Line::from(Span::styled(
-                match detail.pr.host.forge() {
-                    Forge::GitHub => "No checks ran on this pull request.",
-                    Forge::GitLab => crate::gitlab::NO_PIPELINES,
-                    Forge::Forgejo => {
-                        "Leaf doesn't load Forgejo checks yet. Open this PR in your browser to see them."
-                    }
-                },
-                dim,
-            ))],
-            Vec::new(),
-        );
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if let Head::Found(pipeline) = &detail.pipeline {
+        lines.push(Line::from(Span::styled(
+            clip(&pipeline.heading(), width),
+            dim,
+        )));
+        if pipeline.jobs == Jobs::Partial {
+            lines.push(Line::from(Span::styled(
+                clip("Showing part of its jobs. GitLab has the rest.", width),
+                Style::default().fg(YELLOW),
+            )));
+        }
     }
-    let mut lines = Vec::new();
-    let mut rows = Vec::new();
-    let mut index = 0;
-    for (workflow, members) in check_groups(&detail.checks) {
+    if detail.checks.is_empty() {
         if !lines.is_empty() {
             lines.push(Line::default());
         }
-        let title = if workflow.is_empty() {
+        let note = match (&detail.pipeline, detail.pr.host.forge()) {
+            (Head::Missing(why), _) => why.clone(),
+            (Head::Found(pipeline), _) => match &pipeline.jobs {
+                Jobs::Loading => "Loading the pipeline's jobs".to_owned(),
+                Jobs::Failed(why) => format!("{why} R tries again."),
+                Jobs::Read | Jobs::Partial if pipeline.why.is_empty() => {
+                    "This pipeline has no jobs.".to_owned()
+                }
+                Jobs::Read | Jobs::Partial => {
+                    format!("This pipeline has no jobs. GitLab says: {}", pipeline.why)
+                }
+            },
+            (Head::NotGitLab, Forge::Forgejo) => {
+                "Leaf doesn't load Forgejo checks yet. Open this PR in your browser to see them."
+                    .to_owned()
+            }
+            (Head::NotGitLab, Forge::GitHub) => "No checks ran on this pull request.".to_owned(),
+            (Head::NotGitLab, Forge::GitLab) => pipeline::NO_PIPELINE.to_owned(),
+        };
+        lines.extend(
+            wrap(&note, width)
+                .into_iter()
+                .map(|line| Line::from(Span::styled(line, dim))),
+        );
+        return (lines, Vec::new());
+    }
+    let mut rows = Vec::new();
+    for stage in stages(&detail.checks, opened) {
+        if !lines.is_empty() {
+            lines.push(Line::default());
+        }
+        let title = if stage.name.is_empty() {
             "Other checks".to_owned()
         } else {
-            workflow
+            stage.name.clone()
         };
         lines.push(Line::from(vec![
             Span::styled(
                 clip(&title.to_uppercase(), width),
                 dim.add_modifier(Modifier::BOLD),
             ),
-            Span::styled(format!("  {}", members.len()), dim),
+            Span::styled(format!("  {}", stage.members.len()), dim),
         ]));
         lines.push(Line::default());
-        for member in members {
+        for row in stage.rows() {
+            let on = rows.len() == picked;
+            let bar = Span::styled(if on { "▌ " } else { "  " }, bold);
+            rows.push((lines.len(), rows.len()));
+            let Row::Check(member) = row else {
+                let mut left = vec![bar, Span::raw(if stage.open { "▾  " } else { "▸  " })];
+                left.extend(rest_words(&detail.checks, stage.rest()));
+                lines.push(spread(left, Vec::new(), width));
+                continue;
+            };
             let check = &detail.checks[member];
-            let on = index == picked;
             let (glyph, color) = check_glyph(check.status);
             let took = check.elapsed(now).map(pr::duration).unwrap_or_default();
-            rows.push((lines.len(), index));
+            let aside = if took.is_empty() {
+                check.note.clone()
+            } else {
+                took
+            };
             lines.push(spread(
                 vec![
-                    Span::styled(if on { "▌ " } else { "  " }, bold),
+                    bar,
                     Span::styled(format!("{glyph}  "), Style::default().fg(color)),
                     Span::styled(check.name.clone(), if on { bold } else { Style::default() }),
                 ],
-                vec![Span::styled(took, dim)],
+                vec![Span::styled(aside, dim)],
                 width,
             ));
-            index += 1;
         }
     }
     (lines, rows)
@@ -4351,6 +4800,12 @@ fn job_view(
             (CheckStatus::Passed, None) => "succeeded".to_owned(),
             (CheckStatus::Running, None) => "waiting".to_owned(),
             (CheckStatus::Skipped, _) => "skipped".to_owned(),
+            (CheckStatus::Queued, _) => "waiting".to_owned(),
+            (CheckStatus::NeedsStart, _) => "waiting to be started".to_owned(),
+            (CheckStatus::AllowedFailure, Some(t)) => format!("failed after {t}, which is allowed"),
+            (CheckStatus::AllowedFailure, None) => "failed, which is allowed".to_owned(),
+            (CheckStatus::Canceled, _) => "canceled".to_owned(),
+            (CheckStatus::Manual, _) => "not started".to_owned(),
         };
         let about = if check.workflow.is_empty() {
             state
@@ -5250,6 +5705,8 @@ mod tests {
             completed: String::new(),
             run_id: Some(12),
             job_id: Some(99),
+            project: None,
+            note: String::new(),
         });
         assert_eq!(page.refreshed(next), None);
         assert_eq!(
@@ -5366,6 +5823,8 @@ mod tests {
             completed: String::new(),
             run_id: Some(1),
             job_id,
+            project: None,
+            note: String::new(),
         };
         assert_eq!(job_after_refresh(Some(&check(Some(10)))), Some(10));
         assert_eq!(job_after_refresh(Some(&check(Some(11)))), Some(11));
@@ -5414,6 +5873,8 @@ mod tests {
                     completed: String::new(),
                     run_id: None,
                     job_id: None,
+                    project: None,
+                    note: String::new(),
                 },
                 Check {
                     name: "test".into(),
@@ -5424,6 +5885,8 @@ mod tests {
                     completed: String::new(),
                     run_id: Some(12),
                     job_id: Some(34),
+                    project: None,
+                    note: String::new(),
                 },
             ],
             mergeability: Mergeability::Ready,
@@ -5431,6 +5894,7 @@ mod tests {
             can_write: true,
             media: Default::default(),
             uploads: None,
+            pipeline: Default::default(),
             inline_comments: pr::InlineComments::Complete,
             timeline: vec![
                 pr::Event {
@@ -5473,6 +5937,7 @@ mod tests {
             patches: HashMap::new(),
             patching: HashSet::new(),
             logs: Logs::default(),
+            jobs: JobReads::default(),
             gallery: Gallery::plain(),
             now: 0,
             keys: KeysConfig::default(),
@@ -7038,6 +7503,19 @@ mod tests {
         assert_eq!(plain(&line), "left   right");
     }
 
+    #[test]
+    fn spread_keeps_two_columns_after_a_cut() {
+        let row = |left: &[&str], width| {
+            let left = left.iter().map(|s| Span::raw(s.to_string())).collect();
+            plain(&spread(left, vec![Span::raw("9m 4s")], width))
+        };
+        assert_eq!(row(&["accessions"], 16), "accessions 9m 4s");
+        assert_eq!(row(&["accessions"], 15), "accessi…  9m 4s");
+        // The cut can fall where one part ends and the next begins.
+        assert_eq!(row(&["access", "ions"], 14), "access…  9m 4s");
+        assert_eq!(row(&["access", "ions"], 13), "acces…  9m 4s");
+    }
+
     fn screen(width: u16, height: u16, draw: impl FnOnce(&mut Frame)) -> String {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
@@ -7103,7 +7581,7 @@ mod tests {
 
         let mut d = detail(State::Open);
         d.checks.clear();
-        let (lines, _) = checks_tab(&d, 0, 80, 0);
+        let (lines, _) = checks_tab(&d, 0, &HashSet::new(), 80, 0);
         assert_eq!(texts(&lines), ["No checks ran on this pull request."]);
 
         d.timeline.truncate(1);
@@ -7134,7 +7612,7 @@ mod tests {
         assert!(status(&d).contains("No merge conflicts reported"));
         d.mergeability = Mergeability::Unknown;
         assert!(status(&d).contains("Mergeability not reported"));
-        let (lines, _) = checks_tab(&d, 0, 100, 0);
+        let (lines, _) = checks_tab(&d, 0, &HashSet::new(), 100, 0);
         assert_eq!(
             texts(&lines),
             ["Leaf doesn't load Forgejo checks yet. Open this PR in your browser to see them."]
@@ -7196,6 +7674,181 @@ mod tests {
         detail.checks.clear();
         detail.can_write = false;
         detail
+    }
+
+    use crate::gitlab::pipeline::{Head, Jobs, Pipeline, PipelineJobs};
+
+    fn job_row(name: &str, stage: &str, status: CheckStatus) -> Check {
+        Check {
+            name: name.into(),
+            workflow: stage.into(),
+            status,
+            url: Some("https://gitlab.example.com/group/app/-/jobs/1".into()),
+            started: String::new(),
+            completed: String::new(),
+            run_id: Some(901),
+            job_id: Some(1),
+            project: Some("group/app".into()),
+            note: String::new(),
+        }
+    }
+
+    /// A merge request whose pipeline's jobs haven't been read.
+    fn piped(id: u64, status: &str) -> Detail {
+        let mut d = gitlab_detail(State::Open);
+        d.pipeline = Head::Found(Pipeline {
+            project: "group/app".into(),
+            id,
+            status: status.into(),
+            updated: "2026-12-02T08:00:00Z".into(),
+            event: "MERGED_RESULT".into(),
+            why: String::new(),
+            jobs: Jobs::Loading,
+            read_at: None,
+        });
+        d
+    }
+
+    fn jobs_read(status: &str, checks: Vec<Check>) -> PipelineJobs {
+        PipelineJobs {
+            status: status.into(),
+            updated: "2026-12-02T08:00:00Z".into(),
+            why: String::new(),
+            checks,
+            partial: false,
+            lost: None,
+        }
+    }
+
+    fn jobs_of(d: &Detail) -> &Jobs {
+        match &d.pipeline {
+            Head::Found(p) => &p.jobs,
+            other => panic!("no pipeline: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_refreshed_page_keeps_its_jobs_until_the_pipeline_is_another() {
+        let mut old = piped(901, "RUNNING");
+        let unit = job_row("unit", "test", CheckStatus::Running);
+        assert_eq!(
+            old.take_jobs(901, Ok(jobs_read("RUNNING", vec![unit]))),
+            None
+        );
+
+        let mut same = piped(901, "SUCCESS");
+        same.keep_jobs(&old);
+        assert_eq!(same.checks.len(), 1);
+        assert_eq!(jobs_of(&same), &Jobs::Read);
+        let Head::Found(p) = &same.pipeline else {
+            unreachable!()
+        };
+        assert!(p.stale(), "a new status asks for the jobs again");
+
+        let mut pushed = piped(902, "RUNNING");
+        pushed.keep_jobs(&old);
+        assert!(pushed.checks.is_empty());
+        assert_eq!(jobs_of(&pushed), &Jobs::Loading);
+    }
+
+    #[test]
+    fn jobs_of_a_pipeline_that_was_replaced_are_dropped() {
+        let mut d = piped(902, "RUNNING");
+        let late = jobs_read("FAILED", vec![job_row("unit", "test", CheckStatus::Failed)]);
+        assert_eq!(d.take_jobs(901, Ok(late)), None);
+        assert!(d.checks.is_empty());
+        assert_eq!(jobs_of(&d), &Jobs::Loading);
+    }
+
+    #[test]
+    fn a_failed_read_shows_only_when_there_are_no_jobs_to_keep() {
+        let mut d = piped(901, "RUNNING");
+        assert_eq!(d.take_jobs(901, Err("no luck".into())), None);
+        assert_eq!(jobs_of(&d), &Jobs::Failed("no luck".into()));
+        let unit = job_row("unit", "test", CheckStatus::Running);
+        d.take_jobs(901, Ok(jobs_read("RUNNING", vec![unit])));
+        assert_eq!(
+            d.take_jobs(901, Err("no luck".into())),
+            Some("no luck".into())
+        );
+        assert_eq!(d.checks.len(), 1);
+    }
+
+    #[test]
+    fn jobs_are_read_at_once_then_only_while_something_can_change() {
+        let (now, later) = (Some(Duration::ZERO), Some(POLL));
+        let mut d = piped(901, "SUCCESS");
+        assert!(jobs_due(&d, None));
+        assert!(!jobs_due(&d, now), "a failed read waits before the next");
+        assert!(jobs_due(&d, later));
+        d.take_jobs(
+            901,
+            Ok(jobs_read(
+                "SUCCESS",
+                vec![job_row("a", "t", CheckStatus::Passed)],
+            )),
+        );
+        assert!(!jobs_due(&d, later), "finished and unchanged");
+        // `R` forgets the last read.
+        assert!(jobs_due(&d, None));
+        for status in [CheckStatus::Running, CheckStatus::Queued] {
+            d.checks[0].status = status;
+            assert!(!jobs_due(&d, now) && jobs_due(&d, later));
+        }
+        d.checks[0].status = CheckStatus::NeedsStart;
+        assert!(!jobs_due(&d, later));
+        assert!(!jobs_due(&gitlab_detail(State::Open), None));
+    }
+
+    #[test]
+    fn a_read_that_just_ended_or_is_under_way_starts_no_other() {
+        let mut app = app_with_page(piped(901, "RUNNING"));
+        let key = (gitlab_ref(7), 901);
+        app.jobs.inflight.insert(key.clone());
+        app.want_jobs();
+        assert!(app.jobs.ended.is_empty() && app.jobs.inflight.len() == 1);
+        let unit = job_row("unit", "test", CheckStatus::Running);
+        app.jobs_arrived(key.0, key.1, Ok(jobs_read("RUNNING", vec![unit])));
+        app.want_jobs();
+        assert!(app.jobs.inflight.is_empty(), "it waits before the next");
+    }
+
+    #[test]
+    fn gitlab_help_says_how_to_pick_and_open_a_job() {
+        let keys = KeysConfig::default().pr;
+        let rows = [
+            ("↑↓, o", "Checks: pick a job, open it"),
+            ("enter", "Checks: open the rest of a stage"),
+            ("e", "long comments, or every stage"),
+        ]
+        .map(|(key, what)| (key.to_owned(), what));
+        for row in &rows {
+            assert!(help_rows(Kind::Pull, Forge::GitLab, &keys).contains(row));
+            // Forgejo's checks aren't loaded, so there's nothing to pick.
+            assert!(!help_rows(Kind::Pull, Forge::Forgejo, &keys).contains(row));
+        }
+        let mut app = app_with_page(gitlab_detail(State::Open));
+        app.page.as_mut().unwrap().mode = Mode::Help;
+        let drawn = screen(100, 40, |f| app.draw(f));
+        for (_, what) in rows {
+            assert!(drawn.contains(what), "{drawn}");
+        }
+    }
+
+    #[test]
+    fn arriving_jobs_fill_the_page() {
+        let mut app = app_with_page(piped(901, "RUNNING"));
+        let pr = gitlab_ref(7);
+        app.jobs.inflight.insert((pr.clone(), 901));
+        let unit = job_row("unit", "test", CheckStatus::Running);
+        app.jobs_arrived(pr.clone(), 901, Ok(jobs_read("RUNNING", vec![unit])));
+        let Load::Ready(shown) = &app.page.as_ref().unwrap().detail else {
+            panic!("the page went")
+        };
+        assert_eq!(shown.checks.len(), 1);
+        assert_eq!(app.details[&pr].0.checks.len(), 1);
+        assert!(app.jobs.inflight.is_empty());
+        assert!(app.jobs.ended.contains_key(&(pr, 901)));
     }
 
     fn gitlab_list(truncated: bool) -> List {
@@ -7335,8 +7988,6 @@ mod tests {
         };
         assert!(words(Mergeability::Ready).contains(crate::gitlab::CAN_MERGE));
         assert!(words(Mergeability::Blocked).contains(crate::gitlab::BLOCKED));
-        let (lines, _) = checks_tab(&gitlab_detail(State::Open), 0, 200, 0);
-        assert_eq!(texts(&lines), [crate::gitlab::NO_PIPELINES]);
         let mut d = gitlab_detail(State::Open);
         d.timeline.truncate(1);
         let empty = comments(&d, 80, 0, None, true, &mut Gallery::plain(), test_colors());
@@ -7344,6 +7995,590 @@ mod tests {
             texts(&empty.lines),
             ["No comments on this merge request yet."]
         );
+    }
+
+    fn tab_text(d: &Detail) -> Vec<String> {
+        texts(&checks_tab(d, 0, &HashSet::new(), 90, 0).0)
+    }
+
+    fn with_jobs(status: &str, checks: Vec<Check>) -> Detail {
+        let mut d = piped(901, status);
+        d.take_jobs(901, Ok(jobs_read(status, checks)));
+        d
+    }
+
+    #[test]
+    fn the_checks_tab_names_the_pipeline_and_lists_its_stages_in_order() {
+        use CheckStatus::*;
+        let mut start = job_row("deploy", "release", NeedsStart);
+        start.note = "waiting to be started".into();
+        let d = with_jobs(
+            "FAILED",
+            vec![
+                job_row("zip", "zeta", Passed),
+                job_row("compile", "build", Passed),
+                job_row("unit", "e2e › test", Failed),
+                start,
+            ],
+        );
+        let lines = tab_text(&d);
+        assert_eq!(lines[0], "Pipeline 901 · merged results · failed");
+        let at = |text: &str| lines.iter().position(|l| l.contains(text)).expect(text);
+        assert!(at("E2E › TEST") < at("RELEASE"), "worst first: {lines:?}");
+        assert!(at("RELEASE") < at("ZETA"), "{lines:?}");
+        assert!(
+            at("ZETA") < at("BUILD"),
+            "ties keep the pipeline's order: {lines:?}"
+        );
+        assert!(lines[at("deploy")].ends_with("waiting to be started"));
+    }
+
+    /// `count` jobs with one status, named in order.
+    fn many(prefix: &str, stage: &str, status: CheckStatus, count: usize) -> Vec<Check> {
+        (0..count)
+            .map(|n| job_row(&format!("{prefix}.{n:02}"), stage, status))
+            .collect()
+    }
+
+    fn opened_text(checks: Vec<Check>, opened: &[&str]) -> Vec<String> {
+        let opened = opened.iter().map(|s| s.to_string()).collect();
+        texts(&checks_tab(&with_jobs("FAILED", checks), 0, &opened, 90, 0).0)
+    }
+
+    #[test]
+    fn a_long_pipeline_folds_the_jobs_that_need_no_one() {
+        use CheckStatus::*;
+        let mut checks = many("ok", "test", Passed, 28);
+        checks.push(job_row("lint", "test", Failed));
+        checks.push(job_row("slow", "test", Running));
+        checks.push(job_row("ask", "test", NeedsStart));
+        checks.push(job_row("drift", "test", AllowedFailure));
+        checks.extend(many("later", "test", Queued, 2));
+        checks.push(job_row("gone", "test", Canceled));
+        checks.push(job_row("hand", "test", Manual));
+        checks.push(job_row("not", "test", Skipped));
+        let lines = opened_text(checks.clone(), &[]);
+        let shown: Vec<_> = lines.iter().skip(4).map(|l| l.trim_end()).collect();
+        assert!(
+            shown[0].contains("lint") && shown[1].contains("slow"),
+            "{shown:?}"
+        );
+        assert!(shown[2].contains("ask"), "{shown:?}");
+        assert_eq!(
+            shown[3],
+            "  ▸  28 passed · 2 waiting · ! 1 allowed failure · 1 canceled · 1 manual · 1 skipped"
+        );
+        assert_eq!(shown.len(), 4);
+
+        let lines = opened_text(checks, &["test"]);
+        assert!(lines[7].starts_with("  ▾  28 passed"), "{lines:?}");
+        assert!(lines[8].contains("drift"), "worst first: {lines:?}");
+        assert_eq!(lines.len(), 8 + 34);
+    }
+
+    #[test]
+    fn a_short_list_and_a_fold_of_one_show_every_job() {
+        use CheckStatus::Passed;
+        let folds = |lines: &[String]| lines.iter().filter(|l| l.contains('▸')).count();
+        assert_eq!(folds(&opened_text(many("a", "test", Passed, 30), &[])), 0);
+        let mut checks = many("a", "test", Passed, 30);
+        checks.push(job_row("alone", "deploy", Passed));
+        let lines = opened_text(checks, &[]);
+        assert_eq!(folds(&lines), 1);
+        assert!(lines.iter().any(|l| l.contains("✓  alone")), "{lines:?}");
+    }
+
+    #[test]
+    fn a_github_list_never_folds() {
+        let mut d = detail(State::Open);
+        d.checks = many("a", "CI", CheckStatus::Passed, 200);
+        for check in &mut d.checks {
+            check.project = None;
+        }
+        let (lines, rows) = checks_tab(&d, 0, &HashSet::new(), 90, 0);
+        assert_eq!(rows.len(), 200);
+        assert!(!texts(&lines).iter().any(|l| l.contains('▸')));
+    }
+
+    /// A page on Checks with `unit` failed and `passed` more jobs in its stage.
+    fn folded_app(passed: usize) -> App {
+        let mut checks = many("ok", "test", CheckStatus::Passed, passed);
+        checks.push(job_row("unit", "test", CheckStatus::Failed));
+        let mut app = app_with_page(with_jobs("RUNNING", checks));
+        app.page.as_mut().unwrap().show(Tab::Checks);
+        app
+    }
+
+    fn press(app: &mut App, code: KeyCode) {
+        let options = ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Fixed(Rect::new(0, 0, 90, 30)),
+        };
+        let backend = ratatui::backend::CrosstermBackend::new(io::stdout());
+        let mut terminal = ratatui::Terminal::with_options(backend, options).unwrap();
+        app.page_key(KeyEvent::from(code), &mut terminal).unwrap();
+    }
+
+    fn rest() -> Option<Row> {
+        Some(Row::Rest("test".into()))
+    }
+
+    #[test]
+    fn enter_opens_and_closes_a_fold_and_e_does_them_all() {
+        let mut app = folded_app(40);
+        press(&mut app, KeyCode::Down);
+        for rows in [42, 2] {
+            press(&mut app, KeyCode::Enter);
+            let page = app.page.as_ref().unwrap();
+            assert_eq!((page.rows().len(), page.picked_row()), (rows, rest()));
+        }
+        press(&mut app, KeyCode::Char('e'));
+        press(&mut app, KeyCode::Down);
+        let page = app.page.as_ref().unwrap();
+        assert_eq!(page.picked_check().unwrap().name, "ok.00");
+        assert!(!page.expanded, "e leaves long comments alone here");
+        // Closing them all with a hidden job picked picks its fold.
+        press(&mut app, KeyCode::Char('e'));
+        assert_eq!(app.page.as_ref().unwrap().picked_row(), rest());
+    }
+
+    #[test]
+    fn e_on_a_list_that_does_not_fold_does_what_it_did() {
+        let mut github = detail(State::Open);
+        github.checks = many("a", "CI", CheckStatus::Passed, 200);
+        for check in &mut github.checks {
+            check.project = None;
+        }
+        let mut github = app_with_page(github);
+        github.page.as_mut().unwrap().show(Tab::Checks);
+        for mut app in [folded_app(3), github] {
+            press(&mut app, KeyCode::Char('e'));
+            let page = app.page.as_ref().unwrap();
+            assert!(page.expanded && page.opened.is_empty());
+        }
+    }
+
+    #[test]
+    fn o_on_a_fold_opens_nothing() {
+        let mut app = folded_app(40);
+        press(&mut app, KeyCode::Down);
+        // `open_check` alone, so a failing test can't start a browser.
+        app.keys = toml::from_str::<crate::config::Config>("[keys.pr]\nopen = \"ctrl+x\"")
+            .unwrap()
+            .keys;
+        press(&mut app, KeyCode::Char('o'));
+        let page = app.page.as_ref().unwrap();
+        assert_eq!(page.toast.as_deref(), Some("Pick a job to open it"));
+    }
+
+    #[test]
+    fn the_pick_follows_a_job_into_a_fold_and_out_of_one() {
+        let jobs = |passed: usize, unit| {
+            let mut checks = many("ok", "test", CheckStatus::Passed, passed);
+            checks.push(job_row("unit", "test", unit));
+            with_jobs("RUNNING", checks)
+        };
+        // Another stage's failures arrive above, so row numbers move.
+        let above = |count, mut d: Detail| {
+            d.checks
+                .extend(many("cc", "build", CheckStatus::Failed, count));
+            d
+        };
+        let mut app = folded_app(40);
+        let page = app.page.as_mut().unwrap();
+        page.refreshed(above(1, jobs(40, CheckStatus::Passed)));
+        assert_eq!(page.picked_row(), rest(), "unit passed into the fold");
+
+        // The fold goes when the list is short again; the pick stays in its stage.
+        page.refreshed(above(3, jobs(2, CheckStatus::Passed)));
+        assert_eq!(page.picked_check().unwrap().workflow, "test");
+    }
+
+    #[test]
+    fn the_pick_stays_when_a_growing_list_starts_to_fold() {
+        let mut app = folded_app(29);
+        let page = app.page.as_mut().unwrap();
+        page.check = 5;
+        let mut checks = many("ok", "test", CheckStatus::Passed, 30);
+        checks.push(job_row("unit", "test", CheckStatus::Failed));
+        page.refreshed(with_jobs("RUNNING", checks));
+        assert_eq!(page.picked_row(), rest());
+        page.toggle_rest("test".into());
+        page.refreshed(with_jobs(
+            "RUNNING",
+            many("ok", "test", CheckStatus::Passed, 35),
+        ));
+        assert_eq!(page.rows().len(), 36, "it's still open");
+    }
+
+    #[test]
+    fn a_pick_in_view_stays_in_view_when_a_refresh_moves_it() {
+        let jobs = |unit| {
+            let mut checks = many("slow", "test", CheckStatus::Running, 40);
+            checks.push(job_row("unit", "build", unit));
+            with_jobs("RUNNING", checks)
+        };
+        for scroll in [0, usize::MAX] {
+            let mut app = app_with_page(jobs(CheckStatus::Failed));
+            app.page.as_mut().unwrap().show(Tab::Checks);
+            assert!(screen(90, 30, |f| app.draw(f)).contains("▌ ✗  unit"));
+            app.page.as_mut().unwrap().scroll = scroll;
+            screen(90, 30, |f| app.draw(f));
+            // Its stage has no failure now, so it goes below the running one.
+            let page = app.page.as_mut().unwrap();
+            page.refreshed(jobs(CheckStatus::Passed));
+            let before = page.scroll;
+            let drawn = screen(90, 30, |f| app.draw(f));
+            if scroll == 0 {
+                assert!(drawn.contains("▌ ✓  unit"), "{drawn}");
+            } else {
+                let page = app.page.as_ref().unwrap();
+                assert_eq!(page.scroll, before, "scrolled away from the pick");
+            }
+            // A refresh can come between a jump to the end and the next draw.
+            let page = app.page.as_mut().unwrap();
+            page.scroll = usize::MAX;
+            page.refreshed(jobs(CheckStatus::Failed));
+        }
+    }
+
+    #[test]
+    fn a_pick_in_view_stays_there_when_the_second_refresh_moves_it() {
+        let jobs = |unit| {
+            let mut checks = many("slow", "test", CheckStatus::Running, 40);
+            checks.push(job_row("unit", "build", unit));
+            with_jobs("RUNNING", checks)
+        };
+        let mut app = app_with_page(jobs(CheckStatus::Failed));
+        app.page.as_mut().unwrap().show(Tab::Checks);
+        screen(90, 30, |f| app.draw(f));
+        let page = app.page.as_mut().unwrap();
+        page.refreshed(jobs(CheckStatus::Failed));
+        page.refreshed(jobs(CheckStatus::Passed));
+        let drawn = screen(90, 30, |f| app.draw(f));
+        assert!(drawn.contains("▌ ✓  unit"), "{drawn}");
+    }
+
+    #[test]
+    fn two_refreshes_before_a_draw_leave_you_where_you_scrolled() {
+        // `unit` is after the jobs of the first stage.
+        let jobs = |before| {
+            let mut checks = many("bad", "build", CheckStatus::Failed, before);
+            checks.push(job_row("unit", "test", CheckStatus::Failed));
+            checks.extend(many("worse", "test", CheckStatus::Failed, 28 - before));
+            with_jobs("FAILED", checks)
+        };
+        let mut app = app_with_page(jobs(2));
+        let page = app.page.as_mut().unwrap();
+        page.show(Tab::Checks);
+        page.check = 2;
+        screen(90, 20, |f| app.draw(f));
+        app.page.as_mut().unwrap().scroll = usize::MAX;
+        screen(90, 20, |f| app.draw(f));
+        let page = app.page.as_mut().unwrap();
+        let scroll = page.scroll;
+        // The first gives the pick the number of a row that was in view.
+        page.refreshed(jobs(26));
+        page.refreshed(jobs(3));
+        screen(90, 20, |f| app.draw(f));
+        assert_eq!(app.page.as_ref().unwrap().scroll, scroll);
+    }
+
+    #[test]
+    fn jobs_read_before_a_retry_do_not_bring_back_the_old_status() {
+        let mut d = piped(901, "RUNNING");
+        let Head::Found(pipeline) = &mut d.pipeline else {
+            unreachable!()
+        };
+        pipeline.updated = "2026-12-24T10:05:00Z".into();
+        let mut read = jobs_read("SUCCESS", vec![job_row("a", "t", CheckStatus::Passed)]);
+        read.updated = "2026-12-24T10:00:00Z".into();
+        d.take_jobs(901, Ok(read));
+        let Head::Found(pipeline) = &d.pipeline else {
+            unreachable!()
+        };
+        assert_eq!(pipeline.status, "RUNNING");
+        assert!(pipeline.stale(), "its jobs are read again");
+        assert_ne!(d.checks_line().unwrap().0, CheckStatus::Passed);
+    }
+
+    #[test]
+    fn a_click_on_a_fold_opens_it() {
+        let mut app = folded_app(40);
+        let mut screen =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 30)).unwrap();
+        screen.draw(|f| app.draw(f)).unwrap();
+        let page = app.page.as_ref().unwrap();
+        let area = page.body_area;
+        let line = page.check_rows[1].0 - page.scroll;
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: area.x + 2,
+            row: area.y + u16::try_from(line).unwrap(),
+            modifiers: KeyModifiers::NONE,
+        };
+        let options = ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Fixed(Rect::new(0, 0, 90, 30)),
+        };
+        let backend = ratatui::backend::CrosstermBackend::new(io::stdout());
+        let mut terminal = ratatui::Terminal::with_options(backend, options).unwrap();
+        app.mouse(click, &mut terminal).unwrap();
+        let page = app.page.as_ref().unwrap();
+        assert_eq!((page.rows().len(), page.picked_row()), (42, rest()));
+    }
+
+    #[test]
+    fn the_summary_lists_gitlab_jobs_in_the_order_checks_does() {
+        let checks = ["c", "a", "b"].map(|name| job_row(name, "test", CheckStatus::Failed));
+        let d = with_jobs("FAILED", checks.into());
+        let lines = texts(&summary(&d, 90, &mut Gallery::plain(), test_colors()).lines);
+        let names: Vec<_> = lines
+            .iter()
+            .filter_map(|l| l.split_once("✗ test / ").map(|(_, name)| name))
+            .collect();
+        assert_eq!(names, ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn a_toggled_fold_is_drawn_with_its_keys_and_the_pick_in_view() {
+        let mut app = folded_app(60);
+        press(&mut app, KeyCode::Down);
+        let drawn = screen(90, 30, |f| app.draw(f));
+        assert!(drawn.contains("▌ ▸  60 passed"), "{drawn}");
+        assert!(drawn.contains("enter open   e all"), "{drawn}");
+        press(&mut app, KeyCode::Enter);
+        let drawn = screen(90, 30, |f| app.draw(f));
+        assert!(drawn.contains("▌ ▾  60 passed"), "{drawn}");
+        assert!(
+            drawn.contains("ok.00") && drawn.contains("enter close"),
+            "{drawn}"
+        );
+
+        // From the bottom of a long list, closing them all comes back up, and
+        // opening them again shows the picked row.
+        let page = app.page.as_mut().unwrap();
+        page.check = 61;
+        page.follow = true;
+        assert!(screen(90, 30, |f| app.draw(f)).contains("▌ ✓  ok.59"));
+        press(&mut app, KeyCode::Char('e'));
+        assert!(screen(90, 30, |f| app.draw(f)).contains("▌ ▸  60 passed"));
+        let mut checks = many("bad", "build", CheckStatus::Failed, 40);
+        checks.extend(many("ok", "build", CheckStatus::Passed, 40));
+        checks.extend(many("ok", "test", CheckStatus::Passed, 40));
+        let mut app = app_with_page(with_jobs("FAILED", checks));
+        let page = app.page.as_mut().unwrap();
+        page.show(Tab::Checks);
+        page.check = 41;
+        assert!(screen(90, 30, |f| app.draw(f)).contains("▌ ▸  40 passed"));
+        press(&mut app, KeyCode::Char('e'));
+        let drawn = screen(90, 30, |f| app.draw(f));
+        assert!(drawn.contains("▌ ▾  40 passed"), "{drawn}");
+    }
+
+    #[test]
+    fn toggling_a_fold_drops_the_selection() {
+        for key in [KeyCode::Enter, KeyCode::Char('e')] {
+            let mut app = folded_app(40);
+            press(&mut app, KeyCode::Down);
+            app.page.as_mut().unwrap().selection = Some(Selection {
+                anchor: (4, 0),
+                head: (5, 3),
+            });
+            press(&mut app, key);
+            assert!(app.page.as_ref().unwrap().selection.is_none(), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn a_checks_tab_without_jobs_says_why() {
+        let mut d = piped(901, "RUNNING");
+        assert!(tab_text(&d).contains(&"Loading the pipeline's jobs".to_owned()));
+        d.take_jobs(901, Err("GitLab is down.".into()));
+        assert!(
+            tab_text(&d)
+                .join(" ")
+                .contains("GitLab is down. R tries again.")
+        );
+
+        let mut read = jobs_read("FAILED", Vec::new());
+        read.why = "jobs config is empty".into();
+        let mut d = piped(901, "FAILED");
+        d.take_jobs(901, Ok(read));
+        assert!(
+            tab_text(&d)
+                .join(" ")
+                .contains("This pipeline has no jobs. GitLab says: jobs config is empty")
+        );
+        assert_eq!(
+            d.checks_line(),
+            Some((CheckStatus::Failed, "Pipeline failed".into()))
+        );
+
+        let mut d = gitlab_detail(State::Open);
+        d.pipeline = Head::Missing("GitLab shows no pipeline.".into());
+        assert_eq!(tab_text(&d), ["GitLab shows no pipeline."]);
+        assert_eq!(d.checks_line(), None);
+    }
+
+    #[test]
+    fn a_partial_list_never_says_everything_passed() {
+        let partial = |status: &str| {
+            let mut read = jobs_read(status, vec![job_row("a", "t", CheckStatus::Passed)]);
+            read.partial = true;
+            let mut d = piped(901, status);
+            d.take_jobs(901, Ok(read));
+            d
+        };
+        let passed = partial("SUCCESS");
+        assert_eq!(
+            passed.checks_line(),
+            Some((CheckStatus::Queued, "Not every job was read".into()))
+        );
+        assert!(tab_text(&passed)[1].starts_with("Showing part of"));
+        assert_eq!(
+            partial("FAILED").checks_line(),
+            Some((CheckStatus::Failed, "Pipeline failed".into()))
+        );
+    }
+
+    #[test]
+    fn the_summary_lists_ten_jobs_that_need_you_and_counts_the_rest() {
+        let mut jobs: Vec<Check> = (0..12)
+            .map(|n| job_row(&format!("job{n}"), "test", CheckStatus::Failed))
+            .collect();
+        jobs.push(job_row("drift", "plan", CheckStatus::AllowedFailure));
+        let d = with_jobs("FAILED", jobs);
+        let shown = texts(&summary(&d, 90, &mut Gallery::plain(), test_colors()).lines).join("\n");
+        assert_eq!(shown.matches("✗").count(), 10, "{shown}");
+        assert!(shown.contains("and 2 more"), "{shown}");
+        assert!(!shown.contains("drift"), "{shown}");
+        let github = {
+            let mut d = detail(State::Open);
+            d.checks = vec![d.checks[1].clone(); 12];
+            texts(&summary(&d, 90, &mut Gallery::plain(), test_colors()).lines).join("\n")
+        };
+        assert_eq!(
+            github.matches("✗").count(),
+            12,
+            "GitHub's list has no limit"
+        );
+    }
+
+    #[test]
+    fn a_pipeline_that_starts_again_no_longer_says_it_passed() {
+        let old = with_jobs("SUCCESS", vec![job_row("a", "t", CheckStatus::Passed)]);
+        assert_eq!(
+            old.checks_line(),
+            Some((CheckStatus::Passed, "All checks passed".into()))
+        );
+        for (status, state, words) in [
+            ("RUNNING", CheckStatus::Running, "Pipeline running"),
+            ("CREATED", CheckStatus::Queued, "Pipeline waiting"),
+            ("CANCELED", CheckStatus::Canceled, "Pipeline canceled"),
+            (
+                "MANUAL",
+                CheckStatus::NeedsStart,
+                "Pipeline waiting to be started",
+            ),
+        ] {
+            let mut again = piped(901, status);
+            again.keep_jobs(&old);
+            assert_eq!(again.checks_line(), Some((state, words.into())));
+            again.take_jobs(901, Err("no luck".into()));
+            assert_eq!(again.checks_line(), Some((state, words.into())));
+        }
+    }
+
+    #[test]
+    fn a_refresh_that_loses_a_page_keeps_the_fuller_list_and_the_pick() {
+        let job = |name: &str| job_row(name, "t", CheckStatus::Failed);
+        let d = with_jobs("RUNNING", vec![job("a"), job("b"), job("c")]);
+        let mut app = app_with_page(d);
+        app.page.as_mut().unwrap().check = 2;
+        let mut cut = jobs_read("RUNNING", vec![job("a")]);
+        cut.partial = true;
+        cut.lost = Some("GitLab is down.".into());
+        app.jobs_arrived(gitlab_ref(7), 901, Ok(cut));
+        let page = app.page.as_ref().unwrap();
+        assert_eq!(page.toast.as_deref(), Some("GitLab is down."));
+        assert_eq!(page.picked_check().map(|c| c.name.as_str()), Some("c"));
+        // A list cut because there are too many jobs is as full as it gets.
+        let mut limited = jobs_read("RUNNING", vec![job("a")]);
+        limited.partial = true;
+        app.jobs_arrived(gitlab_ref(7), 901, Ok(limited));
+        assert_eq!(app.details[&gitlab_ref(7)].0.checks.len(), 1);
+    }
+
+    #[test]
+    fn a_first_read_that_loses_a_page_is_shown_and_tried_again() {
+        let mut d = piped(901, "SUCCESS");
+        let mut cut = jobs_read("SUCCESS", vec![job_row("a", "t", CheckStatus::Passed)]);
+        cut.partial = true;
+        cut.lost = Some("GitLab is down.".into());
+        assert_eq!(d.take_jobs(901, Ok(cut)), None);
+        assert_eq!((d.checks.len(), jobs_of(&d)), (1, &Jobs::Partial));
+        assert!(jobs_due(&d, Some(POLL)));
+    }
+
+    #[test]
+    fn o_on_a_job_without_a_page_does_not_open_the_merge_request() {
+        let mut row = job_row("deploy", "release", CheckStatus::Queued);
+        row.url = None;
+        row.job_id = None;
+        let mut app = app_with_page(with_jobs("RUNNING", vec![row]));
+        app.page.as_mut().unwrap().show(Tab::Checks);
+        assert!(!screen(100, 40, |f| app.draw(f)).contains("o open"));
+        app.open_log();
+        let toast = |app: &App| app.page.as_ref().unwrap().toast.clone();
+        assert_eq!(
+            toast(&app).as_deref(),
+            Some("release / deploy has no log on GitLab")
+        );
+        let options = ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Fixed(Rect::new(0, 0, 90, 30)),
+        };
+        let backend = ratatui::backend::CrosstermBackend::new(io::stdout());
+        let mut terminal = ratatui::Terminal::with_options(backend, options).unwrap();
+        // `open_check` alone, so a failing test can't start a browser.
+        app.keys = toml::from_str::<crate::config::Config>("[keys.pr]\nopen = \"ctrl+x\"")
+            .unwrap()
+            .keys;
+        let key = KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE);
+        assert_eq!(app.keys.pr.actions(&key), [PrAction::OpenCheck]);
+        app.page_key(key, &mut terminal).unwrap();
+        assert_eq!(
+            toast(&app).as_deref(),
+            Some("release / deploy has no page to open")
+        );
+    }
+
+    #[test]
+    fn enter_on_a_gitlab_job_says_where_its_log_is() {
+        let mut app = app_with_page(with_jobs(
+            "FAILED",
+            vec![job_row("unit", "test", CheckStatus::Failed)],
+        ));
+        app.open_log();
+        let page = app.page.as_ref().unwrap();
+        assert_eq!(page.log, None);
+        assert_eq!(
+            page.toast.as_deref(),
+            Some("Leaf doesn't load GitLab job logs yet. o opens test / unit in your browser")
+        );
+        assert!(app.logs.inflight.is_empty());
+    }
+
+    #[test]
+    fn a_gitlab_page_with_jobs_never_names_another_forge() {
+        let mut app = app_with_page(with_jobs(
+            "FAILED",
+            vec![job_row("unit", "test", CheckStatus::Failed)],
+        ));
+        app.page.as_mut().unwrap().show(Tab::Checks);
+        let drawn = screen(100, 40, |f| app.draw(f));
+        assert!(drawn.contains("1 of 1 failing"), "{drawn}");
+        for wrong in ["GitHub", "Forgejo", "pull request", "re-run"] {
+            assert!(!drawn.contains(wrong), "{wrong}: {drawn}");
+        }
     }
 
     #[test]

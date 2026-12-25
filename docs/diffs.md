@@ -4,12 +4,15 @@
 leaf diff                  # working tree against HEAD, including untracked files
 leaf diff --staged
 leaf diff --branch         # working tree, including untracked files, against the merge base
-leaf diff main...HEAD
+leaf diff --base <ref>     # the same, against another base branch
+leaf diff main...HEAD      # a range, in Git
 leaf diff changes.patch
 leaf diff https://github.com/owner/repo/pull/12
 ```
 
 `leaf diff` and `leaf review` work in Git, Jujutsu (`jj`) and Sapling (`sl`) checkouts. Working and branch diffs include untracked files. In Sapling, files deleted outside `sl` are read from `sl status` too. Jujutsu and Sapling have no staging area, so `--staged` needs Git.
+
+To compare a branch, use `--branch` or `--base <ref>`. They work in all three. Leaf passes a range to the checkout's own tool as written, so use that tool's syntax: `main...HEAD` in Git, or `main..@` in Jujutsu.
 
 Side-by-side by default; `i` switches to one column. `c` comments on a line or range, `ctrl+enter` sends it to your agent, `ctrl+g` posts it to GitHub. GitLab merge requests work too (via `glab` or `GITLAB_TOKEN`; for a self-hosted GitLab the token also needs `GITLAB_HOST`). `leaf comments --json` exports saved comments.
 

@@ -8,6 +8,7 @@ use serde_json::Value;
 use crate::forgejo::{self, Instance};
 use crate::github::{self, Forge, Page, Resource};
 use crate::gitlab;
+use crate::gitlab::pipeline::{Head, Jobs, PipelineJobs};
 
 static GH: LazyLock<bool> = LazyLock::new(|| {
     Command::new("gh")
@@ -427,6 +428,23 @@ pub enum CheckStatus {
     Failed,
     Running,
     Skipped,
+    // Only GitLab's jobs have the states below.
+    /// Waiting for a runner, or for the jobs before it.
+    Queued,
+    /// The pipeline waits until a person starts it.
+    NeedsStart,
+    /// It failed, and the pipeline allows that.
+    AllowedFailure,
+    Canceled,
+    /// A person can start it, and nothing waits for it.
+    Manual,
+}
+
+impl CheckStatus {
+    /// Whether it will still change without anyone's help.
+    pub fn going(self) -> bool {
+        matches!(self, CheckStatus::Running | CheckStatus::Queued)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -439,9 +457,13 @@ pub struct Check {
     pub url: Option<String>,
     pub started: String,
     pub completed: String,
-    /// The Actions run and job, read from the details link.
+    /// The Actions run and job, or GitLab's pipeline and job.
     pub run_id: Option<u64>,
     pub job_id: Option<u64>,
+    /// The GitLab project the job is in, which can be a fork. `None` for GitHub.
+    pub project: Option<String>,
+    /// What to say in place of how long it took; empty when there's nothing.
+    pub note: String,
 }
 
 impl Check {
@@ -567,6 +589,11 @@ impl JobLog {
 /// Whether any check is still running, whatever else failed.
 pub fn any_running(checks: &[Check]) -> bool {
     checks.iter().any(|c| c.status == CheckStatus::Running)
+}
+
+/// Whether any check will still change by itself.
+pub fn any_going(checks: &[Check]) -> bool {
+    checks.iter().any(|c| c.status.going())
 }
 
 /// How many of a step's last lines are kept; the error is nearly always at the end.
@@ -772,7 +799,8 @@ pub fn describe_checks(checks: &[Check]) -> String {
     }
     let total = checks.len();
     let count = |status| checks.iter().filter(|c| c.status == status).count();
-    let (failed, running) = (count(CheckStatus::Failed), count(CheckStatus::Running));
+    let failed = count(CheckStatus::Failed);
+    let running = checks.iter().filter(|c| c.status.going()).count();
     let mut parts = Vec::new();
     if running > 0 {
         parts.push(format!("{running} of {total} running"));
@@ -785,24 +813,31 @@ pub fn describe_checks(checks: &[Check]) -> String {
         });
     }
     if parts.is_empty() {
-        let passed = count(CheckStatus::Passed);
-        return if passed + count(CheckStatus::Skipped) == total {
-            "All checks passed".to_owned()
+        let (waiting, canceled) = (count(CheckStatus::NeedsStart), count(CheckStatus::Canceled));
+        return if waiting > 0 {
+            format!("{waiting} waiting to be started")
+        } else if canceled > 0 {
+            format!("{canceled} of {total} canceled")
         } else {
-            format!("{passed} of {total} passing")
+            "All checks passed".to_owned()
         };
     }
     parts.join(" · ")
 }
 
-/// The worst of the checks: failing beats running beats passing.
+/// The worst of the checks: failing beats running, which beats passing.
 pub fn checks_status(checks: &[Check]) -> Option<CheckStatus> {
+    let any = |status| checks.iter().any(|c| c.status == status);
     if checks.is_empty() {
         None
-    } else if checks.iter().any(|c| c.status == CheckStatus::Failed) {
+    } else if any(CheckStatus::Failed) {
         Some(CheckStatus::Failed)
-    } else if checks.iter().any(|c| c.status == CheckStatus::Running) {
+    } else if any_going(checks) {
         Some(CheckStatus::Running)
+    } else if any(CheckStatus::NeedsStart) {
+        Some(CheckStatus::NeedsStart)
+    } else if any(CheckStatus::Canceled) {
+        Some(CheckStatus::Canceled)
     } else {
         Some(CheckStatus::Passed)
     }
@@ -952,6 +987,8 @@ pub struct Detail {
     pub labels: Vec<String>,
     pub reviewers: Vec<Reviewer>,
     pub checks: Vec<Check>,
+    /// The GitLab pipeline the checks come from.
+    pub(crate) pipeline: crate::gitlab::pipeline::Head,
     pub mergeability: Mergeability,
     /// The merge methods the repository allows, in the order offered.
     pub methods: Vec<MergeMethod>,
@@ -964,6 +1001,95 @@ pub struct Detail {
     pub(crate) uploads: Option<crate::gitlab::Uploads>,
     pub timeline: Vec<Event>,
     pub(crate) inline_comments: InlineComments,
+}
+
+impl Detail {
+    /// Keeps the jobs read before, if this is still the pipeline they're of.
+    pub(crate) fn keep_jobs(&mut self, old: &Detail) {
+        if let (Head::Found(new), Head::Found(old_pipeline)) = (&mut self.pipeline, &old.pipeline)
+            && (new.id, &new.project) == (old_pipeline.id, &old_pipeline.project)
+        {
+            new.jobs = old_pipeline.jobs.clone();
+            new.why = old_pipeline.why.clone();
+            new.read_at = old_pipeline.read_at.clone();
+            self.checks = old.checks.clone();
+        }
+    }
+
+    /// Takes in the jobs read for pipeline `id`, unless another has replaced
+    /// it. Returns what to tell the person when the jobs shown are older.
+    pub(crate) fn take_jobs(
+        &mut self,
+        id: u64,
+        read: Result<PipelineJobs, String>,
+    ) -> Option<String> {
+        let Head::Found(pipeline) = &mut self.pipeline else {
+            return None;
+        };
+        if pipeline.id != id {
+            return None;
+        }
+        match read {
+            // What's shown is more than what came.
+            Ok(PipelineJobs {
+                lost: Some(why),
+                checks,
+                ..
+            }) if pipeline.jobs == Jobs::Read
+                || (pipeline.jobs == Jobs::Partial && checks.len() < self.checks.len()) =>
+            {
+                Some(why)
+            }
+            Ok(read) => {
+                // Without this the pipeline stays stale, so the jobs are read again.
+                pipeline.read_at = read
+                    .lost
+                    .is_none()
+                    .then(|| (read.status.clone(), read.updated.clone()));
+                // The page can have been read since, and know a newer status.
+                if read.updated >= pipeline.updated {
+                    pipeline.status = read.status;
+                    pipeline.updated = read.updated;
+                }
+                pipeline.why = read.why;
+                pipeline.jobs = if read.partial {
+                    Jobs::Partial
+                } else {
+                    Jobs::Read
+                };
+                self.checks = read.checks;
+                None
+            }
+            Err(why) if matches!(pipeline.jobs, Jobs::Loading | Jobs::Failed(_)) => {
+                pipeline.jobs = Jobs::Failed(why);
+                None
+            }
+            Err(why) => Some(why),
+        }
+    }
+
+    /// What stands beside the tabs: the checks' worst state, and a few words.
+    pub fn checks_line(&self) -> Option<(CheckStatus, String)> {
+        let sum = checks_status(&self.checks).map(|s| (s, describe_checks(&self.checks)));
+        let Head::Found(pipeline) = &self.pipeline else {
+            return sum;
+        };
+        let read = matches!(pipeline.jobs, Jobs::Read | Jobs::Partial);
+        match sum {
+            Some((CheckStatus::Failed, _)) => sum,
+            // Its failure can be in a job leaf didn't read, or in none.
+            _ if read && pipeline.failed() => {
+                Some((CheckStatus::Failed, "Pipeline failed".to_owned()))
+            }
+            Some((CheckStatus::Passed, _)) if pipeline.jobs == Jobs::Partial => {
+                Some((CheckStatus::Queued, "Not every job was read".to_owned()))
+            }
+            Some((CheckStatus::Passed, _)) if !pipeline.fine() => {
+                Some((pipeline.outcome(), format!("Pipeline {}", pipeline.state())))
+            }
+            _ => sum,
+        }
+    }
 }
 
 /// Something done to a pull request or an issue.
@@ -1771,6 +1897,7 @@ fn parse_issue(issue: PrRef, page: &Value) -> Detail {
         can_write: true,
         media: std::collections::HashMap::new(),
         uploads: None,
+        pipeline: Default::default(),
         timeline: timeline(page, &Value::Null, &author, &created, state),
         inline_comments: InlineComments::Complete,
         author,
@@ -2030,6 +2157,7 @@ fn parse_detail(pr: PrRef, page: &Value, settings: Option<&Value>, inline: &Valu
         can_write,
         media: std::collections::HashMap::new(),
         uploads: None,
+        pipeline: Default::default(),
         timeline: timeline(page, inline, &author, &created, state),
         inline_comments: if inline.is_array() {
             InlineComments::Complete
@@ -2078,6 +2206,8 @@ fn parse_check(check: &Value) -> Check {
         completed: text(check, "completedAt"),
         run_id,
         job_id,
+        project: None,
+        note: String::new(),
     }
 }
 
@@ -2939,6 +3069,8 @@ mod tests {
             completed: String::new(),
             run_id: None,
             job_id: None,
+            project: None,
+            note: String::new(),
         }
     }
 
@@ -3055,6 +3187,8 @@ mod tests {
             completed: String::new(),
             run_id: None,
             job_id: None,
+            project: None,
+            note: String::new(),
         };
         assert_eq!(describe_checks(&[]), "No checks");
         assert_eq!(
@@ -3073,6 +3207,38 @@ mod tests {
             checks_status(&[check(CheckStatus::Running), check(CheckStatus::Passed)]),
             Some(CheckStatus::Running)
         );
+    }
+
+    #[test]
+    fn gitlab_job_states_add_up_to_what_a_person_must_know() {
+        use CheckStatus::*;
+        let sum = |statuses: &[CheckStatus]| {
+            let checks: Vec<Check> = statuses.iter().map(|&s| check(s)).collect();
+            (checks_status(&checks), describe_checks(&checks))
+        };
+        // Optional work and allowed failures don't hold anything back.
+        assert_eq!(
+            sum(&[Passed, Manual, Skipped, AllowedFailure]),
+            (Some(Passed), "All checks passed".into())
+        );
+        assert_eq!(
+            sum(&[Passed, Queued]),
+            (Some(Running), "1 of 2 running".into())
+        );
+        assert_eq!(
+            sum(&[Passed, NeedsStart]),
+            (Some(NeedsStart), "1 waiting to be started".into())
+        );
+        assert_eq!(
+            sum(&[Passed, Canceled]),
+            (Some(Canceled), "1 of 2 canceled".into())
+        );
+        assert_eq!(
+            sum(&[NeedsStart, Canceled, Failed]),
+            (Some(Failed), "1 of 3 failing".into())
+        );
+        assert!(any_going(&[check(Queued)]) && !any_running(&[check(Queued)]));
+        assert!(!any_going(&[check(NeedsStart), check(Canceled)]));
     }
 
     #[test]

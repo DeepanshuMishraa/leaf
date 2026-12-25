@@ -58,7 +58,7 @@ If an install or removal succeeds but Leaf reports a cleanup failure, suggest `l
 | Hear a document read aloud | open it, then tell them to press `a` |
 | Sketch or diagram together | `leaf board [file.excalidraw]` |
 | Inspect worktrees, review changes and choose what to commit | `leaf git [path]` |
-| Look at changes | `leaf diff` (`--staged`, `--branch`, `--base <ref>`, `main...HEAD`, a path, a `.patch`, a GitHub PR/commit/compare or GitLab MR link) |
+| Look at changes | `leaf diff` (`--staged`, `--branch`, `--base <ref>`, a range in the checkout's own syntax such as `main...HEAD` in Git or `main..@` in Jujutsu, a path, a `.patch`, a GitHub PR/commit/compare or GitLab MR link) |
 | Review your changes and send a verdict | `leaf review …` (`leaf-review` skill) |
 | Approve or revise your plan | `leaf plan plan.md` (`leaf-plan` skill) |
 | Browse, merge or comment on PRs and issues | `leaf pr`, `leaf pr 12`, `leaf pr owner/repo#12`, or a PR link |
