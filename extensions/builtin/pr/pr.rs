@@ -546,6 +546,9 @@ pub struct Step {
     pub items: Vec<LogItem>,
     /// Lines left out before `items`, past `STEP_LINES`.
     pub earlier: usize,
+    /// Items left out before `items`. Counted from here, an item keeps its
+    /// number as a log grows and more of it is left out.
+    pub gone: usize,
 }
 
 impl Step {
@@ -567,6 +570,36 @@ impl Step {
             })
             .sum()
     }
+
+    /// Drops the oldest lines past `STEP_LINES`, and counts them in `earlier`.
+    pub(crate) fn keep_last(&mut self) {
+        let over = self.lines().saturating_sub(STEP_LINES);
+        let mut left = over;
+        let mut whole = 0;
+        for item in &mut self.items {
+            if left == 0 {
+                break;
+            }
+            match item {
+                // A group too long to drop whole loses its oldest lines, keeping its title and end.
+                LogItem::Group { lines, .. } if lines.len() >= left => {
+                    lines.drain(..left);
+                    left = 0;
+                }
+                LogItem::Group { lines, .. } => {
+                    left -= lines.len() + 1;
+                    whole += 1;
+                }
+                LogItem::Line(_) => {
+                    left -= 1;
+                    whole += 1;
+                }
+            }
+        }
+        self.items.drain(..whole);
+        self.earlier += over;
+        self.gone += whole;
+    }
 }
 
 /// An Actions job's steps, and its log split among them once it's done.
@@ -577,6 +610,8 @@ pub struct JobLog {
     pub done: bool,
     /// Why there's no log, when the steps were read but the log wasn't.
     pub missing: Option<String>,
+    /// Whether only the end of the log was read.
+    pub cut: bool,
 }
 
 impl JobLog {
@@ -619,6 +654,7 @@ pub fn job_log(repo: &str, job: u64) -> Result<JobLog, PrFailed> {
         steps,
         done,
         missing,
+        cut: false,
     })
 }
 
@@ -643,6 +679,7 @@ fn parse_step(step: &Value) -> Step {
         completed: text(step, "completed_at"),
         items: Vec::new(),
         earlier: 0,
+        gone: 0,
     }
 }
 
@@ -745,27 +782,7 @@ fn split_log(log: &str, steps: &mut [Step]) {
     }
     for (step, items) in steps.iter_mut().zip(dealt) {
         step.items = items;
-        let mut over = step.lines().saturating_sub(STEP_LINES);
-        while over > 0 && !step.items.is_empty() {
-            let cut = match &mut step.items[0] {
-                // A group too long to drop whole loses its oldest lines, keeping its title and end.
-                LogItem::Group { lines, .. } if lines.len() >= over => {
-                    lines.drain(..over);
-                    over
-                }
-                LogItem::Group { lines, .. } => {
-                    let size = lines.len() + 1;
-                    step.items.remove(0);
-                    size
-                }
-                LogItem::Line(_) => {
-                    step.items.remove(0);
-                    1
-                }
-            };
-            step.earlier += cut;
-            over -= cut;
-        }
+        step.keep_last();
     }
 }
 
@@ -2418,7 +2435,12 @@ pub(crate) fn utc(stamp: &str) -> String {
     }) else {
         return stamp.to_owned();
     };
-    // Invert the viewer's civil date calculation after applying the offset.
+    iso(instant)
+}
+
+/// The UTC stamp the viewer reads for `instant`, in Unix seconds.
+pub(crate) fn iso(instant: i64) -> String {
+    // Invert the viewer's civil date calculation.
     let days = instant.div_euclid(86_400) + 719_468;
     let era = days.div_euclid(146_097);
     let doe = days.rem_euclid(146_097);
@@ -3092,6 +3114,7 @@ mod tests {
             steps: Vec::new(),
             done: true,
             missing: missing.map(str::to_owned),
+            cut: false,
         };
         assert!(log(None).settled());
         assert!(!log(Some("HTTP 502")).settled());
@@ -3161,7 +3184,7 @@ mod tests {
         split_log(&log, &mut steps);
         let step = &steps[0];
         assert_eq!(step.lines(), STEP_LINES);
-        assert_eq!(step.earlier, 12);
+        assert_eq!((step.earlier, step.gone), (12, 0));
         let Some(LogItem::Group { title, lines }) = step.items.first() else {
             panic!("the group is gone: {:?}", step.items.first());
         };
