@@ -937,6 +937,8 @@ impl Page {
             .picked()
             .and_then(|picked| find_row(&detail.checks, &self.opened, &picked));
         if let Some(at) = found {
+            // Moved out of view, it comes back, unless you had scrolled away.
+            self.follow |= at != self.check && self.pick_in_view();
             self.check = at;
         }
         self.detail = Load::Ready(detail);
@@ -956,6 +958,17 @@ impl Page {
         self.scroll = 0;
         self.follow = true;
         now
+    }
+
+    /// Whether the last draw of the Checks list showed the picked row.
+    fn pick_in_view(&self) -> bool {
+        let shown = self.scroll..self.scroll.saturating_add(self.body_area.height as usize);
+        self.tab == Tab::Checks
+            && self.log.is_none()
+            && self
+                .check_rows
+                .iter()
+                .any(|(line, row)| *row == self.check && shown.contains(line))
     }
 
     /// Opens a step or group, or closes it.
@@ -8230,6 +8243,55 @@ mod tests {
             many("ok", "test", CheckStatus::Passed, 35),
         ));
         assert_eq!(page.rows().len(), 36, "it's still open");
+    }
+
+    #[test]
+    fn a_pick_in_view_stays_in_view_when_a_refresh_moves_it() {
+        let jobs = |unit| {
+            let mut checks = many("slow", "test", CheckStatus::Running, 40);
+            checks.push(job_row("unit", "build", unit));
+            with_jobs("RUNNING", checks)
+        };
+        for scroll in [0, usize::MAX] {
+            let mut app = app_with_page(jobs(CheckStatus::Failed));
+            app.page.as_mut().unwrap().show(Tab::Checks);
+            assert!(screen(90, 30, |f| app.draw(f)).contains("▌ ✗  unit"));
+            app.page.as_mut().unwrap().scroll = scroll;
+            screen(90, 30, |f| app.draw(f));
+            // Its stage has no failure now, so it goes below the running one.
+            let page = app.page.as_mut().unwrap();
+            page.refreshed(jobs(CheckStatus::Passed));
+            let before = page.scroll;
+            let drawn = screen(90, 30, |f| app.draw(f));
+            if scroll == 0 {
+                assert!(drawn.contains("▌ ✓  unit"), "{drawn}");
+            } else {
+                let page = app.page.as_ref().unwrap();
+                assert_eq!(page.scroll, before, "scrolled away from the pick");
+            }
+            // A refresh can come between a jump to the end and the next draw.
+            let page = app.page.as_mut().unwrap();
+            page.scroll = usize::MAX;
+            page.refreshed(jobs(CheckStatus::Failed));
+        }
+    }
+
+    #[test]
+    fn jobs_read_before_a_retry_do_not_bring_back_the_old_status() {
+        let mut d = piped(901, "RUNNING");
+        let Head::Found(pipeline) = &mut d.pipeline else {
+            unreachable!()
+        };
+        pipeline.updated = "2026-12-24T10:05:00Z".into();
+        let mut read = jobs_read("SUCCESS", vec![job_row("a", "t", CheckStatus::Passed)]);
+        read.updated = "2026-12-24T10:00:00Z".into();
+        d.take_jobs(901, Ok(read));
+        let Head::Found(pipeline) = &d.pipeline else {
+            unreachable!()
+        };
+        assert_eq!(pipeline.status, "RUNNING");
+        assert!(pipeline.stale(), "its jobs are read again");
+        assert_ne!(d.checks_line().unwrap().0, CheckStatus::Passed);
     }
 
     #[test]

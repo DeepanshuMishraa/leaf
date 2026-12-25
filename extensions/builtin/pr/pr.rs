@@ -1046,8 +1046,11 @@ impl Detail {
                     .lost
                     .is_none()
                     .then(|| (read.status.clone(), read.updated.clone()));
-                pipeline.status = read.status;
-                pipeline.updated = read.updated;
+                // The page can have been read since, and know a newer status.
+                if read.updated >= pipeline.updated {
+                    pipeline.status = read.status;
+                    pipeline.updated = read.updated;
+                }
                 pipeline.why = read.why;
                 pipeline.jobs = if read.partial {
                     Jobs::Partial
