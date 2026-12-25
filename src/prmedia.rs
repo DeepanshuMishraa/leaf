@@ -1967,6 +1967,26 @@ mod tests {
         link
     }
 
+    /// Whether the port `probe` is connected to is closed: the system refuses
+    /// what is sent there. Binding the port to find out would open it, and on
+    /// macOS a program another test starts at that moment can keep it open.
+    /// A refusal can get lost, so only a second without one means open.
+    fn udp_port_is_closed(probe: &std::net::UdpSocket) -> bool {
+        probe
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        (0..10).any(|_| {
+            let answer = probe.send(&[0]).and_then(|_| probe.recv(&mut [0]));
+            // Windows reports a refusal as a reset.
+            answer.is_err_and(|e| {
+                matches!(
+                    e.kind(),
+                    io::ErrorKind::ConnectionRefused | io::ErrorKind::ConnectionReset
+                )
+            })
+        })
+    }
+
     #[test]
     fn a_poster_is_taken_only_from_a_web_link() {
         if !video::has_ffmpeg() {
@@ -1995,16 +2015,22 @@ mod tests {
         if !video::has_ffmpeg() {
             return;
         }
-        let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        let port = free.local_addr().unwrap().port();
-        drop(free);
+        // Another test's child program can hold a copy of `free` and keep the
+        // port open, so look until a port is closed.
+        let (probe, port) = loop {
+            let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            let probe = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            let address = free.local_addr().unwrap();
+            probe.connect(address).unwrap();
+            drop(free);
+            if udp_port_is_closed(&probe) {
+                break (probe, address.port());
+            }
+        };
         let link = serve_udp_description(port);
         let taking = std::thread::spawn(move || poster(&link));
         while !taking.is_finished() {
-            assert!(
-                std::net::UdpSocket::bind(("127.0.0.1", port)).is_ok(),
-                "ffmpeg opened UDP port {port}"
-            );
+            assert!(udp_port_is_closed(&probe), "ffmpeg opened UDP port {port}");
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(taking.join().unwrap().is_none());
