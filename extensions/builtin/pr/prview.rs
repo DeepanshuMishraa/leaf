@@ -1001,7 +1001,9 @@ impl Page {
         self.sought = picked.filter(|_| detail.checks.is_empty());
         if let Some(at) = found {
             // Moved out of view, it comes back, unless you had scrolled away.
-            self.follow |= at != self.check && self.pick_in_view();
+            // An empty list had nothing in view.
+            let emptied = self.log.is_none() && returns;
+            self.follow |= emptied || at != self.check && self.pick_in_view();
             self.check = at;
         }
         let job = same.and_then(|index| detail.checks[index].job_id);
@@ -6469,9 +6471,14 @@ mod tests {
                 job_id: Some(3),
                 ..job_row("lint", "test", CheckStatus::Failed)
             });
+            // So are more than fit on the screen.
+            next.checks
+                .extend(many("bad", "test", CheckStatus::Failed, 40));
             let page = app.page.as_mut().unwrap();
             page.refreshed(next);
             assert_eq!(page.picked_check().unwrap().name, "unit", "{log:?}");
+            screen(90, 30, |f| app.draw(f));
+            assert!(app.page.as_ref().unwrap().pick_in_view(), "{log:?}");
         }
     }
 
