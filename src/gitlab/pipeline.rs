@@ -4,7 +4,7 @@
 
 use std::collections::{HashSet, VecDeque};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{Client, GitLabFailed, following, nodes};
 use crate::pr::{self, Check, CheckStatus};
@@ -304,7 +304,20 @@ fn check(host: &str, pipeline: &Wanted, node: &Value) -> Check {
         job_id: number(&node["id"]).filter(|_| !external && !trigger),
         project: Some(pipeline.project.clone()),
         note,
+        may_fail: pipeline.may_fail,
     }
+}
+
+/// How the job is that GitLab's REST API describes, which writes the same
+/// states in lowercase, and when it ended if it did.
+pub(super) fn rest_state(job: &Value) -> (CheckStatus, Option<String>) {
+    let node = json!({
+        "status": pr::text(job, "status").to_uppercase(),
+        "allowFailure": job["allow_failure"],
+    });
+    let status = state(&node, false).0;
+    let ended = (!status.going()).then(|| pr::utc(&pr::text(job, "finished_at")));
+    (status, ended)
 }
 
 /// A job's state, and what to say about it in place of a time.
@@ -342,7 +355,6 @@ mod tests {
     use super::*;
     use crate::gitlab::tests::{client, mock};
     use crate::pr::{Check, CheckStatus};
-    use serde_json::json;
 
     fn pipeline(event: &str, status: &str) -> Pipeline {
         Pipeline {
@@ -567,6 +579,7 @@ mod tests {
             answer(&["run"], vec![job(2, "deps", "run", "FAILED")], None),
         ]);
         assert_eq!(read.checks[0].status, CheckStatus::AllowedFailure);
+        assert!(read.checks[0].may_fail);
     }
 
     #[test]

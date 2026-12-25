@@ -19,6 +19,8 @@
 - `leaf pr` shows a GitLab merge request's pipeline in Checks: its jobs by stage, the jobs of its child pipelines, and external statuses. `o` opens the picked job. In a pipeline with more than 30 jobs, the ones that need you keep their rows, and each stage folds the others into one row, which `enter` opens. The summary and Rex's status say what failed, what runs, and what waits to be started (#218).
 - A Markdown code block that starts with ` ```diff rust ` colors its code as Rust, over the green and red backgrounds that `leaf diff` uses. It works for any language Leaf colors, in documents, `leaf plan` and `leaf pr` (#219).
 - `leaf pr` shows a GitLab job's log: press `enter` on a job in Checks. Its sections are steps that open and close, a failed job opens at its error, and a running job's log updates every few seconds. You need to be signed in to GitLab (#220).
+- In `leaf pr`, a push no longer closes the job log you're reading, on GitHub or GitLab. The log says that it's from an earlier run, and `esc` goes to the new run's checks (#221).
+- In `leaf pr`, the check you picked stays picked after a refresh when another has the same name, as when a workflow runs for both a push and a pull request. Before, the first of them was picked, and `o` and `enter` opened that one (#221).
 
 ## 0.22.2
 

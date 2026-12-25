@@ -464,6 +464,8 @@ pub struct Check {
     pub project: Option<String>,
     /// What to say in place of how long it took; empty when there's nothing.
     pub note: String,
+    /// Whether a trigger allows the whole GitLab pipeline it's in to fail.
+    pub may_fail: bool,
 }
 
 impl Check {
@@ -612,6 +614,8 @@ pub struct JobLog {
     pub missing: Option<String>,
     /// Whether only the end of the log was read.
     pub cut: bool,
+    /// How the job ended, and when. GitLab says it only of a job it's asked about.
+    pub ended: Option<(CheckStatus, String)>,
 }
 
 impl JobLog {
@@ -655,16 +659,27 @@ pub fn job_log(repo: &str, job: u64) -> Result<JobLog, PrFailed> {
         done,
         missing,
         cut: false,
+        ended: job_end(&json),
     })
+}
+
+/// How an Actions job ended, and when, once it has.
+fn job_end(job: &Value) -> Option<(CheckStatus, String)> {
+    (text(job, "status") == "completed").then(|| (ended_as(job), text(job, "completed_at")))
+}
+
+/// What a job or step that's done came to.
+fn ended_as(done: &Value) -> CheckStatus {
+    match text(done, "conclusion").as_str() {
+        "success" | "neutral" => CheckStatus::Passed,
+        "skipped" => CheckStatus::Skipped,
+        _ => CheckStatus::Failed,
+    }
 }
 
 fn parse_step(step: &Value) -> Step {
     let status = match text(step, "status").as_str() {
-        "completed" => match text(step, "conclusion").as_str() {
-            "success" | "neutral" => CheckStatus::Passed,
-            "skipped" => CheckStatus::Skipped,
-            _ => CheckStatus::Failed,
-        },
+        "completed" => ended_as(step),
         _ => CheckStatus::Running,
     };
     let queued = matches!(
@@ -2225,6 +2240,7 @@ fn parse_check(check: &Value) -> Check {
         job_id,
         project: None,
         note: String::new(),
+        may_fail: false,
     }
 }
 
@@ -3093,6 +3109,7 @@ mod tests {
             job_id: None,
             project: None,
             note: String::new(),
+            may_fail: false,
         }
     }
 
@@ -3109,12 +3126,28 @@ mod tests {
     }
 
     #[test]
+    fn a_job_says_how_and_when_it_ended() {
+        let job = |status, conclusion| json!({"status": status, "conclusion": conclusion, "completed_at": "2026-12-24T10:00:00Z"});
+        for (conclusion, status) in [
+            ("success", CheckStatus::Passed),
+            ("failure", CheckStatus::Failed),
+            ("cancelled", CheckStatus::Failed),
+            ("skipped", CheckStatus::Skipped),
+        ] {
+            let at = "2026-12-24T10:00:00Z".to_owned();
+            assert_eq!(job_end(&job("completed", conclusion)), Some((status, at)));
+        }
+        assert_eq!(job_end(&job("in_progress", "")), None);
+    }
+
+    #[test]
     fn a_log_that_failed_to_download_is_read_again() {
         let log = |missing: Option<&str>| JobLog {
             steps: Vec::new(),
             done: true,
             missing: missing.map(str::to_owned),
             cut: false,
+            ended: None,
         };
         assert!(log(None).settled());
         assert!(!log(Some("HTTP 502")).settled());
@@ -3212,6 +3245,7 @@ mod tests {
             job_id: None,
             project: None,
             note: String::new(),
+            may_fail: false,
         };
         assert_eq!(describe_checks(&[]), "No checks");
         assert_eq!(
