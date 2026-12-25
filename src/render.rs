@@ -31,9 +31,9 @@ pub struct MarkdownColors {
 }
 
 impl MarkdownColors {
-    pub fn uniform(heading: Color) -> Self {
+    pub fn uniform(colors: Colors) -> Self {
         Self {
-            headings: [heading; 3],
+            headings: [colors.heading_color(); 3],
             link: None,
         }
     }
@@ -2128,21 +2128,14 @@ fn segs(line: &[Cell<'_>], x: u16) -> Vec<Seg> {
 
 /// Lays a page out `width` columns wide with the active heading color.
 /// Each block has a blank row below it; headings and figures have one above too.
-pub fn layout_with_heading_color(
+pub fn layout(
     markdown: &str,
     width: u16,
     cell: (u16, u16),
     image_sizes: ImageSizes,
-    heading_color: Color,
+    colors: MarkdownColors,
 ) -> Laid {
-    layout_with_colors(
-        markdown,
-        width,
-        cell,
-        image_sizes,
-        MarkdownColors::uniform(heading_color),
-        LinkUrls::Show,
-    )
+    layout_with_colors(markdown, width, cell, image_sizes, colors, LinkUrls::Show)
 }
 
 /// Lays out a page with the reader's Markdown colors and link URL visibility.
@@ -2210,12 +2203,12 @@ mod tests {
     use super::*;
 
     fn layout(markdown: &str, width: u16, cell: (u16, u16), image_sizes: ImageSizes) -> Laid {
-        layout_with_heading_color(
+        super::layout(
             markdown,
             width,
             cell,
             image_sizes,
-            Colors::DARK.heading_color(),
+            MarkdownColors::uniform(Colors::DARK),
         )
     }
 
@@ -2342,7 +2335,7 @@ mod tests {
                 let colors = Colors { theme, light };
                 let md = "# Hi\n## H2\n### H3\n#### H4\n##### H5\n###### H6\n\nBody";
                 let laid =
-                    layout_with_heading_color(md, 40, (8, 16), &no_images, colors.heading_color());
+                    super::layout(md, 40, (8, 16), &no_images, MarkdownColors::uniform(colors));
                 let mut segs = laid.rows.iter().flat_map(|row| &row.segs);
                 for heading in segs.by_ref().take(7) {
                     assert_eq!(heading.style.fg, Some(expected));
@@ -2351,12 +2344,12 @@ mod tests {
                 assert_eq!(body.text, "Body");
                 assert_eq!(body.style.fg, None);
 
-                let wrapped = layout_with_heading_color(
+                let wrapped = super::layout(
                     "# Long title",
                     5,
                     (8, 16),
                     &no_images,
-                    colors.heading_color(),
+                    MarkdownColors::uniform(colors),
                 );
                 let title = &wrapped.rows[1].segs[0];
                 assert_eq!(title.text, "Long");
@@ -2838,7 +2831,7 @@ mod tests {
                 76,
                 (8, 16),
                 &sizes,
-                MarkdownColors::uniform(Color::Blue),
+                MarkdownColors::uniform(Colors::DARK),
                 LinkUrls::Show,
                 None,
                 max_image_rows,
@@ -3054,7 +3047,7 @@ mod tests {
             20,
             (8, 16),
             &no_images,
-            MarkdownColors::uniform(Color::Blue),
+            MarkdownColors::uniform(Colors::DARK),
             LinkUrls::Show,
             Some("Georgia"),
             crate::config::DEFAULT_MAX_IMAGE_ROWS,
@@ -3064,7 +3057,7 @@ mod tests {
             76,
             (8, 16),
             &no_images,
-            MarkdownColors::uniform(Color::Blue),
+            MarkdownColors::uniform(Colors::DARK),
             LinkUrls::Show,
             Some("Georgia"),
             crate::config::DEFAULT_MAX_IMAGE_ROWS,
@@ -3085,7 +3078,7 @@ mod tests {
             80,
             (8, 16),
             &no_images,
-            MarkdownColors::uniform(Color::Blue),
+            MarkdownColors::uniform(Colors::DARK),
             LinkUrls::Show,
             Some("Georgia"),
             crate::config::DEFAULT_MAX_IMAGE_ROWS,
@@ -3119,7 +3112,7 @@ mod tests {
                 60,
                 (8, 16),
                 &no_images,
-                MarkdownColors::uniform(Color::Blue),
+                MarkdownColors::uniform(Colors::DARK),
                 LinkUrls::Show,
                 family,
                 crate::config::DEFAULT_MAX_IMAGE_ROWS,
@@ -3157,7 +3150,7 @@ mod tests {
             60,
             (8, 16),
             &no_images,
-            MarkdownColors::uniform(Color::Blue),
+            MarkdownColors::uniform(Colors::DARK),
             LinkUrls::Show,
             Some(serif),
             crate::config::DEFAULT_MAX_IMAGE_ROWS,

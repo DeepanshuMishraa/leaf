@@ -97,6 +97,7 @@ mod diffedit;
 mod diffkeys;
 #[path = "../extensions/builtin/review/diffreview.rs"]
 mod diffreview;
+mod difftint;
 #[path = "../extensions/builtin/diff/diffview.rs"]
 mod diffview;
 pub mod doc;

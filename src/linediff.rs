@@ -202,6 +202,19 @@ pub fn alignment(old: &[&str], new: &[&str]) -> usize {
     }
 }
 
+/// The lines a block draws side by side, as indexes into its removed and its
+/// added lines, with the shorter side moved down by `shift` from `alignment`.
+pub fn pairs(
+    old: usize,
+    new: usize,
+    shift: usize,
+) -> impl Iterator<Item = (Option<usize>, Option<usize>)> {
+    let (old_shift, new_shift) = if new > old { (shift, 0) } else { (0, shift) };
+    let at =
+        |row: usize, shift: usize, len: usize| row.checked_sub(shift).filter(|&line| line < len);
+    (0..old.max(new)).map(move |row| (at(row, old_shift, old), at(row, new_shift, new)))
+}
+
 fn strip_bytes(lines: &[&str]) -> (Vec<u8>, Vec<Range<usize>>) {
     let mut text = Vec::with_capacity(lines.iter().map(|line| line.len()).sum());
     let mut spans = Vec::with_capacity(lines.len());
