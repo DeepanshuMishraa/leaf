@@ -2453,8 +2453,8 @@ mod tests {
                     false => FileFailed::Refused(401),
                 })
             });
-            assert!(read.is_err());
-            assert_eq!(tried.get(), tries, "throttled: {throttled}");
+            let said = matches!(read, Err(FileFailed::Throttled(None)));
+            assert_eq!((said, tried.get()), (throttled, tries));
         }
     }
 
