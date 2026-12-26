@@ -404,7 +404,7 @@ fn usage() -> String {
         ),
         (
             None,
-            "rex install | uninstall   add leaf to Rex's command palette",
+            "rex install [--plugin-only] | uninstall   manage Leaf's Rex plugin",
         ),
         (
             Some(Reader),
@@ -1269,7 +1269,11 @@ fn plugin_command(args: &[String]) -> ExitCode {
         // leaf rex links on|off: a Markdown path cmd-clicked in Rex opens
         // beside the focused pane.
         Some("links") => links::command(&args[1..]),
-        Some("install") => match plugin::install() {
+        Some("install") if args.len() > 2 || (args.len() == 2 && args[1] != "--plugin-only") => {
+            eprintln!("leaf: use leaf rex install [--plugin-only]");
+            ExitCode::from(2)
+        }
+        Some("install") => match plugin::install(args.len() == 2) {
             Ok(message) => {
                 println!("{message}");
                 ExitCode::SUCCESS
