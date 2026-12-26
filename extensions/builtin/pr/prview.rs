@@ -85,6 +85,9 @@ const RELOADING: &str = "Already reloading";
 const POLL: Duration = Duration::from_secs(10);
 /// How often a running job's steps are read again while they're shown.
 const JOB_POLL: Duration = Duration::from_secs(5);
+/// How long a forge is left alone when it asks for longer than the clock can
+/// count.
+const ENDLESS_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 /// What a footer offers: the keys, as `[keys.pr]` binds them, and what they do.
 type Offer = (String, &'static str);
@@ -1217,6 +1220,8 @@ struct Unread {
     last: bool,
     /// Whether to ask again without being told to, when no log is here yet.
     again: bool,
+    /// Until when the forge asks to be left alone first.
+    wait: Option<Instant>,
     /// How the job ended and when, if that was read.
     ended: Option<(CheckStatus, String)>,
 }
@@ -1226,6 +1231,8 @@ struct Unread {
 struct Logs {
     jobs: HashMap<JobKey, Load<pr::JobLog, Unread>>,
     inflight: HashSet<JobKey>,
+    /// Until when each host asks to be left alone.
+    held: HashMap<pr::Host, Instant>,
     /// Bumped whenever a job arrives, so the Checks tab is laid out again.
     generation: u64,
 }
@@ -1245,6 +1252,12 @@ fn jobs_due(detail: &Detail, ended: Option<Duration>) -> bool {
         return false;
     };
     ended.is_none_or(|ago| ago >= POLL && (pipeline.stale() || pr::any_going(&detail.checks)))
+}
+
+/// When a `wait` that a forge asks for now is over.
+fn wait_ends(wait: Duration) -> Instant {
+    let now = Instant::now();
+    now.checked_add(wait).unwrap_or(now + ENDLESS_WAIT)
 }
 
 struct App {
@@ -1688,7 +1701,8 @@ impl App {
                     joblog::follow(&host, &project, job).map_err(|e| Unread {
                         why: e.why.to_string(),
                         last: e.last,
-                        again: !e.last && !e.why.throttled(),
+                        again: !e.last && e.why.may_mend(),
+                        wait: e.why.wait().map(wait_ends),
                         ended: e.ended,
                     })
                 }
@@ -1696,13 +1710,15 @@ impl App {
                     .map_err(|e| Unread {
                         why: e.to_string(),
                         last: e.lasts() && !status.going(),
-                        again: (!e.lasts() || status.going()) && !e.throttled(),
+                        again: (!e.lasts() || status.going()) && e.may_mend(),
+                        wait: e.wait().map(wait_ends),
                         ended: None,
                     }),
                 None => pr::job_log(&repo, job).map_err(|e| Unread {
                     why: e.to_string(),
                     last: false,
                     again: e.may_mend(),
+                    wait: None,
                     ended: None,
                 }),
             };
@@ -1745,6 +1761,17 @@ impl App {
                     && page.log_polled.elapsed() >= JOB_POLL
             })
         });
+        let held = self.logs.held.get(&page.pr.host);
+        if held.is_some_and(|until| Instant::now() < *until) {
+            // The forge asked to be left alone. A job that was run again is
+            // still read, because nothing else would ask for it. So are jobs
+            // that weren't read yet, or that `R` asked for.
+            if let Some(job) = rejob {
+                self.read_job(job);
+            }
+            self.want_jobs(true);
+            return;
+        }
         if read && page.polled.elapsed() >= POLL {
             page.polled = Instant::now();
             let (pr, kind) = (page.pr.clone(), page.kind);
@@ -1753,11 +1780,12 @@ impl App {
         if let Some(job) = job {
             self.read_job(job);
         }
-        self.want_jobs();
+        self.want_jobs(false);
     }
 
-    /// Reads the shown merge request's jobs when it's time to.
-    fn want_jobs(&mut self) {
+    /// Reads the shown merge request's jobs when it's time to. While its forge
+    /// is `held`, only a first read is due.
+    fn want_jobs(&mut self, held: bool) {
         let Some(Load::Ready(detail)) = self.page.as_ref().map(|page| &page.detail) else {
             return;
         };
@@ -1767,7 +1795,10 @@ impl App {
         };
         let key = (detail.pr.clone(), found.id);
         let ended = self.jobs.ended.get(&key).map(Instant::elapsed);
-        if !jobs_due(detail, ended) || !self.jobs.inflight.insert(key.clone()) {
+        if (held && ended.is_some())
+            || !jobs_due(detail, ended)
+            || !self.jobs.inflight.insert(key.clone())
+        {
             return;
         }
         let (tx, host, found) = (self.tx.clone(), host.clone(), found.clone());
@@ -1780,6 +1811,17 @@ impl App {
     fn logged(&mut self, job: JobKey, result: Result<pr::JobLog, Unread>) {
         self.logs.inflight.remove(&job);
         self.logs.generation += 1;
+        match &result {
+            Ok(_) => {
+                self.logs.held.remove(&job.0);
+            }
+            Err(e) => {
+                if let Some(until) = e.wait {
+                    let held = self.logs.held.entry(job.0.clone()).or_insert(until);
+                    *held = until.max(*held);
+                }
+            }
+        }
         let page = self
             .page
             .as_mut()
@@ -5131,9 +5173,10 @@ fn job_view(
         Some(Load::Failed(e)) => {
             lines.extend(wrap(&e.why, width).into_iter().map(Line::from));
             lines.push(Line::default());
-            let next = match e.again {
-                true => "Trying again every few seconds.",
-                false => "R tries again,",
+            let next = match (e.again, e.wait) {
+                (true, None) => "Trying again every few seconds.",
+                (true, Some(_)) => "Trying again after that.",
+                (false, _) => "R tries again,",
             };
             let site = page.pr.host.forge().title();
             for line in wrap(&format!("{next} o opens it on {site}"), width) {
@@ -6138,6 +6181,7 @@ mod tests {
                 why: "The network is down.".into(),
                 last: false,
                 again,
+                wait: None,
                 ended: None,
             })
         };
@@ -6363,6 +6407,7 @@ mod tests {
                 why: "This log is gone.".into(),
                 last: true,
                 again: false,
+                wait: None,
                 ended: Some((CheckStatus::Canceled, String::new())),
             }),
         );
@@ -7265,6 +7310,7 @@ mod tests {
                     why: "HTTP 403".into(),
                     last: false,
                     again,
+                    wait: None,
                     ended: None,
                 }),
             );
@@ -8551,11 +8597,11 @@ mod tests {
         let mut app = app_with_page(piped(901, "RUNNING"));
         let key = (gitlab_ref(7), 901);
         app.jobs.inflight.insert(key.clone());
-        app.want_jobs();
+        app.want_jobs(false);
         assert!(app.jobs.ended.is_empty() && app.jobs.inflight.len() == 1);
         let unit = job_row("unit", "test", CheckStatus::Running);
         app.jobs_arrived(key.0, key.1, Ok(jobs_read("RUNNING", vec![unit])));
-        app.want_jobs();
+        app.want_jobs(false);
         assert!(app.jobs.inflight.is_empty(), "it waits before the next");
     }
 
@@ -9544,6 +9590,7 @@ mod tests {
                     why: "It broke.".to_owned(),
                     last: false,
                     again: true,
+                    wait: None,
                     ended: None,
                 })),
                 Failed,
@@ -9733,6 +9780,7 @@ mod tests {
                 why: "The network is down.".into(),
                 last: false,
                 again,
+                wait: None,
                 ended: None,
             };
             app.logged(key.clone(), Err(failed));
@@ -9760,6 +9808,149 @@ mod tests {
     }
 
     #[test]
+    fn a_gitlab_asked_too_often_is_left_alone_as_long_as_it_asks() {
+        // With the job's log on screen, and without.
+        for shown in [true, false] {
+            let mut app = reading_app();
+            if shown {
+                logged(&mut app, long_log(3, false));
+            }
+            let (key, pr) = {
+                let page = app.page.as_ref().unwrap();
+                (page.log_key().unwrap(), page.pr.clone())
+            };
+            // Reads that look under way keep the test off the network.
+            let due = |app: &mut App| {
+                let before = Instant::now().checked_sub(POLL).unwrap();
+                let page = app.page.as_mut().unwrap();
+                (page.log_polled, page.polled) = (before, before);
+                app.details.get_mut(&pr).unwrap().1 = before;
+                app.logs.inflight.insert(key.clone());
+                app.inflight.insert(pr.clone());
+                app.jobs.inflight.clear();
+                // The jobs are due to be read again, not for the first time.
+                app.jobs.ended.insert((pr.clone(), 901), before);
+                before
+            };
+            let throttled = |wait| Unread {
+                why: "Too many requests.".into(),
+                last: false,
+                again: true,
+                wait: Some(wait_ends(wait)),
+                ended: None,
+            };
+            app.logged(key.clone(), Err(throttled(Duration::from_secs(60))));
+            let before = due(&mut app);
+            app.poll();
+            let page = app.page.as_ref().unwrap();
+            assert_eq!(page.log_polled, before, "shown: {shown}");
+            assert_eq!(page.polled, before, "shown: {shown}");
+            assert!(app.jobs.inflight.is_empty());
+            let drawn = screen(100, 30, |f| app.draw(f));
+            assert_eq!(drawn.contains("line 2"), shown, "{drawn}");
+            let words = "Trying again after that. o opens it on GitLab";
+            assert_eq!(drawn.contains(words), !shown, "{drawn}");
+            // `R` doesn't wait.
+            app.ask_for_log(1);
+            assert!(app.page.as_ref().unwrap().log_polled != before);
+            // Neither does leaf, once the time is up or GitLab answers.
+            for answered in [false, true] {
+                let wait = Duration::from_secs(if answered { 60 } else { 0 });
+                app.logs.held.clear();
+                app.logged(key.clone(), Err(throttled(wait)));
+                if answered {
+                    app.logged(key.clone(), Ok(long_log(3, false)));
+                }
+                let before = due(&mut app);
+                app.jobs.inflight.insert((pr.clone(), 901));
+                app.poll();
+                let page = app.page.as_ref().unwrap();
+                assert!(page.log_polled != before && page.polled != before);
+            }
+        }
+    }
+
+    #[test]
+    fn a_job_run_again_is_read_though_gitlab_asked_to_wait() {
+        let mut app = reading_app();
+        let mut again = job_row("unit", "test", CheckStatus::Running);
+        again.job_id = Some(2);
+        let page = app.page.as_mut().unwrap();
+        page.pending = Some(with_jobs("RUNNING", vec![again]));
+        let before = Instant::now().checked_sub(JOB_POLL).unwrap();
+        page.log_polled = before;
+        let host = page.pr.host.clone();
+        let until = Instant::now() + Duration::from_secs(60);
+        app.logs.held.insert(host.clone(), until);
+        app.logs.inflight.insert((host, 2));
+        app.poll();
+        let page = app.page.as_ref().unwrap();
+        assert_eq!(page.log, Some(2));
+        assert!(page.log_polled != before);
+    }
+
+    #[test]
+    fn jobs_not_read_yet_are_read_though_gitlab_asked_to_wait() {
+        // Nothing listens there, so the read fails at once.
+        let host = pr::Host::GitLab("127.0.0.1:1".into());
+        let mut detail = piped(901, "RUNNING");
+        detail.pr.host = host.clone();
+        let key = (detail.pr.clone(), 901);
+        let mut app = app_with_page(detail);
+        let until = Instant::now() + Duration::from_secs(60);
+        app.logs.held.insert(host, until);
+        let before = Instant::now().checked_sub(POLL).unwrap();
+        app.jobs.ended.insert(key.clone(), before);
+        app.poll();
+        assert!(app.jobs.inflight.is_empty(), "leaf's own refresh waits");
+        // A page just opened has no last read, and `R` forgets it.
+        app.jobs.ended.clear();
+        app.poll();
+        assert!(app.jobs.inflight.contains(&key));
+    }
+
+    #[test]
+    fn a_wait_starts_when_gitlab_answers() {
+        // The answer waited a minute for the review to be closed.
+        let mut app = reading_app();
+        let key = app.page.as_ref().unwrap().log_key().unwrap();
+        let answered = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
+        let failed = Unread {
+            why: "Too many requests.".into(),
+            last: false,
+            again: true,
+            wait: Some(answered + Duration::from_secs(30)),
+            ended: None,
+        };
+        app.logged(key.clone(), Err(failed));
+        assert!(app.logs.held[&key.0] <= Instant::now());
+    }
+
+    #[test]
+    fn the_longest_wait_gitlab_asked_for_counts() {
+        let mut app = reading_app();
+        let key = app.page.as_ref().unwrap().log_key().unwrap();
+        let throttled = |wait| Unread {
+            why: "Too many requests.".into(),
+            last: false,
+            again: true,
+            wait: Some(wait_ends(wait)),
+            ended: None,
+        };
+        let hour = Duration::from_secs(3600);
+        for wait in [hour, Duration::from_secs(1)] {
+            app.logged(key.clone(), Err(throttled(wait)));
+        }
+        let left = |app: &App| app.logs.held[&key.0] - Instant::now();
+        assert!(left(&app) > hour / 2, "{:?}", left(&app));
+        // One too long to count is still a wait.
+        app.logged(key.clone(), Err(throttled(Duration::MAX)));
+        assert!(left(&app) > hour, "{:?}", left(&app));
+        app.logged(key.clone(), Err(throttled(hour * 48)));
+        assert!(left(&app) > hour * 47, "{:?}", left(&app));
+    }
+
+    #[test]
     fn how_an_earlier_job_ended_shows_without_its_log() {
         let mut app = reading_app();
         let page = app.page.as_mut().unwrap();
@@ -9769,6 +9960,7 @@ mod tests {
             why: "This log is gone.".into(),
             last,
             again: !last,
+            wait: None,
             ended,
         };
         let ended = (CheckStatus::Passed, String::new());
@@ -9814,6 +10006,7 @@ mod tests {
                     why,
                     last,
                     again: !last,
+                    wait: None,
                     ended: None,
                 }),
             );

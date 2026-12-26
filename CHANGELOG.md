@@ -9,6 +9,7 @@
 - `leaf pr` shows pictures uploaded to private GitLab projects when you're signed in, and pictures on a GitLab whose certificate only your system trusts (#209).
 - `leaf pr` no longer shows a picture as loading forever when its server stalls. Each request for a picture ends after a minute (#209).
 - When `leaf pr` can't read a job's log, it tries again every few seconds. Before, a dropped connection left the error there until you pressed `R`. If GitHub or GitLab says the log is gone, `R` still tries again (#224).
+- When GitLab says it got too many requests for job logs, `leaf pr` waits as long as GitLab asks before it reads from there again by itself. `R` doesn't wait (#226).
 - `leaf mr` is another name for `leaf pr` (#208).
 - Window titles leave out control characters from the names of documents, songs, files and other sources (#212).
 - `leaf pr` plays a video, or shows its first frame, only from an `http` or `https` link. What the video refers to, such as a playlist's parts, must come over the web too (#211).
