@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Rex palette commands now find `~/.local/bin/leaf` even when the session host leaves `~/.local/bin` out of `PATH` (#229).
+
 ## 0.22.3
 
 - When a Leaf release reserves a name that an installed community extension already uses, Leaf keeps working. The built-in command takes the name, and `leaf extension list` shows the extension as `blocked`. Your other extensions still run. When you run the built-in command in a terminal, Leaf says so until you run `leaf extension remove <name>`. Before this, one such extension stopped Leaf from opening files or loading any extension (#210).
