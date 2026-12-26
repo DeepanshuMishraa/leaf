@@ -14,10 +14,7 @@ const END: &str = "-- <<< leaf <<<";
 const SOURCE: &str = include_str!("../lua/leaf/init.lua");
 const LUA_HOME: &str = "os.getenv(\"HOME\") .. ";
 
-pub fn install() -> Result<String, String> {
-    let bin =
-        std::env::current_exe().map_err(|e| format!("could not find this leaf binary: {e}"))?;
-    let bin = mise_binary(&bin, None).unwrap_or(bin);
+pub fn install(plugin_only: bool) -> Result<String, String> {
     let config = config_path();
     let plugin_path = config
         .parent()
@@ -25,6 +22,16 @@ pub fn install() -> Result<String, String> {
         .join("plugins")
         .join("leaf")
         .join("init.lua");
+    if plugin_only {
+        write_if_changed(&plugin_path, SOURCE)?;
+        return Ok(format!(
+            "Updated {} without changing Rex's config. Restart Rex if the palette still shows the old actions.",
+            plugin_path.display()
+        ));
+    }
+    let bin =
+        std::env::current_exe().map_err(|e| format!("could not find this leaf binary: {e}"))?;
+    let bin = mise_binary(&bin, None).unwrap_or(bin);
     let previous = fs::read_to_string(&config).unwrap_or_default();
     let resume = Installed::read(&previous).is_none_or(|installed| installed.resume);
     let next = with_block(&previous, Some(&loader(&plugin_path, &bin, resume)));
