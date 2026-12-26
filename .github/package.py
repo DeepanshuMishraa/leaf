@@ -14,6 +14,7 @@ from pathlib import Path
 
 
 DIST = Path("dist")
+COMPLETIONS = Path("completions")
 TARGETS = (
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",
@@ -61,6 +62,7 @@ def package(target):
     suffix = ".exe" if "windows" in target else ""
     binary = "leaf" + suffix
     docs = {name: Path(name) for name in ("README.md", "LICENSE", "LICENSE.assimp")}
+    docs |= {path.as_posix(): path for path in sorted(COMPLETIONS.iterdir())}
     for name in profiles(target)["standard"]:
         source = release / f"leaf-{name}{suffix}"
         if source.is_symlink() or not source.is_file():
@@ -84,6 +86,16 @@ def package(target):
                 for name, source in files.items():
                     out.add(source, name, recursive=False)
         Path(f"{path}.sha256").write_bytes(checksum(path))
+
+
+def check_completions(target):
+    for kind in ("", *profiles(target)):
+        path = archive(target, kind)
+        with tempfile.TemporaryDirectory() as root:
+            shutil.unpack_archive(path, root)
+            for source in COMPLETIONS.iterdir():
+                if not Path(root, source).is_file():
+                    sys.exit(f"{path}: missing {source}")
 
 
 def smoke(target, version):
@@ -159,6 +171,7 @@ if __name__ == "__main__":
     elif sys.argv[1:] == ["build"]:
         target = os.environ["TARGET"]
         package(target)
+        check_completions(target)
         smoke(target, os.environ["VERSION"])
     else:
         sys.exit("Usage: python3 .github/package.py build|verify")

@@ -25,6 +25,10 @@ _leaf_extension_source() {
   _alternative 'extensions:extension:_leaf_extension_ids' 'directories:local directory:_files -/'
 }
 
+_leaf_browser_bar_modes() {
+  [[ $words[2] == bar ]] && compadd minimal full toggle
+}
+
 _leaf_diff() {
   _arguments \
     '(-s --staged)'{-s,--staged}'[staged changes]' \
@@ -63,6 +67,7 @@ _leaf() {
     'voices:Pick a voice from every voice there is'
     'font:Choose a reader font'
     'agents:Pick the installed agent questions go to'
+    'ui:Show or switch the dithered look'
     'version:Print the installed version'
     'upgrade:Install the newest release'
     'sponsor:Open the sponsor page in the browser'
@@ -128,7 +133,7 @@ _leaf() {
       ;;
     git)
       case $words[2] in
-        status) _arguments '--json[include proposal hunk IDs in JSON]' ;;
+        status) _arguments '--json[include proposal hunk IDs in JSON]' '1:action:' ;;
         handoff) _arguments '--reply-to=[agent pane ID]:pane:' '--checks=[reported checks]:report:' '--message=[suggested commit message]:message:' '2:task:' ;;
         propose) _message 'read a JSON proposal from stdin' ;;
         *) _alternative 'actions:Git action:(status handoff propose)' 'directories:worktree:_files -/' ;;
@@ -175,7 +180,8 @@ _leaf() {
       _arguments \
         '--webkit[use the built-in WebKit browser on macOS]' \
         '--overlay[float a WebKit window over the Rex pane instead]' \
-        '1:address or command:(bar setup)'
+        '1:address or command:(bar setup)' \
+        '2:address bar mode:_leaf_browser_bar_modes'
       ;;
     sim)
       if (( CURRENT == 2 )); then
@@ -187,7 +193,17 @@ _leaf() {
         case $action in
           install) _arguments '--platform[download models for this platform]:platform:(ios android)' '(-y --yes)'{-y,--yes}'[install without prompting]' ;;
           list) _arguments '--json[machine-readable JSON]' ;;
-          open) _arguments '--overlay[use a floating window]' '1:device ID:' ;;
+          open)
+            _arguments \
+              '--overlay[use a floating window]' \
+              '--2d[show a flat screen]' \
+              '--stay-awake[keep the Android device awake]' \
+              '--turn-screen-off[turn the Android device screen off]' \
+              '--screen-off-timeout=[Android screen timeout in seconds]:seconds:' \
+              '--power-off-on-close[turn the Android device screen off on close]' \
+              '*--scrcpy-arg=[pass key=value to scrcpy]:key=value:' \
+              '1:device ID:'
+            ;;
           snapshot) _arguments '--device[choose a device]:device ID:' '-i[show interactive elements]' '--diff[show changes]' ;;
           screenshot) _arguments '--device[choose a device]:device ID:' '1:PNG file:_files -g "*.png"' ;;
           *) _arguments '--device[choose a device]:device ID:' ;;
@@ -224,7 +240,7 @@ _leaf() {
     rex | plugin)
       if (( CURRENT == 2 )); then
         _values 'action' install uninstall links
-      elif [[ $words[2] == links ]]; then
+      elif (( CURRENT == 3 )) && [[ $words[2] == links ]]; then
         _values 'links' on off
       fi
       ;;
@@ -232,6 +248,9 @@ _leaf() {
       _values 'voice' \
         en-US-EmmaMultilingualNeural en-US-AriaNeural en-US-GuyNeural \
         en-GB-SoniaNeural en-GB-RyanNeural en-AU-NatashaNeural en-IN-NeerjaNeural
+      ;;
+    ui)
+      _arguments '1:look:(dither classic toggle)'
       ;;
     upgrade | update)
       _arguments '--check[only say if there is a newer release]'

@@ -51,6 +51,22 @@ def "nu-complete leaf profiles" [] {
   [standard reader custom]
 }
 
+def "nu-complete leaf looks" [] {
+  [dither classic toggle]
+}
+
+def "nu-complete leaf bar modes" [] {
+  [minimal full toggle]
+}
+
+def "nu-complete leaf switch" [] {
+  [on off]
+}
+
+def "nu-complete leaf platforms" [] {
+  [ios android]
+}
+
 def "nu-complete leaf voices" [] {
   [
     en-US-EmmaMultilingualNeural en-US-AriaNeural en-US-GuyNeural
@@ -114,6 +130,27 @@ export extern "leaf diff" [
   --patch: path              # Diff or patch file
   ...targets: path           # Path, revision or GitHub url
 ]
+
+# Review, stage and commit changes in a Git worktree
+export extern "leaf git" [
+  worktree?: directory
+]
+
+# Print the worktree's changes
+export extern "leaf git status" [
+  --json                     # Include proposal hunk IDs in JSON
+]
+
+# Hand a finished task over for review
+export extern "leaf git handoff" [
+  task: string
+  --reply-to: string         # Agent pane ID
+  --checks: string           # Reported checks
+  --message: string          # Suggested commit message
+]
+
+# Suggest commits from a JSON proposal on stdin
+export extern "leaf git propose" []
 
 # Pull requests and issues that concern you
 export extern "leaf pr" [
@@ -245,10 +282,162 @@ export extern "leaf browser" [
 ]
 
 # The built-in WebKit address bar
-export extern "leaf browser bar" []
+export extern "leaf browser bar" [
+  mode?: string@"nu-complete leaf bar modes"
+]
 
 # Offer to install Terminal Browser
 export extern "leaf browser setup" []
+
+# Open and drive iOS and Android simulators
+export extern "leaf sim" []
+
+# Download the selected platform's models
+export extern "leaf sim install" [
+  --platform: string@"nu-complete leaf platforms" # Download models for this platform
+  --yes(-y)                  # Install without prompting
+]
+
+# List installed iOS and Android simulators
+export extern "leaf sim list" [
+  --json                     # Machine-readable JSON
+]
+
+# Show a simulator in this pane
+export extern "leaf sim open" [
+  --overlay                  # Use a floating window
+  --2d                       # Show a flat screen
+  --stay-awake(-w)           # Keep the Android device awake
+  --turn-screen-off(-S)      # Turn the Android device screen off
+  --screen-off-timeout: int  # Android screen timeout in seconds
+  --power-off-on-close       # Turn the Android device screen off on close
+  --scrcpy-arg: string       # Pass key=value to scrcpy
+  device?: string            # Device ID
+]
+
+# Show the device and its screen size
+export extern "leaf sim info" [
+  --device: string           # Choose a device
+]
+
+# List the screen's elements
+export extern "leaf sim snapshot" [
+  --device: string           # Choose a device
+  --interactive(-i)          # Show interactive elements
+  --diff                     # Show changes
+]
+
+# Save the screen
+export extern "leaf sim screenshot" [
+  --device: string           # Choose a device
+  file?: path                # PNG file
+]
+
+# Tap an element or a point
+export extern "leaf sim tap" [
+  --device: string           # Choose a device
+  ...args: string
+]
+
+# Swipe between two points
+export extern "leaf sim swipe" [
+  --device: string           # Choose a device
+  ...args: string
+]
+
+# Scroll the screen or an element
+export extern "leaf sim scroll" [
+  --device: string           # Choose a device
+  ...args: string
+]
+
+# Type on the simulator's keyboard
+export extern "leaf sim type" [
+  --device: string           # Choose a device
+  ...args: string
+]
+
+# Clear a field and type in it
+export extern "leaf sim fill" [
+  --device: string           # Choose a device
+  ...args: string
+]
+
+# Press a key or chord
+export extern "leaf sim key" [
+  --device: string           # Choose a device
+  ...args: string
+]
+
+# Press a device button
+export extern "leaf sim button" [
+  --device: string           # Choose a device
+  ...args: string
+]
+
+# Wait for text to appear
+export extern "leaf sim wait" [
+  --device: string           # Choose a device
+  ...args: string
+]
+
+# List installed apps
+export extern "leaf sim apps" [
+  --device: string           # Choose a device
+]
+
+# Start an installed app
+export extern "leaf sim launch" [
+  --device: string           # Choose a device
+  ...args: string
+]
+
+# Open a link or deep link
+export extern "leaf sim open-url" [
+  --device: string           # Choose a device
+  ...args: string
+]
+
+# Show simulator usage
+export extern "leaf sim help" []
+
+# Open and check .leaf designs on a canvas
+export extern "leaf design" [
+  design?: path
+]
+
+# Start a design
+export extern "leaf design new" [
+  design: path
+  --title: string            # The design title
+]
+
+# List artboards, tokens and problems
+export extern "leaf design check" [
+  design: path
+]
+
+# Outline an artboard's layers
+export extern "leaf design tree" [
+  design: path
+  artboard?: string
+]
+
+# Print the comments written on the canvas
+export extern "leaf design comments" [
+  design: path
+  --json                     # Machine-readable JSON
+]
+
+# Save artboards as PNG
+export extern "leaf design shot" [
+  design: path
+  artboard?: string
+  -o: path                   # PNG file
+  --canvas                   # The whole canvas
+  --light                    # Light theme
+  --dark                     # Dark theme
+]
 
 # Draw on a whiteboard with the agent
 export extern "leaf board" [
@@ -282,6 +471,11 @@ export extern "leaf rex install" []
 # Remove the Rex command palette actions
 export extern "leaf rex uninstall" []
 
+# Open Markdown clicked in Rex in Leaf
+export extern "leaf rex links" [
+  state?: string@"nu-complete leaf switch"
+]
+
 # Show or set the voice that reads aloud
 export extern "leaf voice" [
   voice?: string@"nu-complete leaf voices"
@@ -299,6 +493,11 @@ export extern "leaf font" [
 
 # Pick the installed agent questions go to
 export extern "leaf agents" []
+
+# Show or switch the dithered look
+export extern "leaf ui" [
+  look?: string@"nu-complete leaf looks"
+]
 
 # Print the installed version
 export extern "leaf version" []

@@ -60,6 +60,8 @@ class Leaf < Formula
   def install
     bin.install "leaf"
     prefix.install "LICENSE.assimp"
+    fish_completion.install "completions/leaf.fish"
+    zsh_completion.install "completions/_leaf"
   end
 
   def caveats
