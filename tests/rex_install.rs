@@ -1,5 +1,5 @@
 #![cfg(unix)]
-//! The Rex loader that follows leaf across mise upgrades.
+//! Installing and updating Leaf's Rex plugin.
 
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -22,6 +22,46 @@ fn run(home: &Path, bin: &Path, args: &[&str]) {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn plugin_only_updates_the_plugin_without_touching_a_read_only_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let rex = home.join("rex");
+    let config = rex.join("init.lua");
+    let target = home.join("declarative-init.lua");
+    let plugin = rex.join("plugins/leaf/init.lua");
+    let loader = format!("dofile({:?}).setup({{}})\n", plugin.to_str().unwrap());
+
+    fs::create_dir_all(plugin.parent().unwrap()).unwrap();
+    fs::write(&plugin, "outdated").unwrap();
+    fs::write(&target, &loader).unwrap();
+    let mut permissions = fs::metadata(&target).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&target, permissions).unwrap();
+    symlink(&target, &config).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_leaf"))
+        .env_clear()
+        .env("HOME", home)
+        .env("REX_CONFIG", &config)
+        .env("LEAF_REX", "/usr/bin/false")
+        .args(["rex", "install", "--plugin-only"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(&plugin).unwrap(),
+        include_str!("../lua/leaf/init.lua")
+    );
+    assert_eq!(fs::read_link(&config).unwrap(), target);
+    assert_eq!(fs::read_to_string(&target).unwrap(), loader);
+    assert!(fs::metadata(&target).unwrap().permissions().readonly());
 }
 
 #[test]

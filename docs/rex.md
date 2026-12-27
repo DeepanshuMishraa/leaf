@@ -24,6 +24,17 @@ On a remote host, Rex looks for `leaf` on `PATH` and in `~/.cargo/bin`. If it fi
 
 **Markdown links.** Leaf includes the Leaf Links helper app for macOS 13 or later. Leaf prepares it during install or update, or on first use after a Homebrew or Cargo install. Run `leaf rex links on` to make it the default Markdown app and open Markdown paths you `cmd`-click in Rex beside the focused pane in the current local session. The next successful preview replaces the previous one. macOS may ask for permission to let Leaf Links read the active Rex session. Files open in the previous Markdown app when Rex isn't in front or Leaf can't open a preview. `leaf rex links off` restores the previous default if Leaf Links is still the default. With `[links] placement = "floating"` in the configuration, the preview opens in a floating pane over the window and takes the focus. `q` closes it, and Rex's **Float Pane** (`alt+cmd+enter`) docks it into the layout.
 
+## With a declarative Rex config
+
+If Home Manager or another tool owns Rex's `init.lua`, run `leaf rex install --plugin-only` to install or update the plugin beside it without changing the config. The `plugins/leaf` directory must be writable. Load the plugin from your own config (adjust the paths if needed):
+
+```lua
+local home = os.getenv("HOME")
+dofile(home .. "/.config/rex/plugins/leaf/init.lua").setup({ bin = { home .. "/.local/bin/leaf" } })
+```
+
+Leave out Leaf's managed-block markers and the `-- leaf palette state:` comment so Leaf does not try to write palette state into your config. Run the same command after updating Leaf, and restart Rex if the palette still shows the old actions.
+
 ## With Amber
 
 With [Amber](https://github.com/rawnly/amber) installed, add Leaf to your Rex config instead:
