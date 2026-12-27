@@ -39,6 +39,9 @@ local DEFAULT_PATH = table.concat({
 
 local HOST_LEAF = [[
 leaf=$(command -v leaf 2>/dev/null || true)
+if [ -z "$leaf" ] && [ -x "$HOME/.local/bin/leaf" ]; then
+  leaf="$HOME/.local/bin/leaf"
+fi
 [ -n "$leaf" ] || leaf="$HOME/.cargo/bin/leaf"
 ]]
 

@@ -28,6 +28,12 @@ repo=https://github.com/DeepanshuMishraa/leaf
 registry="install leaf-reader"
 tagged="$registry --locked --git $repo --tag v1.2.3"
 unset LEAF_REX_INSTALL_SOURCE
+mkdir -p "$host/.local/bin"
+ln -s "$host/program" "$host/.local/bin/leaf"
+run "$repo/releases/tag/v1.2.3" no
+test ! -e "$host/installs"
+rm "$host/.local/bin/leaf" "$host/opened"
+
 run "$repo/releases/tag/v1.2.3" no
 test "$(cat "$host/installs")" = "$registry"
 test ! -e "$host/requests"
