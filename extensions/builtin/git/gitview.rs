@@ -2828,7 +2828,8 @@ mod tests {
     #[test]
     fn discarding_a_hunk_keeps_the_other_hunk_and_the_staged_version() {
         let f = Fixture::new();
-        let file = |first, last| format!("{first}\na\nb\nc\nd\ne\nf\ng\nh\n{last}\n");
+        let file =
+            |first, last| format!("pad1\npad2\npad3\n{first}\na\nb\nc\nd\ne\nf\ng\nh\n{last}\n");
         f.base(&file("start", "end"));
         f.file("file", &file("staged", "end"));
         f.git(&["add", "file"]);

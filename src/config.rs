@@ -300,6 +300,9 @@ pub struct DiffConfig {
     pub wrap: bool,
     /// Check for changes while a diff is open.
     pub auto_refresh: bool,
+    /// Rows kept above and below the cursor when scrolling, like Vim's `scrolloff`.
+    /// At most half the screen is used.
+    pub scrolloff: usize,
 }
 
 impl Default for DiffConfig {
@@ -308,6 +311,7 @@ impl Default for DiffConfig {
             layout: None,
             wrap: false,
             auto_refresh: true,
+            scrolloff: 0,
         }
     }
 }
@@ -1188,6 +1192,9 @@ mod tests {
                 .unwrap();
         assert_eq!(config.diff.layout, Some(crate::diffview::Layout::Inline));
         assert!(config.diff.wrap);
+        assert_eq!(config.diff.scrolloff, 0);
+        let with_scrolloff: Config = toml::from_str("[diff]\nscrolloff = 5").unwrap();
+        assert_eq!(with_scrolloff.diff.scrolloff, 5);
         assert_eq!(config.outline.width, 40);
         assert!(toml::from_str::<Config>("[diff]\nlayout = \"sideways\"").is_err());
         let config: Config = toml::from_str("[plan]\njump = \"top\"").unwrap();
