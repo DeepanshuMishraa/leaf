@@ -1806,7 +1806,8 @@ impl PatchView {
         let pinned = usize::from(app.pinned_header().is_some());
         let screen = app.scroll + offset.saturating_sub(pinned);
         app.cursor = app.snap(app.logical_line(screen));
-        app.follow_cursor();
+        app.free_scroll = true;
+        app.clamp_cursor(false, false);
     }
 }
 
@@ -2610,7 +2611,13 @@ impl App {
             target = target.min(self.scroll + room.saturating_sub(1 + margin));
         }
         self.cursor = self.split.snap_toward(self.logical_line(target), forward);
-        self.clamp_cursor(false);
+        let scrolled = self.scroll;
+        self.clamp_cursor(false, true);
+        self.scroll = if forward {
+            self.scroll.max(scrolled)
+        } else {
+            self.scroll.min(scrolled)
+        };
     }
 
     /// Scrolls when a drag reaches past the top or bottom of the view.
@@ -3063,10 +3070,10 @@ impl App {
 
     fn follow_cursor(&mut self) {
         self.free_scroll = false;
-        self.clamp_cursor(true);
+        self.clamp_cursor(true, true);
     }
 
-    fn clamp_cursor(&mut self, whole: bool) {
+    fn clamp_cursor(&mut self, whole: bool, with_margin: bool) {
         if self.view.height == 0 {
             return;
         }
@@ -3075,7 +3082,7 @@ impl App {
         let room = self.screen_room(self.scroll).max(1);
         let span = last.saturating_sub(first) + 1;
         let fits = whole && span <= room;
-        let margin = if !whole {
+        let margin = if !with_margin {
             0
         } else {
             self.scrolloff.min((room - if fits { span } else { 1 }) / 2)
@@ -3316,7 +3323,7 @@ impl App {
         match self.focus {
             Some((first, last)) => self.follow_focus(first, last),
             None if on_match && self.split.lines()[self.cursor].is_content() => self.reveal_match(),
-            None => self.clamp_cursor(!self.free_scroll),
+            None => self.clamp_cursor(!self.free_scroll, !self.free_scroll),
         }
     }
 
@@ -4078,7 +4085,7 @@ impl App {
         match self.focus {
             // A resize or reflow can push a highlighted range off screen.
             Some((first, last)) => self.follow_focus(first, last),
-            None => self.clamp_cursor(!self.free_scroll),
+            None => self.clamp_cursor(!self.free_scroll, !self.free_scroll),
         }
     }
 
@@ -9628,5 +9635,54 @@ diff --git a/s.rs b/s.rs
             draw(&mut boundary_app, 40, 10);
         }
         assert_eq!(boundary_app.scroll, 0);
+
+        // Directional wheel snapping over non-content rows restores the configured scrolloff margin.
+        let mut snap_patch = String::from(
+            "diff --git a/one.rs b/one.rs\n--- a/one.rs\n+++ b/one.rs\n@@ -1,3 +1,3 @@\n one_01\n one_02\n+one_03\n\\ No newline at end of file\n",
+        );
+        snap_patch.push_str(
+            "diff --git a/two.rs b/two.rs\n--- a/two.rs\n+++ b/two.rs\n@@ -1,10 +1,10 @@\n",
+        );
+        for i in 1..=10 {
+            snap_patch.push_str(&format!(" two_{i:02}\n"));
+        }
+        let mut snap_app = App::new(
+            loaded(&snap_patch),
+            Options {
+                layout: Layout::Inline,
+                wrap: true,
+                scrolloff: 2,
+                ..Options::default()
+            },
+        );
+        draw(&mut snap_app, 40, 10); // body height = 8, pinned header leaves room = 7
+        snap_app.mouse(MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 10,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert_eq!(snap_app.cursor, 8);
+        assert_eq!(snap_app.scroll, 4);
+        draw(&mut snap_app, 40, 10);
+        assert_eq!(snap_app.scroll, 4);
+
+        // Clicking a partly visible wrapped line in PatchView keeps the viewport in place.
+        let mut pv = PatchView::new(crate::config::DiffConfig {
+            wrap: true,
+            scrolloff: 2,
+            ..Default::default()
+        });
+        pv.show(Diff::parse(patch), Path::new("."), false);
+        let mut terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();
+        let area = Rect::new(0, 0, 40, 10);
+        terminal.draw(|f| pv.draw(f, area)).unwrap();
+        pv.0.scroll_vertical(true, first + 2);
+        terminal.draw(|f| pv.draw(f, area)).unwrap();
+        let before_click = pv.0.scroll;
+        pv.click(1);
+        terminal.draw(|f| pv.draw(f, area)).unwrap();
+        assert_eq!(pv.0.cursor, wrapped_line);
+        assert_eq!(pv.0.scroll, before_click);
     }
 }
