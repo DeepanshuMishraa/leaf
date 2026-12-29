@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- `leaf diff`, `leaf review` and a pull request's Code tab jump to the next and previous hunk with `}` and `{` (`next_hunk` and `previous_hunk` under `[keys.diff]`), matching `leaf git` (#232).
-- `[diff] scrolloff` keeps that many rows above and below the cursor in diffs, capped at half the screen so a large value keeps the cursor centered after `ctrl+d`, `ctrl+u` and hunk jumps. The default is 0 (#232).
+- `leaf diff`, `leaf review` and a pull request's Code tab jump to the next and previous hunk with `}` and `{` (`next_hunk` and `previous_hunk` under `[keys.diff]`), matching `leaf git` (#234).
+- `[diff] scrolloff` keeps that many rows above and below the cursor in diffs, capped at half the screen so a large value keeps the cursor centered after `ctrl+d`, `ctrl+u` and hunk jumps. The default is 0 (#234).
 - Rex palette commands now find `~/.local/bin/leaf` even when the session host leaves `~/.local/bin` out of `PATH` (#229).
 
 ## 0.22.3
