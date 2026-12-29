@@ -565,11 +565,15 @@ impl Split {
     }
 
     fn snap(&self, line: usize) -> usize {
+        self.snap_toward(line, true)
+    }
+
+    fn snap_toward(&self, line: usize, forward: bool) -> usize {
         if self.lines.get(line).is_some_and(|line| line.is_stop()) {
             return line;
         }
-        self.next_content(line, true)
-            .or_else(|| self.next_content(line, false))
+        self.next_content(line, forward)
+            .or_else(|| self.next_content(line, !forward))
             .unwrap_or(line.min(self.lines.len().saturating_sub(1)))
     }
 }
@@ -932,6 +936,9 @@ struct App {
     cursor: usize,
     /// First screen row, not necessarily the start of a split line.
     scroll: usize,
+    /// True after a wheel, page, click or match scroll positioned the view
+    /// directly, so redrawing leaves a partially visible wrapped line alone.
+    free_scroll: bool,
     left: usize,
     /// Maximum old/new content widths, measured only on the first pan in a diff.
     content_widths: Option<(usize, usize)>,
@@ -1034,6 +1041,7 @@ impl App {
             stale: false,
             cursor,
             scroll: 0,
+            free_scroll: false,
             left: 0,
             content_widths: None,
             selection: None,
@@ -1468,6 +1476,7 @@ impl App {
                     self.composer = None;
                     if !background {
                         self.left = 0;
+                        self.free_scroll = false;
                     }
                     self.highlight.clear();
                     self.dialog = Dialog::None;
@@ -1659,6 +1668,7 @@ impl PatchView {
         app.cursor = app.split.snap(cursor);
         if !retain {
             app.scroll = 0;
+            app.free_scroll = false;
             app.left = 0;
         }
     }
@@ -2447,6 +2457,7 @@ impl App {
                     self.visual = false;
                     self.focus = None;
                     self.cursor = row;
+                    self.free_scroll = true;
                     self.selection = None;
                     self.drag_origin = Some((row, side));
                 }
@@ -2582,6 +2593,7 @@ impl App {
 
     fn scroll_vertical(&mut self, forward: bool, rows: usize) {
         self.clear_selection_on_move();
+        self.free_scroll = true;
         let cursor = self.screen_cursor();
         let before = self.scroll;
         self.scroll = if forward {
@@ -2597,7 +2609,8 @@ impl App {
         } else if !forward && self.scroll < before {
             target = target.min(self.scroll + room.saturating_sub(1 + margin));
         }
-        self.cursor = self.snap(self.logical_line(target));
+        self.cursor = self.split.snap_toward(self.logical_line(target), forward);
+        self.clamp_cursor(false);
     }
 
     /// Scrolls when a drag reaches past the top or bottom of the view.
@@ -2713,7 +2726,6 @@ impl App {
         };
         if self.wrap {
             self.scroll_vertical(forward, step);
-            self.follow_cursor();
             return;
         }
         self.clear_selection_on_move();
@@ -2723,7 +2735,7 @@ impl App {
         } else {
             self.cursor.saturating_sub(step)
         };
-        self.cursor = self.snap(target);
+        self.cursor = self.split.snap_toward(target, forward);
         self.follow_cursor();
     }
 
@@ -2949,6 +2961,7 @@ impl App {
         self.scroll = screen
             .saturating_sub(self.view.height as usize / 2)
             .min(self.max_scroll());
+        self.free_scroll = true;
     }
 
     fn show_files(&mut self) {
@@ -3049,26 +3062,43 @@ impl App {
     }
 
     fn follow_cursor(&mut self) {
+        self.free_scroll = false;
+        self.clamp_cursor(true);
+    }
+
+    fn clamp_cursor(&mut self, whole: bool) {
         if self.view.height == 0 {
             return;
         }
         let first = self.screen_line(self.cursor);
         let last = self.screen_line(self.cursor + 1).saturating_sub(1);
         let room = self.screen_room(self.scroll).max(1);
-        let margin = self.scrolloff.min(room.saturating_sub(1) / 2);
-        let fits = last - first < room.saturating_sub(margin);
-        if last < self.scroll + margin || (!self.wrap && margin == 0 && first == self.scroll) {
-            let heading = self.screen_line(self.heading_start(self.cursor));
+        let span = last.saturating_sub(first) + 1;
+        let fits = whole && span <= room;
+        let margin = if !whole {
+            0
+        } else {
+            self.scrolloff.min((room - if fits { span } else { 1 }) / 2)
+        };
+        let top = if fits { first } else { last };
+        let bottom = if fits { last } else { first };
+        if top < self.scroll + margin || (!self.wrap && fits && margin == 0 && first == self.scroll)
+        {
             self.scroll = if fits {
-                heading.min(first.saturating_sub(margin))
+                let target = first.saturating_sub(margin);
+                let heading = self.screen_line(self.heading_start(self.cursor));
+                let heading_room = self.screen_room(heading);
+                let heading_margin = self.scrolloff.min(heading_room.saturating_sub(span) / 2);
+                if last + heading_margin < heading + heading_room {
+                    heading.min(target)
+                } else {
+                    target
+                }
             } else {
                 last.saturating_sub(margin)
             };
-        } else {
-            let bottom = if fits { last } else { first };
-            if bottom + margin >= self.scroll + room {
-                self.scroll = self.bottom_aligned(bottom + 1 + margin);
-            }
+        } else if bottom + margin >= self.scroll + room {
+            self.scroll = self.bottom_aligned(bottom + 1 + margin);
         }
         self.scroll = self.scroll.min(self.max_scroll());
     }
@@ -3162,9 +3192,17 @@ impl App {
 
     fn toggle_wrap(&mut self) {
         self.wrap = !self.wrap;
+        self.free_scroll = false;
         self.update_wrap();
-        if let Some((first, last)) = self.focus {
-            self.follow_focus(first, last);
+        let on_match = self
+            .search
+            .as_ref()
+            .and_then(Search::selected)
+            .is_some_and(|(row, _)| Some(row) == self.current_row());
+        match self.focus {
+            Some((first, last)) => self.follow_focus(first, last),
+            None if on_match && self.split.lines()[self.cursor].is_content() => self.reveal_match(),
+            None => self.follow_cursor(),
         }
         self.toast(if self.wrap {
             "Word wrap on"
@@ -3173,15 +3211,14 @@ impl App {
         });
     }
 
-    /// Lays wrapped lines out for the current width. Returns whether the
-    /// screen rows changed.
-    fn update_wrap(&mut self) -> bool {
+    /// Lays wrapped lines out for the current width.
+    fn update_wrap(&mut self) {
         if !self.wrap {
             let Some(wrap) = self.wrapped.take() else {
-                return false;
+                return;
             };
             self.scroll = wrap.logical_line(self.scroll);
-            return true;
+            return;
         }
         let width = self.view.width;
         if width == 0
@@ -3190,7 +3227,7 @@ impl App {
                 .as_ref()
                 .is_some_and(|wrap| wrap.width == width)
         {
-            return false;
+            return;
         }
         let line = self.logical_line(self.scroll);
         let part = self.scroll - self.screen_line(line);
@@ -3208,7 +3245,6 @@ impl App {
         let part = anchor.map_or(0, |anchor| wrap.fragment_for(line, anchor));
         self.scroll = wrap.screen_line(line) + part;
         self.wrapped = Some(wrap);
-        true
     }
 
     /// The indices of the folded files in this diff.
@@ -3280,7 +3316,7 @@ impl App {
         match self.focus {
             Some((first, last)) => self.follow_focus(first, last),
             None if on_match && self.split.lines()[self.cursor].is_content() => self.reveal_match(),
-            None => self.follow_cursor(),
+            None => self.clamp_cursor(!self.free_scroll),
         }
     }
 
@@ -4032,7 +4068,7 @@ impl App {
 
     fn prepare_rows(&mut self, body: Rect) {
         self.view = body;
-        let reflowed = self.update_wrap();
+        self.update_wrap();
         if !self.wrap && self.left > 0 {
             self.left = self.left.min(self.max_left());
         }
@@ -4040,10 +4076,9 @@ impl App {
             return;
         }
         match self.focus {
-            // A reflow can push a highlighted range's last line off screen.
-            Some((first, last)) if reflowed => self.follow_focus(first, last),
-            Some(_) => {}
-            None => self.follow_cursor(),
+            // A resize or reflow can push a highlighted range off screen.
+            Some((first, last)) => self.follow_focus(first, last),
+            None => self.clamp_cursor(!self.free_scroll),
         }
     }
 
@@ -9373,6 +9408,20 @@ diff --git a/s.rs b/s.rs
         draw(&mut app, 80, 14);
         assert_eq!(app.scroll, expected_scroll);
 
+        // Shrinking only the height (without a width reflow) keeps the focused range on screen.
+        app.cursor = 25;
+        app.focus = Some((25, 27));
+        app.scroll = 19;
+        draw(&mut app, 80, 8); // body height = 6, room = 5
+        let end = app.screen_line(28);
+        assert!(
+            app.screen_line(25) >= app.scroll && end <= app.scroll + app.screen_room(app.scroll),
+            "focused range off screen after height shrink (scroll={}, room={})",
+            app.scroll,
+            app.screen_room(app.scroll)
+        );
+        draw(&mut app, 80, 14);
+
         // Dragging inside the top scrolloff margin must not scroll the viewport under the pointer.
         app.focus = None;
         app.scroll = 15;
@@ -9439,5 +9488,145 @@ diff --git a/s.rs b/s.rs
             offset >= (room.saturating_sub(1)) / 2,
             "expected centered cursor moving up (offset={offset}, room={room})"
         );
+    }
+
+    #[test]
+    fn scrolloff_with_wrap_keeps_margins_around_fitting_lines_and_scrolls_smoothly() {
+        let mut patch =
+            String::from("diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ a/a.rs\n@@ -1,35 +1,35 @@\n");
+        for i in 1..=18 {
+            patch.push_str(&format!(" before_{i:02}\n"));
+        }
+        // Width 40 inline gutter is 8 columns, leaving 32 columns per wrapped row;
+        // 140 chars wraps to 5 rows (`span = 5`), fitting with `2 + 5 + 2 <= 9`.
+        let wrapped = format!("wrapped_{}", "x".repeat(132));
+        patch.push_str(&format!("+{wrapped}\n"));
+        for i in 1..=16 {
+            patch.push_str(&format!(" after_{i:02}\n"));
+        }
+        let mut app = App::new(
+            loaded(&patch),
+            Options {
+                layout: Layout::Inline,
+                wrap: true,
+                scrolloff: 2,
+                ..Options::default()
+            },
+        );
+        draw(&mut app, 40, 12); // body height = 10, pinned header leaves room = 9
+        let wrapped_line = (0..app.split.lines().len())
+            .find(|&line| app.screen_line(line + 1) - app.screen_line(line) == 5)
+            .expect("expected a 5-row wrapped line");
+        while app.cursor <= wrapped_line {
+            app.key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+        }
+        // Moving back up onto the 5-row wrapped line must restore 2 context rows above `first`.
+        app.key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+        assert_eq!(app.cursor, wrapped_line);
+        let first = app.screen_line(wrapped_line);
+        let last = app.screen_line(wrapped_line + 1) - 1;
+        assert!(
+            first >= app.scroll + 2 && last + 2 < app.scroll + app.screen_room(app.scroll),
+            "expected 2 context rows above and below wrapped line (first={first}, last={last}, scroll={}, room={})",
+            app.scroll,
+            app.screen_room(app.scroll)
+        );
+
+        // When `span + 2 * scrolloff > room`, margins clamp symmetrically without bouncing on redraw.
+        app.scrolloff = 4;
+        app.follow_cursor();
+        let settled = app.scroll;
+        draw(&mut app, 40, 12);
+        assert_eq!(app.scroll, settled);
+        assert!(first >= app.scroll + 2 && last + 2 < app.scroll + app.screen_room(app.scroll));
+
+        // Wheel down and ctrl+d must advance smoothly past the 5-row wrapped line without snapping back.
+        app.scrolloff = 2;
+        app.follow_cursor();
+        let before_wheel = app.scroll;
+        app.mouse(MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 10,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        });
+        draw(&mut app, 40, 12);
+        assert_eq!(app.scroll, before_wheel + WHEEL_ROWS);
+
+        app.follow_cursor();
+        let before_half_page = app.scroll;
+        app.key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+        draw(&mut app, 40, 12);
+        assert!(app.scroll > before_half_page);
+
+        // In a 2-row body, scrolling up to the first edit keeps the cursor visible; a 3-row body keeps both headings.
+        let mut tiny = App::new(loaded(&patch), Options::default());
+        draw(&mut tiny, 80, 4); // body height = 2
+        tiny.key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+        tiny.key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+        tiny.key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+        tiny.key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+        let screen = draw(&mut tiny, 80, 4);
+        assert!(
+            screen.contains("before_01"),
+            "cursor off screen in 2-row body:\n{screen}"
+        );
+        let three_row = draw(&mut tiny, 80, 5); // body height = 3
+        tiny.follow_cursor();
+        let three_row_after = draw(&mut tiny, 80, 5);
+        assert_eq!(tiny.scroll, 0, "{three_row}\n---\n{three_row_after}");
+
+        // Searching a long unwrapped line and toggling wrap on keeps the matched tail visible.
+        let mut search_app = App::new(
+            loaded(&patch.replace(&wrapped, &format!("{wrapped}NEEDLE"))),
+            Options {
+                layout: Layout::Inline,
+                wrap: false,
+                ..Options::default()
+            },
+        );
+        draw(&mut search_app, 40, 12);
+        search_app.key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+        for ch in "NEEDLE".chars() {
+            search_app.key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        search_app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        search_app.key(KeyEvent::new(KeyCode::Char('W'), KeyModifiers::NONE));
+        let wrapped_match = draw(&mut search_app, 40, 12);
+        assert!(
+            wrapped_match.contains("NEEDLE"),
+            "match clipped after toggling wrap on:\n{wrapped_match}"
+        );
+
+        // Paging and wheeling upward across non-content file boundaries with scrolloff > 0 reaches scroll 0.
+        let mut multi = String::from(
+            "diff --git a/one.rs b/one.rs\n--- a/one.rs\n+++ b/one.rs\n@@ -1,15 +1,15 @@\n",
+        );
+        for i in 1..=14 {
+            multi.push_str(&format!(" one_{i:02}\n"));
+        }
+        multi.push_str("+one_last\n\\ No newline at end of file\n");
+        multi.push_str(
+            "diff --git a/two.rs b/two.rs\n--- a/two.rs\n+++ b/two.rs\n@@ -1,15 +1,15 @@\n",
+        );
+        for i in 1..=15 {
+            multi.push_str(&format!(" two_{i:02}\n"));
+        }
+        let mut boundary_app = App::new(
+            loaded(&multi),
+            Options {
+                layout: Layout::Inline,
+                wrap: true,
+                scrolloff: 2,
+                ..Options::default()
+            },
+        );
+        draw(&mut boundary_app, 40, 10); // body height = 8, pinned header leaves room = 7
+        boundary_app.key(KeyEvent::new(KeyCode::Char('G'), KeyModifiers::NONE));
+        for _ in 0..20 {
+            boundary_app.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+            draw(&mut boundary_app, 40, 10);
+        }
+        assert_eq!(boundary_app.scroll, 0);
     }
 }
