@@ -5474,7 +5474,8 @@ impl App {
             self.overview = None;
             self.open_file(index);
             // The file starts at the top of the diff, its name and first hunk above the cursor.
-            self.scroll = self.heading_start(self.cursor).min(self.max_scroll());
+            let heading = self.screen_line(self.heading_start(self.cursor));
+            self.scroll = heading.min(self.max_scroll());
         }
     }
 
@@ -9061,6 +9062,38 @@ diff --git a/docs/links.md b/docs/links.md
                 .collect();
             assert!(top.contains(name), "{name} is not at the top:\n{screen}");
         }
+    }
+
+    #[test]
+    fn an_outline_move_brings_a_file_to_the_top_past_wrapped_lines() {
+        // The first file's lines wrap, so it has more rows than lines.
+        let long = "word ".repeat(60);
+        let patch: String = ["a.rs", "b.rs"]
+            .iter()
+            .map(|name| {
+                let added: String = (0..40)
+                    .map(|n| format!("+{name} {n} {long}\n"))
+                    .collect();
+                format!(
+                    "diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -0,0 +1,40 @@\n{added}"
+                )
+            })
+            .collect();
+        let mut app = App::new(loaded(&patch), Options::default());
+        app.wrap = true;
+        draw(&mut app, 120, 20);
+        press(&mut app, KeyCode::Char('t'));
+        draw(&mut app, 120, 20);
+        press(&mut app, KeyCode::Char('j'));
+        let screen = draw(&mut app, 120, 20);
+        let top: String = screen
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .skip(OUTLINE_COLUMNS as usize)
+            .collect();
+        assert!(top.contains("b.rs"), "b.rs is not at the top:\n{screen}");
     }
 
     #[test]
