@@ -303,6 +303,9 @@ pub struct DiffConfig {
     /// Rows kept above and below the cursor when scrolling, like Vim's `scrolloff`.
     /// At most half the screen is used.
     pub scrolloff: usize,
+    /// Join the two sides of each change in split diffs with curved ribbons,
+    /// in terminals that draw Kitty graphics.
+    pub ribbons: bool,
 }
 
 impl Default for DiffConfig {
@@ -312,6 +315,7 @@ impl Default for DiffConfig {
             wrap: false,
             auto_refresh: true,
             scrolloff: 0,
+            ribbons: false,
         }
     }
 }
@@ -1183,6 +1187,15 @@ mod tests {
         let config: Config = toml::from_str("[diff]\nauto_refresh = false").unwrap();
         assert!(!config.diff.auto_refresh);
         assert!(toml::from_str::<Config>("[diff]\nauto_refresh = 1").is_err());
+    }
+
+    #[test]
+    fn diff_ribbons_are_off_until_asked_for_and_leave_the_layout_alone() {
+        assert!(!Config::default().diff.ribbons);
+        let config: Config = toml::from_str("[diff]\nribbons = true").unwrap();
+        assert!(config.diff.ribbons);
+        assert!(config.diff.layout.is_none());
+        assert!(toml::from_str::<Config>("[diff]\nribbons = 1").is_err());
     }
 
     #[test]

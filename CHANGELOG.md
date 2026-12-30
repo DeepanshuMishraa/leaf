@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Set `ribbons = true` under `[diff]` to join the two sides of each change in a split diff with a curved band, with the line numbers in the middle. It needs a terminal that draws Kitty graphics and at least 96 columns. Inline diffs and the patch in `leaf git` look the same as before (#236).
 - `leaf diff --unstaged` and `leaf review --unstaged` show edits you haven't staged in Git and any untracked files. The short form is `-u` (#235).
 - `leaf diff`, `leaf review` and a pull request's Code tab jump to the next and previous hunk with `}` and `{` (`next_hunk` and `previous_hunk` under `[keys.diff]`), matching `leaf git` (#234).
 - `[diff] scrolloff` keeps that many rows above and below the cursor in diffs, capped at half the screen so a large value keeps the cursor centered after `ctrl+d`, `ctrl+u` and hunk jumps. The default is 0 (#234).

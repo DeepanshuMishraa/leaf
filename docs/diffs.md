@@ -16,6 +16,10 @@ To compare a branch, use `--branch` or `--base <ref>`. They work in all three. L
 
 Side-by-side by default; `i` switches to one column. `{` and `}` jump to the previous and next hunk, and `[` and `]` move between files. `c` comments on a line or range, `ctrl+enter` sends it to your agent, `ctrl+g` posts it to GitHub. GitLab merge requests work too (via `glab` or `GITLAB_TOKEN`; for a self-hosted GitLab the token also needs `GITLAB_HOST`). `leaf comments --json` exports saved comments.
 
+Set `ribbons = true` under `[diff]` to join the two sides of each change with a curved band in `leaf diff`, `leaf review` and a pull request's Code tab. The line numbers move to the middle, next to the bands. Blue marks changed lines, green marks added lines and gray marks removed lines.
+
+Ribbons need a terminal that draws Kitty graphics and at least 96 columns for the diff. Narrower views, tmux, inline diffs and the patch in `leaf git` keep the regular look.
+
 Press `/`, type text and press `enter` to search added, removed and context lines across all files, including folded ones. Search ignores case. Every match is highlighted. The current one is underlined and the footer shows its position, such as `2/5`. `n` and `N` jump to the next and previous match. `esc` clears the search and restores `n` and `N` to moving between files. With the outline open, `/` filters its entries instead.
 
 Press `e` on a line in a local diff to open it in your editor. In Rex, Herdr and tmux, the editor opens to the right of Leaf in the same tab. The diff updates as you save. Quitting the editor closes its pane. In a plain terminal, the editor takes over until you quit it.

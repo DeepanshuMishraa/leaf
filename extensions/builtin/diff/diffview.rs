@@ -16,8 +16,10 @@ use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use crossterm::execute;
-use crossterm::terminal::{EnterAlternateScreen, enable_raw_mode};
+use crossterm::terminal::{
+    BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen, enable_raw_mode,
+};
+use crossterm::{execute, queue};
 use ratatui::Frame;
 use ratatui::buffer::CellWidth;
 use ratatui::layout::Rect;
@@ -51,6 +53,11 @@ use crate::textbox::{self, TextBox};
 use crate::usage;
 use crate::windowtitle::window_title;
 
+#[path = "ribbon_pixels.rs"]
+mod ribbon_pixels;
+#[path = "ribbons.rs"]
+mod ribbons;
+
 const ACCENT: Color = Color::Indexed(12);
 const ADDED_FG: Color = Color::Indexed(2);
 const REMOVED_FG: Color = Color::Indexed(1);
@@ -79,6 +86,9 @@ pub struct Options {
     pub wrap: bool,
     pub auto_refresh: bool,
     pub scrolloff: usize,
+    /// Join the two sides of each change with ribbons in a split wide
+    /// enough, when the terminal can draw them, as `[diff] ribbons` asks.
+    pub ribbons: bool,
     /// The keys the diff answers to, as `[keys.diff]` sets them.
     pub keys: KeysConfig,
     /// The outline sidebar's width when it first opens, as `[outline] width` sets it.
@@ -150,6 +160,7 @@ impl Default for Options {
             wrap: false,
             auto_refresh: true,
             scrolloff: 0,
+            ribbons: false,
             keys: KeysConfig::default(),
             outline_width: outline::SIDEBAR_COLUMNS,
             margin: Margin::default(),
@@ -340,6 +351,9 @@ struct SplitRow {
     right: RowSlot,
     band: RowSlot,
     folded: bool,
+    /// In a block that replaces old lines with new ones. An unpaired line
+    /// of the longer side is part of the replacement too.
+    replacement: bool,
 }
 
 /// What a split line is going through this frame.
@@ -349,6 +363,22 @@ struct SideState {
     highlighted: bool,
 }
 
+/// How one pane draws a line: the classic tints, or the ribbons' colors
+/// with the line number beside the gap.
+struct SideStyle {
+    /// Behind the code.
+    base: Style,
+    /// Behind the line number and the mark before it.
+    margin: Style,
+    number: Style,
+    /// The color of the `▌` that marks a changed or current line, if any.
+    marker: Option<Color>,
+    /// Behind the words that differ from the paired line.
+    word: Color,
+    /// The old pane beside ribbons ends with its number, next to the gap.
+    number_last: bool,
+}
+
 impl SplitRow {
     fn code(left: Option<usize>, right: Option<usize>) -> Self {
         Self {
@@ -356,6 +386,7 @@ impl SplitRow {
             right: RowSlot::new(right),
             band: RowSlot::default(),
             folded: false,
+            replacement: false,
         }
     }
 
@@ -443,6 +474,7 @@ impl Split {
                         right: RowSlot::default(),
                         band: RowSlot::new(Some(at)),
                         folded: closed,
+                        replacement: false,
                     });
                     let header = split.by_row[at].line;
                     at += 1;
@@ -481,7 +513,10 @@ impl Split {
                 self.by_row[b].partner = RowSlot::new(left);
             }
             if layout == Layout::Split {
-                self.push(SplitRow::code(left, right));
+                self.push(SplitRow {
+                    replacement: !old.is_empty() && !new.is_empty(),
+                    ..SplitRow::code(left, right)
+                });
             }
         }
         if layout == Layout::Inline {
@@ -920,6 +955,9 @@ impl HunkColors {
 struct App {
     loaded: Loaded,
     palette: Palette,
+    /// The ribbon images, when `[diff] ribbons` asked for them and the
+    /// terminal draws Kitty graphics.
+    ribbons: Option<ribbons::Ribbons>,
     /// Time spent here, for the home screen's heat map.
     clock: usage::Clock,
     look: Look,
@@ -1031,6 +1069,7 @@ impl App {
         let mut app = App {
             loaded,
             palette,
+            ribbons: None,
             news: News::unseen(look.store().as_deref()),
             clock: usage::Clock::recording(look.store()),
             look,
@@ -1109,6 +1148,7 @@ impl App {
 
     fn event_loop(&mut self, terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
         let mut redraw = true;
+        let mut resized = false;
         loop {
             redraw |= self.job.is_some() || self.toast.is_some() || self.pending_highlight;
             self.receive_job();
@@ -1125,7 +1165,7 @@ impl App {
                 redraw = true;
             }
             if redraw {
-                terminal.draw(|f| self.draw(f))?;
+                self.render(terminal, std::mem::take(&mut resized))?;
             }
             if let Some(text) = self.copy.take() {
                 let encoded = base64::engine::general_purpose::STANDARD.encode(text);
@@ -1153,7 +1193,10 @@ impl App {
                     Event::Key(key) if key.kind != KeyEventKind::Release => self.key(key),
                     Event::Mouse(mouse) => self.mouse(mouse),
                     Event::Paste(text) => self.paste(&text),
-                    Event::Resize(..) => break,
+                    Event::Resize(..) => {
+                        resized = true;
+                        break;
+                    }
                     _ => {}
                 }
                 if let Some(target) = self.pending_edit.take() {
@@ -1165,6 +1208,26 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Draws a frame. Ribbons are images beside the text, so the two go out
+    /// in one synchronized update and neither shows without the other.
+    fn render(&mut self, terminal: &mut ratatui::DefaultTerminal, resized: bool) -> io::Result<()> {
+        if self.ribbons.is_none() {
+            return terminal.draw(|f| self.draw(f)).map(drop);
+        }
+        let mut out = io::stdout();
+        queue!(out, BeginSynchronizedUpdate)?;
+        let drawn = (|| {
+            if resized && let Some(ribbons) = &mut self.ribbons {
+                ribbons.resize(crossterm::terminal::window_size().ok(), &mut out)?;
+            }
+            terminal.draw(|f| self.draw(f))?;
+            self.present_ribbons(&mut out)
+        })();
+        // End the update even after an error, or the screen stays frozen.
+        let ended = execute!(out, EndSynchronizedUpdate);
+        drawn.and(ended)
     }
 
     fn run_editor(
@@ -1181,6 +1244,10 @@ impl App {
                 return Ok(());
             }
         };
+        // The editor takes the screen. Leave no image on it.
+        if let Some(ribbons) = &mut self.ribbons {
+            ribbons.hide(&mut io::stdout())?;
+        }
         remote::withdraw(remote::Kind::Diff);
         crate::keyboard::restore();
         execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste)?;
@@ -1845,8 +1912,18 @@ fn open(loaded: Loaded, options: Options) -> io::Result<App> {
     }));
     let mut terminal = ratatui::init();
     let setup = setup_diff(&loaded.title);
+    let ribbons = options.ribbons;
     let mut app = App::new(loaded, options);
-    let result = setup.and_then(|_| app.event_loop(&mut terminal));
+    let result = setup.and_then(|_| {
+        if ribbons {
+            app.ribbons = ribbons::Ribbons::probe();
+        }
+        app.event_loop(&mut terminal)
+    });
+    if let Some(mut ribbons) = app.ribbons.take() {
+        // While the screen they are on is still up.
+        let _ = ribbons.hide(&mut io::stdout());
+    }
     crate::keyboard::restore();
     remote::withdraw(remote::Kind::Diff);
     let _ = execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste);
@@ -2495,7 +2572,7 @@ impl App {
         if self.layout == Layout::Inline {
             return None;
         }
-        let (left, _) = self.layout.pane_widths(self.view.width);
+        let (left, _) = self.layout.pane_widths(self.text_width());
         if column < self.view.x.saturating_add(left) {
             Some(Side::Old)
         } else {
@@ -2572,7 +2649,7 @@ impl App {
             }
             (old, new)
         });
-        let (left, right) = self.layout.pane_widths(self.view.width);
+        let (left, right) = self.layout.pane_widths(self.text_width());
         let gutter = self.layout.gutter(self.number_width());
         let overflow = |width: usize, pane: u16| match (pane as usize).saturating_sub(gutter) {
             0 => 0,
@@ -2954,7 +3031,7 @@ impl App {
                 .line_breaks(self.cursor, side)
                 .partition_point(|at| at.byte <= start);
         } else {
-            let (old, new) = self.layout.pane_widths(self.view.width);
+            let (old, new) = self.layout.pane_widths(self.text_width());
             let pane = if side == Side::Old { old } else { new };
             let room = (pane as usize).saturating_sub(self.layout.gutter(self.number_width()));
             let right = cells(&text[..end]);
@@ -3227,7 +3304,7 @@ impl App {
             self.scroll = wrap.logical_line(self.scroll);
             return;
         }
-        let width = self.view.width;
+        let width = self.text_width();
         if width == 0
             || self
                 .wrapped
@@ -3835,7 +3912,7 @@ impl App {
         if beside > 0 {
             self.draw_outline_side(f, Rect::new(area.x, area.y, beside, body.height));
         }
-        self.draw_note_editor(f, body);
+        let note = self.draw_note_editor(f, body);
         self.draw_footer(
             f,
             Rect::new(
@@ -3845,13 +3922,25 @@ impl App {
                 area.height.saturating_sub(body.height),
             ),
         );
-        self.draw_composer(f, body);
-        if let Some(kind) = self.dialog_kind() {
-            self.draw_dialog(f, area, kind);
-        }
+        let composer = self.draw_composer(f, body);
+        let dialog = self
+            .dialog_kind()
+            .map(|kind| self.draw_dialog(f, area, kind));
         let ink = self.look.ink();
-        if let Some(news) = &mut self.news {
-            news.draw(f, ink);
+        let news = self.news.as_mut().map(|news| news.draw(f, ink));
+        if let Some(ribbons) = &mut self.ribbons {
+            // No ribbon shows through a window drawn over the diff, or
+            // through the shadow a cell past its right and bottom edges.
+            ribbons.covered = [Some(note), Some(composer), dialog, news]
+                .into_iter()
+                .flatten()
+                .filter(|window| !window.is_empty())
+                .map(|window| Rect {
+                    width: window.width + 1,
+                    height: window.height + 1,
+                    ..window
+                })
+                .collect();
         }
     }
 
@@ -4075,6 +4164,16 @@ impl App {
 
     fn prepare_rows(&mut self, body: Rect) {
         self.view = body;
+        if self.ribbons.is_some() {
+            // Beside ribbons the cursor line and the selection take other
+            // colors. A resize or a layout switch decides which apply.
+            let colors = self.look.colors();
+            self.palette = if self.graphical() {
+                Palette::with_ribbons(colors)
+            } else {
+                Palette::of(colors)
+            };
+        }
         self.update_wrap();
         if !self.wrap && self.left > 0 {
             self.left = self.left.min(self.max_left());
@@ -4285,19 +4384,104 @@ impl App {
             self.draw_side(lines, line_index, part, drawn, width, side);
             return;
         }
-        let (left_width, right_width) = self.layout.pane_widths(width);
+        let graphical = self.graphical();
+        let text = if graphical { self.text_width() } else { width };
+        let (left_width, right_width) = self.layout.pane_widths(text);
         self.draw_side(lines, line_index, part, Side::Old, left_width, side);
-        let rule_style = if side.highlighted {
-            Style::default().fg(ACCENT).bg(self.palette.focus)
+        let divider = if graphical {
+            // The gap the ribbons are drawn in.
+            let gap = width.saturating_sub(left_width + right_width);
+            Span::raw(" ".repeat(usize::from(gap)))
+        } else if side.highlighted {
+            Span::styled("│", Style::default().fg(ACCENT).bg(self.palette.focus))
         } else if current {
-            Style::default().fg(ACCENT).bg(self.palette.cursor)
+            Span::styled("│", Style::default().fg(ACCENT).bg(self.palette.cursor))
         } else {
-            Style::default().fg(DIM)
+            Span::styled("│", Style::default().fg(DIM))
         };
         for line in &mut *lines {
-            line.spans.push(Span::styled("│", rule_style));
+            line.spans.push(divider.clone());
         }
         self.draw_side(lines, line_index, part, Side::New, right_width, side);
+    }
+
+    /// The colors `side` draws a line in, and where its number goes.
+    fn side_style(&self, row: SplitRow, kind: RowKind, side: Side, state: SideState) -> SideStyle {
+        let palette = &self.palette;
+        let graphical = self.graphical();
+        let rgb = |[r, g, b]: [u8; 3]| Color::Rgb(r, g, b);
+        let (code, word, margin, marker) = if graphical {
+            let colors = palette.ribbons;
+            // The cursor shades an edit's own color, so its ribbon still
+            // reads as one band from pane to pane.
+            let shade = |color| {
+                if state.current {
+                    rgb(crate::theme::mix(color, colors.ink, 0.12))
+                } else {
+                    rgb(color)
+                }
+            };
+            match row.edit() {
+                Some(change) => {
+                    let band = change.color(colors);
+                    let code = if change == ribbons::Change::Modified {
+                        colors.code
+                    } else {
+                        band
+                    };
+                    (shade(code), shade(band), rgb(band), None)
+                }
+                None => {
+                    let bg = if state.current {
+                        palette.cursor
+                    } else {
+                        Color::Reset
+                    };
+                    (bg, Color::Reset, bg, None)
+                }
+            }
+        } else {
+            let (tint, cursor, word, marker) = match (kind, side) {
+                (RowKind::Added, Side::New) => (
+                    palette.added,
+                    palette.added_cursor,
+                    palette.added_word,
+                    Some(ADDED_FG),
+                ),
+                (RowKind::Removed, Side::Old) => (
+                    palette.removed,
+                    palette.removed_cursor,
+                    palette.removed_word,
+                    Some(REMOVED_FG),
+                ),
+                _ => (Color::Reset, palette.cursor, Color::Reset, None),
+            };
+            let bg = if state.current { cursor } else { tint };
+            (bg, word, bg, marker)
+        };
+        let paint = |color| {
+            Style::default().bg(if state.highlighted {
+                palette.focus
+            } else {
+                color
+            })
+        };
+        let margin = paint(margin);
+        let number = if state.current {
+            margin.fg(ACCENT).add_modifier(Modifier::BOLD)
+        } else if graphical {
+            margin.fg(rgb(palette.ribbons.number))
+        } else {
+            margin.fg(DIM)
+        };
+        SideStyle {
+            base: paint(code),
+            margin,
+            number,
+            marker: if state.current { Some(ACCENT) } else { marker },
+            word,
+            number_last: graphical && side == Side::Old,
+        }
     }
 
     /// Draws a pane's visible fragments. Only the first gets a number and
@@ -4340,41 +4524,32 @@ impl App {
         let number = self.number_width();
         let gutter = self.layout.gutter(number);
         let diff_row = self.loaded.diff.rows()[index];
-        let tint = match (diff_row.kind, side) {
-            (RowKind::Added, Side::New) => Some(self.palette.added),
-            (RowKind::Removed, Side::Old) => Some(self.palette.removed),
-            _ => None,
-        };
-        let bg = if state.highlighted {
-            Some(self.palette.focus)
-        } else if state.current {
-            Some(match (diff_row.kind, side) {
-                (RowKind::Added, Side::New) => self.palette.added_cursor,
-                (RowKind::Removed, Side::Old) => self.palette.removed_cursor,
-                _ => self.palette.cursor,
-            })
-        } else {
-            tint
-        };
-        let base = Style::default().bg(bg.unwrap_or(Color::Reset));
+        let SideStyle {
+            base,
+            margin,
+            number: number_style,
+            marker,
+            word,
+            number_last,
+        } = self.side_style(row, diff_row.kind, side, state);
+        // A pane too narrow for any code is all gutter, as without ribbons.
+        let number_last = number_last && width > gutter;
+        // The mark sits beside the number, except in a pane that ends with it.
+        let lead_style = if number_last { base } else { margin };
+        let mut last = None;
         if part == 0 {
             let spans = &mut shown[0].spans;
-            let mark = self.marks.get(&index).copied();
-            let (lead, lead_style) = match (mark, diff_row.kind) {
-                (Some(mark), _) => {
-                    let color = match mark {
-                        State::Draft => DIM,
-                        State::Agent => ACCENT,
-                        State::Github => ADDED_FG,
-                    };
-                    ("●", base.fg(color))
-                }
-                (None, _) if state.current => ("▌", base.fg(ACCENT)),
-                (None, RowKind::Added) if side == Side::New => ("▌", base.fg(ADDED_FG)),
-                (None, RowKind::Removed) if side == Side::Old => ("▌", base.fg(REMOVED_FG)),
-                _ => (" ", base),
+            let (lead, color) = match self.marks.get(&index) {
+                Some(State::Draft) => ("●", Some(DIM)),
+                Some(State::Agent) => ("●", Some(ACCENT)),
+                Some(State::Github) => ("●", Some(ADDED_FG)),
+                None if marker.is_some() => ("▌", marker),
+                None => (" ", None),
             };
-            spans.push(Span::styled(lead, lead_style));
+            spans.push(Span::styled(
+                lead,
+                color.map_or(lead_style, |color| lead_style.fg(color)),
+            ));
 
             let mut label = String::with_capacity(gutter - 1);
             let mut numbered = |n: u32| {
@@ -4391,12 +4566,12 @@ impl App {
                 numbered(diff_row.new);
             }
             label.truncate(width - 1);
-            let gutter_style = if state.current {
-                base.fg(ACCENT).add_modifier(Modifier::BOLD)
+            let label = Span::styled(label, number_style);
+            if number_last {
+                last = Some(label);
             } else {
-                base.fg(DIM)
-            };
-            spans.push(Span::styled(label, gutter_style));
+                spans.push(label);
+            }
         }
 
         let available = width.saturating_sub(gutter);
@@ -4407,11 +4582,6 @@ impl App {
         let text = self.loaded.diff.content(index);
         let kinds_line = kinds.as_ref().map(|colors| colors.line(index));
         let emphasis = self.emphasis(index);
-        let word = match (diff_row.kind, side) {
-            (RowKind::Added, Side::New) => self.palette.added_word,
-            (RowKind::Removed, Side::Old) => self.palette.removed_word,
-            _ => Color::Reset,
-        };
         let breaks = self
             .wrapped
             .as_ref()
@@ -4425,7 +4595,11 @@ impl App {
         for (part, line) in (part..).zip(shown) {
             let spans = &mut line.spans;
             if part != 0 {
-                spans.push(Span::styled(" ".repeat(gutter), base));
+                spans.push(if number_last {
+                    Span::styled(" ", base)
+                } else {
+                    Span::styled(" ".repeat(gutter), margin)
+                });
             }
             let start = part
                 .checked_sub(1)
@@ -4450,6 +4624,12 @@ impl App {
             );
             if used < available {
                 spans.push(Span::styled(" ".repeat(available - used), base));
+            }
+            if number_last {
+                spans.push(
+                    last.take()
+                        .unwrap_or_else(|| Span::styled(" ".repeat(gutter - 1), margin)),
+                );
             }
         }
     }
@@ -4502,12 +4682,15 @@ impl App {
         }
     }
 
-    fn draw_composer(&mut self, f: &mut Frame, area: Rect) {
+    /// The comment box. Like every window drawn over the diff, it returns
+    /// the cells it covers, none when it draws nothing, so no ribbon shows
+    /// through it.
+    fn draw_composer(&mut self, f: &mut Frame, area: Rect) -> Rect {
         let Some(composer) = self.composer.as_ref() else {
-            return;
+            return Rect::default();
         };
         if area.height < 2 || area.width < 4 {
-            return;
+            return Rect::default();
         }
         let width = area.width.saturating_sub(2);
         let text_width = width.saturating_sub(2);
@@ -4531,7 +4714,7 @@ impl App {
         let inner = block.inner(rect);
         f.render_widget(block, rect);
         if inner.height == 0 || text_width == 0 {
-            return;
+            return rect;
         }
         let rows = inner.height as usize;
         let mut view = self.composer_view as usize;
@@ -4570,20 +4753,22 @@ impl App {
             rendered.push(Line::from(spans));
         }
         f.render_widget(Paragraph::new(rendered), text_area);
+        rect
     }
 
-    fn draw_dialog(&mut self, f: &mut Frame, area: Rect, kind: DialogKind) {
+    fn draw_dialog(&mut self, f: &mut Frame, area: Rect, kind: DialogKind) -> Rect {
         match kind {
             DialogKind::Help => draw_help(f, area, self.look.ink(), &self.keys),
             DialogKind::Find => {
                 let Dialog::Find(query) = &self.dialog else {
-                    return;
+                    return Rect::default();
                 };
                 let bar = Rect::new(area.x, area.bottom() - 1, area.width, 1);
                 let (before, after) = query.shown((bar.width as usize).saturating_sub(4));
                 let prompt = Line::from(format!(" /{before}▏{after}"));
                 f.render_widget(Clear, bar);
                 f.render_widget(Paragraph::new(prompt), bar);
+                bar
             }
             DialogKind::Loading => {
                 let text = match &self.dialog {
@@ -4597,7 +4782,7 @@ impl App {
                     "loading",
                     vec![Line::from(Span::styled(text, Style::default().fg(DIM)))],
                     40,
-                );
+                )
             }
             DialogKind::Error => {
                 let text = match &self.dialog {
@@ -4614,7 +4799,7 @@ impl App {
                     "Esc closes · r reloads",
                     Style::default().fg(DIM),
                 )));
-                panel(f, area, self.look.ink(), "could not finish", lines, width);
+                panel(f, area, self.look.ink(), "could not finish", lines, width)
             }
             DialogKind::Outline => self.draw_outline_window(f, area),
             DialogKind::Comments => self.draw_comments(f, area),
@@ -4626,9 +4811,9 @@ impl App {
 
     /// A minimal list of the changed files. Typing filters it, the cursor picks
     /// one, and enter opens it.
-    fn draw_files(&self, f: &mut Frame, area: Rect) {
+    fn draw_files(&self, f: &mut Frame, area: Rect) -> Rect {
         let Dialog::Files { selected, query } = &self.dialog else {
-            return;
+            return Rect::default();
         };
         let selected = *selected;
         let files = self.loaded.diff.files();
@@ -4695,12 +4880,12 @@ impl App {
             Span::styled("↑↓ move · enter open · esc close", Style::default().fg(DIM)),
             Span::styled(format!("  {shown}"), Style::default().fg(DIM)),
         ]));
-        panel(f, area, self.look.ink(), "files", lines, width);
+        panel(f, area, self.look.ink(), "files", lines, width)
     }
 
-    fn draw_comments(&self, f: &mut Frame, area: Rect) {
+    fn draw_comments(&self, f: &mut Frame, area: Rect) -> Rect {
         let Dialog::Comments { selected } = &self.dialog else {
-            return;
+            return Rect::default();
         };
         let selected = *selected;
         let width = 80.min(area.width.saturating_sub(8)).max(24);
@@ -4744,12 +4929,12 @@ impl App {
             ),
             Style::default().fg(DIM),
         )));
-        panel(f, area, self.look.ink(), "comments", lines, width);
+        panel(f, area, self.look.ink(), "comments", lines, width)
     }
 
-    fn draw_confirm(&self, f: &mut Frame, area: Rect) {
+    fn draw_confirm(&self, f: &mut Frame, area: Rect) -> Rect {
         let Dialog::Confirm(confirm) = &self.dialog else {
-            return;
+            return Rect::default();
         };
         let width = 60.min(area.width.saturating_sub(8)).max(24);
         let target = self
@@ -4792,7 +4977,7 @@ impl App {
             ),
             Span::styled(" back to editing", Style::default().fg(DIM)),
         ]));
-        panel(f, area, self.look.ink(), "post to github", lines, width);
+        panel(f, area, self.look.ink(), "post to github", lines, width)
     }
 }
 
@@ -5032,7 +5217,7 @@ fn wrap_text(text: &str, width: usize) -> Vec<String> {
 }
 
 /// The keys as `[keys.diff]` binds them, so a rebound key shows here too.
-fn draw_help(f: &mut Frame, area: Rect, ink: Option<art::Ink>, all: &KeysConfig) {
+fn draw_help(f: &mut Frame, area: Rect, ink: Option<art::Ink>, all: &KeysConfig) -> Rect {
     let keymap = &all.diff;
     use DiffAction as A;
     let keys = |actions: &[DiffAction]| {
@@ -5167,7 +5352,7 @@ fn draw_help(f: &mut Frame, area: Rect, ink: Option<art::Ink>, all: &KeysConfig)
         " Ctrl+G posts to GitHub · Esc cancels. `leaf comments` lists them.",
         Style::default().fg(DIM),
     )));
-    panel(f, area, ink, "keys", lines, 78);
+    panel(f, area, ink, "keys", lines, 78)
 }
 
 fn panel(
@@ -5336,10 +5521,10 @@ impl App {
         f.render_widget(Paragraph::new(outline::edge(area.height)), edge);
     }
 
-    fn draw_outline_window(&self, f: &mut Frame, area: Rect) {
+    fn draw_outline_window(&self, f: &mut Frame, area: Rect) -> Rect {
         let here = self.outline_here();
         let Some(open) = self.outline.as_ref() else {
-            return;
+            return Rect::default();
         };
         let rows = (area.height as usize).saturating_sub(8);
         let lines = self.outline_lines(open, here, rows);
@@ -5348,7 +5533,7 @@ impl App {
             .map(|line| line.width() as u16)
             .max()
             .unwrap_or(0);
-        panel(f, area, self.look.ink(), "Outline", lines, width);
+        panel(f, area, self.look.ink(), "Outline", lines, width)
     }
 
     fn outline_lines(
@@ -5863,9 +6048,9 @@ impl App {
         f.render_widget(Paragraph::new(lines), area);
     }
 
-    fn draw_note_editor(&self, f: &mut Frame, area: Rect) {
+    fn draw_note_editor(&self, f: &mut Frame, area: Rect) -> Rect {
         let Some(editor) = &self.note_editor else {
-            return;
+            return Rect::default();
         };
         let title = match &editor.target {
             NoteTarget::Global => " Global note on the whole change ".to_owned(),
@@ -5893,9 +6078,10 @@ impl App {
             Paragraph::new(editor.text.lines(inner_width, inner.height as usize)),
             inner,
         );
+        rect
     }
 
-    fn draw_verdict(&self, f: &mut Frame, area: Rect) {
+    fn draw_verdict(&self, f: &mut Frame, area: Rect) -> Rect {
         let unsent = self.unsent();
         let notes = match unsent {
             0 => "no notes".to_owned(),
@@ -5941,7 +6127,7 @@ impl App {
                 Style::default().fg(DIM),
             )),
         ];
-        panel(f, area, self.look.ink(), "send review", lines, 40);
+        panel(f, area, self.look.ink(), "send review", lines, 40)
     }
 }
 
@@ -5984,7 +6170,7 @@ diff --git a/b.rs b/b.rs
 +two
 ";
 
-    fn loaded(patch: &str) -> Loaded {
+    pub(super) fn loaded(patch: &str) -> Loaded {
         Loaded {
             diff: Diff::parse(patch.to_owned()),
             title: "leaf diff · test".to_owned(),
@@ -6149,7 +6335,7 @@ diff --git a/a.rs b/a.rs
         app
     }
 
-    fn press(app: &mut App, code: KeyCode) {
+    pub(super) fn press(app: &mut App, code: KeyCode) {
         app.key(KeyEvent {
             code,
             modifiers: KeyModifiers::NONE,
@@ -6761,7 +6947,7 @@ diff --git a/a.rs b/a.rs
         }
     }
 
-    fn draw(app: &mut App, width: u16, height: u16) -> String {
+    pub(super) fn draw(app: &mut App, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
         let app = &mut *app;
         terminal.draw(|f| app.draw(f)).expect("draws");
@@ -8064,7 +8250,7 @@ diff --git a/a.rs b/a.rs
         assert!(app.selection.is_none());
     }
 
-    fn wheel(app: &mut App, kind: MouseEventKind) {
+    pub(super) fn wheel(app: &mut App, kind: MouseEventKind) {
         app.mouse(MouseEvent {
             kind,
             column: 0,
@@ -8310,7 +8496,9 @@ diff --git a/x b/x
         press(&mut app, KeyCode::Left);
         let mut terminal = Terminal::new(TestBackend::new(30, 10)).expect("test terminal");
         terminal
-            .draw(|f| app.draw_note_editor(f, f.area()))
+            .draw(|f| {
+                app.draw_note_editor(f, f.area());
+            })
             .expect("draws");
         let reversed: Vec<&str> = terminal
             .backend()
@@ -8363,7 +8551,9 @@ diff --git a/x b/x
         for height in [1, 2, 3, 4] {
             let mut terminal = Terminal::new(TestBackend::new(30, height)).expect("test terminal");
             terminal
-                .draw(|f| app.draw_note_editor(f, f.area()))
+                .draw(|f| {
+                    app.draw_note_editor(f, f.area());
+                })
                 .expect("draws");
         }
     }
