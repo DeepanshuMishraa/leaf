@@ -18,6 +18,8 @@ Side-by-side by default; `i` switches to one column. `{` and `}` jump to the pre
 
 Set `ribbons = true` under `[diff]` to join the two sides of each change with a curved band in `leaf diff`, `leaf review` and a pull request's Code tab. The line numbers move to the middle, next to the bands. Blue marks changed lines, green marks added lines and gray marks removed lines.
 
+With ribbons, each side keeps its own lines together. The shorter side of a change gets no blank rows, so a line can sit a few rows higher on one side than on the other, and the band shows where it belongs. The two sides are level again at each file and hunk heading, at the unchanged lines that end a hunk, and after a change that leaves them more than eight rows apart. A click or a drag takes the line its own side shows on that row.
+
 Ribbons need a terminal that draws Kitty graphics and at least 96 columns for the diff. Narrower views, tmux, inline diffs and the patch in `leaf git` keep the regular look.
 
 Press `/`, type text and press `enter` to search added, removed and context lines across all files, including folded ones. Search ignores case. Every match is highlighted. The current one is underlined and the footer shows its position, such as `2/5`. `n` and `N` jump to the next and previous match. `esc` clears the search and restores `n` and `N` to moving between files. With the outline open, `/` filters its entries instead.
