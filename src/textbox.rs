@@ -1,8 +1,8 @@
 //! A few lines of text the person types into a terminal view: the comment
-//! box on the design canvas, the notes in `leaf diff` and `leaf plan`, the
-//! reader's Ask box. Its keys match the diff view's comment box: `enter`
-//! saves, `shift+enter`, `alt+enter` or `ctrl+j` starts a new line, `esc` cancels, and the
-//! arrows, `home`, `end`, `ctrl+a` and `ctrl+e` move the cursor.
+//! box on the design canvas, the comments and notes in `leaf diff` and
+//! `leaf plan`, the reader's Ask box. `enter` saves, `shift+enter`,
+//! `alt+enter` or `ctrl+j` starts a new line, `esc` cancels, and the arrows,
+//! `home`, `end`, `ctrl+a` and `ctrl+e` move the cursor.
 //!
 //! A view with other meanings for a key matches it before it hands the key
 //! to `TextBox::key`. A view with its own editor can still share the cursor
