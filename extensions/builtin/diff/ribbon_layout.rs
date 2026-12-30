@@ -591,6 +591,47 @@ mod tests {
     }
 
     #[test]
+    fn a_drag_at_the_edge_scrolls_past_the_blank_rows_of_its_pane() {
+        // Twenty added lines, then level lines: the old pane is blank
+        // beside the added ones, for more rows than the view has.
+        let mut app = staggered(20, 3, 0, 30);
+        let text = draw(&mut app, 120, 12);
+        let y = text
+            .lines()
+            .position(|line| line.contains("start"))
+            .unwrap() as u16;
+        let bottom = app.view.y + app.view.height - 1;
+        let layout = app.stagger.as_ref().unwrap();
+        assert_eq!(layout.lookup(usize::from(bottom), Side::Old), None);
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 8, y);
+        let mut scrolls = Vec::new();
+        for _ in 0..24 {
+            mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), 8, bottom);
+            draw(&mut app, 120, 12);
+            scrolls.push(app.scroll);
+        }
+        // A row for each event, also while the pane is blank under it.
+        assert_eq!(scrolls, (1..=24).collect::<Vec<_>>());
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 8, bottom);
+        let copied = app.copy.as_deref().unwrap_or_default();
+        assert!(
+            copied.starts_with("start\nctx1\nctx2\nctx3\ntail1"),
+            "{copied}"
+        );
+        // A drag off the diff still leaves the view alone.
+        let mut app = staggered(20, 3, 0, 30);
+        draw(&mut app, 120, 12);
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 8, y);
+        mouse(
+            &mut app,
+            MouseEventKind::Drag(MouseButton::Left),
+            8,
+            bottom + 1,
+        );
+        assert_eq!(app.scroll, 0);
+    }
+
+    #[test]
     fn the_layout_follows_the_width_the_wrap_and_the_split() {
         let mut app = staggered(3, 2, 2, 30);
         draw(&mut app, 120, 12);

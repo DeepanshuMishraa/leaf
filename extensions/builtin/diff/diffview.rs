@@ -2556,14 +2556,20 @@ impl App {
                 }
             }
             MouseEventKind::Drag(MouseButton::Left) if !diff_hidden => {
-                if let Some((origin, side)) = self.drag_origin
-                    && let Some(row) = row_at(mouse.row, side)
-                    && row < self.split.lines().len()
-                {
-                    self.selection = Some(origin);
-                    self.selection_side = side;
-                    self.cursor = self.snap(row);
-                    self.drag_edge(mouse.row);
+                if let Some((origin, side)) = self.drag_origin {
+                    let row = row_at(mouse.row, side).filter(|row| *row < self.split.lines().len());
+                    if let Some(row) = row {
+                        self.selection = Some(origin);
+                        self.selection_side = side;
+                        self.cursor = self.snap(row);
+                    }
+                    // A staggered pane can be blank on the row at the edge
+                    // of the view. The drag scrolls on there, to the lines
+                    // its pane has past the blank rows.
+                    let blank = self.stagger.is_some() && (top..top + height).contains(&mouse.row);
+                    if row.is_some() || blank {
+                        self.drag_edge(mouse.row);
+                    }
                 }
             }
             MouseEventKind::Up(MouseButton::Left) => {
