@@ -1163,6 +1163,15 @@ impl Repo {
         }
     }
 
+    fn unstaged_patch(&self, paths: &[String]) -> Result<String, DiffFailed> {
+        if self.kind != RepoKind::Git {
+            return Err(DiffFailed::NoStaging(self.kind.name()));
+        }
+        let mut patch = self.diff(&["diff"], paths)?;
+        patch.push_str(&self.untracked_patch(paths)?);
+        Ok(patch)
+    }
+
     pub fn staged_patch(&self, paths: &[String]) -> Result<String, DiffFailed> {
         match self.kind {
             RepoKind::Git => {
@@ -1753,6 +1762,8 @@ pub(crate) fn quote_path(path: &str) -> String {
 pub enum Origin {
     /// The working tree against the last commit, including untracked files.
     Working,
+    /// The working tree against the index, including untracked files.
+    Unstaged,
     /// The index against the last commit.
     Staged,
     /// The working tree against this branch's merge base.
@@ -1769,6 +1780,7 @@ impl Origin {
     pub fn label(&self) -> String {
         match self {
             Origin::Working => "uncommitted changes".to_owned(),
+            Origin::Unstaged => "unstaged changes".to_owned(),
             Origin::Staged => "staged changes".to_owned(),
             Origin::Branch { base: Some(base) } => format!("branch vs {base}"),
             Origin::Branch { base: None } => "branch changes".to_owned(),
@@ -1808,7 +1820,7 @@ impl Request {
     /// The same local changes seen the other way: branch, or working tree.
     pub fn other_side(&self) -> Option<Request> {
         let origin = match &self.origin {
-            Origin::Working | Origin::Staged => Origin::Branch { base: None },
+            Origin::Working | Origin::Unstaged | Origin::Staged => Origin::Branch { base: None },
             Origin::Branch { .. } => Origin::Working,
             _ => return None,
         };
@@ -1871,6 +1883,11 @@ impl Request {
                         repo.working_patch(&self.paths)?,
                         "uncommitted changes".to_owned(),
                         "working".to_owned(),
+                    ),
+                    Origin::Unstaged => (
+                        repo.unstaged_patch(&self.paths)?,
+                        local.label(),
+                        "unstaged".to_owned(),
                     ),
                     Origin::Staged => (
                         repo.staged_patch(&self.paths)?,
@@ -2001,6 +2018,24 @@ diff --git a/README.md b/README.md
 -Hello
 +Hello, world
 ";
+
+    #[test]
+    fn unstaged_shows_edits_since_staging_and_untracked_files() {
+        let temp = TempRepo::new();
+        let repo = &temp.0;
+        let file = repo.root.join("file.txt");
+        std::fs::write(&file, "staged\n").unwrap();
+        repo.git_text(&["add", "file.txt"]).unwrap();
+        let (request, _) =
+            crate::diff_request(&["--unstaged".into(), repo.root.display().to_string()]).unwrap();
+        assert!(request.load().unwrap().diff.files().is_empty());
+
+        std::fs::write(file, "edited\n").unwrap();
+        std::fs::write(repo.root.join("new.txt"), "new\n").unwrap();
+        let diff = request.load().unwrap().diff;
+        assert!(diff.patch.contains("-staged\n+edited\n"));
+        assert!(diff.exact_row("new.txt", Side::New, 1).is_some());
+    }
 
     #[test]
     fn branch_diff_reloads_external_replacements_and_new_files() {

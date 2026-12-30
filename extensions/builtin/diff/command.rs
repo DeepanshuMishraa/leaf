@@ -243,6 +243,7 @@ pub(crate) fn diff_request(
                 Ok(value)
             };
             match flag {
+                "--unstaged" | "-u" => set_origin(&mut origin, diff::Origin::Unstaged, flag)?,
                 "--staged" | "-s" => {
                     set_origin(&mut origin, diff::Origin::Staged, "--staged")?;
                 }
@@ -307,7 +308,7 @@ pub(crate) fn diff_request(
             }
             Some(_) => {
                 return Err(format!(
-                    "--base {base} compares a branch with a base, so it can't be combined with a staged, ranged, patch or GitHub diff."
+                    "--base {base} can't be combined with another diff source. Use it alone or with --branch."
                 ));
             }
         }
@@ -384,6 +385,7 @@ pub(crate) fn diff_request(
     let local = matches!(
         origin,
         diff::Origin::Working
+            | diff::Origin::Unstaged
             | diff::Origin::Staged
             | diff::Origin::Branch { .. }
             | diff::Origin::Range { .. }

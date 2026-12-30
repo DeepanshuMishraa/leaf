@@ -259,8 +259,8 @@ const REVIEW_USAGE: &str = "Usage: leaf review [--wait | --print] [--reply-to <r
 
 Reviews changes file by file: an overview of every changed file, notes on
 lines (C), on a file (F) and on the whole change (M), then S sends them as one
-review with a verdict. Takes the same sources as leaf diff (--staged, --branch,
---base <ref>, a range, a patch file or a GitHub link).
+review with a verdict. Takes the same sources as leaf diff (--unstaged, --staged,
+--branch, --base <ref>, a range, a patch file or a GitHub link).
 
 Run by an agent (no terminal) inside Rex, it opens beside the agent and returns
 at once; the review arrives as the agent's next message. --wait blocks until
