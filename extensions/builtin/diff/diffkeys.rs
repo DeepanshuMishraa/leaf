@@ -33,6 +33,8 @@ actions! {
         PreviousMatch = "previous_match" ["N"] "previous match while searching",
         NextFile = "next_file" ["]", "n"] "next file",
         PreviousFile = "previous_file" ["[", "N"] "previous file",
+        NextHunk = "next_hunk" ["}"] "next hunk",
+        PreviousHunk = "previous_hunk" ["{"] "previous hunk",
         Files = "files" ["f"] "file picker",
         Outline = "outline" ["t"] "outline of the files beside the diff",
         OutlineWindow = "outline_window" ["T"] "outline of the files over the diff",

@@ -158,6 +158,7 @@ pub(crate) fn diff_options(
         layout: diffview::Layout::Split,
         wrap: config.diff.wrap,
         auto_refresh: config.diff.auto_refresh,
+        scrolloff: config.diff.scrolloff,
         keys: config.keys,
         outline_width: config.outline.width,
         margin: margin::diff_margin(key, failure.clone()),

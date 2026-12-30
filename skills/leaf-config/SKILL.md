@@ -51,6 +51,7 @@ command = ["trans", "-b", ":{to}"]   # engine "cmd" (default): markdown on stdin
 
 [diff]
 layout = "inline"          # "split" or "inline"; left out, a diff opens in the layout last used
+scrolloff = 3              # rows kept above and below the cursor in diffs, at most half the screen, default 0
 
 [outline]
 width = 40                 # outline sidebar width when it opens, 20 through 80, default 32
