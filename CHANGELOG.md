@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `leaf diff --unstaged` and `leaf review --unstaged` show edits you haven't staged in Git and any untracked files. The short form is `-u` (#235).
 - Rex palette commands now find `~/.local/bin/leaf` even when the session host leaves `~/.local/bin` out of `PATH` (#229).
 
 ## 0.22.3
