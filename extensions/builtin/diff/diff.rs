@@ -1163,6 +1163,30 @@ impl Repo {
         }
     }
 
+    fn unstaged_patch(&self, paths: &[String]) -> Result<String, DiffFailed> {
+        if self.kind != RepoKind::Git {
+            return Err(DiffFailed::NoStaging(self.kind.name()));
+        }
+        // `--ours` keeps normal files comparing against the index, while
+        // comparing unmerged paths against stage 2 as two-way `diff --git`
+        // hunks instead of combined `diff --cc` output.
+        let mut patch = self.diff(&["diff", "--ours"], paths)?;
+        let without_ours = self.unmerged_without_ours(paths)?;
+        if !without_ours.is_empty() {
+            if self.has_head() {
+                patch.push_str(&self.diff(&["diff", "HEAD"], &without_ours)?);
+            } else {
+                for path in &without_ours {
+                    if std::fs::symlink_metadata(self.root.join(path)).is_ok() {
+                        synth_untracked(&self.root, path, &mut patch);
+                    }
+                }
+            }
+        }
+        patch.push_str(&self.untracked_patch(paths)?);
+        Ok(patch)
+    }
+
     pub fn staged_patch(&self, paths: &[String]) -> Result<String, DiffFailed> {
         match self.kind {
             RepoKind::Git => {
@@ -1405,6 +1429,31 @@ impl Repo {
         }
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         self.git_text(&refs)
+    }
+
+    /// Unmerged paths that have no stage-2 ("ours") index entry, such as a
+    /// modify/delete conflict where ours deleted the file. `git diff --ours`
+    /// prints only `* Unmerged path` for these without a patch body.
+    fn unmerged_without_ours(&self, paths: &[String]) -> Result<Vec<String>, DiffFailed> {
+        let mut args = vec!["--literal-pathspecs", "ls-files", "--unmerged", "-z", "--"];
+        args.extend(paths.iter().map(String::as_str));
+        let list = self.git_bytes(&args)?;
+        let mut has_ours = std::collections::BTreeMap::<String, bool>::new();
+        for entry in list.split(|byte| *byte == 0) {
+            let Some(tab) = entry.iter().position(|byte| *byte == b'\t') else {
+                continue;
+            };
+            let meta = &entry[..tab];
+            let path = String::from_utf8_lossy(&entry[tab + 1..]).into_owned();
+            let entry_ours = has_ours.entry(path).or_insert(false);
+            if meta.ends_with(b" 2") {
+                *entry_ours = true;
+            }
+        }
+        Ok(has_ours
+            .into_iter()
+            .filter_map(|(path, ours)| (!ours).then_some(path))
+            .collect())
     }
 
     /// Text for files Git doesn't track yet, made into new-file patches.
@@ -1753,6 +1802,8 @@ pub(crate) fn quote_path(path: &str) -> String {
 pub enum Origin {
     /// The working tree against the last commit, including untracked files.
     Working,
+    /// The working tree against the index, including untracked files.
+    Unstaged,
     /// The index against the last commit.
     Staged,
     /// The working tree against this branch's merge base.
@@ -1769,6 +1820,7 @@ impl Origin {
     pub fn label(&self) -> String {
         match self {
             Origin::Working => "uncommitted changes".to_owned(),
+            Origin::Unstaged => "unstaged changes".to_owned(),
             Origin::Staged => "staged changes".to_owned(),
             Origin::Branch { base: Some(base) } => format!("branch vs {base}"),
             Origin::Branch { base: None } => "branch changes".to_owned(),
@@ -1808,7 +1860,7 @@ impl Request {
     /// The same local changes seen the other way: branch, or working tree.
     pub fn other_side(&self) -> Option<Request> {
         let origin = match &self.origin {
-            Origin::Working | Origin::Staged => Origin::Branch { base: None },
+            Origin::Working | Origin::Unstaged | Origin::Staged => Origin::Branch { base: None },
             Origin::Branch { .. } => Origin::Working,
             _ => return None,
         };
@@ -1871,6 +1923,11 @@ impl Request {
                         repo.working_patch(&self.paths)?,
                         "uncommitted changes".to_owned(),
                         "working".to_owned(),
+                    ),
+                    Origin::Unstaged => (
+                        repo.unstaged_patch(&self.paths)?,
+                        local.label(),
+                        "unstaged".to_owned(),
                     ),
                     Origin::Staged => (
                         repo.staged_patch(&self.paths)?,
@@ -2001,6 +2058,81 @@ diff --git a/README.md b/README.md
 -Hello
 +Hello, world
 ";
+
+    #[test]
+    fn unstaged_shows_edits_since_staging_and_untracked_files() {
+        let temp = TempRepo::new();
+        let repo = &temp.0;
+        let file = repo.root.join("file.txt");
+        std::fs::write(&file, "staged\n").unwrap();
+        repo.git_text(&["add", "file.txt"]).unwrap();
+        let (request, _) =
+            crate::diff_request(&["--unstaged".into(), repo.root.display().to_string()]).unwrap();
+        assert!(request.load().unwrap().diff.files().is_empty());
+
+        std::fs::write(file, "edited\n").unwrap();
+        std::fs::write(repo.root.join("new.txt"), "new\n").unwrap();
+        let diff = request.load().unwrap().diff;
+        assert!(diff.patch.contains("-staged\n+edited\n"));
+        assert!(diff.exact_row("new.txt", Side::New, 1).is_some());
+    }
+
+    #[test]
+    fn unstaged_shows_two_way_hunks_for_unmerged_conflicts() {
+        let temp = TempRepo::new();
+        let repo = &temp.0;
+        let write = |name, text: &str| std::fs::write(repo.root.join(name), text).unwrap();
+        let commit = |msg: &str| {
+            repo.git_text(&[
+                "-c",
+                "user.name=Leaf",
+                "-c",
+                "user.email=leaf@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                msg,
+            ])
+            .unwrap();
+        };
+
+        write("conflict.txt", "line1\nbase\n");
+        write("modify_delete.txt", "base\n");
+        write("normal.txt", "base\n");
+        repo.git_text(&["add", "."]).unwrap();
+        commit("Base");
+
+        repo.git_text(&["checkout", "-qb", "side"]).unwrap();
+        write("conflict.txt", "line1\nside\n");
+        write("modify_delete.txt", "base\nside\n");
+        repo.git_text(&["add", "."]).unwrap();
+        commit("Side");
+
+        repo.git_text(&["checkout", "-q", "-"]).unwrap();
+        write("conflict.txt", "line1\nmain\n");
+        repo.git_text(&["add", "conflict.txt"]).unwrap();
+        repo.git_text(&["rm", "-q", "modify_delete.txt"]).unwrap();
+        commit("Main");
+
+        let merge = repo.git_text(&["merge", "side"]);
+        assert!(merge.is_err());
+
+        write("normal.txt", "staged\n");
+        repo.git_text(&["add", "normal.txt"]).unwrap();
+        write("normal.txt", "working\n");
+
+        let (request, _) =
+            crate::diff_request(&["--unstaged".into(), repo.root.display().to_string()]).unwrap();
+        let diff = request.load().unwrap().diff;
+
+        assert!(!diff.patch.contains("diff --cc "));
+        assert!(!diff.patch.contains("@@@ "));
+        assert!(diff.exact_row("conflict.txt", Side::New, 2).is_some());
+        assert!(diff.patch.contains("+<<<<<<< HEAD\n"));
+        assert!(diff.exact_row("modify_delete.txt", Side::New, 2).is_some());
+        assert!(diff.patch.contains("-staged\n+working\n"));
+    }
 
     #[test]
     fn branch_diff_reloads_external_replacements_and_new_files() {

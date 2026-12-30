@@ -479,6 +479,7 @@ fn usage() -> String {
     if Diff.enabled() {
         section(
             "Diff options:
+  --unstaged, -u     working tree against the Git index, including untracked files
   --staged           staged changes
   --branch           working tree (including untracked files) against the branch's merge base
   --base <ref>       like --branch, with <ref> as the base branch
