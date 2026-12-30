@@ -4653,8 +4653,7 @@ impl App {
         let width = area.width.saturating_sub(2);
         let text_width = width.saturating_sub(2);
         let (wrapped, cursor_line) = composer.text.wrap(text_width as usize);
-        let lines = composer.text.lines(text_width as usize, wrapped.len());
-        let visible = lines.len().clamp(1, 5).min(area.height as usize - 1);
+        let visible = wrapped.len().clamp(1, 5).min(area.height as usize - 1);
         let height = visible as u16 + 1;
         let rect = Rect::new(area.x + 1, area.y + area.height - height, width, height);
         f.render_widget(Clear, rect);
@@ -4682,7 +4681,7 @@ impl App {
         } else if cursor_line >= view + rows {
             view = cursor_line + 1 - rows;
         }
-        view = view.min(lines.len().saturating_sub(rows));
+        view = view.min(wrapped.len().saturating_sub(rows));
         self.composer_view = view as u16;
 
         let text_area = Rect {
@@ -4691,8 +4690,8 @@ impl App {
             width: text_width,
             height: inner.height,
         };
-        let rendered: Vec<Line> = lines.into_iter().skip(view).take(rows).collect();
-        f.render_widget(Paragraph::new(rendered), text_area);
+        let lines = composer.text.lines_from(&wrapped, cursor_line, view, rows);
+        f.render_widget(Paragraph::new(lines), text_area);
         rect
     }
 
