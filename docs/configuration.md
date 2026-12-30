@@ -46,6 +46,7 @@ command = ["trans", "-b", ":{to}"]   # engine = "cmd", the default: markdown on 
 layout = "inline"   # "split" or "inline"; left out, a diff opens in the layout last used
 wrap = false        # wrap long code lines when a diff opens, default false
 auto_refresh = true # refresh open diffs in the background, default true
+scrolloff = 0       # rows kept above and below the cursor in diffs, at most half the screen, default 0
 
 [outline]
 width = 40   # the outline sidebar's width when it opens, 20 through 80, default 32

@@ -14,7 +14,7 @@ leaf diff https://github.com/owner/repo/pull/12
 
 To compare a branch, use `--branch` or `--base <ref>`. They work in all three. Leaf passes a range to the checkout's own tool as written, so use that tool's syntax: `main...HEAD` in Git, or `main..@` in Jujutsu.
 
-Side-by-side by default; `i` switches to one column. `c` comments on a line or range, `ctrl+enter` sends it to your agent, `ctrl+g` posts it to GitHub. GitLab merge requests work too (via `glab` or `GITLAB_TOKEN`; for a self-hosted GitLab the token also needs `GITLAB_HOST`). `leaf comments --json` exports saved comments.
+Side-by-side by default; `i` switches to one column. `{` and `}` jump to the previous and next hunk, and `[` and `]` move between files. `c` comments on a line or range, `ctrl+enter` sends it to your agent, `ctrl+g` posts it to GitHub. GitLab merge requests work too (via `glab` or `GITLAB_TOKEN`; for a self-hosted GitLab the token also needs `GITLAB_HOST`). `leaf comments --json` exports saved comments.
 
 Press `/`, type text and press `enter` to search added, removed and context lines across all files, including folded ones. Search ignores case. Every match is highlighted. The current one is underlined and the footer shows its position, such as `2/5`. `n` and `N` jump to the next and previous match. `esc` clears the search and restores `n` and `N` to moving between files. With the outline open, `/` filters its entries instead.
 
