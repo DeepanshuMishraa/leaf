@@ -1,8 +1,8 @@
 //! A few lines of text the person types into a terminal view: the comment
-//! box on the design canvas, the notes in `leaf diff` and `leaf plan`, the
-//! reader's Ask box. Its keys match the diff view's comment box: `enter`
-//! saves, `shift+enter`, `alt+enter` or `ctrl+j` starts a new line, `esc` cancels, and the
-//! arrows, `home`, `end`, `ctrl+a` and `ctrl+e` move the cursor.
+//! box on the design canvas, the comments and notes in `leaf diff` and
+//! `leaf plan`, the reader's Ask box. `enter` saves, `shift+enter`,
+//! `alt+enter` or `ctrl+j` starts a new line, `esc` cancels, and the arrows,
+//! `home`, `end`, `ctrl+a` and `ctrl+e` move the cursor.
 //!
 //! A view with other meanings for a key matches it before it hands the key
 //! to `TextBox::key`. A view with its own editor can still share the cursor
@@ -384,6 +384,19 @@ impl TextBox {
     pub fn lines(&self, width: usize, rows: usize) -> Vec<Line<'static>> {
         let (wrapped, cursor_line) = self.wrap(width);
         let first = (cursor_line + 1).saturating_sub(rows);
+        self.lines_from(&wrapped, cursor_line, first, rows)
+    }
+
+    /// Up to `rows` lines from line `first`, with the cursor as a reversed
+    /// cell, for a view that keeps its own scroll. `wrapped` and
+    /// `cursor_line` are what `wrap` returned. Lines out of view aren't built.
+    pub fn lines_from(
+        &self,
+        wrapped: &[(usize, usize)],
+        cursor_line: usize,
+        first: usize,
+        rows: usize,
+    ) -> Vec<Line<'static>> {
         let cursor = Style::new().add_modifier(Modifier::REVERSED);
         wrapped
             .iter()
@@ -741,6 +754,22 @@ mod tests {
                 .contains(Modifier::REVERSED)
         );
         assert_eq!(text.text(), typed);
+    }
+
+    #[test]
+    fn lines_from_any_line_are_those_of_the_whole_text() {
+        let mut text = TextBox::with("one two\nthree\n\nfour five six");
+        for _ in 0..3 {
+            text.up();
+        }
+        let (wrapped, cursor_line) = text.wrap(4);
+        let whole = text.lines_from(&wrapped, cursor_line, 0, wrapped.len());
+        assert_eq!(whole.len(), wrapped.len());
+        for first in 0..=wrapped.len() {
+            let some = text.lines_from(&wrapped, cursor_line, first, 2);
+            let last = (first + 2).min(whole.len());
+            assert_eq!(some, whole[first..last], "from line {first}");
+        }
     }
 
     #[test]

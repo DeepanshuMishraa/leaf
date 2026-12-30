@@ -277,8 +277,7 @@ enum Purpose {
 /// The comment being written, and the lines it hangs off.
 #[derive(Clone)]
 struct Composer {
-    text: Vec<char>,
-    cursor: usize,
+    text: TextBox,
     anchor: Anchor,
     first: usize,
     last: usize,
@@ -1973,8 +1972,7 @@ enum Edit {
 impl Composer {
     fn new(anchor: Anchor, first: usize, last: usize, purpose: Purpose) -> Self {
         Composer {
-            text: Vec::new(),
-            cursor: 0,
+            text: TextBox::default(),
             anchor,
             first,
             last,
@@ -1983,10 +1981,8 @@ impl Composer {
     }
 
     fn from_comment(comment: &Comment, first: usize, last: usize) -> Self {
-        let text: Vec<char> = comment.body.chars().collect();
         Composer {
-            cursor: text.len(),
-            text,
+            text: TextBox::with(&comment.body),
             anchor: comment.anchor.clone(),
             first,
             last,
@@ -1995,181 +1991,25 @@ impl Composer {
     }
 
     fn text(&self) -> String {
-        self.text.iter().collect()
+        self.text.text()
     }
 
     fn body(&self) -> String {
         self.text().trim().to_owned()
     }
 
-    fn insert(&mut self, text: &str) {
-        for ch in text.chars() {
-            if ch == '\r' {
-                continue;
-            }
-            self.text.insert(self.cursor, ch);
-            self.cursor += 1;
-        }
-    }
-
-    fn left(&mut self) {
-        self.cursor = self.cursor.saturating_sub(1);
-    }
-
-    fn right(&mut self) {
-        self.cursor = (self.cursor + 1).min(self.text.len());
-    }
-
-    fn home(&mut self) {
-        self.cursor = self
-            .text
-            .iter()
-            .take(self.cursor)
-            .rposition(|ch| *ch == '\n')
-            .map_or(0, |at| at + 1);
-    }
-
-    fn end(&mut self) {
-        self.cursor = self
-            .text
-            .iter()
-            .skip(self.cursor)
-            .position(|ch| *ch == '\n')
-            .map_or(self.text.len(), |at| self.cursor + at);
-    }
-
-    fn backspace(&mut self) {
-        if self.cursor > 0 {
-            self.cursor -= 1;
-            self.text.remove(self.cursor);
-        }
-    }
-
-    fn delete(&mut self) {
-        if self.cursor < self.text.len() {
-            self.text.remove(self.cursor);
-        }
-    }
-
-    fn delete_word(&mut self) {
-        let mut at = self.cursor;
-        while at > 0 && self.text[at - 1].is_whitespace() {
-            at -= 1;
-        }
-        while at > 0 && !self.text[at - 1].is_whitespace() {
-            at -= 1;
-        }
-        self.text.drain(at..self.cursor);
-        self.cursor = at;
-    }
-
-    /// The text split into visual lines of at most `width` columns, and the
-    /// visual line holding the cursor.
-    fn wrap(&self, width: usize) -> (Vec<(usize, usize)>, usize) {
-        let width = width.max(1);
-        let mut lines = Vec::new();
-        let mut start = 0;
-        let mut column = 0;
-        for (at, ch) in self.text.iter().enumerate() {
-            if *ch == '\n' {
-                lines.push((start, at));
-                start = at + 1;
-                column = 0;
-                continue;
-            }
-            let cells = ch.width().unwrap_or(0);
-            if column + cells > width && at > start {
-                lines.push((start, at));
-                start = at;
-                column = 0;
-            }
-            column += cells;
-        }
-        lines.push((start, self.text.len()));
-        let cursor = lines
-            .iter()
-            .rposition(|(start, _)| *start <= self.cursor)
-            .unwrap_or(0);
-        (lines, cursor)
-    }
-
     fn edit(&mut self, key: KeyEvent) -> Edit {
-        if let Some(to) = textbox::jump(&self.text, self.cursor, &key) {
-            self.cursor = to;
-            return Edit::None;
-        }
         if key.modifiers.contains(KeyModifiers::CONTROL) {
-            return match key.code {
-                KeyCode::Enter => Edit::Agent,
-                KeyCode::Char('g') => Edit::Github,
-                KeyCode::Char('j') => {
-                    self.insert("\n");
-                    Edit::None
-                }
-                KeyCode::Char('w') => {
-                    self.delete_word();
-                    Edit::None
-                }
-                KeyCode::Char('u') => {
-                    self.text.drain(..self.cursor);
-                    self.cursor = 0;
-                    Edit::None
-                }
-                _ => Edit::None,
-            };
+            match key.code {
+                KeyCode::Enter => return Edit::Agent,
+                KeyCode::Char('g') => return Edit::Github,
+                _ => {}
+            }
         }
-        match key.code {
-            KeyCode::Enter
-                if key
-                    .modifiers
-                    .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) =>
-            {
-                self.insert("\n");
-                Edit::None
-            }
-            KeyCode::Enter => Edit::Save,
-            KeyCode::Esc => Edit::Cancel,
-            KeyCode::Backspace => {
-                self.backspace();
-                Edit::None
-            }
-            KeyCode::Delete => {
-                self.delete();
-                Edit::None
-            }
-            KeyCode::Left => {
-                self.left();
-                Edit::None
-            }
-            KeyCode::Right => {
-                self.right();
-                Edit::None
-            }
-            KeyCode::Up => {
-                self.cursor = textbox::above(&self.text, self.cursor);
-                Edit::None
-            }
-            KeyCode::Down => {
-                self.cursor = textbox::below(&self.text, self.cursor);
-                Edit::None
-            }
-            KeyCode::Home => {
-                self.home();
-                Edit::None
-            }
-            KeyCode::End => {
-                self.end();
-                Edit::None
-            }
-            KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::SUPER) => {
-                self.insert(&ch.to_string());
-                Edit::None
-            }
-            KeyCode::Tab => {
-                self.insert("  ");
-                Edit::None
-            }
-            _ => Edit::None,
+        match self.text.key(&key) {
+            textbox::Edit::Typed => Edit::None,
+            textbox::Edit::Save => Edit::Save,
+            textbox::Edit::Cancel => Edit::Cancel,
         }
     }
 }
@@ -2746,7 +2586,7 @@ impl App {
             return;
         }
         if let Some(composer) = &mut self.composer {
-            composer.insert(text);
+            composer.text.insert(text);
         }
     }
 
@@ -3562,7 +3402,7 @@ impl App {
                     && let Some(composer) = &mut self.composer
                 {
                     composer.purpose = Purpose::Ask;
-                    composer.insert(&question);
+                    composer.text.insert(&question);
                     self.send_to_agent();
                 }
             }
@@ -4812,8 +4652,8 @@ impl App {
         }
         let width = area.width.saturating_sub(2);
         let text_width = width.saturating_sub(2);
-        let (lines, cursor_line) = composer.wrap(text_width as usize);
-        let visible = lines.len().clamp(1, 5).min(area.height as usize - 1);
+        let (wrapped, cursor_line) = composer.text.wrap(text_width as usize);
+        let visible = wrapped.len().clamp(1, 5).min(area.height as usize - 1);
         let height = visible as u16 + 1;
         let rect = Rect::new(area.x + 1, area.y + area.height - height, width, height);
         f.render_widget(Clear, rect);
@@ -4841,7 +4681,7 @@ impl App {
         } else if cursor_line >= view + rows {
             view = cursor_line + 1 - rows;
         }
-        view = view.min(lines.len().saturating_sub(rows));
+        view = view.min(wrapped.len().saturating_sub(rows));
         self.composer_view = view as u16;
 
         let text_area = Rect {
@@ -4850,27 +4690,8 @@ impl App {
             width: text_width,
             height: inner.height,
         };
-        let mut rendered = Vec::new();
-        for &(start, end) in lines.iter().skip(view).take(rows) {
-            let mut spans = Vec::new();
-            for (at, ch) in composer.text[start..end].iter().enumerate() {
-                let cursor = start + at == composer.cursor;
-                let style = if cursor {
-                    Style::default().add_modifier(Modifier::REVERSED)
-                } else {
-                    Style::default()
-                };
-                spans.push(Span::styled(ch.to_string(), style));
-            }
-            if composer.cursor == end {
-                spans.push(Span::styled(
-                    " ",
-                    Style::default().add_modifier(Modifier::REVERSED),
-                ));
-            }
-            rendered.push(Line::from(spans));
-        }
-        f.render_widget(Paragraph::new(rendered), text_area);
+        let lines = composer.text.lines_from(&wrapped, cursor_line, view, rows);
+        f.render_widget(Paragraph::new(lines), text_area);
         rect
     }
 
@@ -7575,6 +7396,78 @@ diff --git a/a.rs b/a.rs
             app.composer.as_ref().map(Composer::text).as_deref(),
             Some("Xab cd\nef")
         );
+    }
+
+    /// The text of a comment box in which `typed` was typed, then `keys` were
+    /// pressed, then `|` was typed to mark the cursor.
+    fn comment_after(typed: &str, keys: &[(KeyCode, KeyModifiers)]) -> String {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('C'));
+        app.paste(typed);
+        // Up and down follow the rows as they were last drawn.
+        draw(&mut app, 40, 16);
+        for (code, modifiers) in keys {
+            app.key(KeyEvent::new(*code, *modifiers));
+        }
+        type_text(&mut app, "|");
+        app.composer
+            .as_ref()
+            .map(Composer::text)
+            .expect("a comment box")
+    }
+
+    #[test]
+    fn ctrl_a_and_ctrl_e_go_to_the_ends_of_the_line_in_the_comment_box() {
+        let to_start = (KeyCode::Char('a'), KeyModifiers::CONTROL);
+        let to_end = (KeyCode::Char('e'), KeyModifiers::CONTROL);
+        assert_eq!(comment_after("one\ntwo", &[to_start]), "one\n|two");
+        assert_eq!(comment_after("one\ntwo", &[to_start, to_end]), "one\ntwo|");
+    }
+
+    #[test]
+    fn alt_or_ctrl_backspace_deletes_a_word_in_the_comment_box() {
+        for held in [KeyModifiers::ALT, KeyModifiers::CONTROL] {
+            let keys = [(KeyCode::Backspace, held)];
+            assert_eq!(comment_after("why this", &keys), "why |", "{held:?}");
+        }
+    }
+
+    #[test]
+    fn up_follows_the_wrapped_rows_of_the_comment_box() {
+        // 36 columns hold text at this width, so the last six wrap.
+        let typed = format!("{}{}", "a".repeat(36), "b".repeat(6));
+        let shown = comment_after(&typed, &[(KeyCode::Up, KeyModifiers::NONE)]);
+        assert_eq!(shown, format!("aaaaaa|{}bbbbbb", "a".repeat(30)));
+    }
+
+    #[test]
+    fn the_comment_box_draws_combining_accents_and_joined_emoji() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('C'));
+        app.paste("cafe\u{301} \u{1F469}\u{200D}\u{1F4BB}");
+        let screen = draw(&mut app, 100, 16);
+        assert!(screen.contains("cafe\u{301}"), "{screen}");
+        assert!(screen.contains("\u{1F469}\u{200D}\u{1F4BB}"), "{screen}");
+    }
+
+    #[test]
+    fn a_long_comment_scrolls_only_when_the_cursor_leaves_the_box() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('C'));
+        app.paste("l1\nl2\nl3\nl4\nl5\nl6\nl7");
+        let shows = |app: &mut App| {
+            let screen = draw(app, 100, 16);
+            (1..=7)
+                .filter(|n| screen.contains(&format!("l{n}")))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shows(&mut app), [3, 4, 5, 6, 7]);
+        for _ in 0..4 {
+            press(&mut app, KeyCode::Up);
+        }
+        assert_eq!(shows(&mut app), [3, 4, 5, 6, 7]);
+        press(&mut app, KeyCode::Up);
+        assert_eq!(shows(&mut app), [2, 3, 4, 5, 6]);
     }
 
     #[test]
