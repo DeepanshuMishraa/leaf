@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- With `[diff] ribbons` on, each side of a split diff keeps its own lines together. The shorter side of a change gets no blank rows, and the band joins its lines to where they belong on the other side. The two sides are level again at each heading, at the end of a hunk, and after a change that leaves them more than eight rows apart (#237).
 - With word wrap on, moving in a diff's outline brings that file's name to the top of the diff, as it does without wrap. Wrapped lines above the file left it lower on the screen (#237).
 - Set `ribbons = true` under `[diff]` to join the two sides of each change in a split diff with a curved band, with the line numbers in the middle. It needs a terminal that draws Kitty graphics and at least 96 columns. Inline diffs and the patch in `leaf git` look the same as before (#236).
 - `leaf diff --unstaged` and `leaf review --unstaged` show edits you haven't staged in Git and any untracked files. The short form is `-u` (#235).

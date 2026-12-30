@@ -53,6 +53,8 @@ use crate::textbox::{self, TextBox};
 use crate::usage;
 use crate::windowtitle::window_title;
 
+#[path = "ribbon_layout.rs"]
+mod ribbon_layout;
 #[path = "ribbon_pixels.rs"]
 mod ribbon_pixels;
 #[path = "ribbons.rs"]
@@ -958,6 +960,12 @@ struct App {
     /// The ribbon images, when `[diff] ribbons` asked for them and the
     /// terminal draws Kitty graphics.
     ribbons: Option<ribbons::Ribbons>,
+    /// Where each pane has its lines, in a frame that draws ribbons.
+    stagger: Option<ribbon_layout::RibbonLayout>,
+    /// The pane the cursor is in. Staggered panes show a line on different
+    /// rows, and the view follows the cursor in this one. The cursor goes
+    /// to the other pane on a line only that one has.
+    cursor_side: Side,
     /// Time spent here, for the home screen's heat map.
     clock: usage::Clock,
     look: Look,
@@ -982,6 +990,9 @@ struct App {
     content_widths: Option<(usize, usize)>,
     /// The split line where a visual selection started.
     selection: Option<usize>,
+    /// The pane a drag selected in. Staggered panes tint only that one,
+    /// the one the drag copies. A selection made another way has none.
+    selection_side: Option<Side>,
     /// Vim-style visual mode: movement extends the selection, and Escape leaves
     /// visual mode and drops the range.
     visual: bool,
@@ -1070,6 +1081,8 @@ impl App {
             loaded,
             palette,
             ribbons: None,
+            stagger: None,
+            cursor_side: Side::New,
             news: News::unseen(look.store().as_deref()),
             clock: usage::Clock::recording(look.store()),
             look,
@@ -1084,6 +1097,7 @@ impl App {
             left: 0,
             content_widths: None,
             selection: None,
+            selection_side: None,
             visual: false,
             focus: None,
             drag_origin: None,
@@ -1439,13 +1453,7 @@ impl App {
                     let offset = self.screen_cursor().saturating_sub(self.scroll);
                     // The top of the screen can be partway down the cursor's
                     // wrapped line. Keep the code column it shows.
-                    let top_column = self.wrapped.as_ref().and_then(|wrap| {
-                        let first = wrap.screen_line(self.cursor);
-                        let part = self.scroll.checked_sub(first)?;
-                        (self.scroll < wrap.screen_line(self.cursor + 1))
-                            .then(|| wrap.fragment_column(self.cursor, part))
-                            .flatten()
-                    });
+                    let top_column = self.fragment_anchor(self.cursor, self.cursor_side);
                     let picked = self
                         .overview
                         .filter(|at| *at > 0)
@@ -1514,11 +1522,12 @@ impl App {
                         search.step(&self.split, self.cursor, true);
                     }
                     self.wrapped = None;
+                    self.stagger = None;
                     self.scroll = 0;
                     self.update_wrap();
                     let kept = exact.zip(top_column).and_then(|(line, anchor)| {
                         let wrap = self.wrapped.as_ref()?;
-                        Some(wrap.screen_line(line) + wrap.fragment_for(line, anchor))
+                        Some(self.span(line, anchor.0).start + wrap.fragment_for(line, anchor))
                     });
                     self.scroll = kept.unwrap_or_else(|| {
                         self.screen_line(self.cursor).saturating_sub(if background {
@@ -2511,7 +2520,7 @@ impl App {
         let (top, height, scroll) = (self.view.y, self.view.height, self.scroll);
         let pinned = self.pinned_header();
         let offset = u16::from(pinned.is_some());
-        let row_at = |y: u16| -> Option<usize> {
+        let row_at = |y: u16, side: Option<Side>| -> Option<usize> {
             let inside = y.checked_sub(top)?;
             if inside >= height {
                 return None;
@@ -2519,7 +2528,12 @@ impl App {
             if inside < offset {
                 return pinned;
             }
-            Some(self.logical_line(scroll + (inside - offset) as usize))
+            let screen = scroll + (inside - offset) as usize;
+            match &self.stagger {
+                // Each pane has its own line on a row, or none.
+                Some(layout) => layout.lookup(screen, side?),
+                None => Some(self.logical_line(screen)),
+            }
         };
         let diff_hidden =
             self.overview.is_some() || self.note_editor.is_some() || self.rex_command.is_some();
@@ -2527,25 +2541,27 @@ impl App {
             MouseEventKind::ScrollDown => self.scroll_vertical(true, WHEEL_ROWS),
             MouseEventKind::ScrollUp => self.scroll_vertical(false, WHEEL_ROWS),
             MouseEventKind::Down(MouseButton::Left) if !diff_hidden => {
-                if let Some(row) = row_at(mouse.row)
+                let side = self.drag_side(mouse.column);
+                if let Some(row) = row_at(mouse.row, side)
                     && row < self.split.lines().len()
                 {
                     let row = self.snap(row);
-                    let side = self.drag_side(mouse.column);
                     self.visual = false;
                     self.focus = None;
                     self.cursor = row;
+                    self.cursor_side = side.unwrap_or(self.cursor_side);
                     self.free_scroll = true;
                     self.selection = None;
                     self.drag_origin = Some((row, side));
                 }
             }
             MouseEventKind::Drag(MouseButton::Left) if !diff_hidden => {
-                if let Some((origin, _)) = self.drag_origin
-                    && let Some(row) = row_at(mouse.row)
+                if let Some((origin, side)) = self.drag_origin
+                    && let Some(row) = row_at(mouse.row, side)
                     && row < self.split.lines().len()
                 {
                     self.selection = Some(origin);
+                    self.selection_side = side;
                     self.cursor = self.snap(row);
                     self.drag_edge(mouse.row);
                 }
@@ -2687,7 +2703,9 @@ impl App {
         } else if !forward && self.scroll < before {
             target = target.min(self.scroll + room.saturating_sub(1 + margin));
         }
-        self.cursor = self.split.snap_toward(self.logical_line(target), forward);
+        let (line, side) = self.line_at(target);
+        self.cursor_side = side;
+        self.cursor = self.split.snap_toward(line, forward);
         let scrolled = self.scroll;
         self.clamp_cursor(false, true);
         self.scroll = if forward {
@@ -2726,23 +2744,43 @@ impl App {
         }
     }
 
+    /// The screen rows `line` takes in pane `side`. Only staggered panes
+    /// have a line on different rows.
+    fn span(&self, line: usize, side: Side) -> std::ops::Range<usize> {
+        match &self.stagger {
+            Some(layout) => layout.span(line, side),
+            None => self.screen_line(line)..self.screen_line(line + 1),
+        }
+    }
+
+    /// The first screen row of `line`, in the cursor's pane when the panes
+    /// are staggered.
     fn screen_line(&self, line: usize) -> usize {
-        self.wrapped
-            .as_ref()
-            .map_or(line, |wrap| wrap.screen_line(line))
+        match (&self.stagger, &self.wrapped) {
+            (Some(layout), _) => layout.span(line, self.cursor_side).start,
+            (None, Some(wrap)) => wrap.screen_line(line),
+            (None, None) => line,
+        }
+    }
+
+    /// The line on a screen row and the pane it is in. Staggered panes can
+    /// show two lines there: the cursor's pane goes first.
+    fn line_at(&self, screen: usize) -> (usize, Side) {
+        match (&self.stagger, &self.wrapped) {
+            (Some(layout), _) => layout.at(screen, self.cursor_side),
+            (None, Some(wrap)) => (wrap.logical_line(screen), self.cursor_side),
+            (None, None) => (screen, self.cursor_side),
+        }
     }
 
     fn logical_line(&self, screen: usize) -> usize {
-        self.wrapped
-            .as_ref()
-            .map_or(screen, |wrap| wrap.logical_line(screen))
+        self.line_at(screen).0
     }
 
     /// A cursor on a line taller than the viewport follows its visible part.
     fn screen_cursor(&self) -> usize {
-        let first = self.screen_line(self.cursor);
-        let last = self.screen_line(self.cursor + 1) - 1;
-        first.max(self.scroll.min(last))
+        let rows = self.span(self.cursor, self.cursor_side);
+        rows.start.max(self.scroll.min(rows.end.saturating_sub(1)))
     }
 
     fn screen_len(&self) -> usize {
@@ -2808,7 +2846,8 @@ impl App {
         } else {
             step.saturating_sub(1).max(1)
         };
-        if self.wrap {
+        // Lines of differing heights, or panes on differing rows: go by rows.
+        if self.wrap || self.stagger.is_some() {
             self.scroll_vertical(forward, step);
             return;
         }
@@ -2831,8 +2870,19 @@ impl App {
             self.split.first_content()
         }
         .unwrap_or(0);
-        if self.wrap {
+        if self.wrap || self.stagger.is_some() {
             self.scroll = if end { self.max_scroll() } else { 0 };
+        }
+        if end && let Some(layout) = &self.stagger {
+            // The two sides of the last line can end rows apart. The end of
+            // the diff is where the lower one does.
+            let old = layout.span(self.cursor, Side::Old);
+            let new = layout.span(self.cursor, Side::New);
+            self.cursor_side = if old.end > new.end {
+                Side::Old
+            } else {
+                Side::New
+            };
         }
         self.follow_cursor();
     }
@@ -3025,6 +3075,7 @@ impl App {
             Side::New
         };
         self.cursor = self.split.by_row[row].line as usize;
+        self.cursor_side = side;
         let mut screen = self.screen_line(self.cursor);
         if let Some(wrap) = &self.wrapped {
             screen += wrap
@@ -3151,11 +3202,19 @@ impl App {
     }
 
     fn clamp_cursor(&mut self, whole: bool, with_margin: bool) {
+        // On a line only the other pane has, the cursor goes there, and it
+        // stays there on the lines after it. Going back for each line both
+        // panes have would take the view back and forth through a change
+        // whose sides are rows apart.
+        if let Some(layout) = &self.stagger {
+            self.cursor_side = layout.pane(self.cursor, self.cursor_side);
+        }
         if self.view.height == 0 {
             return;
         }
-        let first = self.screen_line(self.cursor);
-        let last = self.screen_line(self.cursor + 1).saturating_sub(1);
+        let rows = self.span(self.cursor, self.cursor_side);
+        let first = rows.start;
+        let last = rows.end.saturating_sub(1);
         let room = self.screen_room(self.scroll).max(1);
         let span = last.saturating_sub(first) + 1;
         let fits = whole && span <= room;
@@ -3234,8 +3293,11 @@ impl App {
 
     /// Keeps a whole highlighted range on screen, not only its cursor.
     fn follow_focus(&mut self, first: usize, last: usize) {
-        let first = self.screen_line(first);
-        let end = self.screen_line(last + 1);
+        let rows = match &self.stagger {
+            Some(layout) => layout.extent(first, last),
+            None => self.screen_line(first)..self.screen_line(last + 1),
+        };
+        let (first, end) = (rows.start, rows.end);
         let height = self.screen_room(first);
         if height == 0 {
             return;
@@ -3295,40 +3357,60 @@ impl App {
         });
     }
 
-    /// Lays wrapped lines out for the current width.
+    /// The code the top of the screen shows partway down `line` in pane
+    /// `side`: the pane and the column that row starts at. `None` on the
+    /// line's first row, or when the top of the screen is another line.
+    fn fragment_anchor(&self, line: usize, side: Side) -> Option<(Side, usize)> {
+        let wrap = self.wrapped.as_ref()?;
+        let rows = self.span(line, side);
+        let part = rows
+            .contains(&self.scroll)
+            .then(|| self.scroll - rows.start)?;
+        let Some(layout) = &self.stagger else {
+            return wrap.fragment_column(line, part);
+        };
+        // Staggered, the rows are those of one pane.
+        let side = layout.pane(line, side);
+        let at = wrap.line_breaks(line, side).get(part.checked_sub(1)?)?;
+        Some((side, at.display_column()))
+    }
+
+    /// Lays the screen rows out again when they are out of date: wrapped
+    /// lines for the current width, and staggered panes beside ribbons.
+    /// The line at the top of the screen stays there.
     fn update_wrap(&mut self) {
-        if !self.wrap {
-            let Some(wrap) = self.wrapped.take() else {
-                return;
-            };
-            self.scroll = wrap.logical_line(self.scroll);
-            return;
-        }
         let width = self.text_width();
-        if width == 0
-            || self
-                .wrapped
-                .as_ref()
-                .is_some_and(|wrap| wrap.width == width)
-        {
+        let stagger = self.graphical();
+        let rewrap =
+            self.wrap && width != 0 && self.wrapped.as_ref().is_none_or(|wrap| wrap.width != width);
+        let unwrap = !self.wrap && self.wrapped.is_some();
+        if !rewrap && !unwrap && stagger == self.stagger.is_some() {
             return;
         }
-        let line = self.logical_line(self.scroll);
-        let part = self.scroll - self.screen_line(line);
-        let mut wrap = self.wrapped.take().unwrap_or_default();
+        let (line, side) = self.line_at(self.scroll);
         // Anchor the top to the same code on resize, not to a fragment number
         // that now starts at a different column.
-        let anchor = wrap.fragment_column(line, part);
-        wrap.reflow(
-            &self.loaded.diff,
-            &self.split,
-            self.layout,
-            width,
-            self.number_width(),
-        );
-        let part = anchor.map_or(0, |anchor| wrap.fragment_for(line, anchor));
-        self.scroll = wrap.screen_line(line) + part;
-        self.wrapped = Some(wrap);
+        let anchor = self.fragment_anchor(line, side);
+        if unwrap {
+            self.wrapped = None;
+        } else if rewrap {
+            let mut wrap = self.wrapped.take().unwrap_or_default();
+            wrap.reflow(
+                &self.loaded.diff,
+                &self.split,
+                self.layout,
+                width,
+                self.number_width(),
+            );
+            self.wrapped = Some(wrap);
+        }
+        self.stagger =
+            stagger.then(|| ribbon_layout::RibbonLayout::new(&self.split, self.wrapped.as_ref()));
+        let (side, part) = match self.wrapped.as_ref().zip(anchor) {
+            Some((wrap, anchor)) => (anchor.0, wrap.fragment_for(line, anchor)),
+            None => (side, 0),
+        };
+        self.scroll = self.span(line, side).start + part;
     }
 
     /// The indices of the folded files in this diff.
@@ -3377,10 +3459,10 @@ impl App {
         let focus = self
             .focus
             .and_then(|(first, last)| self.split.rows_between(first, last));
-        let top = self
-            .wrapped
-            .as_ref()
-            .and_then(|wrap| row_of(&self.split, wrap.logical_line(self.scroll)));
+        // Rows that aren't lines: keep the line at the top, in its pane.
+        let top = (self.wrapped.is_some() || self.stagger.is_some())
+            .then(|| self.line_at(self.scroll))
+            .and_then(|(line, side)| Some((row_of(&self.split, line)?, side)));
         self.split = Split::new(&self.loaded.diff, self.layout, &self.folded_files());
         if let Some(search) = &mut self.search {
             search.order(&self.split);
@@ -3392,11 +3474,13 @@ impl App {
             .unwrap_or(0);
         self.selection = selection.and_then(|row| self.split.line_for_row(row));
         self.focus = focus.and_then(|(first, last)| self.split.lines_for_rows(first, last));
-        if let Some(row) = top {
-            self.scroll = self.split.line_for_row(row).unwrap_or(self.cursor);
-        }
         self.wrapped = None;
+        self.stagger = None;
         self.update_wrap();
+        if let Some((row, side)) = top {
+            let line = self.split.line_for_row(row).unwrap_or(self.cursor);
+            self.scroll = self.span(line, side).start;
+        }
         match self.focus {
             Some((first, last)) => self.follow_focus(first, last),
             None if on_match && self.split.lines()[self.cursor].is_content() => self.reveal_match(),
@@ -3448,6 +3532,7 @@ impl App {
         } else {
             self.visual = true;
             self.selection = Some(self.cursor);
+            self.selection_side = None;
         }
     }
 
@@ -3493,6 +3578,7 @@ impl App {
                 if let Some((first_line, last_line)) = lines {
                     self.cursor = last_line;
                     self.selection = Some(first_line);
+                    self.selection_side = None;
                     self.follow_focus(first_line, last_line);
                 }
                 self.composer = Some(Composer::new(anchor, first, last, purpose));
@@ -3532,6 +3618,7 @@ impl App {
             Ok(agent) => {
                 self.add_comment(comment);
                 self.selection = self.split.line_for_row(composer.first);
+                self.selection_side = None;
                 self.toast(format!("Sent to {}", agent.describe()));
             }
             Err(e) => {
@@ -3727,6 +3814,7 @@ impl App {
         self.visual = false;
         self.cursor = first;
         self.selection = Some(first);
+        self.selection_side = None;
         self.focus = Some((first, last));
         self.follow_focus(first, last);
         self.toast(anchor.label());
@@ -4209,6 +4297,11 @@ impl App {
         let offset = usize::from(pinned.is_some());
         let height = (area.height as usize).saturating_sub(offset);
         let end = (self.scroll + height).min(self.screen_len());
+        // Staggered panes are drawn one after the other, not line by line.
+        let mut staggered = self
+            .stagger
+            .is_some()
+            .then(|| self.draw_columns(self.scroll..end));
         let mut lines = Vec::with_capacity(end.saturating_sub(self.scroll) + offset);
         // File headers, by screen row and the width of their text.
         let mut headers = Vec::new();
@@ -4225,17 +4318,25 @@ impl App {
         let mut screen = self.scroll;
         while screen < end {
             let index = self.logical_line(screen);
-            let part = screen - self.screen_line(index);
-            let after = self.screen_line(index + 1).min(end);
-            let line = self.split.lines()[index];
+            let Some(&line) = self.split.lines().get(index) else {
+                break;
+            };
             let Some(row) = line.band.get() else {
+                if let Some(rows) = &mut staggered {
+                    lines.push(std::mem::take(&mut rows[screen - self.scroll]));
+                    screen += 1;
+                    continue;
+                }
+                let part = screen - self.screen_line(index);
+                let after = self.screen_line(index + 1).min(end);
                 let start = lines.len();
                 lines.resize_with(start + (after - screen), Line::default);
                 self.draw_content(&mut lines[start..], index, area.width, part);
                 screen = after;
                 continue;
             };
-            screen = after;
+            // A heading takes one row.
+            screen += 1;
             let mut drawn = self.row_line(row);
             if self.loaded.diff.rows()[row].kind == RowKind::File {
                 if line.folded {
@@ -4352,6 +4453,26 @@ impl App {
         }
     }
 
+    /// What a line is going through in `pane`, or in both panes of an
+    /// aligned split. A drag in one staggered pane leaves the other alone.
+    fn line_state(&self, line_index: usize, pane: Option<Side>) -> SideState {
+        let elsewhere = self.selection.is_some()
+            && self
+                .selection_side
+                .zip(pane)
+                .is_some_and(|(dragged, pane)| dragged != pane);
+        let selected = self.selection.is_some_and(|anchor| {
+            line_index >= anchor.min(self.cursor) && line_index <= anchor.max(self.cursor)
+        });
+        let focused = self
+            .focus
+            .is_some_and(|(first, last)| line_index >= first && line_index <= last);
+        SideState {
+            current: line_index == self.cursor && !elsewhere,
+            highlighted: focused || (selected && !elsewhere),
+        }
+    }
+
     fn draw_content(
         &mut self,
         lines: &mut [Line<'static>],
@@ -4362,18 +4483,9 @@ impl App {
         if width < 3 {
             return;
         }
-        let current = line_index == self.cursor;
-        let selected = self.selection.is_some_and(|anchor| {
-            line_index >= anchor.min(self.cursor) && line_index <= anchor.max(self.cursor)
-        });
-        let focused = self
-            .focus
-            .is_some_and(|(first, last)| line_index >= first && line_index <= last);
         let row = self.split.lines()[line_index];
-        let side = SideState {
-            current,
-            highlighted: focused || selected,
-        };
+        let side = self.line_state(line_index, None);
+        let current = side.current;
         if self.layout == Layout::Inline {
             // A context row is on both sides: draw it once, with both numbers.
             let drawn = if row.right.is_none() {
@@ -6942,7 +7054,7 @@ diff --git a/a.rs b/a.rs
         });
     }
 
-    fn type_text(app: &mut App, text: &str) {
+    pub(super) fn type_text(app: &mut App, text: &str) {
         for ch in text.chars() {
             press(app, KeyCode::Char(ch));
         }

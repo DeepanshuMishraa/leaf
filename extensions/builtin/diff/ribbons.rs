@@ -3,14 +3,13 @@
 //! diff. `[diff] ribbons` turns them on, in a terminal that draws Kitty
 //! graphics.
 //!
-//! The diff view draws the text. This module finds the rows each ribbon
-//! joins and keeps the images on screen in step with them. `ribbon_pixels`
-//! draws a shape once. Scrolling then moves or crops the images the terminal
-//! already holds.
+//! The diff view draws the text, and `ribbon_layout` says which rows each
+//! ribbon joins. This module keeps the images on screen in step with them.
+//! `ribbon_pixels` draws a shape once. Scrolling then moves or crops the
+//! images the terminal already holds.
 
 use std::collections::HashMap;
 use std::io;
-use std::ops::Range;
 
 use crossterm::terminal::WindowSize;
 use ratatui::layout::Rect;
@@ -120,60 +119,17 @@ impl App {
         ((width - gap) & !1) + 1
     }
 
-    /// The ribbons that cross screen rows `visible`. Each joins the lines
-    /// that one run of rows, all changed the same way, has on either side.
-    /// A side with no lines in the run is a point at the run's top.
-    fn links(&self, visible: Range<usize>) -> Vec<Link> {
-        let lines = self.split.lines();
-        let edit = |index: usize| lines.get(index).and_then(|row| row.edit());
-        // The run at the top of the screen can start far above it.
-        let mut first = self.logical_line(visible.start);
-        while first > 0 && edit(first).is_some() && edit(first - 1) == edit(first) {
-            first -= 1;
-        }
-        let mut links = Vec::new();
-        while first < lines.len() && self.screen_line(first) < visible.end {
-            let Some(kind) = edit(first) else {
-                first += 1;
-                continue;
-            };
-            let end = (first..lines.len())
-                .find(|&at| edit(at) != Some(kind))
-                .unwrap_or(lines.len());
-            let run = &lines[first..end];
-            let rows = |has: fn(&SplitRow) -> bool| match run.iter().position(has) {
-                Some(from) => {
-                    let to = run.iter().rposition(has).unwrap_or(from);
-                    (
-                        self.screen_line(first + from),
-                        self.screen_line(first + to + 1),
-                    )
-                }
-                None => {
-                    let top = self.screen_line(first);
-                    (top, top)
-                }
-            };
-            let old = rows(|row| !row.left.is_none());
-            let new = rows(|row| !row.right.is_none());
-            links.push(Link {
-                edit: kind,
-                top: [old.0, new.0],
-                bottom: [old.1, new.1],
-            });
-            first = end;
-        }
-        links
-    }
-
     /// Puts this frame's ribbons on screen, once its text is drawn.
     pub(super) fn present_ribbons(&mut self, out: &mut impl io::Write) -> io::Result<()> {
-        if !self.graphical() || self.overview.is_some() {
-            return match &mut self.ribbons {
-                Some(ribbons) => ribbons.hide(out),
-                None => Ok(()),
-            };
-        }
+        let layout = match &self.stagger {
+            Some(layout) if self.graphical() && self.overview.is_none() => layout,
+            _ => {
+                return match &mut self.ribbons {
+                    Some(ribbons) => ribbons.hide(out),
+                    None => Ok(()),
+                };
+            }
+        };
         // The pinned file name takes the first row, as in `draw_rows`.
         let pin = u16::from(self.pinned_header().is_some());
         let view = Rect {
@@ -181,12 +137,10 @@ impl App {
             height: self.view.height.saturating_sub(pin),
             ..self.view
         };
-        let scroll = self.scroll;
-        let links = self.links(scroll..scroll + usize::from(view.height));
         let (pane, _) = self.layout.pane_widths(self.text_width());
         let colors = self.palette.ribbons;
         match &mut self.ribbons {
-            Some(ribbons) => ribbons.present(out, view, pane, scroll, &links, colors),
+            Some(ribbons) => ribbons.present(out, view, pane, self.scroll, &layout.links, colors),
             None => Ok(()),
         }
     }
@@ -416,6 +370,7 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::style::Color;
+    use std::ops::Range;
 
     fn with_ribbons(patch: &str) -> App {
         let mut app = App::new(loaded(patch), Options::default());
@@ -475,65 +430,6 @@ mod tests {
     }
 
     #[test]
-    fn each_run_of_edits_gets_one_ribbon_between_the_rows_of_its_lines() {
-        // The blank new line goes above the pair, as the split view shows it.
-        let mut app = with_ribbons(
-            "diff --git a/a.rs b/a.rs\n@@ -1,6 +1,8 @@\n one\n+two\n+three\n four\n-five\n six\n-    let total = sum(items);\n+\n+    let total = sum(items) + tax;\n end\n",
-        );
-        draw(&mut app, 120, 20);
-        use Change::*;
-        let all = [
-            Link {
-                edit: Inserted,
-                top: [3, 3],
-                bottom: [3, 5],
-            },
-            Link {
-                edit: Deleted,
-                top: [6, 6],
-                bottom: [7, 6],
-            },
-            Link {
-                edit: Modified,
-                top: [9, 8],
-                bottom: [10, 10],
-            },
-        ];
-        assert_eq!(app.links(0..18), all);
-        // Only the ribbons on screen, whole even when they start above it.
-        assert_eq!(app.links(4..7), all[..2]);
-        assert_eq!(app.links(7..8), []);
-        assert_eq!(app.links(9..40), all[2..]);
-        assert_eq!(app.links(11..40), []);
-    }
-
-    #[test]
-    fn a_wrapped_line_takes_its_ribbon_down_all_of_its_rows() {
-        let mut app = with_ribbons(&format!(
-            "diff --git a/a b/a\n@@ -1,3 +1,3 @@\n one\n+{}\n two\n-three\n",
-            "w".repeat(100)
-        ));
-        app.wrap = true;
-        // 45 columns a pane, 40 of them code: the line takes three rows.
-        draw(&mut app, 96, 20);
-        assert_eq!(
-            app.links(0..18),
-            [
-                Link {
-                    edit: Change::Inserted,
-                    top: [3, 3],
-                    bottom: [3, 6],
-                },
-                Link {
-                    edit: Change::Deleted,
-                    top: [7, 7],
-                    bottom: [8, 7],
-                }
-            ]
-        );
-    }
-
-    #[test]
     fn ribbons_put_the_numbers_in_the_middle_and_keep_a_drag_on_its_side() {
         let mut app = with_ribbons(
             "diff --git a/a b/a\n@@ -1,5 +1,5 @@\n start\n+new\n context\n-old\n more\n end\n",
@@ -551,14 +447,16 @@ mod tests {
         };
         assert!(!output.contains('│'));
         // Two panes of 57 columns with six between them. The old number
-        // ends its pane and the new one starts the other.
-        assert_eq!(text(at, 0..63).trim(), "");
+        // ends its pane and the new one starts the other. The old pane has
+        // no blank row for the added line: `context` is beside it.
+        assert_eq!(text(at, 0..53).trim(), "context");
+        assert_eq!(text(at, 53..57), "  2 ");
+        assert_eq!(text(at, 57..63), "      ");
         assert_eq!(text(at, 63..120).trim(), "2 new");
-        assert_eq!(text(at + 1, 0..53).trim(), "context");
-        assert_eq!(text(at + 1, 53..57), "  2 ");
-        assert_eq!(text(at + 1, 57..63), "      ");
+        assert_eq!(text(at + 1, 0..53).trim(), "old");
+        assert_eq!(text(at + 1, 53..57), "  3 ");
         assert_eq!(text(at + 1, 63..120), "   3 context");
-        for (column, expected) in [(8, "context"), (107, "new\ncontext")] {
+        for (column, expected) in [(8, "context\nold"), (107, "new\ncontext")] {
             let mut mouse = |kind, y| {
                 app.mouse(MouseEvent {
                     column,
@@ -614,10 +512,11 @@ mod tests {
     fn scrolling_moves_the_images_the_terminal_holds_and_sends_no_pixels() {
         let mut app = two_edits();
         let first = frame(&mut app);
-        // Two strips and the hairline of each: a pixel wide, a cell tall.
-        assert_eq!(first.matches("a=t,").count(), 4);
+        // The two ribbons share rows, so one strip holds both. Each has a
+        // hairline too: a pixel wide, a cell tall.
+        assert_eq!(first.matches("a=t,").count(), 3);
         assert_eq!(first.matches("s=1,v=20,").count(), 2);
-        assert_eq!(first.matches("a=p,").count(), 4);
+        assert_eq!(first.matches("a=p,").count(), 3);
         assert!(frame(&mut app).is_empty());
         // The search prompt is in the footer, off the diff.
         press(&mut app, KeyCode::Char('/'));
