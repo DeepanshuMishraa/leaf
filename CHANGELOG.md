@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.22.4
 
 - `leaf pr` draws Mermaid diagrams from fenced `mermaid` blocks in the Summary, Timeline and Comments tabs, as `leaf open` and `leaf plan` do. They show where a picture would, so a comment in the Timeline shows its diagrams once `e` shows it whole. A block Mermaid can't draw, or a terminal that can't draw pictures, keeps it as source (#239).
 - The diff viewer's comment box takes the same keys as its note box. `ctrl+a` and `ctrl+e` go to the start and end of the line, `alt+backspace` and `ctrl+backspace` delete a word, and `up` and `down` follow wrapped rows. Accents typed as separate characters and joined emoji show whole (#238).
