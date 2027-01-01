@@ -2115,7 +2115,18 @@ diff --git a/README.md b/README.md
         repo.git_text(&["rm", "-q", "modify_delete.txt"]).unwrap();
         commit("Main");
 
-        let merge = repo.git_text(&["merge", "side"]);
+        // A merge that conflicts needs a committer identity to start, and the
+        // commits above give their own because a machine needn't have one.
+        let merge = repo.git_text(&[
+            "-c",
+            "user.name=Leaf",
+            "-c",
+            "user.email=leaf@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "merge",
+            "side",
+        ]);
         assert!(merge.is_err());
 
         write("normal.txt", "staged\n");
@@ -2126,19 +2137,12 @@ diff --git a/README.md b/README.md
             crate::diff_request(&["--unstaged".into(), repo.root.display().to_string()]).unwrap();
         let diff = request.load().unwrap().diff;
 
-        let settings = repo.git_text(&["config", "--list"]).unwrap_or_default();
-        let conflict = std::fs::read_to_string(repo.root.join("conflict.txt")).unwrap_or_default();
-        let why = format!(
-            "merge: {:?}\nconflict.txt: {conflict:?}\nconfig:\n{settings}\npatch:\n{}",
-            merge.as_ref().err().map(ToString::to_string),
-            diff.patch
-        );
-        assert!(!diff.patch.contains("diff --cc "), "{why}");
-        assert!(!diff.patch.contains("@@@ "), "{why}");
-        assert!(diff.exact_row("conflict.txt", Side::New, 2).is_some(), "{why}");
-        assert!(diff.patch.contains("+<<<<<<< HEAD\n"), "{why}");
-        assert!(diff.exact_row("modify_delete.txt", Side::New, 2).is_some(), "{why}");
-        assert!(diff.patch.contains("-staged\n+working\n"), "{why}");
+        assert!(!diff.patch.contains("diff --cc "));
+        assert!(!diff.patch.contains("@@@ "));
+        assert!(diff.exact_row("conflict.txt", Side::New, 2).is_some());
+        assert!(diff.patch.contains("+<<<<<<< HEAD\n"));
+        assert!(diff.exact_row("modify_delete.txt", Side::New, 2).is_some());
+        assert!(diff.patch.contains("-staged\n+working\n"));
     }
 
     #[test]
