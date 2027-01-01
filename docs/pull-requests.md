@@ -8,6 +8,8 @@ leaf pr owner/repo#12
 
 Tabs for summary, timeline, comments, code and checks. Merge, approve, comment, close and re-run jobs from the terminal. On GitHub this needs `gh` signed in.
 
+Descriptions and comments draw Mermaid diagrams from fenced `mermaid` code blocks when `bun` or `node` is installed, as the reader does. A diagram shows where a picture would: in the Timeline, press `e` to show a comment whole. A block that can't be drawn, or a terminal that can't draw pictures, keeps it as its source.
+
 In Rex, the tab and session picker show the open pull request's state: a spinner while checks run, an error when one fails, blocked when it conflicts with or is behind its base, and done when it's ready to merge. leaf reads the pull request again every 10 seconds, so the state follows CI.
 
 ## GitLab

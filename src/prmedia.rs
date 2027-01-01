@@ -23,6 +23,7 @@ use crate::forgenet::SYSTEM_TLS;
 use crate::github::Forge;
 use crate::gitlab::Uploads;
 use crate::kitty::{self, Kitty};
+use crate::mermaid::{Diagram, Diagrams};
 use crate::render::Figure;
 use crate::video::{self, PlayFailed, Playback};
 
@@ -361,6 +362,8 @@ type ReadUpload = Arc<dyn Fn(&Uploads, &str) -> Option<Vec<u8>> + Send + Sync>;
 
 /// The description's media, and what of it the terminal holds.
 pub struct Gallery {
+    /// Mermaid diagrams drawn for the page's bodies, on a thread of their own.
+    diagrams: Diagrams,
     /// What a fetch started now may keep on disk: set to the page drawn.
     cache: Cache,
     cache_path: Place,
@@ -402,6 +405,7 @@ impl Gallery {
     fn new(kitty: bool, cell: (u16, u16)) -> Self {
         let (tx, rx) = mpsc::channel();
         Gallery {
+            diagrams: Diagrams::new(crate::mermaid::render),
             cache: Cache::Disk,
             cache_path: Arc::new(crate::pr::cache_file),
             project: None,
@@ -688,6 +692,33 @@ impl Gallery {
             .map(|(link, _)| link.clone())
     }
 
+    /// Asks for the Mermaid diagrams of `sources` not drawn yet, keeping those
+    /// drawn for the rest of the page. A runtime takes a moment to start, so
+    /// they arrive on the gallery's thread and raise its generation.
+    pub fn ask_diagrams(&mut self, sources: &[String]) {
+        if self.kitty.is_some() {
+            self.diagrams.ask(sources);
+        }
+    }
+
+    /// The drawing of `source`, once it's drawn and if it could be.
+    pub fn diagram(&self, source: &str) -> Option<&Diagram> {
+        self.diagrams.get(source)
+    }
+
+    /// Swaps in the worker that draws diagrams, as a test does in place of a
+    /// JavaScript runtime.
+    #[cfg(test)]
+    pub(crate) fn sketch(&mut self, draw: crate::mermaid::Draw) {
+        self.diagrams = Diagrams::new(draw);
+    }
+
+    /// Whether a diagram is being drawn now.
+    #[cfg(test)]
+    pub(crate) fn drawing_diagrams(&self) -> bool {
+        self.diagrams.is_drawing()
+    }
+
     /// Takes pixels drawn here rather than fetched, such as a diagram, to show
     /// as `href`. Whatever was shown as `href` before is dropped.
     pub fn hold(&mut self, href: &str, pixels: RgbaImage) {
@@ -752,14 +783,17 @@ impl Gallery {
             self.slots.insert(href, slot);
             any = true;
         }
+        any |= self.diagrams.receive();
         if any {
             self.generation += 1;
         }
         any
     }
 
+    /// Whether anything is on its way: a picture being fetched, or a diagram
+    /// being drawn.
     pub fn loading(&self) -> bool {
-        self.slots.values().any(|s| matches!(s, Slot::Loading))
+        self.slots.values().any(|s| matches!(s, Slot::Loading)) || self.diagrams.is_drawing()
     }
 
     /// Starts a frame's placements.

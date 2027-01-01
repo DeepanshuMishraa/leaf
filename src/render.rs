@@ -31,14 +31,22 @@ pub struct MarkdownColors {
     headings: [Color; 3],
     link: Option<Color>,
     diff: Palette,
+    /// The colors it was made from, for what draws pictures of its own: diagrams.
+    base: Colors,
 }
 
 impl MarkdownColors {
+    /// The colors of the page it lays out, as the theme gave them.
+    pub fn base(&self) -> Colors {
+        self.base
+    }
+
     pub fn uniform(colors: Colors) -> Self {
         Self {
             headings: [colors.heading_color(); 3],
             link: None,
             diff: Palette::of(colors),
+            base: colors,
         }
     }
 
@@ -55,6 +63,7 @@ impl MarkdownColors {
                 Color::LightCyan
             }),
             diff: Palette::of(colors),
+            base: colors,
         }
     }
 }

@@ -185,8 +185,6 @@ mod picture;
 mod place;
 #[path = "../extensions/builtin/plan/planblocks.rs"]
 mod planblocks;
-#[path = "../extensions/builtin/plan/plandiagrams.rs"]
-mod plandiagrams;
 #[path = "../extensions/builtin/plan/plankeys.rs"]
 mod plankeys;
 #[path = "../extensions/builtin/plan/planview.rs"]
