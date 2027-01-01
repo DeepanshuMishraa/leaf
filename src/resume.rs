@@ -89,6 +89,10 @@ pub(crate) fn start(args: &[String], resumes: bool) -> Session {
 /// Replaces the live report with `leaf <args>`, or clears it when the command
 /// shouldn't resume. Does nothing when no report is live.
 pub(crate) fn refine(args: &[String], resumes: bool) {
+    #[cfg(unix)]
+    if resumes && std::env::var_os(crate::rexblock::WORKER).is_some() {
+        crate::rexblock::refine(args);
+    }
     let owner = LIVE.load(Ordering::SeqCst);
     if owner == 0 {
         return;

@@ -8,14 +8,14 @@
 --
 -- Rex runs these actions on this machine even for a session on a remote
 -- host; their pane and block calls go to the host. So a pane opened there
--- runs leaf there, installing it with cargo first when the host has none,
--- and commands reach a reader by being typed into its pane: F12, one line,
--- enter. Nothing here touches the files of the machine a document is on.
+-- runs leaf there. Leaf blocks accept reader_command. Terminal panes use
+-- the bootstrap below and receive F12, one command line, and enter.
 
 local M = {}
 
 local SHELL = "com.superlogical.terminal.shell"
 local TERMINAL = "com.superlogical.terminal"
+local LEAF = "app.dipxsy.leaf"
 local RECORD = "leaf/reader"
 local DIFF_RECORD = "leaf/diff"
 -- Asks the agent pane about the selection, in a document or a diff. `cmd`
@@ -153,6 +153,37 @@ function M.setup(opts)
     return out
   end
 
+  if rex.plugin and not WINDOWS then
+    local command = argv("rex", "--blocks")
+    if opts.resume == false then command[#command + 1] = "--no-resume" end
+    rex.plugin{ name = LEAF, command = command }
+  end
+
+  local function leaf_block(view, args, dir)
+    if not view or type(rex.call) ~= "function" then return end
+    local ok, listed = pcall(rex.call, "block_creator.list", {})
+    if not ok then return end
+    for _, creator in ipairs(listed and listed.creators or {}) do
+      if creator.name == LEAF and creator.plugin == LEAF then
+        for _, item in ipairs(creator.flavors or {}) do
+          if item.name == view then
+            local options = { cwd = dir }
+            if args and #args > 0 then
+              local checked, result = pcall(function()
+                return rex.exec(argv("rex", "--block-args"), {
+                  env = env, stdin = rex.json.encode(args), timeout = 5,
+                })
+              end)
+              if not checked or not result or not result.ok then return end
+              options.args = args
+            end
+            return { flavor = item.flavor, options = options }
+          end
+        end
+      end
+    end
+  end
+
   -- The command for a pane: this machine's leaf, or the host's.
   local function pane_command(ctx, ...)
     if ctx.server == nil then return argv(...) end
@@ -176,6 +207,10 @@ function M.setup(opts)
   -- else what the shell last reported.
   local function cwd(ctx)
     if ctx.block_id == nil then return nil end
+    if rex.plugin and not WINDOWS then
+      local view = rex.block.call(LEAF, "leaf_context", { block_id = ctx.block_id })
+      if view and view.cwd then return view.cwd end
+    end
     local info = rex.block.call(TERMINAL, "process", { block_id = ctx.block_id })
     if type(info) == "table" and type(info.foreground) == "table"
       and type(info.foreground.cwd) == "string" and info.foreground.cwd ~= "" then
@@ -186,10 +221,19 @@ function M.setup(opts)
     return file_path(pwd.pwd)
   end
 
-  local function open_pane(ctx, label, command, dir)
+  local function layout_for(label, command, dir, view, args)
+    local block = leaf_block(view, args, dir)
+    if block then
+      block.label = label
+      return { block = block }
+    end
     local options = { command = command }
     if dir ~= nil and dir ~= "" then options.cwd = dir end
-    local layout = { block = { flavor = SHELL, label = label, options = options } }
+    return { block = { flavor = SHELL, label = label, options = options } }
+  end
+
+  local function open_pane(ctx, label, command, dir, view, args)
+    local layout = layout_for(label, command, dir, view, args)
     if ctx.block_id == nil then
       local _, err = rex.session.new_window{ label = label, layout = layout, focus = true }
       if err ~= nil then error("leaf: couldn't open a tab: " .. tostring(err), 0) end
@@ -208,17 +252,22 @@ function M.setup(opts)
   -- Runs leaf in the pane the palette was called from: typed at its prompt,
   -- or in place of the document it shows; beside it when it's busy. On a
   -- remote host, a new pane beside, which can install leaf there first.
-  local function place(ctx, label, ...)
+  local function place(ctx, label, view, ...)
     if ctx.server ~= nil or ctx.block_id == nil then
-      open_pane(ctx, label, pane_command(ctx, ...), cwd(ctx))
+      open_pane(ctx, label, pane_command(ctx, view, ...), cwd(ctx), view, { ... })
       return
     end
-    -- Detached: closing a reader there reloads this config, which would
-    -- stop a command this action is still waiting on.
     local merged = { REX_SESSION = ctx.session_id or "" }
     for key, value in pairs(env) do merged[key] = value end
-    local _, err = rex.exec.start(argv("rex", "place", ctx.block_id, label, "--", ...),
-      { env = merged, detach = true })
+    local command = argv("rex", "place", ctx.block_id, label, "--", view, ...)
+    if rex.plugin and not WINDOWS then
+      local result, err = rex.exec(command, { env = merged, timeout = 15 })
+      if not result or not result.ok then
+        error((result and result.stderr) or "leaf: couldn't open a block: " .. tostring(err), 0)
+      end
+      return
+    end
+    local _, err = rex.exec.start(command, { env = merged, detach = true })
     if err ~= nil then
       error("leaf: couldn't start leaf (" .. tostring(err) .. "). Install it with `cargo install leaf-reader --locked --git https://github.com/DeepanshuMishraa/leaf`.", 0)
     end
@@ -226,13 +275,12 @@ function M.setup(opts)
 
   -- A picker floating over the window, like Rex's own; it closes when its
   -- program exits.
-  local function popover(ctx, label, command, dir)
-    local options = { command = command }
-    if dir ~= nil and dir ~= "" then options.cwd = dir end
+  local function popover(ctx, label, dir, view, ...)
+    local command = pane_command(ctx, view, ...)
     local _, err = rex.session.new_layer{
       bounds = { 0.22, 0.1, 0.56, 0.62 },
       focus = true,
-      layout = { block = { flavor = SHELL, label = label, options = options } },
+      layout = layout_for(label, command, dir, view, { ... }),
     }
     if err ~= nil then error("leaf: couldn't open the picker: " .. tostring(err), 0) end
   end
@@ -351,6 +399,13 @@ function M.setup(opts)
   -- A pane shows a leaf document (or, with `diffs`, a diff) while the record
   -- leaf left is owned by the process in front.
   local function reader_in(block_id, diffs)
+    local native = rex.plugin and rex.block.call(LEAF, "leaf_context", { block_id = block_id })
+    if native then
+      if native.reader == "document" or (diffs and native.reader == "diff") then
+        return { block_id = block_id, native = true }
+      end
+      return nil
+    end
     local status = rex.block.call(TERMINAL, "program_status", { block_id = block_id })
     if type(status) ~= "table" or type(status.records) ~= "table" then return nil end
     local record
@@ -388,10 +443,11 @@ function M.setup(opts)
     .. " Open one with Leaf: Open Document, then try again."
 
   local function tell(reader, line)
-    local _, err = rex.block.call(TERMINAL, "write", {
-      block_id = reader.block_id,
-      data = WAKE .. line:gsub("[%c]", " ") .. "\r",
-    })
+    local clean = line:gsub("[%c]", " ")
+    local payload = reader.native and { command = clean } or { data = WAKE .. clean .. "\r" }
+    payload.block_id = reader.block_id
+    local _, err = rex.block.call(reader.native and LEAF or TERMINAL,
+      reader.native and "reader_command" or "write", payload)
     if err ~= nil then
       error("leaf: couldn't reach the Leaf pane (" .. tostring(err) .. "). The document is unchanged.", 0)
     end
@@ -485,9 +541,9 @@ function M.setup(opts)
           end
           url = trimmed
         end
-        open_pane(ctx, "browser", pane_command(ctx, "browser", url), cwd(ctx))
+        open_pane(ctx, "browser", pane_command(ctx, "browser", url), cwd(ctx), "browser", { url })
       else
-        open_pane(ctx, "browser", pane_command(ctx, "browser"), cwd(ctx))
+        open_pane(ctx, "browser", pane_command(ctx, "browser"), cwd(ctx), "browser")
       end
     end,
   })
@@ -520,7 +576,7 @@ exit "$status"
   end
 
   local function open_simulator(ctx, udid)
-    open_pane(ctx, "simulator", hold_on_failure(argv("sim", "open", udid)), cwd(ctx))
+    open_pane(ctx, "simulator", hold_on_failure(argv("sim", "open", udid)), cwd(ctx), "sim", { "open", udid })
   end
 
   -- In a session on a remote host the pane draws the simulator itself (the
@@ -531,7 +587,7 @@ exit "$status"
   local function open_simulator_on_host(ctx, udid)
     local command = pane_command(ctx, "sim", "open")
     if udid ~= nil and udid ~= "" then command[#command + 1] = udid end
-    open_pane(ctx, "simulator", hold_on_failure(command), cwd(ctx))
+    open_pane(ctx, "simulator", hold_on_failure(command), cwd(ctx), "sim", { "open", udid })
   end
 
   -- What to create for each platform when none of its devices is installed.
@@ -657,20 +713,22 @@ exit "$status"
 
   if extensions then
     local function open_local_extension(ctx, label, ...)
-      open_pane(ctx, label, argv("extension", "--rex-pane", ...), cwd(ctx))
+      open_pane(ctx, label, argv("extension", "--rex-pane", ...), cwd(ctx), "extension", { "--rex-pane", ... })
     end
 
     local function run_extension(ctx, id, args)
       args = args or {}
+      local params = { "--rex-pane", "run", id }
+      for _, arg in ipairs(args) do params[#params + 1] = arg end
       if ctx.server ~= nil then
         local run = HOST_LEAF .. 'exec "$leaf" extension run "$@"'
         local command = { "sh", "-c", run, "leaf", id }
         for _, arg in ipairs(args) do command[#command + 1] = arg end
-        open_pane(ctx, id or "extension", hold_on_failure(command), cwd(ctx))
+        open_pane(ctx, id or "extension", hold_on_failure(command), cwd(ctx), "extension", params)
       elseif id then
         local command = argv("extension", "--rex-pane", "run", id)
         for _, arg in ipairs(args) do command[#command + 1] = arg end
-        open_pane(ctx, id, command, cwd(ctx))
+        open_pane(ctx, id, command, cwd(ctx), "extension", params)
       else
         open_local_extension(ctx, "extension", "run")
       end
@@ -731,7 +789,7 @@ exit "$status"
       run = function(ctx)
         if ctx.server ~= nil then
           local manage = HOST_LEAF .. 'exec "$leaf" extension manage'
-          open_pane(ctx, "extensions", hold_on_failure({ "sh", "-c", manage, "leaf" }), cwd(ctx))
+          open_pane(ctx, "extensions", hold_on_failure({ "sh", "-c", manage, "leaf" }), cwd(ctx), "extension", { "--rex-pane", "manage" })
           return
         end
         open_local_extension(ctx, "extensions", "manage")
@@ -816,7 +874,7 @@ exit "$status"
         query = answer and answer:match("^%s*(.-)%s*$")
         if query == "" then return end
       end
-      open_pane(ctx, "docs", pane_command(ctx, "docs", "--docs-pane", query), cwd(ctx))
+      open_pane(ctx, "docs", pane_command(ctx, "docs", "--docs-pane", query), cwd(ctx), "docs", { "--docs-pane", query })
     end,
   })
 
@@ -954,7 +1012,7 @@ exit "$status"
         end
         if reason ~= "fallback" then return end
       end
-      popover(ctx, "Agent", pane_command(ctx, "agents"), cwd(ctx))
+      popover(ctx, "Agent", cwd(ctx), "agents")
     end,
   })
 
@@ -979,7 +1037,7 @@ exit "$status"
         end
         if reason ~= "fallback" then return end
       end
-      popover(ctx, "Reader font", pane_command(ctx, "font", "--pick"), cwd(ctx))
+      popover(ctx, "Reader font", cwd(ctx), "font", "--pick")
     end,
   })
 
@@ -1104,7 +1162,7 @@ exit "$status"
         if picked ~= nil then tell(reader, "voice " .. picked) return end
         if reason ~= "fallback" then return end
       end
-      popover(ctx, "Voice", pane_command(ctx, "voices", "--reader", reader.block_id))
+      popover(ctx, "Voice", nil, "voices", "--reader", reader.block_id)
     end,
   })
 

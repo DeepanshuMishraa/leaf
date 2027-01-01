@@ -215,6 +215,8 @@ mod remote;
 mod render;
 mod resume;
 mod review;
+#[cfg(unix)]
+mod rexblock;
 mod rextheme;
 #[path = "../extensions/builtin/reader/rst.rs"]
 mod rst;
@@ -648,12 +650,34 @@ pub fn provider(run: fn(&[String]) -> ExitCode) -> ExitCode {
         return ExitCode::from(2);
     }
     let _resume = resume::start(&args, false);
-    run(&args)
+    finish_view(run(&args))
 }
 
 pub type Dispatcher = fn(Feature, &[String]) -> ExitCode;
 
 pub fn launch(linked: Option<Dispatcher>) -> ExitCode {
+    finish_view(launch_inner(linked))
+}
+
+fn finish_view(code: ExitCode) -> ExitCode {
+    #[cfg(unix)]
+    if code != ExitCode::SUCCESS
+        && std::env::var_os(rexblock::WORKER).is_some()
+        && std::io::stdin().is_terminal()
+        && !std::env::args().any(|a| {
+            matches!(
+                a.as_str(),
+                "--docs-pane" | "--rex-pane" | "--rex-link-preview"
+            )
+        })
+    {
+        eprintln!("Press enter to close this block.");
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+    code
+}
+
+fn launch_inner(linked: Option<Dispatcher>) -> ExitCode {
     init();
     builtin::init(linked);
     if linked.is_none()
@@ -666,6 +690,24 @@ pub fn launch(linked: Option<Dispatcher>) -> ExitCode {
         return ExitCode::FAILURE;
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(unix)]
+    if args == ["rex", "--blocks"] || args == ["rex", "--blocks", "--no-resume"] {
+        return rexblock::serve(args.len() == 2);
+    }
+    #[cfg(unix)]
+    if args == ["rex", "--block-args"] {
+        return if serde_json::from_reader::<_, Vec<String>>(std::io::stdin().lock())
+            .is_ok_and(|args| rexblock::public_args(&args))
+        {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+    #[cfg(unix)]
+    if let Some(code) = rexblock::interactive(&args) {
+        return code;
+    }
     if let [mode, ..] = args.as_slice() {
         if mode == "extension" {
             let _resume = resume::start(&args, resumes(&args));

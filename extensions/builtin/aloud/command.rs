@@ -40,8 +40,7 @@ pub(crate) fn voices_command(reader: Option<&str>) -> ExitCode {
     };
     if let Some(block) = reader {
         // The reader saves it as the default when it switches.
-        let line = format!("{}voice {name}\r", "\x1b[24~");
-        match agent::rex_write(block, &line) {
+        match agent::rex_reader(block, &format!("voice {name}")) {
             Ok(()) => return ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("leaf: the reader didn't get the voice ({e}). Saving it for next time.")

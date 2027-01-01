@@ -2,7 +2,7 @@
 //! than in a new one. leaf opens in a layer laid exactly over that pane, so
 //! nothing is typed into its shell: quitting leaf closes the layer and the
 //! shell is as it was, with no command left on screen or in its history. A
-//! leaf document already there is closed first. A pane busy with anything
+//! leaf document already there gives way to the new view. A pane busy with anything
 //! else (an editor, an agent) keeps it, and leaf opens in a split beside it.
 
 use serde_json::{Value, json};
@@ -94,30 +94,46 @@ pub fn run_in(block: &str, args: &[String], label: &str) -> Result<Placed, Strin
     command.extend(args.iter().cloned());
     let process =
         rex_json(&["block", "call", "-s", &session, "-b", block, "process"]).unwrap_or(Value::Null);
-    let front = front_of(&process);
-    let cwd = process["foreground"]["cwd"].as_str().map(str::to_owned);
+    let context = if front_of(&process) == Front::Gone {
+        rex_json(&["block", "call", "-s", &session, "-b", block, "leaf_context"]).ok()
+    } else {
+        None
+    };
+    let front = match context.as_ref().and_then(|v| v["reader"].as_str()) {
+        Some("document" | "diff") => Front::Leaf,
+        _ if context.is_some() => Front::Other,
+        _ => front_of(&process),
+    };
+    let cwd = context
+        .as_ref()
+        .and_then(|v| v["cwd"].as_str())
+        .or_else(|| process["foreground"]["cwd"].as_str())
+        .map(str::to_owned);
+    #[cfg(unix)]
+    let native = crate::rexblock::for_view(args, label, cwd.as_deref());
+    #[cfg(not(unix))]
+    let native: Option<Value> = None;
     let layout = rex_json(&["session", "inspect", &session, "--json"])
         .ok()
         .and_then(|view| locate(&view, block));
-    match (front, layout) {
+    match (&front, layout) {
         (Front::Shell | Front::Leaf, Some((window, rect))) => {
-            if front_of(&process) == Front::Leaf {
-                // The document there gives way to the new one.
-                agent::rex_write(block, &format!("{}quit\r", "\x1b[24~"))?;
-            }
             let mut options = json!({ "command": command });
             if let Some(cwd) = cwd {
                 options["cwd"] = json!(cwd);
             }
+            let layout = native.unwrap_or_else(|| {
+                json!({ "block": {
+                    "flavor": "com.superlogical.terminal.shell",
+                    "label": label,
+                    "options": options,
+                }})
+            });
             let request = json!({
                 "window_id": window,
                 "bounds": rect,
                 "focus": true,
-                "layout": { "block": {
-                    "flavor": "com.superlogical.terminal.shell",
-                    "label": label,
-                    "options": options,
-                }},
+                "layout": layout,
             });
             agent::rex_run(
                 &[
@@ -130,11 +146,19 @@ pub fn run_in(block: &str, args: &[String], label: &str) -> Result<Placed, Strin
                 ],
                 None,
             )?;
+            if front == Front::Leaf {
+                agent::rex_reader(block, "quit")?;
+            }
             Ok(Placed::InPane)
         }
         _ => {
+            #[cfg(unix)]
+            if let Some(layout) = native {
+                crate::rexblock::split(&session, (front != Front::Gone).then_some(block), layout)?;
+                return Ok(Placed::Beside);
+            }
             let mut split: Vec<String> = vec!["split".into(), "-s".into(), session];
-            if front_of(&process) != Front::Gone {
+            if front != Front::Gone {
                 split.extend(["-b".into(), block.into()]);
             }
             if let Some(cwd) = cwd {

@@ -1163,6 +1163,10 @@ impl App {
         let mut redraw = true;
         let mut resized = false;
         loop {
+            if let Some(command) = remote::receive() {
+                self.obey_rex(command);
+                redraw = true;
+            }
             redraw |= self.job.is_some() || self.toast.is_some() || self.pending_highlight;
             self.receive_job();
             self.poll();
@@ -1190,7 +1194,7 @@ impl App {
                 return Ok(());
             }
             if let Some(wait) = self.wait_duration()
-                && !event::poll(wait)?
+                && !event::poll(remote::wait(wait))?
             {
                 redraw = false;
                 continue;
