@@ -523,7 +523,7 @@ fn open(session: &str, path: &str) -> Result<String, String> {
     let placement = crate::config::load()
         .map(|config| config.links.placement)
         .unwrap_or_default();
-    let native = crate::rexblock::for_view(
+    let native = crate::rexblock::for_view_with(
         &[
             "--rex-link-preview".into(),
             path.into(),
@@ -531,6 +531,7 @@ fn open(session: &str, path: &str) -> Result<String, String> {
         ],
         LABEL,
         Some(&dir),
+        rex,
     );
     let created = match (placement, native) {
         (Placement::Beside, Some(layout)) => {

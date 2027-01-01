@@ -650,13 +650,16 @@ pub fn provider(run: fn(&[String]) -> ExitCode) -> ExitCode {
         return ExitCode::from(2);
     }
     let _resume = resume::start(&args, false);
-    run(&args)
+    finish_view(run(&args))
 }
 
 pub type Dispatcher = fn(Feature, &[String]) -> ExitCode;
 
 pub fn launch(linked: Option<Dispatcher>) -> ExitCode {
-    let code = launch_inner(linked);
+    finish_view(launch_inner(linked))
+}
+
+fn finish_view(code: ExitCode) -> ExitCode {
     #[cfg(unix)]
     if code != ExitCode::SUCCESS
         && std::env::var_os(rexblock::WORKER).is_some()
@@ -690,6 +693,16 @@ fn launch_inner(linked: Option<Dispatcher>) -> ExitCode {
     #[cfg(unix)]
     if args == ["rex", "--blocks"] || args == ["rex", "--blocks", "--no-resume"] {
         return rexblock::serve(args.len() == 2);
+    }
+    #[cfg(unix)]
+    if args == ["rex", "--block-args"] {
+        return if serde_json::from_reader::<_, Vec<String>>(std::io::stdin().lock())
+            .is_ok_and(|args| rexblock::public_args(&args))
+        {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
     }
     #[cfg(unix)]
     if let Some(code) = rexblock::interactive(&args) {

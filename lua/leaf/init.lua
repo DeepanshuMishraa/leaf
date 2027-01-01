@@ -161,10 +161,6 @@ function M.setup(opts)
 
   local function leaf_block(view, args, dir)
     if not view or type(rex.call) ~= "function" then return end
-    for _, arg in ipairs(args or {}) do
-      if arg == "--database-url" or arg:lower():match("^postgresq?l?://")
-        or arg:match("^%a+://[^/]*@") then return end
-    end
     local ok, listed = pcall(rex.call, "block_creator.list", {})
     if not ok then return end
     for _, creator in ipairs(listed and listed.creators or {}) do
@@ -172,7 +168,15 @@ function M.setup(opts)
         for _, item in ipairs(creator.flavors or {}) do
           if item.name == view then
             local options = { cwd = dir }
-            if args and #args > 0 then options.args = args end
+            if args and #args > 0 then
+              local checked, result = pcall(function()
+                return rex.exec(argv("rex", "--block-args"), {
+                  env = env, stdin = rex.json.encode(args), timeout = 5,
+                })
+              end)
+              if not checked or not result or not result.ok then return end
+              options.args = args
+            end
             return { flavor = item.flavor, options = options }
           end
         end

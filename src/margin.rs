@@ -210,7 +210,7 @@ pub fn plan_command(args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(Opened::Waited(outcome)) => {
-            print_outcome(&outcome);
+            print_outcome(&outcome, false);
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -339,7 +339,7 @@ pub fn review_command(args: &[String]) -> ExitCode {
                 ExitCode::SUCCESS
             }
             Ok(Opened::Waited(outcome)) => {
-                print_outcome(&outcome);
+                print_outcome(&outcome, false);
                 ExitCode::SUCCESS
             }
             Err(e) => {
@@ -500,7 +500,7 @@ pub fn beside(
     {
         // The error says the review is printed below, so it is: the review
         // isn't lost with the file.
-        print_outcome(&outcome);
+        print_outcome(&outcome, true);
         return Err(MarginFailed::WriteResult {
             path: target.display().to_string(),
             cause,
@@ -623,7 +623,7 @@ fn write_result(path: &Path, outcome: &Outcome) -> std::io::Result<()> {
     std::fs::rename(&partial, path)
 }
 
-fn print_outcome(outcome: &Outcome) {
+fn print_outcome(outcome: &Outcome, recovery: bool) {
     let text = match outcome {
         Outcome::Sent { text, .. } => text.as_str(),
         Outcome::Closed => {
@@ -631,13 +631,17 @@ fn print_outcome(outcome: &Outcome) {
         }
     };
     #[cfg(unix)]
-    if let Some(dir) = std::env::var_os(crate::rexblock::WORKER).map(PathBuf::from)
-        && dir.join("view").exists()
-        && std::fs::write(dir.join("outcome"), text).is_ok()
-    {
-        return;
+    let returned = std::env::var_os(crate::rexblock::WORKER)
+        .map(PathBuf::from)
+        .is_some_and(|dir| {
+            dir.join("view").exists() && std::fs::write(dir.join("outcome"), text).is_ok()
+        });
+    #[cfg(not(unix))]
+    let returned = false;
+    if recovery || !returned {
+        print!("{text}");
+        let _ = std::io::stdout().flush();
     }
-    print!("{text}");
 }
 
 fn copy_to_clipboard(text: &str) {
@@ -648,6 +652,10 @@ fn copy_to_clipboard(text: &str) {
 
 /// Holds a pane that's about to close until the person has read why.
 fn hold_open() {
+    #[cfg(unix)]
+    if std::env::var_os(crate::rexblock::WORKER).is_some() {
+        return;
+    }
     eprintln!("Press enter to close this pane.");
     let mut line = String::new();
     let _ = std::io::stdin().read_line(&mut line);
@@ -666,13 +674,13 @@ pub fn finish(outcome: &Outcome, reply: &Reply) -> ExitCode {
                         cause,
                     }
                 );
-                print_outcome(outcome);
+                print_outcome(outcome, true);
                 hold_open();
                 ExitCode::from(1)
             }
         },
         Reply::Print => {
-            print_outcome(outcome);
+            print_outcome(outcome, false);
             ExitCode::SUCCESS
         }
         Reply::Agent(pane) => {
@@ -774,6 +782,64 @@ mod tests {
         }
         assert!(!path.with_extension("partial").exists());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_live_provider_shows_a_failed_result_before_its_only_pause() {
+        use std::fs::File;
+        use std::os::fd::FromRawFd;
+        use std::os::unix::net::UnixListener;
+        use std::ptr::null_mut;
+
+        if std::env::var_os("LEAF_MARGIN_TEST").is_some() {
+            let status = crate::provider(|_| {
+                assert_eq!(finish(&Outcome::Closed, &Reply::Print), ExitCode::SUCCESS);
+                let review = Outcome::Sent {
+                    verdict: Verdict::RequestChanges,
+                    text: "Keep these notes.\n".into(),
+                };
+                finish(&review, &Reply::Result("view/result.json".into()))
+            });
+            assert_eq!(status, ExitCode::FAILURE);
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let _view = UnixListener::bind(dir.path().join("view")).unwrap();
+        let (mut master, mut slave) = (-1, -1);
+        assert_eq!(
+            unsafe { libc::openpty(&mut master, &mut slave, null_mut(), null_mut(), null_mut()) },
+            0
+        );
+        let mut input = unsafe { File::from_raw_fd(master) };
+        let tty = unsafe { File::from_raw_fd(slave) };
+        input.write_all(b"\n\n").unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "margin::tests::a_live_provider_shows_a_failed_result_before_its_only_pause",
+                "--nocapture",
+            ])
+            .current_dir(dir.path())
+            .env("LEAF_MARGIN_TEST", "1")
+            .env(crate::rexblock::WORKER, dir.path())
+            .env("HOME", dir.path())
+            .stdin(tty)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{stderr}");
+        assert!(stderr.contains("Couldn't write the review"), "{stderr}");
+        assert_eq!(stderr.matches("Press enter to close").count(), 1);
+        assert!(stderr.contains("close this block."), "{stderr}");
+        assert!(!stdout.contains("closed without a verdict"), "{stdout}");
+        assert!(stdout.contains("Keep these notes."), "{stdout}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("outcome")).unwrap(),
+            "Keep these notes.\n"
+        );
     }
 
     #[test]

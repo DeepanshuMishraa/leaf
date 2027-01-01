@@ -124,9 +124,8 @@ impl Block {
         let restoring = m["type"] == "block.restore";
         let live = options.live && !restoring;
         if !VIEWS.iter().any(|(id, _)| *id == name)
-            || (!live
-                && (super::view(&args).is_none_or(|(id, _)| id != name)
-                    || args.iter().any(|a| super::private(a))))
+            || !super::public_args(&args)
+            || (!live && super::view(&args).is_none_or(|(id, _)| id != name))
         {
             return Err(io::Error::other("not an interactive Leaf view"));
         }
@@ -429,6 +428,24 @@ mod tests {
             .request(&json!({"type":"block.close","block_id":"b"}))
             .unwrap();
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn the_question_panel_attaches_privately_and_cannot_be_restored() {
+        let cwd = std::env::current_dir().unwrap();
+        let layout = crate::rexblock::live_layout("question", None, "Ask about element", &cwd);
+        let mut request = create("question", &[]);
+        request["options"] = layout["block"]["options"].clone();
+        assert_eq!(
+            request["options"],
+            json!({"args":[], "cwd":cwd, "live":true, "transient":true})
+        );
+        let block = Block::new(&request).unwrap();
+        let context = block.context();
+        let _client = UnixStream::connect(context["socket"].as_str().unwrap()).unwrap();
+        let _connection = block.pending.as_ref().unwrap().accept().unwrap();
+        request["type"] = "block.restore".into();
+        assert!(Block::new(&request).is_err());
     }
 
     #[test]

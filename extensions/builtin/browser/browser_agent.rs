@@ -261,6 +261,19 @@ impl RexBrowser {
         let draft =
             tempfile::NamedTempFile::new_in(&self.folder).map_err(|error| error.to_string())?;
         serde_json::to_writer(draft.as_file(), &selection).map_err(|error| error.to_string())?;
+        let bounds = [x, y + (h - height), w, height];
+        #[cfg(unix)]
+        if let Some(block) = crate::rexblock::question(
+            &self.session,
+            &window,
+            bounds,
+            &self.cwd,
+            draft.path(),
+            &self.block,
+        )? {
+            self.question = Some((block, draft));
+            return Ok(());
+        }
         let env: std::collections::BTreeMap<_, _> = [
             "XDG_CONFIG_HOME",
             "XDG_DATA_HOME",
@@ -271,9 +284,9 @@ impl RexBrowser {
         .into_iter()
         .filter_map(|key| std::env::var(key).ok().map(|value| (key, value)))
         .collect();
-        let mut request = json!({
+        let request = json!({
             "window_id": window,
-            "bounds": [x, y + (h - height), w, height],
+            "bounds": bounds,
             "focus": true,
             "layout": { "block": {
                 "flavor": "com.superlogical.terminal.shell",
@@ -286,18 +299,6 @@ impl RexBrowser {
                 }
             }}
         });
-        #[cfg(unix)]
-        if let Some(layout) = crate::rexblock::for_view(
-            &[
-                "--browser-question".into(),
-                draft.path().display().to_string(),
-                self.block.clone(),
-            ],
-            "Ask about element",
-            self.cwd.to_str(),
-        ) {
-            request["layout"] = layout;
-        }
         let request = request.to_string();
         let opened = self.rex(&[
             "api",

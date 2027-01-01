@@ -122,6 +122,10 @@ fn private(arg: &str) -> bool {
             }))
 }
 
+pub(crate) fn public_args(args: &[String]) -> bool {
+    !args.iter().any(|arg| private(arg))
+}
+
 fn resumable(args: &[String]) -> bool {
     crate::resumes(args)
         && !args.iter().any(|arg| {
@@ -158,8 +162,12 @@ fn supports(types: &Value, view: &str) -> bool {
     })
 }
 
-fn available(view: &str) -> bool {
-    agent::rex_output(&["block".into(), "types".into(), "--json".into()])
+fn query(args: &[&str]) -> Result<String, String> {
+    agent::rex_output(&args.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>())
+}
+
+fn available(view: &str, rex: impl FnOnce(&[&str]) -> Result<String, String>) -> bool {
+    rex(&["block", "types", "--json"])
         .ok()
         .and_then(|out| serde_json::from_str::<Value>(&out).ok())
         .is_some_and(|types| supports(&types, view))
@@ -177,8 +185,17 @@ fn layout(name: &str, args: &[String], label: &str, cwd: Option<&str>, live: boo
 }
 
 pub(crate) fn for_view(args: &[String], label: &str, cwd: Option<&str>) -> Option<Value> {
+    for_view_with(args, label, cwd, query)
+}
+
+pub(crate) fn for_view_with(
+    args: &[String],
+    label: &str,
+    cwd: Option<&str>,
+    rex: impl FnOnce(&[&str]) -> Result<String, String>,
+) -> Option<Value> {
     let (name, tail) = view(args)?;
-    if args.iter().any(|arg| private(arg)) || !available(name) {
+    if !public_args(args) || !available(name, rex) {
         return None;
     }
     Some(layout(name, tail, label, cwd, false))
@@ -212,6 +229,57 @@ fn close(block: &str) {
     let _ = agent::rex_output(&["block".into(), "close".into(), block.into()]);
 }
 
+fn live_layout(name: &str, saved: Option<&[String]>, label: &str, cwd: &Path) -> Value {
+    let mut layout = layout(name, saved.unwrap_or_default(), label, cwd.to_str(), true);
+    if saved.is_none() {
+        layout["block"]["options"]["transient"] = true.into();
+    }
+    layout
+}
+
+fn layer(session: &str, window: &str, bounds: [f64; 4], layout: Value) -> Result<String, String> {
+    create(
+        session,
+        "session.new_layer",
+        json!({"window_id":window, "focus":true, "bounds":bounds, "layout":layout}),
+    )
+}
+
+pub(crate) fn question(
+    session: &str,
+    window: &str,
+    bounds: [f64; 4],
+    cwd: &Path,
+    draft: &Path,
+    browser: &str,
+) -> Result<Option<String>, String> {
+    if !available("question", query) {
+        return Ok(None);
+    }
+    let layout = live_layout("question", None, "Ask about element", cwd);
+    let block = layer(session, window, bounds, layout)?;
+    let args = [
+        "--browser-question".to_owned(),
+        draft.display().to_string(),
+        browser.to_owned(),
+    ];
+    let (id, session, cwd) = (block.clone(), session.to_owned(), cwd.to_owned());
+    if let Err(error) = std::thread::Builder::new()
+        .name("leaf-browser-question".into())
+        .spawn(move || {
+            if let Err(error) = attach(&id, &session, &args, &cwd) {
+                eprintln!(
+                    "leaf: couldn't attach the browser question panel ({error}). The selection is on the clipboard."
+                );
+            }
+        })
+    {
+        close(&block);
+        return Err(error.to_string());
+    }
+    Ok(Some(block))
+}
+
 pub(crate) fn interactive(args: &[String]) -> Option<ExitCode> {
     let anchor = agent::rex_block()?;
     if std::env::var_os(WORKER).is_some()
@@ -228,7 +296,7 @@ pub(crate) fn interactive(args: &[String]) -> Option<ExitCode> {
     } else {
         view(args)?
     };
-    if !available(name) {
+    if !available(name, query) {
         return None;
     }
     let session = agent::rex_session_api_id().ok()?;
@@ -241,25 +309,10 @@ pub(crate) fn interactive(args: &[String]) -> Option<ExitCode> {
     .ok()?;
     let (window, bounds) = place::locate(&serde_json::from_str(&view).ok()?, &anchor)?;
     let cwd = std::env::current_dir().ok()?;
-    let resume = !direct && resumable(args);
-    let saved = if resume { tail } else { &[] };
-    let mut layout = layout(name, saved, name, cwd.to_str(), true);
-    if !resume {
-        layout["block"]["options"]["transient"] = true.into();
-    }
-    let block = create(
-        &session,
-        "session.new_layer",
-        json!({
-            "window_id":window, "focus":true, "bounds":bounds, "layout":layout
-        }),
-    )
-    .ok()?;
-    let result = attach(&block, &session, args, &cwd);
-    if !matches!(result, Ok(None)) {
-        close(&block);
-    }
-    match result {
+    let saved = (!direct && resumable(args)).then_some(tail);
+    let layout = live_layout(name, saved, name, &cwd);
+    let block = layer(&session, &window, bounds, layout).ok()?;
+    match attach(&block, &session, args, &cwd) {
         Ok(code) => Some(code.unwrap_or(ExitCode::FAILURE)),
         Err(error) => {
             eprintln!("leaf: couldn't attach the Rex block ({error}). Opening in this terminal.");
@@ -269,6 +322,19 @@ pub(crate) fn interactive(args: &[String]) -> Option<ExitCode> {
 }
 
 fn attach(
+    block: &str,
+    session: &str,
+    args: &[String],
+    cwd: &Path,
+) -> Result<Option<ExitCode>, String> {
+    let result = run_attached(block, session, args, cwd);
+    if !matches!(result, Ok(None)) {
+        close(block);
+    }
+    result
+}
+
+fn run_attached(
     block: &str,
     session: &str,
     args: &[String],
@@ -290,8 +356,10 @@ fn attach(
     let info: Value = serde_json::from_str(&info).map_err(|e| e.to_string())?;
     let path = info["socket"].as_str().ok_or("no view connection")?;
     let mut stream = UnixStream::connect(path).map_err(|e| e.to_string())?;
-    let size = crossterm::terminal::window_size().map_err(|e| e.to_string())?;
-    call("resize", json!({"columns":size.columns, "rows":size.rows}))?;
+    if !matches!(args.first(), Some(mode) if mode == "--browser-question") {
+        let size = crossterm::terminal::window_size().map_err(|e| e.to_string())?;
+        call("resize", json!({"columns":size.columns, "rows":size.rows}))?;
+    }
     let mut ready = libc::pollfd {
         fd: stream.as_raw_fd(),
         events: libc::POLLIN,
@@ -398,6 +466,34 @@ mod tests {
         types["creators"][0]["plugin"] = "other".into();
         assert!(!supports(&types, "git"));
         assert!(!supports(&Value::Null, "git"));
+    }
+
+    #[test]
+    fn a_timed_out_creator_check_leaves_link_previews_to_the_terminal() {
+        let args = words("--rex-link-preview notes.md signal");
+        let mut checked = false;
+        let layout = for_view_with(&args, "preview", None, |args| {
+            assert_eq!(args, ["block", "types", "--json"]);
+            checked = true;
+            Err("rex block types timed out".into())
+        });
+        assert!(checked);
+        assert!(layout.is_none());
+    }
+
+    #[test]
+    fn only_public_arguments_can_be_saved_in_a_block() {
+        assert!(public_args(&words("--docs-pane rust")));
+        for arg in [
+            "--database-url",
+            "--database-url=postgres://localhost/db",
+            "postgresql://localhost/db",
+            "https://user@example.org",
+        ] {
+            let args = words(&format!("open {arg}"));
+            assert!(!public_args(&args), "{arg}");
+            assert!(for_view_with(&args, "open", None, |_| panic!("queried Rex")).is_none());
+        }
     }
 
     #[test]

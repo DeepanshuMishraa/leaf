@@ -6302,17 +6302,13 @@ impl App {
 
     fn event_loop(
         &mut self,
-        terminal: &mut ratatui::Terminal<CrosstermBackend<FrameOutput>>,
-        output: &mut FrameOutput,
         history: &mut ReaderHistory,
+        mut present: impl FnMut(&mut Self) -> io::Result<()>,
+        mut receive: impl FnMut() -> Option<Result<Command, String>>,
     ) -> io::Result<()> {
         // Set when the loop woke only to follow the narration.
         let mut quiet = false;
         loop {
-            if let Some(command) = remote::receive() {
-                self.obey_rex(command);
-                quiet = false;
-            }
             let reloaded = self.reload();
             if self.receive_docs(history) {
                 quiet = false;
@@ -6344,7 +6340,7 @@ impl App {
             }
             // Between words nothing on screen changes, so there's nothing to draw.
             if narrated || !quiet {
-                self.present_frame(terminal, output, io::stdout().lock())?;
+                present(self)?;
                 if let Some(first_draw) = self.options.on_first_draw.take() {
                     first_draw()?;
                 }
@@ -6365,6 +6361,11 @@ impl App {
                     kitty.flush(&mut io::stdout(), &[])?;
                 }
                 return Ok(());
+            }
+            if let Some(command) = receive() {
+                self.obey_rex(command);
+                quiet = false;
+                continue;
             }
             // A search keeps reading pages between keys, the word read aloud
             // is followed closely, and images downloading are checked for
@@ -6519,7 +6520,11 @@ pub(crate) fn run(
         // update, whose timeout can expire while a large image is rendering.
         let mut output = FrameOutput::default();
         let mut terminal = ratatui::Terminal::new(CrosstermBackend::new(output.clone()))?;
-        app.event_loop(&mut terminal, &mut output, history)
+        app.event_loop(
+            history,
+            |app| app.present_frame(&mut terminal, &mut output, io::stdout().lock()),
+            remote::receive,
+        )
     });
     crate::keyboard::restore();
     remote::withdraw(remote::Kind::Document);
@@ -10678,6 +10683,34 @@ mod tests {
         s.press(KeyCode::Char(','));
         listen(&mut s, 0.0);
         assert_eq!(marked(&mut s), "One");
+    }
+
+    #[test]
+    fn a_queued_rex_command_sees_the_restored_reading_position() {
+        let mut app = App::new(
+            Doc::whole("Notes", "A sentence.\n\n".repeat(50)),
+            ViewerOptions {
+                start_anchor: Some(150),
+                ..Default::default()
+            },
+            Picker::halfblocks(),
+        );
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        let top = std::cell::Cell::new(0);
+        app.event_loop(
+            &mut ReaderHistory::default(),
+            |app| {
+                app.paint(&mut terminal).unwrap();
+                top.set(app.screen_top().offset);
+                Ok(())
+            },
+            || {
+                assert!(top.get() > 0);
+                Some(Ok(Command::Quit))
+            },
+        )
+        .unwrap();
+        assert!(app.quit);
     }
 
     #[test]
