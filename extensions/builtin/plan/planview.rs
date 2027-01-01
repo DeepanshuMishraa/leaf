@@ -25,17 +25,14 @@ use crate::doc::{WATCH_TICK, Watch};
 use crate::hue::Hue;
 use crate::keymap::Keymap;
 use crate::look::Look;
-use crate::mermaid::{self, Diagram};
+use crate::mermaid::{self, Diagram, Diagrams};
 use crate::mono::Rgb;
 use crate::planblocks::{self, Block};
-use crate::plandiagrams::Diagrams;
 use crate::plankeys::{PlanAction, PlanNotesAction, PlanQuitAction};
 use crate::prmedia::Gallery;
 use crate::render::{self, DIM, Figure, Laid, MarkdownColors};
 use crate::review::{Notes, Outcome, PlanEdit, PlanNote, PlanTarget, Review, Verdict};
-use crate::scheme::Colors;
 use crate::textbox::{self, TextBox};
-use crate::theme;
 use crate::windowtitle::window_title;
 
 /// Widest the plan's text gets.
@@ -46,9 +43,6 @@ const WHEEL_STEP: usize = 3;
 const EDGE_SCROLL_TICK: Duration = Duration::from_millis(80);
 const ACCENT: Color = Color::Blue;
 const SELECTION: Color = Color::Indexed(8);
-/// Diagram colors on a light theme the terminal didn't describe.
-const LIGHT_INK: Rgb = [31, 31, 31];
-const LIGHT_PAPER: Rgb = [255, 255, 255];
 
 /// Hears the unsent notes, as JSON, each time they change; `None` once the
 /// review is sent and there's nothing left to keep.
@@ -240,45 +234,6 @@ fn hue_of(edit: &PlanEdit) -> Color {
         PlanEdit::Remove => Hue::Red.marker(),
         PlanEdit::Replace(_) => Hue::Blue.marker(),
     }
-}
-
-/// A diagram's size for layout: as wide as `width` columns allow, up to the
-/// most it's drawn sharp at, and as tall as that makes it. A diagram drawn
-/// to fit a figure's height cap shrinks its labels past reading.
-fn diagram_size(diagram: &Diagram, width: u16, cell: (u16, u16)) -> render::ImageSize {
-    let sharpest = diagram.size.0 * mermaid::MAX_SCALE / u32::from(cell.0.max(1));
-    let cols = u16::try_from(sharpest)
-        .unwrap_or(u16::MAX)
-        .clamp(1, width.max(1));
-    render::ImageSize {
-        pixels: diagram.size,
-        kind: render::ImageKind::Zoomed(cols),
-    }
-}
-
-/// The ink and paper diagrams are drawn in. The theme says whether the
-/// background is light, and gives its color when it knows it; the colors the
-/// terminal answered are used only when they agree, so a reply that never
-/// came doesn't leave a light pane with diagrams drawn for a dark one.
-fn diagram_colors(colors: Colors, (ink, paper): (Option<Rgb>, Option<Rgb>)) -> (Rgb, Rgb) {
-    let light = colors.light;
-    let paper = colors
-        .theme
-        .map(|theme| theme.background)
-        .or(paper.filter(|paper| theme::is_light(*paper) == light))
-        .unwrap_or(if light {
-            LIGHT_PAPER
-        } else {
-            crate::viewer::FALLBACK_PAPER
-        });
-    let ink = ink
-        .filter(|ink| theme::is_light(*ink) != light)
-        .unwrap_or(if light {
-            LIGHT_INK
-        } else {
-            crate::viewer::FALLBACK_INK
-        });
-    (ink, paper)
 }
 
 /// Where the `nth` diagram of block `block` is held in the gallery.
@@ -654,7 +609,7 @@ impl App {
 
     fn lay_out(&mut self, width: u16) {
         let markdown_colors = MarkdownColors::uniform(self.look.colors());
-        let colors = diagram_colors(self.look.colors(), self.asked_colors);
+        let colors = mermaid::ink_paper(self.look.colors(), self.asked_colors);
         let drawing = self.show_diagrams && self.gallery.shows_media();
         let fences: Vec<_> = self
             .blocks
@@ -729,7 +684,7 @@ impl App {
                 diagrams
                     .iter()
                     .find(|(href, ..)| href == at)
-                    .map(|(_, diagram, ..)| diagram_size(diagram, figure_width, cell))
+                    .map(|(_, diagram, ..)| diagram.fit(figure_width, cell))
             };
             // Layout spaces blocks apart; here the gaps are drawn between
             // blocks instead, so each starts on its first line of text.
@@ -3248,6 +3203,7 @@ fn event_loop(app: &mut App, terminal: &mut ratatui::DefaultTerminal) -> io::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scheme::Colors;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use std::cell::RefCell;
@@ -3759,22 +3715,22 @@ graph LR
         };
         // No reply, and a reply for a dark theme, both give way to the theme.
         assert_eq!(
-            diagram_colors(light, (None, None)),
-            (LIGHT_INK, LIGHT_PAPER)
+            mermaid::ink_paper(light, (None, None)),
+            (mermaid::LIGHT_INK, mermaid::LIGHT_PAPER)
         );
         assert_eq!(
-            diagram_colors(
+            mermaid::ink_paper(
                 light,
                 (
                     Some(crate::viewer::FALLBACK_INK),
                     Some(crate::viewer::FALLBACK_PAPER)
                 )
             ),
-            (LIGHT_INK, LIGHT_PAPER)
+            (mermaid::LIGHT_INK, mermaid::LIGHT_PAPER)
         );
         let answered = ([40, 40, 60], [250, 248, 240]);
         assert_eq!(
-            diagram_colors(light, (Some(answered.0), Some(answered.1))),
+            mermaid::ink_paper(light, (Some(answered.0), Some(answered.1))),
             answered
         );
     }
@@ -3785,14 +3741,8 @@ graph LR
             .remove(0)
             .expect("draws");
         // 400 px drawn at most 4 times over, in 8 px cells: 200 columns.
-        assert_eq!(
-            diagram_size(&wide, 170, (8, 16)).kind,
-            render::ImageKind::Zoomed(170)
-        );
-        assert_eq!(
-            diagram_size(&wide, 300, (8, 16)).kind,
-            render::ImageKind::Zoomed(200)
-        );
+        assert_eq!(wide.fit(170, (8, 16)).kind, render::ImageKind::Zoomed(170));
+        assert_eq!(wide.fit(300, (8, 16)).kind, render::ImageKind::Zoomed(200));
     }
 
     #[test]

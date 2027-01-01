@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `leaf pr` draws Mermaid diagrams from fenced `mermaid` blocks in the Summary, Timeline and Comments tabs, as `leaf open` and `leaf plan` do. They show where a picture would, so a comment in the Timeline shows its diagrams once `e` shows it whole. A block Mermaid can't draw, or a terminal that can't draw pictures, keeps it as source (#233).
 - The diff viewer's comment box takes the same keys as its note box. `ctrl+a` and `ctrl+e` go to the start and end of the line, `alt+backspace` and `ctrl+backspace` delete a word, and `up` and `down` follow wrapped rows. Accents typed as separate characters and joined emoji show whole (#238).
 - With `[diff] ribbons` on, each side of a split diff keeps its own lines together. The shorter side of a change gets no blank rows, and the band joins its lines to where they belong on the other side. The two sides are level again at each heading, at the end of a hunk, and after a change that leaves them more than eight rows apart (#237).
 - With word wrap on, moving in a diff's outline brings that file's name to the top of the diff, as it does without wrap. Wrapped lines above the file left it lower on the screen (#237).

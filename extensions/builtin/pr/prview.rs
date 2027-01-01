@@ -15,6 +15,7 @@
 //! select and is copied when let go. It can be merged, closed, reopened,
 //! marked ready, approved and commented on.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Write as _};
@@ -45,6 +46,7 @@ use crate::gitlab::joblog;
 use crate::gitlab::pipeline::{self, Head, Jobs, PipelineJobs};
 use crate::keymap::Keymap;
 use crate::look::Look;
+use crate::mermaid;
 use crate::news::News;
 use crate::popover::{self, Edit};
 use crate::pr::{
@@ -2248,6 +2250,9 @@ impl App {
                             }),
                             Err(e) => Some(e.to_string()),
                         }
+                    } else if href.starts_with(DIAGRAM) {
+                        // A diagram has no page of its own to open.
+                        None
                     } else {
                         Some(match prmedia::open_web(&href) {
                             Ok(()) => "Opened it in the browser".to_owned(),
@@ -5537,8 +5542,8 @@ fn description(body: &str, width: u16, gallery: &mut Gallery, colors: MarkdownCo
 }
 
 /// Markdown laid out by the reader, as lines `indent` columns in, with room
-/// held for its pictures and videos and a label under each video. Only for a
-/// terminal that can draw them.
+/// held for its pictures, videos and diagrams and a label under each video.
+/// Only for a terminal that can draw them.
 fn with_media(
     body: &str,
     width: u16,
@@ -5548,18 +5553,32 @@ fn with_media(
 ) -> Body {
     let prepared = prmedia::prepare(body);
     gallery.learn(&prepared);
+    let cell = gallery.cell();
+    let (markdown, drawings) = diagrams(&prepared.markdown, gallery);
+    let (ink, paper) = mermaid::ink_paper(colors.base(), (None, None));
     let mut laid = {
         let gallery = &*gallery;
         render::layout(
-            &prepared.markdown,
+            &markdown,
             width.max(10),
-            gallery.cell(),
-            &|href| gallery.size(href).map(render::ImageSize::from),
+            cell,
+            &|href| match drawings.iter().find(|drawn| drawn.href == href) {
+                Some(drawn) => Some(drawn.diagram.fit(width.max(10), cell)),
+                None => gallery.size(href).map(render::ImageSize::from),
+            },
             colors,
         )
     };
     for figure in &mut laid.figures {
-        gallery.want(&figure.href);
+        match drawings.iter().find(|drawn| drawn.href == figure.href) {
+            Some(drawn) => {
+                let width = u32::from(figure.cols) * u32::from(cell.0);
+                if let Some(pixels) = drawn.diagram.rasterize(width, ink, paper) {
+                    gallery.hold(&figure.href, pixels);
+                }
+            }
+            None => gallery.want(&figure.href),
+        }
         figure.x += indent;
     }
     let mut lines = rows(&laid.rows, indent);
@@ -5604,6 +5623,70 @@ fn with_media(
         lines,
         figures: laid.figures,
     }
+}
+
+/// What a diagram's figure is called in a body, before its source's hash.
+const DIAGRAM: &str = "leaf-diagram-";
+
+/// A diagram drawn in a body in place of its ```mermaid fence.
+struct Drawn {
+    /// The figure drawn over the rows held for the diagram.
+    href: String,
+    diagram: mermaid::Diagram,
+}
+
+/// Each ```mermaid block in `markdown` that's been drawn becomes a figure of
+/// its drawing, in a paragraph of its own. The rest stay as source, and are
+/// asked for. Returns the markdown and the drawings, by figure name.
+fn diagrams<'a>(markdown: &'a str, gallery: &mut Gallery) -> (Cow<'a, str>, Vec<Drawn>) {
+    let blocks = mermaid::blocks(markdown);
+    if blocks.is_empty() {
+        return (Cow::Borrowed(markdown), Vec::new());
+    }
+    gallery.ask_diagrams(
+        &blocks
+            .iter()
+            .map(|(_, source)| source.clone())
+            .collect::<Vec<_>>(),
+    );
+    // Under a name no image in the text has, so a diagram's figure is its own.
+    let mut prefix = String::from(DIAGRAM);
+    while markdown.contains(&prefix) {
+        prefix.push('-');
+    }
+    let mut drawn = Vec::new();
+    let mut edits = Vec::new();
+    for (range, source) in blocks {
+        let Some(diagram) = gallery.diagram(&source) else {
+            continue;
+        };
+        // The same source is the same drawing, so bodies showing it share one.
+        let href = format!("{prefix}{:016x}", source_id(&source));
+        // The figure keeps the fence's place in a list or a quote: its lines
+        // carry what comes before the fence on its line, with a list marker
+        // turned into spaces.
+        let line_start = markdown[..range.start].rfind('\n').map_or(0, |at| at + 1);
+        let inside: String = markdown[line_start..range.start]
+            .chars()
+            .map(|c| if c == '>' { '>' } else { ' ' })
+            .collect();
+        edits.push((range, format!("\n{inside}![]({href})\n{inside}\n")));
+        drawn.push(Drawn {
+            href,
+            diagram: diagram.clone(),
+        });
+    }
+    if drawn.is_empty() {
+        return (Cow::Borrowed(markdown), Vec::new());
+    }
+    (crate::markdown::splice(markdown, edits), drawn)
+}
+
+/// A diagram's source as the name its figure is held under.
+fn source_id(source: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    source.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// The reader's laid-out rows as lines, `indent` columns in.
@@ -6881,6 +6964,138 @@ mod tests {
                 assert_eq!(heading.style.fg, Some(expected), "{tab:?}");
             }
         }
+    }
+
+    /// Draws a small square for every source but `broken`, as the real worker does.
+    fn squares(sources: &[String]) -> Vec<Option<mermaid::Diagram>> {
+        sources
+            .iter()
+            .map(|source| {
+                (source.trim() != "broken").then(|| {
+                    mermaid::Diagram::new(
+                        r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"></svg>"#,
+                    )
+                    .expect("has a size")
+                })
+            })
+            .collect()
+    }
+
+    /// Waits for every drawing on its way to land, as the screen's ticks do.
+    fn landing(gallery: &mut Gallery) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while gallery.drawing_diagrams() {
+            assert!(Instant::now() < deadline, "the drawings arrive");
+            gallery.receive();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        gallery.receive();
+    }
+
+    /// A gallery that draws diagrams with `squares` rather than a JavaScript runtime.
+    fn sketching() -> Gallery {
+        let mut gallery = Gallery::drawing();
+        gallery.sketch(squares);
+        gallery
+    }
+
+    #[test]
+    fn a_mermaid_block_in_the_description_is_drawn_as_a_diagram() {
+        let mut d = detail(State::Open);
+        d.body = "Before\n\n```mermaid\ngraph LR\n  A-->B\n```\n\nAfter".into();
+        let mut gallery = sketching();
+        // Nothing is drawn yet, so the block shows as its source.
+        let body = summary(&d, 80, &mut gallery, test_colors());
+        assert!(body.figures.is_empty());
+        assert!(texts(&body.lines).join("\n").contains("graph LR"));
+        landing(&mut gallery);
+        let body = summary(&d, 80, &mut gallery, test_colors());
+        let figure = body.figures.first().expect("a diagram figure");
+        assert!(figure.href.starts_with(DIAGRAM), "{}", figure.href);
+        assert_eq!(gallery.shown(&figure.href), Shown::Image);
+        assert!(gallery.size(&figure.href).is_some(), "it holds pixels");
+        let text = texts(&body.lines).join("\n");
+        assert!(!text.contains("graph LR"), "{text}");
+        // The text around the fence stays.
+        assert!(text.contains("Before"), "{text}");
+        assert!(text.contains("After"), "{text}");
+    }
+
+    #[test]
+    fn a_mermaid_block_that_cannot_be_drawn_stays_as_source() {
+        let mut d = detail(State::Open);
+        d.body = "```mermaid\nbroken\n```".into();
+        let mut gallery = sketching();
+        let _ = summary(&d, 80, &mut gallery, test_colors());
+        landing(&mut gallery);
+        let body = summary(&d, 80, &mut gallery, test_colors());
+        assert!(body.figures.is_empty());
+        assert!(texts(&body.lines).join("\n").contains("broken"));
+    }
+
+    #[test]
+    fn each_diagram_in_a_pull_request_gets_a_figure_of_its_own() {
+        let now = pr::seconds("2026-11-12T04:30:00Z").unwrap();
+        let mut d = detail(State::Open);
+        d.body = "```mermaid\ngraph LR\n  A-->B\n```".into();
+        d.timeline.push(pr::Event {
+            id: None,
+            at: "2026-11-12T04:00:00Z".into(),
+            actor: "ana".into(),
+            kind: EventKind::Comment {
+                body: "```mermaid\ngraph TD\n  C-->D\n```\n\n```mermaid\ngraph LR\n  A-->B\n```"
+                    .into(),
+            },
+            resolved: false,
+        });
+        let mut gallery = sketching();
+        let _ = summary(&d, 80, &mut gallery, test_colors());
+        let _ = comments(&d, 80, now, None, true, &mut gallery, test_colors());
+        landing(&mut gallery);
+        let described = summary(&d, 80, &mut gallery, test_colors());
+        let listed = comments(&d, 80, now, None, true, &mut gallery, test_colors());
+        let described: Vec<String> = described.figures.iter().map(|f| f.href.clone()).collect();
+        let listed: Vec<String> = listed.figures.iter().map(|f| f.href.clone()).collect();
+        assert_eq!(described.len(), 1);
+        assert_eq!(listed.len(), 2);
+        // The comment's second diagram is the description's, so they share a drawing.
+        assert_eq!(listed[1], described[0]);
+        assert_ne!(listed[0], listed[1]);
+        for href in &listed {
+            assert_eq!(gallery.shown(href), Shown::Image);
+        }
+        let text = texts(&listed_lines(&d, now, &mut gallery)).join("\n");
+        assert!(!text.contains("graph TD"), "{text}");
+    }
+
+    fn listed_lines(d: &Detail, now: i64, gallery: &mut Gallery) -> Vec<Line<'static>> {
+        comments(d, 80, now, None, true, gallery, test_colors()).lines
+    }
+
+    #[test]
+    fn a_pull_request_draws_its_diagrams_once_they_are_drawn() {
+        let mut d = detail(State::Open);
+        d.body = "```mermaid\ngraph LR\n  A-->B\n```".into();
+        let mut app = app_with_page(d);
+        app.gallery = sketching();
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 40))
+            .expect("test terminal");
+        terminal.draw(|f| app.draw(f)).expect("draws");
+        landing(&mut app.gallery);
+        terminal.draw(|f| app.draw(f)).expect("draws");
+        let (_, body) = app
+            .page
+            .as_ref()
+            .and_then(|page| page.cache.as_ref())
+            .expect("drawn PR body");
+        let figure = body
+            .figures
+            .iter()
+            .find(|figure| figure.href.starts_with(DIAGRAM))
+            .expect("a diagram figure");
+        assert_eq!(app.gallery.shown(&figure.href), Shown::Image);
+        let text = texts(&body.lines).join("\n");
+        assert!(!text.contains("graph LR"), "{text}");
     }
 
     #[test]

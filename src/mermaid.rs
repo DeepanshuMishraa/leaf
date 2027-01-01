@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::ops::Range;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, LazyLock, mpsc};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use image::RgbaImage;
@@ -15,6 +16,7 @@ use regex::Regex;
 use resvg::{tiny_skia, usvg};
 
 use crate::mono::Rgb;
+use crate::scheme::Colors;
 
 const PELE: &[u8] = leaf_assets::PELE;
 /// Draws each source in `SOURCES`, printing the SVGs split by NULs; one Pele can't read is empty.
@@ -219,6 +221,38 @@ fn palette(ink: Rgb, paper: Rgb) -> Vec<(&'static str, String)> {
     ]
 }
 
+/// Diagram colors on a light theme the terminal didn't describe.
+pub(crate) const LIGHT_INK: Rgb = [31, 31, 31];
+pub(crate) const LIGHT_PAPER: Rgb = [255, 255, 255];
+
+/// The ink and paper diagrams are drawn in. The theme says whether the
+/// background is light, and gives its color when it knows it; the colors the
+/// terminal answered (`answered`) are used only when they agree, so a reply
+/// that never came doesn't leave a light pane with diagrams drawn for a dark one.
+pub fn ink_paper(colors: Colors, answered: (Option<Rgb>, Option<Rgb>)) -> (Rgb, Rgb) {
+    let light = colors.light;
+    let paper = colors
+        .theme
+        .map(|theme| theme.background)
+        .or(answered
+            .1
+            .filter(|paper| crate::theme::is_light(*paper) == light))
+        .unwrap_or(if light {
+            LIGHT_PAPER
+        } else {
+            crate::viewer::FALLBACK_PAPER
+        });
+    let ink = answered
+        .0
+        .filter(|ink| crate::theme::is_light(*ink) != light)
+        .unwrap_or(if light {
+            LIGHT_INK
+        } else {
+            crate::viewer::FALLBACK_INK
+        });
+    (ink, paper)
+}
+
 /// Swaps the CSS variables Pele colors with for their values (resvg doesn't
 /// read variables). Pele declares its own variables from `--pele-*` ones,
 /// with fallbacks for those `set` leaves out. The declarations go once
@@ -284,6 +318,156 @@ impl Diagram {
             &mut pixmap.as_mut(),
         );
         RgbaImage::from_raw(pixmap.width(), pixmap.height(), pixmap.take_demultiplied())
+    }
+
+    /// The diagram's size for layout: as wide as `width` columns allow, up to
+    /// the most it's drawn sharp at, and as tall as that makes it. A diagram
+    /// drawn to fit a figure's height cap shrinks its labels past reading.
+    pub fn fit(&self, width: u16, cell: (u16, u16)) -> crate::render::ImageSize {
+        let sharpest = self.size.0 * MAX_SCALE / u32::from(cell.0.max(1));
+        let cols = u16::try_from(sharpest)
+            .unwrap_or(u16::MAX)
+            .clamp(1, width.max(1));
+        crate::render::ImageSize {
+            pixels: self.size,
+            kind: crate::render::ImageKind::Zoomed(cols),
+        }
+    }
+}
+
+/// Draws each source, in order; `None` for one that can't be drawn.
+pub type Draw = fn(&[String]) -> Vec<Option<Diagram>>;
+
+/// Sources being drawn, and where their drawings arrive, in the same order.
+struct Drawing {
+    sources: Vec<String>,
+    arrive: Receiver<Vec<Option<Diagram>>>,
+}
+
+/// The Mermaid diagrams of a page. A JavaScript runtime takes a moment to
+/// start, so they're drawn on another thread while the page is read, and kept
+/// by source, so a later round draws only the diagrams that changed.
+pub struct Diagrams {
+    draw: Draw,
+    /// Each source drawn so far; `None` for one that can't be.
+    drawn: HashMap<String, Option<Diagram>>,
+    drawing: Option<Drawing>,
+    /// Sources asked for while a drawing was on its way.
+    asked: Vec<String>,
+}
+
+impl Diagrams {
+    pub fn new(draw: Draw) -> Self {
+        Diagrams {
+            draw,
+            drawn: HashMap::new(),
+            drawing: None,
+            asked: Vec::new(),
+        }
+    }
+
+    /// Asks for whoever of `sources` isn't drawn yet, keeping whatever else was
+    /// drawn: a page laid out one body at a time asks for each body's diagrams
+    /// as it comes to them. Those that can't start yet are drawn once the
+    /// drawing on its way lands.
+    pub fn ask(&mut self, sources: &[String]) {
+        for source in sources {
+            if !self.drawn.contains_key(source) && !self.asked.contains(source) {
+                self.asked.push(source.clone());
+            }
+        }
+        self.start();
+    }
+
+    /// Asks for exactly `sources`: the drawings of those no longer wanted are
+    /// dropped. The next call after a drawing lands starts the rest.
+    pub fn want(&mut self, sources: &[String]) {
+        self.drawn.retain(|source, _| sources.contains(source));
+        self.asked.retain(|source| sources.contains(source));
+        self.ask(sources);
+    }
+
+    /// Starts drawing what was asked for, unless a drawing is on its way.
+    fn start(&mut self) {
+        if self.drawing.is_some() || self.asked.is_empty() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let (draw, asked) = (self.draw, std::mem::take(&mut self.asked));
+        let sources = asked.clone();
+        std::thread::spawn(move || {
+            // An SVG resvg can't read would leave a blank where the source
+            // was, so it counts as not drawn.
+            let readable = |diagram: &Diagram| {
+                diagram
+                    .rasterize(
+                        1,
+                        crate::viewer::FALLBACK_INK,
+                        crate::viewer::FALLBACK_PAPER,
+                    )
+                    .is_some()
+            };
+            let drawn = draw(&sources)
+                .into_iter()
+                .map(|diagram| diagram.filter(readable))
+                .collect();
+            // The page may have closed by now; then nobody needs the drawings.
+            let _ = tx.send(drawn);
+        });
+        self.drawing = Some(Drawing {
+            sources: asked,
+            arrive: rx,
+        });
+    }
+
+    /// Takes in drawings that arrived; `true` when any did. Anything asked for
+    /// while they were on their way starts drawing now.
+    pub fn receive(&mut self) -> bool {
+        let Some(drawing) = &self.drawing else {
+            return false;
+        };
+        let drawn = match drawing.arrive.try_recv() {
+            Ok(drawn) => Some(drawn),
+            Err(TryRecvError::Empty) => return false,
+            // The drawing thread died: its sources stay as code.
+            Err(TryRecvError::Disconnected) => None,
+        };
+        let sources = self
+            .drawing
+            .take()
+            .expect("a drawing is on its way")
+            .sources;
+        match drawn {
+            Some(drawn) => {
+                assert_eq!(drawn.len(), sources.len(), "one drawing per source");
+                self.drawn.extend(sources.into_iter().zip(drawn));
+            }
+            None => self.drawn.extend(sources.into_iter().map(|s| (s, None))),
+        }
+        self.start();
+        true
+    }
+
+    /// Whether a drawing is on its way.
+    pub fn is_drawing(&self) -> bool {
+        self.drawing.is_some()
+    }
+
+    /// The drawing of `source`, once it's drawn and if it could be.
+    pub fn get(&self, source: &str) -> Option<&Diagram> {
+        self.drawn.get(source)?.as_ref()
+    }
+
+    /// Waits for the drawing on its way, as a test does in place of the screen's ticks.
+    #[cfg(test)]
+    pub fn settle(&mut self) {
+        while let Some(Drawing { sources, arrive }) = self.drawing.take() {
+            let drawn = arrive
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the drawing arrives");
+            self.drawn.extend(sources.into_iter().zip(drawn));
+            self.start();
+        }
     }
 }
 
@@ -353,5 +537,69 @@ mod tests {
     #[test]
     fn sources_become_js_strings() {
         assert_eq!(js_string("a\"b\\c\nd"), r#""a\"b\\c\u000ad""#);
+    }
+
+    const SQUARE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"></svg>"#;
+
+    fn squares(sources: &[String]) -> Vec<Option<Diagram>> {
+        sources
+            .iter()
+            .map(|source| (source != "broken").then(|| Diagram::new(SQUARE).expect("has a size")))
+            .collect()
+    }
+
+    #[test]
+    fn sources_are_drawn_once_and_one_that_cannot_be_stays_undrawn() {
+        let mut diagrams = Diagrams::new(squares);
+        let sources = vec!["graph LR".to_owned(), "broken".to_owned()];
+        diagrams.want(&sources);
+        diagrams.settle();
+        assert_eq!(diagrams.get("graph LR").map(|d| d.size), Some((40, 20)));
+        assert!(diagrams.get("broken").is_none());
+        // Everything wanted is known, drawn or not, so nothing is drawn again.
+        diagrams.want(&sources);
+        assert!(diagrams.drawing.is_none());
+    }
+
+    #[test]
+    fn a_source_no_longer_wanted_is_forgotten() {
+        let mut diagrams = Diagrams::new(squares);
+        diagrams.want(&["graph LR".to_owned()]);
+        diagrams.settle();
+        diagrams.want(&["graph TD".to_owned()]);
+        diagrams.settle();
+        assert!(diagrams.get("graph LR").is_none());
+        assert!(diagrams.get("graph TD").is_some());
+    }
+
+    #[test]
+    fn sources_asked_for_while_drawing_are_drawn_next_and_others_are_kept() {
+        let mut diagrams = Diagrams::new(squares);
+        diagrams.ask(&["graph LR".to_owned()]);
+        assert!(diagrams.is_drawing());
+        diagrams.ask(&["graph TD".to_owned()]);
+        diagrams.settle();
+        assert!(diagrams.get("graph LR").is_some());
+        assert!(diagrams.get("graph TD").is_some());
+        // Asked for again, both are known, so nothing more is drawn.
+        diagrams.ask(&["graph LR".to_owned(), "graph TD".to_owned()]);
+        assert!(!diagrams.is_drawing());
+    }
+
+    #[test]
+    fn a_diagram_is_as_wide_as_the_columns_allow_up_to_its_sharpest() {
+        // 400 px drawn at most 4 times over, in 8 px cells: 200 columns.
+        let wide = Diagram::new(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="100"></svg>"#,
+        )
+        .expect("has a size");
+        assert_eq!(
+            wide.fit(170, (8, 16)).kind,
+            crate::render::ImageKind::Zoomed(170)
+        );
+        assert_eq!(
+            wide.fit(300, (8, 16)).kind,
+            crate::render::ImageKind::Zoomed(200)
+        );
     }
 }
