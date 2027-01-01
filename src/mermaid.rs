@@ -333,6 +333,20 @@ impl Diagram {
             kind: crate::render::ImageKind::Zoomed(cols),
         }
     }
+
+    /// The diagram as big as Pele laid it out, or narrower when the columns
+    /// haven't room: the size the reader gives a diagram in a document.
+    pub fn as_drawn(&self, width: u16, cell: (u16, u16)) -> crate::render::ImageSize {
+        let laid = crate::render::ImageSize {
+            pixels: self.size,
+            kind: crate::render::ImageKind::Figure,
+        };
+        let cols = crate::render::image_cells(width, laid, cell, u16::MAX).0;
+        crate::render::ImageSize {
+            pixels: self.size,
+            kind: crate::render::ImageKind::Zoomed(cols.max(1)),
+        }
+    }
 }
 
 /// Draws each source, in order; `None` for one that can't be drawn.
@@ -372,7 +386,13 @@ impl Diagrams {
     /// drawing on its way lands.
     pub fn ask(&mut self, sources: &[String]) {
         for source in sources {
-            if !self.drawn.contains_key(source) && !self.asked.contains(source) {
+            let known = self.drawn.contains_key(source)
+                || self.asked.contains(source)
+                || self
+                    .drawing
+                    .as_ref()
+                    .is_some_and(|drawing| drawing.sources.contains(source));
+            if !known {
                 self.asked.push(source.clone());
             }
         }
@@ -572,6 +592,29 @@ mod tests {
         assert!(diagrams.get("graph TD").is_some());
     }
 
+    /// How many sources the counting worker was asked to draw.
+    static COUNTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    fn counted(sources: &[String]) -> Vec<Option<Diagram>> {
+        COUNTED.fetch_add(sources.len(), std::sync::atomic::Ordering::SeqCst);
+        squares(sources)
+    }
+
+    #[test]
+    fn a_source_asked_for_twice_while_drawing_is_drawn_once() {
+        COUNTED.store(0, std::sync::atomic::Ordering::SeqCst);
+        let mut diagrams = Diagrams::new(counted);
+        diagrams.ask(&["graph LR".to_owned()]);
+        diagrams.ask(&["graph LR".to_owned()]);
+        diagrams.settle();
+        assert_eq!(
+            COUNTED.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "one drawing for one source"
+        );
+        assert!(diagrams.get("graph LR").is_some());
+    }
+
     #[test]
     fn sources_asked_for_while_drawing_are_drawn_next_and_others_are_kept() {
         let mut diagrams = Diagrams::new(squares);
@@ -584,6 +627,23 @@ mod tests {
         // Asked for again, both are known, so nothing more is drawn.
         diagrams.ask(&["graph LR".to_owned(), "graph TD".to_owned()]);
         assert!(!diagrams.is_drawing());
+    }
+
+    #[test]
+    fn a_diagram_in_a_document_keeps_the_size_it_was_laid_out_at() {
+        // 400 px wide in 8 px cells: 50 columns, or only the columns there are.
+        let wide = Diagram::new(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="100"></svg>"#,
+        )
+        .expect("has a size");
+        assert_eq!(
+            wide.as_drawn(170, (8, 16)).kind,
+            crate::render::ImageKind::Zoomed(50)
+        );
+        assert_eq!(
+            wide.as_drawn(30, (8, 16)).kind,
+            crate::render::ImageKind::Zoomed(30)
+        );
     }
 
     #[test]

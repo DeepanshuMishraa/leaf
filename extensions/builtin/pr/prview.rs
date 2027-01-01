@@ -3983,6 +3983,16 @@ fn draw_page(
         colors,
     );
     if page.cache.as_ref().is_none_or(|(k, _)| *k != key) {
+        // A picture or diagram that arrived moves the rows under a selection,
+        // so what was selected no longer says what the reader picked.
+        if page
+            .cache
+            .as_ref()
+            .is_some_and(|(k, _)| k.3 != gallery.generation)
+        {
+            page.selection = None;
+            page.dragging = false;
+        }
         let count = list_rows(&detail.checks, &page.opened).len();
         page.check = page.check.min(count.saturating_sub(1));
         let body = match page.tab {
@@ -5563,7 +5573,7 @@ fn with_media(
             width.max(10),
             cell,
             &|href| match drawings.iter().find(|drawn| drawn.href == href) {
-                Some(drawn) => Some(drawn.diagram.fit(width.max(10), cell)),
+                Some(drawn) => Some(drawn.diagram.as_drawn(width.max(10), cell)),
                 None => gallery.size(href).map(render::ImageSize::from),
             },
             colors,
@@ -7096,6 +7106,26 @@ mod tests {
         assert_eq!(app.gallery.shown(&figure.href), Shown::Image);
         let text = texts(&body.lines).join("\n");
         assert!(!text.contains("graph LR"), "{text}");
+    }
+
+    #[test]
+    fn a_selection_goes_when_a_diagram_arrives() {
+        let mut d = detail(State::Open);
+        d.body = "```mermaid\ngraph LR\n  A-->B\n```".into();
+        let mut app = app_with_page(d);
+        app.gallery = sketching();
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 40))
+            .expect("test terminal");
+        terminal.draw(|f| app.draw(f)).expect("draws");
+        let page = app.page.as_mut().expect("open PR");
+        page.selection = Some(Selection {
+            anchor: (0, 0),
+            head: (0, 3),
+        });
+        landing(&mut app.gallery);
+        terminal.draw(|f| app.draw(f)).expect("draws");
+        let page = app.page.as_ref().expect("open PR");
+        assert_eq!(page.selection, None, "the rows it was over moved");
     }
 
     #[test]
