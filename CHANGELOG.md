@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `leaf rex install` adds Leaf blocks on Rex servers with external plugin support. Open a reader, workspace, review or picker from the palette, a shell or `rex block new`. Rex can resize and restore the view and send reading commands without typing into the pane. Older servers keep using terminal panes.
+
 ## 0.22.4
 
 - `leaf pr` draws Mermaid diagrams from fenced `mermaid` blocks in the Summary, Timeline and Comments tabs, as `leaf open` and `leaf plan` do. They show where a picture would, so a comment in the Timeline shows its diagrams once `e` shows it whole. A block Mermaid can't draw, or a terminal that can't draw pictures, keeps it as source (#239).

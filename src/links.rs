@@ -523,8 +523,28 @@ fn open(session: &str, path: &str) -> Result<String, String> {
     let placement = crate::config::load()
         .map(|config| config.links.placement)
         .unwrap_or_default();
-    let created = match placement {
-        Placement::Beside => {
+    let native = crate::rexblock::for_view(
+        &[
+            "--rex-link-preview".into(),
+            path.into(),
+            signal_path.to_string(),
+        ],
+        LABEL,
+        Some(&dir),
+    );
+    let created = match (placement, native) {
+        (Placement::Beside, Some(layout)) => {
+            let request = json!({"anchor_id":pane,"direction":"horizontal","side":"after","focus":false,"layout":layout});
+            rex(&[
+                "api",
+                "call",
+                "-s",
+                session,
+                "session.new_split",
+                &request.to_string(),
+            ])?
+        }
+        (Placement::Beside, None) => {
             let mut split = vec![
                 "split",
                 "-b",
@@ -542,9 +562,12 @@ fn open(session: &str, path: &str) -> Result<String, String> {
             split.extend(command);
             rex(&split)?
         }
-        Placement::Floating => {
-            let request = floating_layer(session, window, &dir, &command).to_string();
-            rex(&["api", "call", "session.new_layer", &request])?
+        (Placement::Floating, native) => {
+            let mut request = floating_layer(session, window, &dir, &command);
+            if let Some(layout) = native {
+                request["layout"] = layout;
+            }
+            rex(&["api", "call", "session.new_layer", &request.to_string()])?
         }
     };
     let created: Value = serde_json::from_str(&created)

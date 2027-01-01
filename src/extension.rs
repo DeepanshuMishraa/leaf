@@ -65,6 +65,11 @@ fn direct_package<'a>(state: &'a State, id: &str) -> Option<&'a Installed> {
     state.packages.get(id)
 }
 
+#[cfg(unix)]
+pub(crate) fn is_direct(id: &str) -> bool {
+    crate::extstore::local().is_ok_and(|state| direct_package(state, id).is_some())
+}
+
 fn finish(result: Result<(), String>, pane: bool) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,

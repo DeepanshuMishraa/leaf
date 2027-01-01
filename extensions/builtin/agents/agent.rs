@@ -711,24 +711,29 @@ pub(crate) fn rex_run(args: &[String], stdin: Option<&[u8]>) -> Result<(), Strin
     }
 }
 
-/// Types `data` into a Rex block in this session, as if from the keyboard.
-pub(crate) fn rex_write(block: &str, data: &str) -> Result<(), String> {
+pub(crate) fn rex_reader(block: &str, command: &str) -> Result<(), String> {
     let session =
         rex_session().ok_or("this isn't a Rex pane (REX_SESSION and REX_BLOCK are unset)")?;
-    let payload = serde_json::json!({ "data": data }).to_string();
-    rex_run(
-        &[
-            "block".into(),
-            "call".into(),
-            "-s".into(),
-            session,
-            "-b".into(),
-            block.into(),
-            "write".into(),
-            "-".into(),
-        ],
-        Some(payload.as_bytes()),
-    )
+    let mut args = vec![
+        "block".into(),
+        "call".into(),
+        "-s".into(),
+        session,
+        "-b".into(),
+        block.into(),
+        "leaf_context".into(),
+    ];
+    let (method, payload) = if rex_output(&args).is_ok() {
+        ("reader_command", serde_json::json!({ "command": command }))
+    } else {
+        (
+            "write",
+            serde_json::json!({ "data": format!("\x1b[24~{command}\r") }),
+        )
+    };
+    args.pop();
+    args.extend([method.into(), "-".into()]);
+    rex_run(&args, Some(payload.to_string().as_bytes()))
 }
 
 pub(crate) fn rex_session_id() -> Option<String> {
@@ -1103,6 +1108,13 @@ pub fn split_beside(
 ) -> Result<String, String> {
     let session =
         rex_session().ok_or("this isn't a Rex pane (REX_SESSION and REX_BLOCK are unset)")?;
+    #[cfg(unix)]
+    if let Some((program, args)) = argv.split_first()
+        && crate::executable().is_ok_and(|exe| exe == Path::new(program))
+        && let Some(layout) = crate::rexblock::for_view(args, label, dir.to_str())
+    {
+        return crate::rexblock::split(&session, beside, layout);
+    }
     let mut args: Vec<String> = vec!["split".into(), "-s".into(), session];
     let own = std::env::var("REX_BLOCK")
         .ok()

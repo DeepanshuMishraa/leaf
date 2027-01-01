@@ -38,7 +38,7 @@ leaf pr 12                   # pull requests and issues on GitHub, GitLab and Fo
 leaf board                   # an Excalidraw-compatible whiteboard
 leaf design hero.leaf        # a canvas for your agent's HTML designs (macOS)
 leaf plan plan.md            # review your agent's plan
-leaf rex install             # add leaf to Rex's command palette
+leaf rex install             # add Leaf blocks and palette actions to Rex
 leaf browser                 # a browser in a pane
 leaf open --browser doc.pdf  # a PDF or HTML file with its page layout, in the browser
 leaf sim open                # an iOS or Android simulator in a pane (macOS)

@@ -271,7 +271,7 @@ impl RexBrowser {
         .into_iter()
         .filter_map(|key| std::env::var(key).ok().map(|value| (key, value)))
         .collect();
-        let request = json!({
+        let mut request = json!({
             "window_id": window,
             "bounds": [x, y + (h - height), w, height],
             "focus": true,
@@ -285,8 +285,20 @@ impl RexBrowser {
                     "shell": "none",
                 }
             }}
-        })
-        .to_string();
+        });
+        #[cfg(unix)]
+        if let Some(layout) = crate::rexblock::for_view(
+            &[
+                "--browser-question".into(),
+                draft.path().display().to_string(),
+                self.block.clone(),
+            ],
+            "Ask about element",
+            self.cwd.to_str(),
+        ) {
+            request["layout"] = layout;
+        }
+        let request = request.to_string();
         let opened = self.rex(&[
             "api",
             "call",

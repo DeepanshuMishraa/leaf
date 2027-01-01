@@ -624,12 +624,20 @@ fn write_result(path: &Path, outcome: &Outcome) -> std::io::Result<()> {
 }
 
 fn print_outcome(outcome: &Outcome) {
-    match outcome {
-        Outcome::Sent { text, .. } => print!("{text}"),
-        Outcome::Closed => println!(
-            "The review was closed without a verdict. Ask the person how they'd like to go on."
-        ),
+    let text = match outcome {
+        Outcome::Sent { text, .. } => text.as_str(),
+        Outcome::Closed => {
+            "The review was closed without a verdict. Ask the person how they'd like to go on.\n"
+        }
+    };
+    #[cfg(unix)]
+    if let Some(dir) = std::env::var_os(crate::rexblock::WORKER).map(PathBuf::from)
+        && dir.join("view").exists()
+        && std::fs::write(dir.join("outcome"), text).is_ok()
+    {
+        return;
     }
+    print!("{text}");
 }
 
 fn copy_to_clipboard(text: &str) {

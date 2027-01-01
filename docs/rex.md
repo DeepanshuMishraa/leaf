@@ -10,6 +10,32 @@ If you installed `github:DeepanshuMishraa/leaf` with mise, run `leaf` after `mis
 
 If you share `init.lua` across Macs or Linux machines, run `leaf rex install` once on each machine to put the plugin beside the config. The block uses `os.getenv("HOME")` for paths under your home directory, so the same layout works with different usernames.
 
+## Leaf blocks
+
+Run `leaf rex install` on the session host. On macOS and Linux with [Rex's external block API](https://www.superlogical.com/rex/changelog) (tested with Rex Server 1.1.0-preview.5), `rex block types` lists `app.dipxsy.leaf`. Use the palette or run `leaf` as usual. At a shell prompt the view opens over the pane and closing it returns you to the shell. A palette action replaces an open reader or diff, but opens beside a busy pane.
+
+From a shell in Rex, try these in a Leaf checkout:
+
+```sh
+b=$(rex block new app.dipxsy.leaf.open '{"args":["examples/code.md"],"cwd":"'"$PWD"'"}')
+rex block call -b "$b" leaf_context
+rex block call -b "$b" reader_command '{"command":"stop"}'
+rex capture -b "$b" --trim
+rex block call -b "$b" reader_command '{"command":"quit"}'
+```
+
+`cwd` is an absolute directory on the host. `args` are the words after the view name, not a shell command. `open` without arguments shows Home. It also handles books, pictures, office files, tables, databases, audio and models. Other views include `docs` (use `["--here","rust"]`), `board`, `git`, `diff`, `pr`, `mr`, `plan`, `review`, `design`, `browser`, `sim`, `play`, `sponsors`, `agents`, `font`, `voices` and `extension`. Leaf uses `preview` and `question` for Markdown links and browser selections.
+
+Rex owns the block, keyboard and mouse input, dimensions and lifetime. Its external plugins draw on a terminal surface. Leaf runs the same viewer on a private tty, without a shell. A graphics-capable client is still needed for pictures and canvases. `rex capture` shows text, not those graphics. With no client attached, size the block first, for example `rex block call -b "$b" resize '{"columns":100,"rows":30}'`.
+
+`leaf_context` reports the view, directory and active reader. `reader_command` accepts `play`, `stop`, `next`, `previous`, `faster`, `slower`, `voices`, `voice NAME`, `ask [QUESTION]` and `quit`. Only `ask` and `quit` apply to a diff.
+
+Rex restores eligible blocks from their options and Leaf's latest snapshot. This keeps the file picked from Home and the path a new board chose. Agent reviews, community commands, temporary panels and database connections with credentials are not replayed. Use the foreground `leaf` command for private arguments such as `--database-url`, not a block's saved options. Set `resume = false` in `setup` to turn off block restoration.
+
+## Terminal fallback
+
+On older Rex versions, on Windows or when the host doesn't offer the requested Leaf block, the palette uses terminal panes. Commands in other terminals, scripts and redirected input or output still work as before.
+
 On a remote host, Rex looks for `leaf` on `PATH` and in `~/.cargo/bin`. If it finds neither, opening a document or diff uses `cargo install leaf-reader` from the host's configured registry. That version may be older. Set `LEAF_REX_INSTALL_SOURCE` in the remote host's environment to choose how to install:
 
 - `registry` (default) uses only the configured Cargo registry. Rex does not try GitHub if installation fails.

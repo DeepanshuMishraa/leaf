@@ -6309,6 +6309,10 @@ impl App {
         // Set when the loop woke only to follow the narration.
         let mut quiet = false;
         loop {
+            if let Some(command) = remote::receive() {
+                self.obey_rex(command);
+                quiet = false;
+            }
             let reloaded = self.reload();
             if self.receive_docs(history) {
                 quiet = false;
@@ -6381,7 +6385,7 @@ impl App {
             let wait = Some(wait.map_or(due, |wait| wait.min(due)));
             quiet = false;
             if let Some(wait) = wait
-                && !event::poll(wait)?
+                && !event::poll(remote::wait(wait))?
             {
                 quiet = !self.seeking() && !self.loading();
                 continue;

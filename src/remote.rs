@@ -1,6 +1,7 @@
 //! Commands from Rex's command palette to a document open in a Rex pane.
 //!
-//! The reader announces itself with a program status record (OSC 7501) whose
+//! A Leaf block delivers `reader_command` to the active reader's private socket.
+//! In a terminal pane the reader announces itself with a program status record (OSC 7501) whose
 //! id is [`Kind::record`]. The plugin finds a pane holding that record, owned by the
 //! process in front, and types F12, one command line, and enter into it. Both
 //! go through Rex itself, so they reach a reader on a remote host as well as
@@ -102,6 +103,42 @@ pub fn is_voice_name(name: &str) -> bool {
 /// What the plugin types as a command line grows to at most this.
 pub const LONGEST: usize = 2000;
 
+#[cfg(unix)]
+thread_local! {
+    static INBOX: std::cell::RefCell<Option<std::os::unix::net::UnixDatagram>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(unix)]
+fn listen(kind: Kind) -> std::io::Result<bool> {
+    let Some(dir) = std::env::var_os(crate::rexblock::WORKER) else {
+        return Ok(false);
+    };
+    let path = std::path::PathBuf::from(dir).join(kind.name());
+    let inbox = std::os::unix::net::UnixDatagram::bind(path)?;
+    inbox.set_nonblocking(true)?;
+    INBOX.set(Some(inbox));
+    Ok(true)
+}
+
+pub(crate) fn receive() -> Option<Result<Command, String>> {
+    #[cfg(unix)]
+    return INBOX.with_borrow(|inbox| {
+        let mut data = [0; LONGEST];
+        let n = inbox.as_ref()?.recv(&mut data).ok()?;
+        Some(Command::parse(std::str::from_utf8(&data[..n]).ok()?))
+    });
+    #[cfg(not(unix))]
+    None
+}
+
+pub(crate) fn wait(due: std::time::Duration) -> std::time::Duration {
+    #[cfg(unix)]
+    if INBOX.with_borrow(Option::is_some) {
+        return due.min(std::time::Duration::from_millis(100));
+    }
+    due
+}
+
 /// The record saying `title` is open here, as a `kind`.
 pub fn announcement(kind: Kind, title: &str) -> String {
     let title = encoded_text(title, 190);
@@ -137,17 +174,37 @@ pub fn announce(kind: Kind, title: &str) -> bool {
     if !inside_rex() {
         return false;
     }
+    #[cfg(unix)]
+    let native = listen(kind).unwrap_or(false);
     let readers = Readers::here();
     let before = readers.open();
     readers.add(std::process::id(), kind);
     if readers.open() != before {
         reload_rex();
     }
+    #[cfg(unix)]
+    if native {
+        return true;
+    }
     emit(&announcement(kind, title))
 }
 
 pub fn withdraw(kind: Kind) {
     if inside_rex() {
+        #[cfg(unix)]
+        let native = INBOX.take();
+        #[cfg(unix)]
+        if let Some(inbox) = &native
+            && let Ok(address) = inbox.local_addr()
+            && let Some(path) = address.as_pathname()
+        {
+            let _ = std::fs::remove_file(path);
+        }
+        #[cfg(unix)]
+        if native.is_none() {
+            emit(&withdrawal(kind));
+        }
+        #[cfg(not(unix))]
         emit(&withdrawal(kind));
         let readers = Readers::here();
         let before = readers.open();
