@@ -2126,12 +2126,19 @@ diff --git a/README.md b/README.md
             crate::diff_request(&["--unstaged".into(), repo.root.display().to_string()]).unwrap();
         let diff = request.load().unwrap().diff;
 
-        assert!(!diff.patch.contains("diff --cc "));
-        assert!(!diff.patch.contains("@@@ "));
-        assert!(diff.exact_row("conflict.txt", Side::New, 2).is_some());
-        assert!(diff.patch.contains("+<<<<<<< HEAD\n"));
-        assert!(diff.exact_row("modify_delete.txt", Side::New, 2).is_some());
-        assert!(diff.patch.contains("-staged\n+working\n"));
+        let settings = repo.git_text(&["config", "--list"]).unwrap_or_default();
+        let conflict = std::fs::read_to_string(repo.root.join("conflict.txt")).unwrap_or_default();
+        let why = format!(
+            "merge: {:?}\nconflict.txt: {conflict:?}\nconfig:\n{settings}\npatch:\n{}",
+            merge.as_ref().err().map(ToString::to_string),
+            diff.patch
+        );
+        assert!(!diff.patch.contains("diff --cc "), "{why}");
+        assert!(!diff.patch.contains("@@@ "), "{why}");
+        assert!(diff.exact_row("conflict.txt", Side::New, 2).is_some(), "{why}");
+        assert!(diff.patch.contains("+<<<<<<< HEAD\n"), "{why}");
+        assert!(diff.exact_row("modify_delete.txt", Side::New, 2).is_some(), "{why}");
+        assert!(diff.patch.contains("-staged\n+working\n"), "{why}");
     }
 
     #[test]
