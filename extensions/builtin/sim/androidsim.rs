@@ -946,9 +946,11 @@ impl Boot {
         let lock = boot_lock(lock_dir, name)?
             .ok_or_else(|| format!("{name} is already opening or open in a Leaf pane."))?;
         if let Some(serial) = running_emulators(&adb, Instant::now() + DISCOVERY)?.remove(name) {
+            // An emulator that was already running belongs to whoever started it,
+            // so closing this pane leaves it running (matching iOS).
             return Ok(Self {
                 target: Target { adb, serial },
-                emulator_name: Some(name.to_owned()),
+                emulator_name: None,
                 child: None,
                 _lock: Some(lock),
             });
@@ -1040,8 +1042,9 @@ impl Boot {
 
 impl Boot {
     /// Starts `leaf sim --android-guard` in its own session, out of reach of
-    /// the pane's hangup, to shut the emulator down once `helper` exits.
-    /// Non-emulator ADB devices are never killed when the pane closes.
+    /// the pane's hangup, to shut an emulator leaf started down once `helper`
+    /// exits. Emulators that were already running and non-emulator ADB devices
+    /// are left running when the pane closes.
     pub fn guard(&self, helper: u32) -> Result<(), String> {
         let Some(name) = self.emulator_name.clone() else {
             return Ok(());
@@ -1312,6 +1315,37 @@ esac
             emulators.get("Pixel").map(String::as_str),
             Some("emulator-5554")
         );
+        assert!(!dir.path().join("adb.unexpected").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn attaching_to_a_running_emulator_leaves_it_running_on_close() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let adb = dir.path().join("adb");
+        std::fs::write(
+            &adb,
+            r#"#!/bin/sh
+case "$*" in
+    devices) printf 'List of devices attached\nemulator-5554 device\n';;
+    '-s emulator-5554 emu avd name') printf 'Pixel\nOK\n';;
+    *'emu kill'*) touch "$0.killed"; exit 1;;
+    *) touch "$0.unexpected"; exit 1;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let boot = Boot::open_emulator(adb, "Pixel", dir.path()).unwrap();
+        assert_eq!(boot.target.serial, "emulator-5554");
+        assert!(boot.child.is_none());
+        assert!(boot.emulator_name.is_none());
+        assert_eq!(boot.guard(std::process::id()), Ok(()));
+        drop(boot);
+        assert!(!dir.path().join("adb.killed").exists());
         assert!(!dir.path().join("adb.unexpected").exists());
     }
 
