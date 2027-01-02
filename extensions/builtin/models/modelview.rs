@@ -53,7 +53,7 @@ impl TerminalView {
         }
         let font = picker.font_size();
         view.cell = (font.width.max(1), font.height.max(1));
-        view.light = crate::viewer::query_color_scheme().unwrap_or(false);
+        view.light = crate::viewer::query_terminal_light().unwrap_or(false);
         view.active = true;
         execute!(io::stdout(), EnterAlternateScreen, Hide, EnableMouseCapture)
             .map_err(|e| e.to_string())?;

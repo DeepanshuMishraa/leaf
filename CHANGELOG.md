@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Simulator, browser, design, model and reader panes detect light and dark mode from the terminal's actual background color (`OSC 11`) before falling back to `CSI ? 996 n`, and honor `LEAF_THEME=light` or `dark`. Terminals that run a dark palette while reporting light for `CSI ? 996 n`, or that do not answer `CSI ? 996 n`, now open in dark mode instead of with a white background.
 - `leaf rex install` adds Leaf blocks on Rex servers with external plugin support. Open a reader, workspace, review or picker from the palette, a shell or `rex block new`. Rex can resize and restore the view and send reading commands without typing into the pane. Older servers keep using terminal panes (#240).
 
 ## 0.22.4

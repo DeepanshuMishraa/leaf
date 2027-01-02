@@ -110,6 +110,22 @@ pub enum Scheme {
 }
 
 impl Scheme {
+    /// Whether the active theme is light (`Some(true)`) or dark (`Some(false)`),
+    /// for native pane helpers (`leaf sim`, `leaf browser`, `leaf design`):
+    /// `LEAF_THEME` first, then Rex's local theme, then the terminal's
+    /// background color (`OSC 11`) or color scheme report (`CSI ? 996 n`).
+    /// Call once the screen is in raw mode.
+    pub fn detect_light() -> Option<bool> {
+        if let Some(light) = crate::viewer::theme_hint(std::env::var("LEAF_THEME").ok().as_deref())
+        {
+            return Some(light);
+        }
+        if let Some(theme) = rextheme::active() {
+            return Some(theme.is_light());
+        }
+        crate::viewer::query_terminal_light()
+    }
+
     /// `LEAF_THEME` first, then Rex's theme, then the terminal's colors, then
     /// its light or dark theme or background; dark when none say. Asks the
     /// terminal, so call it once the screen is in raw mode.
@@ -118,7 +134,8 @@ impl Scheme {
         use std::io::IsTerminal;
 
         // The setting holds even when stdin isn't a terminal to ask.
-        if let Some(light) = theme_hint(std::env::var("LEAF_THEME").ok().as_deref()) {
+        if let Some(light) = crate::viewer::theme_hint(std::env::var("LEAF_THEME").ok().as_deref())
+        {
             return (Scheme::Fixed, Colors { theme: None, light });
         }
         if rextheme::shown_elsewhere() && std::io::stdin().is_terminal() {
@@ -143,15 +160,17 @@ impl Scheme {
             return (Scheme::Fixed, Colors::DARK);
         }
         let theme = Theme::query();
+        let background = theme
+            .map(|theme| theme.background)
+            .or_else(|| crate::viewer::query_color(11));
         if let Some(light) = crate::viewer::query_color_scheme() {
             let checked = Instant::now();
-            return (Scheme::Followed { light, checked }, Colors { theme, light });
+            return (
+                Scheme::Followed { light, checked },
+                terminal_colors(theme, background, light),
+            );
         }
-        let light = theme.map_or_else(
-            || crate::viewer::query_color(11).is_some_and(crate::theme::is_light),
-            Theme::is_light,
-        );
-        (Scheme::Fixed, Colors { theme, light })
+        (Scheme::Fixed, terminal_colors(theme, background, false))
     }
 
     #[cfg(test)]
@@ -214,10 +233,11 @@ impl Scheme {
             Scheme::Followed { light, .. } => match crate::viewer::query_color_scheme() {
                 Some(now) if now != *light => {
                     *light = now;
-                    Some(Colors {
-                        theme: Theme::query(),
-                        light: now,
-                    })
+                    let theme = Theme::query();
+                    let background = theme
+                        .map(|theme| theme.background)
+                        .or_else(|| crate::viewer::query_color(11));
+                    Some(terminal_colors(theme, background, now))
                 }
                 _ => None,
             },
@@ -271,13 +291,14 @@ fn pushed(background: Option<Rgb>) -> Option<Colors> {
     })
 }
 
-/// `LEAF_THEME=light` or `dark` sets the theme outright.
-fn theme_hint(value: Option<&str>) -> Option<bool> {
-    match value?.trim().to_ascii_lowercase().as_str() {
-        "light" => Some(true),
-        "dark" => Some(false),
-        _ => None,
-    }
+/// Builds terminal `Colors`, preferring the actual `background` color over a
+/// reported `scheme_light` (`CSI ? 996 n`) when the two disagree.
+fn terminal_colors(theme: Option<Theme>, background: Option<Rgb>, scheme_light: bool) -> Colors {
+    let light = theme
+        .map(Theme::is_light)
+        .or_else(|| background.map(theme::is_light))
+        .unwrap_or(scheme_light);
+    Colors { theme, light }
 }
 
 #[cfg(test)]
@@ -286,10 +307,10 @@ mod tests {
 
     #[test]
     fn hints_set_the_theme_and_schemes_wait_their_turn() {
-        assert_eq!(theme_hint(Some("Light")), Some(true));
-        assert_eq!(theme_hint(Some("dark")), Some(false));
-        assert_eq!(theme_hint(Some("solarized")), None);
-        assert_eq!(theme_hint(None), None);
+        assert_eq!(crate::viewer::theme_hint(Some("Light")), Some(true));
+        assert_eq!(crate::viewer::theme_hint(Some("dark")), Some(false));
+        assert_eq!(crate::viewer::theme_hint(Some("solarized")), None);
+        assert_eq!(crate::viewer::theme_hint(None), None);
         assert_eq!(Scheme::Fixed.due(), None);
         let mut fixed = Scheme::Fixed;
         assert_eq!(fixed.refresh(), None);
@@ -326,5 +347,23 @@ mod tests {
         let mut rex = Scheme::Rex { checked: long_ago };
         rex.defer();
         assert_eq!(rex.due(), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn actual_background_overrides_a_disagreeing_color_scheme_report() {
+        let dark = Theme {
+            background: [0, 0, 0],
+            red: [243, 139, 168],
+            green: [166, 227, 161],
+            blue: [137, 180, 250],
+            accent: [137, 180, 250],
+            magenta: [203, 166, 247],
+            ansi: [None; 16],
+        };
+        assert!(!terminal_colors(Some(dark), Some([0, 0, 0]), true).light);
+        assert!(!terminal_colors(None, Some([30, 30, 46]), true).light);
+        assert!(terminal_colors(None, Some([245, 246, 248]), false).light);
+        assert!(terminal_colors(None, None, true).light);
+        assert!(!terminal_colors(None, None, false).light);
     }
 }
