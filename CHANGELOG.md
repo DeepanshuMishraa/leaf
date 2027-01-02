@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `leaf sim open` runs in any macOS terminal with Kitty graphics, such as Ghostty, kitty or WezTerm, outside tmux, without requiring Rex. Press `ctrl+q` or `ctrl+c` to close the simulator when the terminal keeps `cmd+w` and `cmd+q` for itself. `leaf sim open --overlay` still uses Rex for its floating window.
 - `leaf rex install` adds Leaf blocks on Rex servers with external plugin support. Open a reader, workspace, review or picker from the palette, a shell or `rex block new`. Rex can resize and restore the view and send reading commands without typing into the pane. Older servers keep using terminal panes (#240).
 
 ## 0.22.4

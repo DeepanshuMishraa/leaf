@@ -1,4 +1,4 @@
-//! `leaf sim`: iOS and Android devices in a Rex pane on macOS.
+//! `leaf sim`: iOS and Android devices in a Kitty graphics terminal or Rex pane on macOS.
 //! Android Emulator runs through ADB (androidsim.rs).
 //!
 //! The pane is a native helper (src/simulator.swift with src/sim-surface.swift,
@@ -465,7 +465,7 @@ fn pick_device(named: Option<String>) -> Result<String, String> {
     let booted: Vec<Device> = devices()?.into_iter().filter(Device::booted).collect();
     match booted.as_slice() {
         [one] => Ok(one.udid.clone()),
-        [] => Err("No simulator is booted. Open one with Leaf: Open Simulator… in Rex, or boot it in Xcode or Android Studio.".into()),
+        [] => Err("No simulator is booted. Open one with `leaf sim open`, Leaf: Open Simulator… in Rex, or boot it in Xcode or Android Studio.".into()),
         many => Err(format!(
             "{} simulators are booted ({}). Pick one with --device <udid>.",
             many.len(),
@@ -527,7 +527,7 @@ impl Write for UnixStream {
 fn ask_pane(udid: &str, request: &serde_json::Value) -> Result<serde_json::Value, String> {
     let path = socket_path(udid)?;
     let mut stream = UnixStream::connect(&path).map_err(|_| {
-        format!("Simulator {udid} isn't open in a Leaf pane, so leaf can't touch or type on it. Open it with Leaf: Open Simulator… in Rex, or `leaf sim open {udid}` in a Rex pane.")
+        format!("Simulator {udid} isn't open in a Leaf pane, so leaf can't touch or type on it. Open it with `leaf sim open {udid}`, or with Leaf: Open Simulator… in Rex.")
     })?;
     // Typing a long text takes a while; nothing else comes close.
     let _ = stream.set_read_timeout(Some(Duration::from_secs(180)));
@@ -1238,23 +1238,62 @@ fn choose_device(
     }
 }
 
-/// `leaf sim open <udid>`: the device in this Rex pane until it closes.
+const KITTY_REQUIRED: &str = "the simulator needs a terminal with Kitty graphics, such as Rex, Ghostty, kitty or WezTerm, outside tmux. In Rex, `leaf sim open --overlay <udid>` can use a floating window instead.";
+const OVERLAY_REX_REQUIRED: &str = "the overlay simulator floats over a Rex pane. Run `leaf sim open --overlay` in Rex, or `leaf sim open` in a terminal with Kitty graphics.";
+
+#[derive(Debug, PartialEq, Eq)]
+struct OverlayHost {
+    session: String,
+    block: String,
+    rex: PathBuf,
+}
+
+/// Checks that the terminal or Rex pane can host `leaf sim open`.
+fn open_target(overlay: bool) -> Result<Option<OverlayHost>, String> {
+    open_target_with(
+        overlay,
+        std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
+        crate::agent::rex_block,
+        crate::agent::rex_session_api_id,
+        crate::agent::rex_program,
+    )
+}
+
+fn open_target_with(
+    overlay: bool,
+    terminal: bool,
+    rex_block: impl FnOnce() -> Option<String>,
+    rex_session: impl FnOnce() -> Result<String, String>,
+    rex_program: impl FnOnce() -> Result<PathBuf, String>,
+) -> Result<Option<OverlayHost>, String> {
+    if !overlay {
+        if !terminal {
+            return Err(KITTY_REQUIRED.into());
+        }
+        return Ok(None);
+    }
+    let Some(block) = rex_block() else {
+        return Err(OVERLAY_REX_REQUIRED.into());
+    };
+    // Newer Rex sets only REX_BLOCK in a pane; the helper needs the session too.
+    let session =
+        rex_session().map_err(|error| format!("couldn't find this pane's Rex session: {error}"))?;
+    let rex = rex_program()?;
+    Ok(Some(OverlayHost {
+        session,
+        block,
+        rex,
+    }))
+}
+
+/// `leaf sim open <udid>`: the device in this pane until it closes.
 fn open(
     udid: &str,
     options: OpenOptions,
     sim_cfg: crate::config::SimulatorConfig,
+    rex_overlay: Option<OverlayHost>,
 ) -> Result<(), String> {
     let overlay = options.overlay;
-    const KITTY_REQUIRED: &str = "the simulator needs a Kitty graphics terminal such as Rex. In Rex, `leaf sim open --overlay <udid>` can use a floating window instead.";
-    if !overlay && (!std::io::stdin().is_terminal() || !std::io::stdout().is_terminal()) {
-        return Err(KITTY_REQUIRED.into());
-    }
-    let Some(block) = crate::agent::rex_block() else {
-        return Err("open the simulator from a Rex pane, or with Leaf: Open Simulator… in Rex's command palette.".into());
-    };
-    // Newer Rex sets only REX_BLOCK in a pane; the helper needs the session too.
-    let session = crate::agent::rex_session_api_id()
-        .map_err(|error| format!("couldn't find this pane's Rex session: {error}"))?;
     let android = androidsim::is_android_prefix(udid);
     let listed = if android { devices()? } else { ios_devices()? };
     if listed.is_empty() {
@@ -1291,14 +1330,13 @@ fn open(
         })?)
     };
     let executable = helper()?;
-    let rex = crate::agent::rex_program()?;
     let mut command = Command::new(&executable);
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .env("REX_SESSION", session)
-        .env("REX_BLOCK", block)
-        .env("LEAF_REX", rex)
+        .env_remove("REX_SESSION")
+        .env_remove("REX_BLOCK")
+        .env_remove("LEAF_REX")
         .env(
             "LEAF_AGENT",
             crate::agent::default_agent().unwrap_or_default(),
@@ -1316,6 +1354,12 @@ fn open(
         .env_remove("LEAF_SIM_SCRCPY_SCREEN_OFF_TIMEOUT")
         .env_remove("LEAF_SIM_SCRCPY_POWER_OFF_ON_CLOSE")
         .env_remove("LEAF_SIM_SCRCPY_ARGS");
+    if let Some(host) = rex_overlay {
+        command
+            .env("REX_SESSION", host.session)
+            .env("REX_BLOCK", host.block)
+            .env("LEAF_REX", host.rex);
+    }
     let stay_awake = sim_cfg.stay_awake || options.stay_awake;
     let turn_screen_off = sim_cfg.turn_screen_off || options.turn_screen_off;
     let screen_off_timeout = options.screen_off_timeout.or(sim_cfg.screen_off_timeout);
@@ -1503,6 +1547,7 @@ fn command(args: &[String]) -> Result<(), SimError> {
         }
         ["open", rest @ ..] => {
             let (options, udid) = open_args(rest)?;
+            let rex_overlay = open_target(options.overlay)?;
             let sim_cfg = crate::config::load_for(crate::Feature::Sim)
                 .map_err(|error| error.to_string())?
                 .simulator;
@@ -1512,7 +1557,7 @@ fn command(args: &[String]) -> Result<(), SimError> {
                     choose_device(&open_choices()?, std::io::stdin().lock(), std::io::stderr())?
                 }
             };
-            Ok(open(&udid, options, sim_cfg)?)
+            Ok(open(&udid, options, sim_cfg, rex_overlay)?)
         }
         // Unpack the helper and print where, so a release can prove the
         // pane it ships runs, outside Rex.
@@ -2065,6 +2110,40 @@ mod tests {
             body: Body::ProMax17,
             version: vec![26, 1],
         }
+    }
+
+    #[test]
+    fn open_target_skips_rex_in_terminal_mode_and_requires_it_for_overlay() {
+        let unexpected = || -> Result<String, String> { panic!("Rex should not be queried") };
+        let unexpected_program =
+            || -> Result<PathBuf, String> { panic!("Rex should not be queried") };
+
+        assert_eq!(
+            open_target_with(false, true, || None, unexpected, unexpected_program),
+            Ok(None)
+        );
+        assert_eq!(
+            open_target_with(false, false, || None, unexpected, unexpected_program),
+            Err(KITTY_REQUIRED.into())
+        );
+        assert_eq!(
+            open_target_with(true, true, || None, unexpected, unexpected_program),
+            Err(OVERLAY_REX_REQUIRED.into())
+        );
+        assert_eq!(
+            open_target_with(
+                true,
+                false,
+                || Some("block:1".into()),
+                || Ok("session:1".into()),
+                || Ok(PathBuf::from("/usr/local/bin/rex")),
+            ),
+            Ok(Some(OverlayHost {
+                session: "session:1".into(),
+                block: "block:1".into(),
+                rex: PathBuf::from("/usr/local/bin/rex"),
+            }))
+        );
     }
 
     #[test]

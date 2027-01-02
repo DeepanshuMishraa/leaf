@@ -20,7 +20,7 @@
 // An agent drives the same device through a Unix socket (LEAF_SIM_SOCKET):
 // `leaf sim tap|swipe|type|key|button` send one JSON line and read one back.
 //
-// Environment: REX_SESSION, REX_BLOCK, LEAF_REX (see pane.swift);
+// Environment: REX_SESSION, REX_BLOCK, LEAF_REX (overlay only; see pane.swift);
 // LEAF_SIM_UDID, LEAF_SIM_NAME, LEAF_SIM_RUNTIME (the device), LEAF_SIM_SOCKET,
 // LEAF_DEVELOPER_DIR (the Xcode developer folder), LEAF_AGENT.
 
@@ -3714,15 +3714,15 @@ final class SimulatorDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
 enum SimulatorMain {
     static func main() {
         if CommandLine.arguments.dropFirst().first == "--drive" { Headless.run() }
-        let (session, block) = PaneApp.rexBlock(for: "the simulator")
         let environment = ProcessInfo.processInfo.environment
+        let terminal = environment["LEAF_SIM_SURFACE"] == "terminal"
+        let (session, block) = terminal ? ("", "") : PaneApp.rexBlock(for: "the simulator")
         let developerDir = environment["LEAF_DEVELOPER_DIR"] ?? ""
         guard let udid = environment["LEAF_SIM_UDID"], !udid.isEmpty,
               !developerDir.isEmpty || environment["LEAF_SIM_ADB"] != nil else {
             FileHandle.standardError.write(Data("leaf: open the simulator pane with `leaf sim open`.\n".utf8))
             exit(1)
         }
-        let terminal = environment["LEAF_SIM_SURFACE"] == "terminal"
         let app = NSApplication.shared
         if terminal {
             signal(SIGPIPE, SIG_IGN)

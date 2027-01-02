@@ -294,7 +294,9 @@ final class SimSurface {
     private func key(_ name: String, text: String, mods: [String]) {
         let command = mods.contains("cmd")
         let shift = mods.contains("shift")
-        let shortcut = command && !mods.contains("ctrl") && !mods.contains("alt")
+        let control = mods.contains("ctrl")
+        let alt = mods.contains("alt")
+        let shortcut = command && !control && !alt
         if shortcut {
             switch (text.lowercased(), shift) {
             case ("w", false), ("q", false): simulator.closePane(); return
@@ -308,6 +310,10 @@ final class SimSurface {
             default: break
             }
             if name == "left", !shift, simulator.isTablet, !simulator.askShown { simulator.rotateLeft(); return }
+        }
+        if control && !command && !alt && !shift && (text.lowercased() == "q" || text.lowercased() == "c") {
+            simulator.closePane()
+            return
         }
         if simulator.askShown {
             let field = simulator.askCard.field
