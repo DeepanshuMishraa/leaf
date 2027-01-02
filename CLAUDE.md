@@ -89,7 +89,7 @@ Match the surrounding text before adding to it.
 ## Trying things by hand
 
 - `cargo run -- <args>` runs leaf, for example `cargo run -- examples/sample.epub`.
-- The browser and simulator panes need Rex. Without it, `leaf sim` still drives any booted simulator headless:
+- The `--overlay` browser and simulator panes need Rex. Their default Kitty graphics panes work in any terminal with Kitty graphics outside tmux. Without a pane, `leaf sim` still drives any booted simulator headless:
 
   ```sh
   xcrun simctl boot <udid>

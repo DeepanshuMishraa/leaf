@@ -418,7 +418,7 @@ enum Headless {
         // one, backboardd drops them or worse, so headless refuses them,
         // whether or not the second screen has drawn yet.
         if displays.count > 1, request["tap"] != nil || request["swipe"] != nil {
-            return Driver.failed("Simulator \(udid) has two screens (an iPhone Duo), and leaf can only touch one from its pane. Open it with `leaf sim open \(udid)` in a Rex pane, then try again. Snapshots, typing, keys and buttons work without one.")
+            return Driver.failed("Simulator \(udid) has two screens (an iPhone Duo), and leaf can only touch one from its pane. Open it with `leaf sim open \(udid)`, then try again. Snapshots, typing, keys and buttons work without one.")
         }
         let hid: HID
         switch HID.connect(to: device) {

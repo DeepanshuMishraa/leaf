@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::filelock::FileLock;
+use crate::filelock::{FileLock, SharedLock};
 
 pub const PREFIX: &str = "android-";
 pub const ADB_PREFIX: &str = "adb-";
@@ -903,12 +903,14 @@ fn boot_error(log_path: &Path) -> Option<String> {
     })
 }
 
-/// Only a process started by this invocation is stopped when the pane closes.
+/// Tracks an Android device open in a Leaf pane. Only an emulator started by
+/// this invocation is stopped when the last viewer pane for it closes.
 pub struct Boot {
     pub target: Target,
     emulator_name: Option<String>,
     child: Option<Child>,
-    _lock: Option<FileLock>,
+    lock_dir: Option<PathBuf>,
+    viewer_lock: Option<SharedLock>,
 }
 
 impl Boot {
@@ -916,41 +918,48 @@ impl Boot {
         let adb = tool("platform-tools/adb").ok_or(SETUP)?;
         std::fs::create_dir_all(lock_dir).map_err(|e| e.to_string())?;
         match parse_id(id) {
-            Some(DeviceId::Adb(serial)) => {
-                let lock = boot_lock_for_key(lock_dir, id)?.ok_or_else(|| {
-                    format!("{serial} is already opening or open in a Leaf pane.")
-                })?;
-                if !adb_online(&adb, serial, Instant::now() + DISCOVERY) {
-                    return Err(format!(
-                        "{serial} isn't connected to ADB. Connect it and run `adb devices` to verify."
-                    ));
-                }
-                Ok(Self {
-                    target: Target {
-                        adb,
-                        serial: serial.to_owned(),
-                    },
-                    emulator_name: None,
-                    child: None,
-                    _lock: Some(lock),
-                })
-            }
+            Some(DeviceId::Adb(serial)) => Self::open_adb(adb, serial),
             Some(DeviceId::Emulator(name)) => Self::open_emulator(adb, name, lock_dir),
             None => Err("Invalid Android device id.".into()),
         }
     }
 
+    fn open_adb(adb: PathBuf, serial: &str) -> Result<Self, String> {
+        if !adb_online(&adb, serial, Instant::now() + DISCOVERY) {
+            return Err(format!(
+                "{serial} isn't connected to ADB. Connect it and run `adb devices` to verify."
+            ));
+        }
+        Ok(Self {
+            target: Target {
+                adb,
+                serial: serial.to_owned(),
+            },
+            emulator_name: None,
+            child: None,
+            lock_dir: None,
+            viewer_lock: None,
+        })
+    }
+
     fn open_emulator(adb: PathBuf, name: &str, lock_dir: &Path) -> Result<Self, String> {
-        // Serialize open for this AVD, even before the pane binds its socket.
-        // The fd is released if leaf is killed.
-        let lock = boot_lock(lock_dir, name)?
-            .ok_or_else(|| format!("{name} is already opening or open in a Leaf pane."))?;
+        // Hold the exclusive startup lock only while checking whether the AVD
+        // is running or booting it, so concurrent opens don't spawn duplicate
+        // emulators and multiple panes can view the same running AVD at once.
+        let startup_lock = wait_boot_lock(lock_dir, name, Duration::from_secs(65))?;
         if let Some(serial) = running_emulators(&adb, Instant::now() + DISCOVERY)?.remove(name) {
+            // An emulator that was already running belongs to whoever started it,
+            // so closing this pane leaves it running (matching iOS). Take the
+            // shared viewer lock before releasing startup_lock so a closing
+            // owner pane sees this viewer.
+            let viewer = viewer_lock(lock_dir, name)?;
+            drop(startup_lock);
             return Ok(Self {
                 target: Target { adb, serial },
-                emulator_name: Some(name.to_owned()),
+                emulator_name: None,
                 child: None,
-                _lock: Some(lock),
+                lock_dir: Some(lock_dir.to_path_buf()),
+                viewer_lock: Some(viewer),
             });
         }
         let emulator = tool("emulator/emulator").ok_or(SETUP)?;
@@ -998,7 +1007,8 @@ impl Boot {
             },
             emulator_name: Some(name.to_owned()),
             child: Some(child),
-            _lock: Some(lock),
+            lock_dir: Some(lock_dir.to_path_buf()),
+            viewer_lock: None,
         };
         let deadline = Instant::now() + Duration::from_secs(60);
         let result = loop {
@@ -1034,14 +1044,17 @@ impl Boot {
         };
         drop(port_lock);
         result?;
+        boot.viewer_lock = Some(viewer_lock(lock_dir, name)?);
+        drop(startup_lock);
         Ok(boot)
     }
 }
 
 impl Boot {
     /// Starts `leaf sim --android-guard` in its own session, out of reach of
-    /// the pane's hangup, to shut the emulator down once `helper` exits.
-    /// Non-emulator ADB devices are never killed when the pane closes.
+    /// the pane's hangup, to shut an emulator leaf started down once `helper`
+    /// exits. Emulators that were already running and non-emulator ADB devices
+    /// are left running when the pane closes.
     pub fn guard(&self, helper: u32) -> Result<(), String> {
         let Some(name) = self.emulator_name.clone() else {
             return Ok(());
@@ -1071,29 +1084,62 @@ impl Boot {
     }
 }
 
-/// Takes the lock `Boot::open` holds for `name`. `None` means another
-/// process holds it.
+/// Takes the startup lock `Boot::open_emulator` holds while checking or
+/// booting `name`. `None` means another process holds it.
 fn boot_lock(lock_dir: &Path, name: &str) -> Result<Option<FileLock>, String> {
-    boot_lock_for_key(lock_dir, &format!("{PREFIX}{name}"))
-}
-
-fn boot_lock_for_key(lock_dir: &Path, key: &str) -> Result<Option<FileLock>, String> {
     let file = std::fs::File::options()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(lock_dir.join(format!("{key}.boot")))
+        .open(lock_dir.join(format!("{PREFIX}{name}.boot")))
         .map_err(|e| e.to_string())?;
     Ok(FileLock::try_new(file).ok())
 }
 
-/// Waits for the pane's helper to exit, then stops the emulator, as long as
-/// `serial` still belongs to `name`. A serial can be reused by another
-/// emulator after this one stops.
+fn wait_boot_lock(lock_dir: &Path, name: &str, timeout: Duration) -> Result<FileLock, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(lock) = boot_lock(lock_dir, name)? {
+            return Ok(lock);
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "{name} is still starting in another Leaf pane. Wait for it to finish, then try again."
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Shared lock held while a Leaf pane is viewing `name`.
+fn viewer_lock(lock_dir: &Path, name: &str) -> Result<SharedLock, String> {
+    let file = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock_dir.join(format!("{PREFIX}{name}.viewers")))
+        .map_err(|e| e.to_string())?;
+    SharedLock::try_new(file)
+        .map_err(|e| format!("couldn't record this pane as a viewer for {name} ({e})"))
+}
+
+/// Exclusive check on the viewer lock: `Some` only when zero panes view `name`.
+fn exclusive_viewer_lock(lock_dir: &Path, name: &str) -> Result<Option<FileLock>, String> {
+    let file = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock_dir.join(format!("{PREFIX}{name}.viewers")))
+        .map_err(|e| e.to_string())?;
+    Ok(FileLock::try_new(file).ok())
+}
+
+/// Waits for the pane's helper to exit and for any other Leaf panes viewing
+/// `name` to close, then stops the emulator, as long as `serial` still belongs
+/// to `name`. A serial can be reused by another emulator after this one stops.
 ///
-/// The check and the kill run under the AVD's boot lock, so a pane that
-/// reopens the AVD meanwhile keeps it. ADB can report the emulator offline
-/// for a moment, so a missing entry is retried for a few seconds.
+/// The check and the kill run under both the AVD's startup lock and exclusive
+/// viewer lock, so a pane that opens or stays on the AVD keeps it running.
 pub fn guard(name: &str, serial: &str, helper: i32, lock_dir: &Path) {
     while crate::remote::alive(helper) {
         std::thread::sleep(Duration::from_millis(250));
@@ -1101,11 +1147,15 @@ pub fn guard(name: &str, serial: &str, helper: i32, lock_dir: &Path) {
     let Some(adb) = tool("platform-tools/adb") else {
         return;
     };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
-        // The pane's own leaf holds the lock until it exits, just after the
-        // helper. A lock still held at the deadline belongs to a new pane.
-        if let Ok(Some(_lock)) = boot_lock(lock_dir, name) {
+    let mut idle_deadline: Option<Instant> = None;
+    let mut absent_since: Option<Instant> = None;
+    let mut ticks: u32 = 0;
+    loop {
+        if let Ok(Some(_boot)) = boot_lock(lock_dir, name)
+            && let Ok(Some(_viewers)) = exclusive_viewer_lock(lock_dir, name)
+        {
+            let deadline =
+                *idle_deadline.get_or_insert_with(|| Instant::now() + Duration::from_secs(10));
             match running_emulators(&adb, deadline).map(|mut running| running.remove(name)) {
                 Ok(Some(live)) if live == serial => {
                     let _ = output_by(
@@ -1116,7 +1166,27 @@ pub fn guard(name: &str, serial: &str, helper: i32, lock_dir: &Path) {
                 }
                 // Another emulator now owns the name.
                 Ok(Some(_)) => return,
+                Ok(None) | Err(_) if Instant::now() >= deadline => return,
                 Ok(None) | Err(_) => {}
+            }
+        } else {
+            // Another Leaf pane is still viewing or attaching to this AVD.
+            idle_deadline = None;
+            ticks = ticks.wrapping_add(1);
+            if ticks.is_multiple_of(8) {
+                match running_emulators(&adb, Instant::now() + Duration::from_secs(5))
+                    .map(|mut running| running.remove(name))
+                {
+                    Ok(Some(live)) if live == serial => absent_since = None,
+                    Ok(Some(_)) => return,
+                    Ok(None) => {
+                        let since = *absent_since.get_or_insert_with(Instant::now);
+                        if since.elapsed() >= Duration::from_secs(10) {
+                            return;
+                        }
+                    }
+                    Err(_) => {}
+                }
             }
         }
         std::thread::sleep(Duration::from_millis(250));
@@ -1125,6 +1195,25 @@ pub fn guard(name: &str, serial: &str, helper: i32, lock_dir: &Path) {
 
 impl Drop for Boot {
     fn drop(&mut self) {
+        let had_viewer = self.viewer_lock.take().is_some();
+        let _stop_locks = if had_viewer
+            && let (Some(name), Some(dir)) =
+                (self.emulator_name.as_deref(), self.lock_dir.as_deref())
+        {
+            // Leave the emulator alive if another pane is still viewing or
+            // attaching to it; the detached guardian stops it when the last
+            // viewer closes. Hold both locks while stopping the child so no
+            // new pane attaches to a shutting-down emulator.
+            let Ok(Some(boot)) = boot_lock(dir, name) else {
+                return;
+            };
+            let Ok(Some(viewers)) = exclusive_viewer_lock(dir, name) else {
+                return;
+            };
+            Some((boot, viewers))
+        } else {
+            None
+        };
         if let Some(child) = &mut self.child {
             // Signal the owned emulator PID directly. A recycled ADB serial
             // may already refer to a different emulator.
@@ -1313,6 +1402,130 @@ esac
             Some("emulator-5554")
         );
         assert!(!dir.path().join("adb.unexpected").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn attaching_to_a_running_emulator_leaves_it_running_on_close() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let adb = dir.path().join("adb");
+        std::fs::write(
+            &adb,
+            r#"#!/bin/sh
+case "$*" in
+    devices) printf 'List of devices attached\nemulator-5554 device\n';;
+    '-s emulator-5554 emu avd name') printf 'Pixel\nOK\n';;
+    *'emu kill'*) touch "$0.killed"; exit 1;;
+    *) touch "$0.unexpected"; exit 1;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let boot = Boot::open_emulator(adb, "Pixel", dir.path()).unwrap();
+        assert_eq!(boot.target.serial, "emulator-5554");
+        assert!(boot.child.is_none());
+        assert!(boot.emulator_name.is_none());
+        assert_eq!(boot.guard(std::process::id()), Ok(()));
+        drop(boot);
+        assert!(!dir.path().join("adb.killed").exists());
+        assert!(!dir.path().join("adb.unexpected").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn multiple_panes_can_attach_to_the_same_running_emulator_and_adb_device() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let adb = dir.path().join("adb");
+        std::fs::write(
+            &adb,
+            r#"#!/bin/sh
+case "$*" in
+    devices) printf 'List of devices attached\nemulator-5554 device\nphone-1 device\n';;
+    '-s emulator-5554 emu avd name') printf 'Pixel\nOK\n';;
+    '-s phone-1 get-state') printf 'device\n';;
+    *) exit 1;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let first = Boot::open_emulator(adb.clone(), "Pixel", dir.path()).unwrap();
+        let second = Boot::open_emulator(adb.clone(), "Pixel", dir.path()).unwrap();
+        assert_eq!(first.target.serial, "emulator-5554");
+        assert_eq!(second.target.serial, "emulator-5554");
+        assert!(
+            exclusive_viewer_lock(dir.path(), "Pixel")
+                .unwrap()
+                .is_none()
+        );
+        drop(first);
+        assert!(
+            exclusive_viewer_lock(dir.path(), "Pixel")
+                .unwrap()
+                .is_none()
+        );
+        drop(second);
+        assert!(
+            exclusive_viewer_lock(dir.path(), "Pixel")
+                .unwrap()
+                .is_some()
+        );
+
+        let first_adb = Boot::open_adb(adb.clone(), "phone-1").unwrap();
+        let second_adb = Boot::open_adb(adb, "phone-1").unwrap();
+        assert_eq!(first_adb.target.serial, "phone-1");
+        assert_eq!(second_adb.target.serial, "phone-1");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn owned_emulator_stays_alive_while_another_pane_is_viewing_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let sleeper = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let pid = sleeper.id() as libc::pid_t;
+        let owner_viewer = viewer_lock(dir.path(), "Pixel").unwrap();
+        let other_viewer = viewer_lock(dir.path(), "Pixel").unwrap();
+        let owned = Boot {
+            target: Target {
+                adb: PathBuf::from("/usr/bin/false"),
+                serial: "emulator-5554".into(),
+            },
+            emulator_name: Some("Pixel".into()),
+            child: Some(sleeper),
+            lock_dir: Some(dir.path().to_path_buf()),
+            viewer_lock: Some(owner_viewer),
+        };
+
+        // Dropping the owning pane while another viewer is active must leave the child running.
+        drop(owned);
+        assert_eq!(unsafe { libc::kill(pid, 0) }, 0);
+        assert!(
+            exclusive_viewer_lock(dir.path(), "Pixel")
+                .unwrap()
+                .is_none()
+        );
+
+        // Once the second viewer drops, the exclusive viewer lock is free.
+        drop(other_viewer);
+        assert!(
+            exclusive_viewer_lock(dir.path(), "Pixel")
+                .unwrap()
+                .is_some()
+        );
+
+        // Clean up the test sleeper process.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+            let mut status = 0;
+            libc::waitpid(pid, &mut status, 0);
+        }
     }
 
     #[test]

@@ -20,7 +20,7 @@
 // An agent drives the same device through a Unix socket (LEAF_SIM_SOCKET):
 // `leaf sim tap|swipe|type|key|button` send one JSON line and read one back.
 //
-// Environment: REX_SESSION, REX_BLOCK, LEAF_REX (see pane.swift);
+// Environment: REX_SESSION, REX_BLOCK, LEAF_REX (overlay only; see pane.swift);
 // LEAF_SIM_UDID, LEAF_SIM_NAME, LEAF_SIM_RUNTIME (the device), LEAF_SIM_SOCKET,
 // LEAF_DEVELOPER_DIR (the Xcode developer folder), LEAF_AGENT.
 
@@ -1666,6 +1666,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     private var shutdownMessage: String { "\(name) shut down. Close this pane and open the simulator again." }
     var bootedHere = false
     var server: ControlServer?
+    private var claimingServer = false
     var dragging: Dragging = .none
     var heldModifiers: NSEvent.ModifierFlags = []
 
@@ -2599,10 +2600,13 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         defer { if let owner = ownerFile { BootOwner.unlock(owner) } }
         let state = CoreSim.object(device, "stateString") as? String
         let booted = state == "Booted"
-        // Booted, but by a leaf pane that's gone: still leaf's to shut down.
-        // The Duo is shut down with its pane however it was booted: it's
-        // heavy, and nothing but leaf drives its cover.
-        bootedHere = !booted || BootOwner.orphaned(ownerFile) || pose != nil
+        // Booted, but by a leaf pane that's gone (with no other viewer panes
+        // left): still leaf's to shut down. The Duo is shut down with its pane
+        // however it was booted: it's heavy, and nothing but leaf drives its
+        // cover.
+        let orphaned = BootOwner.orphaned(ownerFile)
+        if let owner = ownerFile { BootOwner.joinViewer(owner, pid: getpid()) }
+        bootedHere = !booted || orphaned || pose != nil
         if bootedHere, !guardShutdown() {
             bootedHere = false
             // Nothing would shut a device booted now down again.
@@ -3019,16 +3023,51 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     // MARK: Agent control
 
     func startServer() {
-        guard server == nil, let path = ProcessInfo.processInfo.environment["LEAF_SIM_SOCKET"], !path.isEmpty else { return }
+        guard server == nil, !didShutDown,
+              let path = ProcessInfo.processInfo.environment["LEAF_SIM_SOCKET"], !path.isEmpty else { return }
         let control = ControlServer(path: path) { [weak self] request in
             self?.handle(request) ?? ["failed": ["message": "The simulator pane is closing."]]
         }
         switch control.start() {
-        case .success:
+        case .started:
             server = control
-        case .failure(let failure):
+        case .busy:
+            // Another pane already serves agent requests for this device; this
+            // pane still shows the live screen and claims the socket if that
+            // pane closes.
+            break
+        case .failed(let failure):
             // The pane still works by hand; only the agent can't drive it.
             showStatus(failure.message, busy: false)
+        }
+    }
+
+    /// Claims the control socket in the background once the pane that held it
+    /// closes, without blocking the AppKit main thread.
+    private func claimServerIfFree() {
+        guard server == nil, !claimingServer, !didShutDown,
+              let path = ProcessInfo.processInfo.environment["LEAF_SIM_SOCKET"], !path.isEmpty else { return }
+        claimingServer = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self else { return }
+            if ControlServer.answers(path) {
+                DispatchQueue.main.async { self.claimingServer = false }
+                return
+            }
+            let control = ControlServer(path: path) { [weak self] request in
+                self?.handle(request) ?? ["failed": ["message": "The simulator pane is closing."]]
+            }
+            let result = control.start()
+            DispatchQueue.main.async {
+                self.claimingServer = false
+                if case .started = result {
+                    if self.didShutDown {
+                        control.stop()
+                    } else {
+                        self.server = control
+                    }
+                }
+            }
         }
     }
 
@@ -3285,6 +3324,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     override func refresh() {
         // The pane refreshes even when the display stops sending surface callbacks.
         checkForShutdown()
+        claimServerIfFree()
         super.refresh()
     }
 
@@ -3307,11 +3347,14 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         showStatus(shutdownMessage, busy: false)
 
         // A later boot outside this pane belongs to whoever started it.
-        if bootedHere, let owner = ownerFile {
+        if let owner = ownerFile {
+            let releaseOwner = bootedHere
+            let pid = getpid()
             DispatchQueue.global(qos: .utility).async {
                 guard BootOwner.lock(owner, wait: 60) else { return }
                 defer { BootOwner.unlock(owner) }
-                if (try? String(contentsOfFile: owner, encoding: .utf8)) == "\(getpid())" {
+                BootOwner.leaveViewer(owner, pid: pid)
+                if releaseOwner, (try? String(contentsOfFile: owner, encoding: .utf8)) == "\(pid)" {
                     BootOwner.release(owner)
                 }
             }
@@ -3322,7 +3365,10 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         if let terminalSurface {
             phoneView.rendersContinuously = false
             terminalSurface.start()
-            Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.checkForShutdown() }
+            Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+                self?.checkForShutdown()
+                self?.claimServerIfFree()
+            }
         } else {
             super.start()
         }
@@ -3343,7 +3389,10 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     /// exits (see `guardShutdown`); one that was already running is left
     /// running.
     override func willShutDown() {
+        didShutDown = true
         server?.stop()
+        server = nil
+        if let owner = ownerFile { BootOwner.leaveViewer(owner, pid: getpid()) }
         surfacePoll?.invalidate()
         android?.stop()
     }
@@ -3373,28 +3422,51 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         // BootOwner.stale decides; without the lock after a minute, the
         // guardian leaves everything as it is.
         let script = """
-        while kill -0 "$1" 2>/dev/null; do sleep 0.5; done
-        lock="$3.lock"
-        i=0
-        until mkdir "$lock" 2>/dev/null; do
-          held=$(cat "$lock/pid" 2>/dev/null)
-          if [ -n "$held" ]; then
-            ! kill -0 "$held" 2>/dev/null && { rm -rf "$lock"; continue; }
-          else
-            made=$(stat -f %m "$lock" 2>/dev/null)
-            [ -n "$made" ] && [ $(( $(date +%s) - made )) -gt 10 ] && { rm -rf "$lock"; continue; }
+        viewers="$3.viewers"
+        has_viewers() {
+          for f in "$viewers"/*; do
+            [ -e "$f" ] || continue
+            p=${f##*/}
+            if kill -0 "$p" 2>/dev/null; then
+              return 0
+            fi
+            rm -f "$f"
+          done
+          return 1
+        }
+        while true; do
+          while kill -0 "$1" 2>/dev/null || has_viewers; do sleep 0.5; done
+          lock="$3.lock"
+          i=0
+          until mkdir "$lock" 2>/dev/null; do
+            held=$(cat "$lock/pid" 2>/dev/null)
+            if [ -n "$held" ]; then
+              ! kill -0 "$held" 2>/dev/null && { rm -rf "$lock"; continue; }
+            else
+              made=$(stat -f %m "$lock" 2>/dev/null)
+              [ -n "$made" ] && [ $(( $(date +%s) - made )) -gt 10 ] && { rm -rf "$lock"; continue; }
+            fi
+            i=$((i + 1)); [ "$i" -ge 600 ] && exit 0
+            sleep 0.1
+          done
+          echo $$ > "$lock/pid"
+          if [ "$(cat "$3" 2>/dev/null)" != "$1" ]; then
+            rm -f "$lock/pid"
+            rmdir "$lock" 2>/dev/null
+            exit 0
           fi
-          i=$((i + 1)); [ "$i" -ge 600 ] && exit 0
-          sleep 0.1
-        done
-        echo $$ > "$lock/pid"
-        if [ "$(cat "$3" 2>/dev/null)" = "$1" ]; then
+          if has_viewers; then
+            rm -f "$lock/pid"
+            rmdir "$lock" 2>/dev/null
+            continue
+          fi
           rm -f "$3"
+          rmdir "$viewers" 2>/dev/null
           /usr/bin/xcrun simctl shutdown "$2"
-        fi
-        rm -f "$lock/pid"
-        rmdir "$lock" 2>/dev/null
-        exit 0
+          rm -f "$lock/pid"
+          rmdir "$lock" 2>/dev/null
+          exit 0
+        done
         """
         guard BootOwner.spawnDetached(["/bin/sh", "-c", script, "leaf-sim-guardian", "\(pid)", udid, owner],
                                       environment: simctlEnvironment()) else {
@@ -3410,12 +3482,36 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
 /// Which helper booted a device: a file holding that helper's pid, so the
 /// device is shut down when it goes, even after a crash.
 enum BootOwner {
-    /// True when `file` names a helper that has exited: leaf booted the
-    /// device, and nothing shut it down.
+    /// True when `file` names a helper that has exited and no other viewer
+    /// pane is still open: leaf booted the device, and nothing shut it down.
     static func orphaned(_ file: String?) -> Bool {
         guard let file, let text = try? String(contentsOfFile: file, encoding: .utf8),
-              let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return false }
-        return kill(pid, 0) != 0 && errno == ESRCH
+              let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              kill(pid, 0) != 0 && errno == ESRCH else { return false }
+        return !hasLiveViewers(file)
+    }
+
+    static func joinViewer(_ file: String, pid: pid_t) {
+        let dir = file + ".viewers"
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        _ = FileManager.default.createFile(atPath: dir + "/\(pid)", contents: Data())
+    }
+
+    static func leaveViewer(_ file: String, pid: pid_t) {
+        let dir = file + ".viewers"
+        try? FileManager.default.removeItem(atPath: dir + "/\(pid)")
+        _ = rmdir(dir)
+    }
+
+    static func hasLiveViewers(_ file: String) -> Bool {
+        let dir = file + ".viewers"
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: dir) else { return false }
+        for entry in entries {
+            guard let pid = pid_t(entry) else { continue }
+            if kill(pid, 0) == 0 || errno != ESRCH { return true }
+            try? FileManager.default.removeItem(atPath: dir + "/\(entry)")
+        }
+        return false
     }
 
     /// Records `pid` as the device's owner. The folder is made here: on a
@@ -3517,13 +3613,19 @@ final class ControlServer {
         self.handle = handle
     }
 
-    func start() -> Result<Void, SimFailure> {
-        let busy = SimFailure(message: "This simulator is already open in another Leaf pane, so the agent drives that one. Close the other pane to drive this one.")
+    enum StartResult {
+        case started
+        case busy
+        case failed(SimFailure)
+    }
+
+    func start() -> StartResult {
+        if ControlServer.answers(path) { return .busy }
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
         let bytes = Array(path.utf8) + [0]
         guard bytes.count <= MemoryLayout.size(ofValue: address.sun_path) else {
-            return .failure(SimFailure(message: "The agent can't drive this simulator: the socket path \(path) is longer than macOS allows."))
+            return .failed(SimFailure(message: "The agent can't drive this simulator: the socket path \(path) is longer than macOS allows."))
         }
         withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
         address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
@@ -3532,20 +3634,20 @@ final class ControlServer {
         // From the check to `listen`, under the path's lock: two panes
         // opening the device at once can't both find it free, and the
         // second can't unlink the first one's socket.
-        guard BootOwner.lock(path, wait: 5) else { return .failure(busy) }
+        guard BootOwner.lock(path, wait: 5) else { return .busy }
         defer { BootOwner.unlock(path) }
         // A live socket at the path belongs to another pane on this device.
-        if ControlServer.answers(path) { return .failure(busy) }
+        if ControlServer.answers(path) { return .busy }
         unlink(path)
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { return .failure(SimFailure(message: "The agent can't drive this simulator: no socket (\(String(cString: strerror(errno))))).")) }
+        guard fd >= 0 else { return .failed(SimFailure(message: "The agent can't drive this simulator: no socket (\(String(cString: strerror(errno))))).")) }
         let bound = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
         guard bound == 0, chmod(path, 0o600) == 0, listen(fd, 8) == 0 else {
             let why = String(cString: strerror(errno))
             close(fd)
-            return .failure(SimFailure(message: "The agent can't drive this simulator: \(path) couldn't be opened (\(why))."))
+            return .failed(SimFailure(message: "The agent can't drive this simulator: \(path) couldn't be opened (\(why))."))
         }
         listener = fd
         var info = stat()
@@ -3553,7 +3655,7 @@ final class ControlServer {
         let thread = Thread { [weak self] in self?.serve(fd) }
         thread.name = "leaf.sim.control"
         thread.start()
-        return .success(())
+        return .started
     }
 
     func stop() {
@@ -3714,15 +3816,15 @@ final class SimulatorDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
 enum SimulatorMain {
     static func main() {
         if CommandLine.arguments.dropFirst().first == "--drive" { Headless.run() }
-        let (session, block) = PaneApp.rexBlock(for: "the simulator")
         let environment = ProcessInfo.processInfo.environment
+        let terminal = environment["LEAF_SIM_SURFACE"] == "terminal"
+        let (session, block) = terminal ? ("", "") : PaneApp.rexBlock(for: "the simulator")
         let developerDir = environment["LEAF_DEVELOPER_DIR"] ?? ""
         guard let udid = environment["LEAF_SIM_UDID"], !udid.isEmpty,
               !developerDir.isEmpty || environment["LEAF_SIM_ADB"] != nil else {
             FileHandle.standardError.write(Data("leaf: open the simulator pane with `leaf sim open`.\n".utf8))
             exit(1)
         }
-        let terminal = environment["LEAF_SIM_SURFACE"] == "terminal"
         let app = NSApplication.shared
         if terminal {
             signal(SIGPIPE, SIG_IGN)
