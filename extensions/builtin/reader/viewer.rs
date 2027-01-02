@@ -61,7 +61,10 @@ use crate::windowtitle::window_title;
 
 #[path = "../../../src/terminalquery.rs"]
 mod terminalquery;
-pub(crate) use terminalquery::{query_color_scheme, query_terminal};
+pub(crate) use terminalquery::{
+    is_light_rgb, parse_color_reply, query_color, query_color_scheme, query_terminal,
+    query_terminal_light, theme_hint,
+};
 
 const SPEECH_SENTENCE_REWIND: usize = 76;
 /// Windows at least this big show one page per screen; smaller ones scroll.
@@ -6419,32 +6422,6 @@ impl App {
         }
         output.present(out)
     }
-}
-
-/// Asks the terminal for its text (OSC 10) or background (OSC 11) color, so
-/// painted images and diagrams match the text.
-pub(crate) fn query_color(code: u8) -> Option<Rgb> {
-    let reply = query_terminal(&format!("\x1b]{code};?\x1b\\"))?;
-    parse_color_reply(&String::from_utf8_lossy(&reply))
-}
-
-/// Reads "rgb:RRRR/GGGG/BBBB" (one to four hex digits a channel) from an OSC
-/// color reply; some terminals answer "rgba:" with an alpha channel after.
-pub(crate) fn parse_color_reply(reply: &str) -> Option<Rgb> {
-    let (_, rgb) = reply
-        .split_once("rgb:")
-        .or_else(|| reply.split_once("rgba:"))?;
-    let mut channels = rgb.split(['/', '\x07', '\x1b']);
-    let mut channel = || {
-        let hex = channels.next()?;
-        if !(1..=4).contains(&hex.len()) {
-            return None;
-        }
-        let value = u32::from_str_radix(hex, 16).ok()?;
-        let max = (1u32 << (4 * hex.len())) - 1;
-        Some((value * 255 / max) as u8)
-    };
-    Some([channel()?, channel()?, channel()?])
 }
 
 fn row_spans(row: std::ops::Range<u16>, y: u16, cuts: &[Rect]) -> Vec<std::ops::Range<u16>> {

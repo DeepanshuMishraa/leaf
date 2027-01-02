@@ -80,8 +80,8 @@ impl Theme {
 }
 
 /// Whether a background color is light enough for dark text.
-pub fn is_light([r, g, b]: Rgb) -> bool {
-    (u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114) / 1000 > 140
+pub fn is_light(rgb: Rgb) -> bool {
+    crate::viewer::is_light_rgb(rgb)
 }
 
 /// `top` laid over `bottom` at `amount` (0 to 1).

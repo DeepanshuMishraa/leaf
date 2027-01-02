@@ -1234,7 +1234,7 @@ pub(crate) fn run_helper(
         return Err(ViewFailed::NoGraphics);
     }
     let pixel_mouse = pixel_mouse_supported();
-    let light = crate::viewer::query_color_scheme();
+    let light = crate::scheme::Scheme::detect_light();
     let enhanced = crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false);
     log.line(&format!(
         "pixel mouse {pixel_mouse}, light theme {light:?}, keyboard enhancement {enhanced}; starting {}",

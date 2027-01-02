@@ -28,6 +28,7 @@ mod modelrender;
 #[path = "../../../extensions/builtin/models/modelview.rs"]
 mod modelview;
 #[cfg(all(feature = "models", any(target_os = "linux", target_os = "macos")))]
+#[allow(dead_code)]
 #[path = "../../../src/terminalquery.rs"]
 mod viewer;
 
