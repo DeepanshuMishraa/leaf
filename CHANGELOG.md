@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Closing an Android emulator pane stops the emulator only if `leaf sim open` started it. An emulator that was already running (for example, started headless with `emulator -no-window`) stays running when you close the pane, matching iOS.
 - `leaf rex install` adds Leaf blocks on Rex servers with external plugin support. Open a reader, workspace, review or picker from the palette, a shell or `rex block new`. Rex can resize and restore the view and send reading commands without typing into the pane. Older servers keep using terminal panes (#240).
 
 ## 0.22.4
