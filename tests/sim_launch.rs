@@ -1,8 +1,10 @@
 #![cfg(target_os = "macos")]
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 fn leaf(home: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_leaf"));
@@ -162,4 +164,122 @@ fn terminal_surface_helper_starts_and_closes_on_ctrl_q_and_ctrl_c_without_rex() 
             String::from_utf8_lossy(&output.stderr)
         );
     }
+}
+
+fn identify_socket(path: &Path) -> Option<String> {
+    let mut stream = UnixStream::connect(path).ok()?;
+    let timeout = Some(Duration::from_millis(500));
+    stream.set_read_timeout(timeout).ok()?;
+    stream.set_write_timeout(timeout).ok()?;
+    stream.write_all(b"{\"identify\":true}\n").ok()?;
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).ok()?;
+    let value: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+    value.get("ok")?.as_str().map(str::to_owned)
+}
+
+#[test]
+fn two_panes_can_share_a_device_and_hand_over_the_control_socket() {
+    let home = tempfile::tempdir().unwrap();
+    let check = leaf(home.path()).args(["sim", "--check"]).output().unwrap();
+    let check_stderr = String::from_utf8_lossy(&check.stderr);
+    if !check.status.success() && check_stderr.contains("built without the simulator pane") {
+        return;
+    }
+    assert!(
+        check.status.success(),
+        "leaf sim --check failed: {check_stderr}"
+    );
+    let helper = PathBuf::from(String::from_utf8_lossy(&check.stdout).trim());
+    let socket = home.path().join("shared.sock");
+
+    let spawn = |udid: &str| {
+        Command::new(&helper)
+            .env_clear()
+            .env("HOME", home.path())
+            .env("LEAF_SIM_SURFACE", "terminal")
+            .env("LEAF_SIM_UDID", udid)
+            .env("LEAF_SIM_NAME", "Test Phone")
+            .env("LEAF_SIM_SOCKET", &socket)
+            .env("LEAF_SIM_ADB", "/usr/bin/false")
+            .env("LEAF_SIM_ANDROID_SERIAL", "test")
+            .env("LEAF_SIM_LEAF_EXE", "/usr/bin/false")
+            .env("LEAF_SIM_FLAT", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+
+    let mut first = spawn("android-first");
+    let mut first_in = first.stdin.take().unwrap();
+    let mut first_out = first.stdout.take().unwrap();
+    let (kind, body) = read_frame(&mut first_out).expect("expected initial message from pane 1");
+    assert_eq!(kind, b'J');
+    let message: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    if message
+        .get("failed")
+        .and_then(|failed| failed.get("message"))
+        .and_then(|msg| msg.as_str())
+        .is_some_and(|msg| msg.contains("Metal"))
+    {
+        let _ = first.wait();
+        return;
+    }
+    assert!(message.get("agent").is_some());
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while identify_socket(&socket).as_deref() != Some("android-first") {
+        assert!(
+            Instant::now() < deadline,
+            "pane 1 never bound the control socket"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    // Second pane opens on the same socket path with a distinct id so we can
+    // confirm failover after pane 1 closes.
+    let mut second = spawn("android-second");
+    let mut second_in = second.stdin.take().unwrap();
+    let mut second_out = second.stdout.take().unwrap();
+    let (kind, body) = read_frame(&mut second_out).expect("expected initial message from pane 2");
+    assert_eq!(kind, b'J');
+    let message: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(message.get("agent").is_some());
+    assert_eq!(identify_socket(&socket).as_deref(), Some("android-first"));
+
+    let quit = "{\"op\":\"key\",\"key\":\"\",\"text\":\"q\",\"mods\":[\"ctrl\"]}\n";
+    first_in.write_all(quit.as_bytes()).unwrap();
+    first_in.flush().unwrap();
+    while let Some((kind, body)) = read_frame(&mut first_out) {
+        if kind == b'J'
+            && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&body)
+            && value.get("closed").is_some()
+        {
+            break;
+        }
+    }
+    assert!(first.wait_with_output().unwrap().status.success());
+
+    let failover = Instant::now() + Duration::from_secs(5);
+    while identify_socket(&socket).as_deref() != Some("android-second") {
+        assert!(
+            Instant::now() < failover,
+            "pane 2 did not claim the control socket after pane 1 closed"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    second_in.write_all(quit.as_bytes()).unwrap();
+    second_in.flush().unwrap();
+    while let Some((kind, body)) = read_frame(&mut second_out) {
+        if kind == b'J'
+            && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&body)
+            && value.get("closed").is_some()
+        {
+            break;
+        }
+    }
+    assert!(second.wait_with_output().unwrap().status.success());
 }

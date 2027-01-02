@@ -114,7 +114,7 @@ WebKit uses Safari's `cmd` shortcuts where the terminal passes them on (`cmd+l` 
 rex split -s "$REX_SESSION" -b "$REX_BLOCK" --split=right --focus=false -- leaf sim open <udid>
 ```
 
-The person can also use **Leaf: Open Simulator…** in Rex's command palette. Add an iOS runtime in Xcode → Settings → Components if needed. A device leaf booted shuts down when its pane closes; the iPhone Duo always does.
+The person can also use **Leaf: Open Simulator…** in Rex's command palette. Add an iOS runtime in Xcode → Settings → Components if needed. The same simulator or Android device can be opened in multiple panes at once (except the iPhone Duo). A device leaf booted shuts down once the last pane viewing it closes; the iPhone Duo always shuts down with its pane.
 
 **iPhone Duo.** It starts folded, with iOS on its cover screen. `cmd+f` (or the book button) opens it: iOS's hinge moves with the model, the same way Xcode's Device Hub folds it, and iOS moves to the wide inner screen in landscape. Folding it shut locks the phone, as on the device; a tap on the cover wakes it. You can't fold it from the command line. Screenshots and coordinates follow whichever screen faces front, so take a new screenshot after the person folds or opens it. While it's moving, touches fail with a message to wait.
 

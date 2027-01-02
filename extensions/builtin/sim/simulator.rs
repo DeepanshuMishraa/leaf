@@ -1312,7 +1312,8 @@ fn open(
             format!("No installed simulator has the id {udid}. `leaf sim list` shows the ids.")
         })?;
     let socket = socket_path(&device.udid)?;
-    if UnixStream::connect(&socket).is_ok() {
+    // The foldable Duo tracks hinge pose per pane, so keep it to one pane.
+    if device.body == Body::Duo && UnixStream::connect(&socket).is_ok() {
         return Err(format!(
             "{} is already open in another Leaf pane. Use that one, or close it first.",
             device.name
